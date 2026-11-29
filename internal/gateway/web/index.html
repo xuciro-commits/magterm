@@ -17,7 +17,7 @@
       <div class="login-head">
         <span class="bird-mark" aria-hidden="true"></span>
         <span>magterm</span>
-        <span class="ag-ver" id="version-badge">v0.8.2</span>
+        <span class="ag-ver" id="version-badge">v0.8.3</span>
       </div>
       <p class="login-desc">输入本机管理员令牌进入控制台（执行 <code>magterm dashboard</code> 可免粘贴直达）。</p>
       <div class="token-tools">
@@ -651,6 +651,7 @@
           <div class="cap-tabs" role="tablist" aria-label="资源库分类">
             <button type="button" role="tab" aria-selected="true" data-lib-tab="all">全部资源</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="mcp">MCP 服务器</button>
+            <button type="button" role="tab" aria-selected="false" data-lib-tab="skills">Skills</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="cli">开发工具</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="agents">按 Agent</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="compat">兼容性</button>
@@ -662,6 +663,21 @@
           <div class="cap-controls lib-filters"><input type="search" id="cap-search" placeholder="搜索资源" aria-label="搜索资源"><select id="cap-node" aria-label="能力节点"></select><label><input type="checkbox" id="cap-enabled-only"> 只看已启用</label></div>
           <div id="cap-list" class="list cap-list"></div>
           <div class="cap-hint">加入资源库不会安装软件。关闭资源不撤销 Agent 原有的终端权限。</div>
+        </div>
+        <div class="cap-section" id="cap-skills-pane" hidden>
+          <div class="lib-intro">把工作方法保存到网关，需要时由 Agent 读取；分配技能不会授予新的执行权限。</div>
+          <div class="cap-controls lib-filters">
+            <input type="search" id="skill-search" placeholder="搜索技能" aria-label="搜索技能">
+            <button type="button" class="primary" id="skill-add">＋ 导入技能文件夹</button>
+            <input id="skill-folder" type="file" webkitdirectory multiple hidden>
+          </div>
+          <div id="skill-import-preview" class="editor-card" hidden>
+            <h3>确认导入</h3><p id="skill-import-summary"></p>
+            <pre id="skill-import-files" class="pg-pre"></pre>
+            <div class="cap-controls"><button type="button" class="primary" id="skill-import-confirm">导入（默认关闭）</button><button type="button" class="secondary" id="skill-import-cancel">取消</button></div>
+          </div>
+          <div id="skill-list" class="list cap-list"></div>
+          <div class="cap-hint">支持标准 SKILL.md 及附件。导入后请先检查内容，再启用并分配给 Agent。部分客户端需要重新连接才能发现技能。</div>
         </div>
         <div class="cap-section" id="cap-agent-pane" hidden>
           <div class="lib-intro">为每个 Agent 单独开启桌面操作。关闭后，资源仍留在库中。</div>

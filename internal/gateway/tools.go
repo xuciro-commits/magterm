@@ -274,6 +274,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 			}
+			if strings.HasPrefix(v.Action, "skills/") {
+				return skillDispatch(ctx, s, p, v)
+			}
 			if v.Action != "" {
 				return discoverCapabilities(ctx, s, p, v)
 			}
@@ -813,13 +816,27 @@ func NewMCPForClient(d Dispatch, opts *mcp.ServerOptions, confirmBeforeExec bool
 		opts = &mcp.ServerOptions{}
 	}
 	copyOpts := *opts
-	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + capabilityInstructions)
+	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + capabilityInstructions + "\n" + skillsInstructions)
+	if copyOpts.Capabilities == nil {
+		copyOpts.Capabilities = &mcp.ServerCapabilities{}
+	} else {
+		c := *copyOpts.Capabilities
+		copyOpts.Capabilities = &c
+		ext := map[string]any{}
+		for k, v := range c.Extensions {
+			ext[k] = v
+		}
+		copyOpts.Capabilities.Extensions = ext
+	}
+	copyOpts.Capabilities.Resources = &mcp.ResourceCapabilities{}
+	copyOpts.Capabilities.AddExtension(SkillsExtensionID, map[string]any{})
 	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, &copyOpts)
 	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；encoding=image/audio/resource/resource_link/json 可将完整 stdout 作为标准 MCP 图片、音频、内嵌资源或 JSON 对象返回（非 PTY，最多 4 MiB，后台任务完成后通过 io 同 encoding 读取）；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。Computer Use: exec argv=[cua-driver,list-tools] / describe TOOL / list_windows / get_window_state, use AX/background only. Approved local Cua MCP: capability=cua-driver, operation, arguments. See nodes(action=discover/describe).", false, confirmBeforeExec)
 	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。", false, confirmBeforeExec)
 	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr；encoding=image/audio/resource/resource_link/json 可读取已完成非 PTY exec 的完整 stdout（最多 4 MiB）(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false, confirmBeforeExec)
 	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true, confirmBeforeExec)
 	addPrimitive[NodesArgs](s, d, "nodes", "列出获准访问的计算节点。action=discover: 能力目录；action=describe,node=local,capability=cua-driver,operation=get_window_state: 用法及 Schema。Computer Use 通过 exec 调用 Cua Driver，优先 AX/background。Skills: action=skills/list 查找分配的技能；skills/get 和 skills/read 带 uri 读取。", true, confirmBeforeExec)
+	addSkillsExtension(s, d)
 	return s
 }
 

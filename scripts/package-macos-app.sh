@@ -15,7 +15,7 @@ TMP_BIN="$ROOT_DIR/bin/.magterm.build.$$"
 CGO_ENABLED=0 go build -trimpath -o "$TMP_BIN" ./cmd/magterm
 chmod 0755 "$TMP_BIN"
 
-VERSION="$("$TMP_BIN" --version 2>/dev/null || echo "0.8.2")"
+VERSION="$("$TMP_BIN" --version 2>/dev/null || echo "0.8.3")"
 
 rm -rf "$STAGE_APP"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"

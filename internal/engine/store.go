@@ -19,7 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const Version = "0.8.2"
+const Version = "0.8.3"
 const MaxActive = 16
 const MaxLogBytes = 128 << 20
 const InternalSSHWorkspace = "__ssh__"
@@ -271,6 +271,10 @@ func Open(dir string) (*Store, error) {
  CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS capability_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM capability_grants WHERE actor=NEW.name; END;
  INSERT OR IGNORE INTO capability_bindings VALUES('cua-driver','local',1,'unknown','',0);
+ CREATE TABLE IF NOT EXISTS skill_entries(id TEXT PRIMARY KEY,uri TEXT UNIQUE NOT NULL,manifest TEXT NOT NULL,enabled INTEGER NOT NULL,builtin INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS skill_files(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,uri TEXT PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS skill_grants(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,PRIMARY KEY(skill_id,actor));
+ CREATE TRIGGER IF NOT EXISTS skill_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM skill_grants WHERE actor=NEW.name; END;
  DROP TABLE IF EXISTS snippets;`)
 	if err != nil {
 		db.Close()
@@ -295,6 +299,10 @@ func Open(dir string) (*Store, error) {
 	_, _ = db.Exec("INSERT OR IGNORE INTO workspaces(name,root,shell,programs) VALUES(?,?,1,'[]')", InternalSSHWorkspace, "/")
 
 	if err = os.Chmod(dbPath, 0600); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.ensureBuiltinSkill(); err != nil {
 		db.Close()
 		return nil, err
 	}

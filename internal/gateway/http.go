@@ -447,6 +447,7 @@ func (s Server) Handler() http.Handler {
 	s.registerTunnels(mux)
 	s.registerMCPObservation(mux)
 	s.registerCapabilities(mux)
+	s.registerSkills(mux)
 	s.registerConnectionEvents(mux)
 	s.registerLocalClients(mux)
 	s.registerNodes(mux)

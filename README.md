@@ -18,6 +18,10 @@ MCP 仅暴露 **5 项传输与会话原语**，不定义任何文件、进程或
 | `jobs` | `jobs -l` | 列出活跃持久会话与后台进程状态 |
 | `nodes` | 节点路由与复用池 | 列出当前客户端获准访问的计算节点、连接状态机（`ready`/`reconnecting`/`offline`）与 `ControlMaster` 复用延迟 |
 
+## Skills（v0.8.3）
+
+资源库 → Skills → 导入技能文件夹（含 SKILL.md 和附件），检查清单后启用、分配给 Agent。内置 computer-use 技能提供后台桌面操作指南，不会增加执行权限。支持 SEP-2640 标准扩展 skills/list、skills/get 与 resources/read，以及旧宿主的 nodes(action=skills/list|skills/get|skills/read) 兼容入口。每个文件都有 SHA-256 清单；导入默认关闭，按 Agent 授权，不修改原始文件。现阶段为网关托管快照；终端/项目扫描和第三方 MCP 通用注册尚未开放。
+
 ## 资源库（v0.8.2）
 
 在「资源库」中选择机器、启用已知资源、检查程序版本，并为已有完整终端权限的 Agent 单独开启本机桌面操作。不开启不会新增执行权；也不会限制已有完整 Shell。

@@ -1,6 +1,6 @@
 // Isolated browser smoke for the real Agent → Gateway → Terminal route.
 import {spawn, execFileSync} from "node:child_process";
-import {mkdtempSync, mkdirSync, rmSync} from "node:fs";
+import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {createServer} from "node:net";
@@ -70,6 +70,26 @@ try {
   await page.getByRole("button",{name:"分配给 Agent",exact:true}).click();
   assert.equal(await page.locator("#cap-agent-pane").isVisible(),true);
   assert.equal(errors.length,0,errors.join("\n"));
+  await page.getByRole("tab",{name:"Skills",exact:true}).click();
+  await page.getByRole("switch",{name:"computer-use 启用",exact:true}).waitFor();
+  await page.locator("#skill-list").getByRole("button",{name:"详情 ›",exact:true}).click();
+  await page.getByRole("switch",{name:"computer-use 分配给 route-agent",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="computer-use 分配给 route-agent"]')?.getAttribute("aria-checked")==="true");
+  const listed=await call("/api/v1/tools/nodes",token,{action:"skills/list"});
+  assert.equal(listed.structured.skills.length,1);
+  assert.equal(listed.structured.skills[0].frontmatter.name,"computer-use");
+  await page.getByRole("switch",{name:"computer-use 启用",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="computer-use 启用"]')?.getAttribute("aria-checked")==="false");
+  const disabled=await call("/api/v1/tools/nodes",token,{action:"skills/list"});assert.equal(disabled.structured.skills.length,0);
+  const importFolder=join(root,"test-skill");mkdirSync(importFolder);
+  writeFileSync(join(importFolder,"SKILL.md"),"---\nname: test-skill\ndescription: Browser import fixture\n---\nHello skill\n");
+  await page.locator("#skill-folder").setInputFiles(importFolder);
+  await page.locator("#skill-import-preview").waitFor({state:"visible"});
+  await page.locator("#skill-import-confirm").click();
+  await page.getByRole("switch",{name:"test-skill 启用",exact:true}).waitFor();
+  assert.equal(await page.getByRole("switch",{name:"test-skill 启用",exact:true}).getAttribute("aria-checked"),"false");
+  console.log("PASS: directory picker, review, import and default-off behavior");
+  console.log("PASS: Skills tab, per-agent assignment and enable toggle reflected in actual agent discovery");
   console.log("PASS: library tabs, search, binding switches, per-agent assignment, compatibility report, detail actions, no page errors");
   console.log("PASS: real agent invocation, selected local terminal, outward bird, waiting packet, returned bird, route ledger, navigation, no page errors");
 } finally {

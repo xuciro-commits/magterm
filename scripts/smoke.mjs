@@ -141,7 +141,7 @@ try {
 
   // 2. Pure 5-Primitive MCP Surface & Non-Interactive Exec (stdout/stderr separation, exit code, login env)
   const init = await mcpRPC({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }, shellLocalOnlyTok);
-  assert.equal(init.result?.serverInfo?.version, "0.8.2");
+  assert.equal(init.result?.serverInfo?.version, "0.8.3");
   const list = await mcpRPC({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, shellLocalOnlyTok);
   const toolNames = list.result.tools.map(x => x.name).sort();
   assert.deepEqual(toolNames, ["exec", "io", "jobs", "nodes", "session"], "MCP must expose ONLY the 5 pure primitives");
@@ -250,8 +250,14 @@ try {
   assert.equal((await fetch(scopedBase + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" }, body: "{}" })).status, 403);
   assert.equal((await fetch(scopedBase + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + shellLocalOnlyTok, "Content-Type": "application/json" }, body: "{}" })).status, 403);
   const scopedInit = await mcpRPC({ jsonrpc: "2.0", id: 20, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aperture", version: "1" } } }, fleetIngressTok, scopedBase + "/mcp");
-  assert.equal(scopedInit.result?.serverInfo?.version, "0.8.2");
+  assert.equal(scopedInit.result?.serverInfo?.version, "0.8.3");
 
+  await ok("/api/v1/skills/builtin-computer-use/grant",{method:"PUT",body:{actor:"beta-fleet-ingress",enabled:true}});
+  const scopedSkills=await mcpRPC({jsonrpc:"2.0",id:201,method:"skills/list",params:{}},fleetIngressTok,scopedBase+"/mcp");
+  assert.equal(scopedSkills.result.skills[0].frontmatter.name,"computer-use");
+  assert.equal(scopedSkills.result.cacheScope,"private");
+  const scopedSkillBody=await mcpRPC({jsonrpc:"2.0",id:202,method:"resources/read",params:{uri:scopedSkills.result.skills[0].uri}},fleetIngressTok,scopedBase+"/mcp");
+  assert.match(scopedSkillBody.result.contents[0].text,/Computer Use/);
   // Shell-enabled client WITHOUT mini-edge grant must be refused cross-node routing
   const deniedCrossNode = await request("/api/v1/tools/exec", { method: "POST", token: shellLocalOnlyTok, body: { node: "mini-edge", workspace: "beta", command: "pwd" } });
   assert.equal(deniedCrossNode.status, 403);
@@ -303,6 +309,14 @@ try {
     assert.ok((await localRPC(31, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "gemini-smoke", version: "1" } })).result);
     local.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     assert.equal((await localRPC(32, "tools/list", {})).result.tools.length, 5);
+    await ok("/api/v1/skills/builtin-computer-use/grant",{method:"PUT",body:{actor:"gemini-fixture",enabled:true}});
+    const localSkills=await localRPC(321,"skills/list",{});
+    assert.equal(localSkills.result.skills[0].frontmatter.name,"computer-use");
+    const skillBody=await localRPC(322,"resources/read",{uri:localSkills.result.skills[0].uri});
+    assert.match(skillBody.result.contents[0].text,/Computer Use/);
+    const skillGet=await localRPC(323,"skills/get",{uri:localSkills.result.skills[0].uri});
+    assert.equal(skillGet.result.skill.uri,localSkills.result.skills[0].uri);
+    console.log("PASS: real stdio and scoped HTTP skill discovery, manifest and resource read");
     const runRes = await localRPC(33, "tools/call", { name: "exec", arguments: { argv: ["printf", "stdio-local-ok"] } });
     assert.ok(runRes.result.content[0].text.includes("stdio-local-ok"));
     const denied = await localRPC(34, "tools/call", { name: "exec", arguments: { workspace: "beta", argv: ["printf", "denied"] } });

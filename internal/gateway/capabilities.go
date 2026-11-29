@@ -96,7 +96,9 @@ func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, err
 }
 
 type NodesArgs struct {
-	Action     string `json:"action,omitempty" jsonschema:"omit for node status; discover lists authorized capabilities; describe returns usage and optional operation schema"`
+	URI        string `json:"uri,omitempty"`
+	Cursor     string `json:"cursor,omitempty"`
+	Action     string `json:"action,omitempty" jsonschema:"omit for node status; discover/describe for capabilities; skills/list, skills/get, skills/read for assigned skills"`
 	Node       string `json:"node,omitempty"`
 	Capability string `json:"capability,omitempty"`
 	Operation  string `json:"operation,omitempty"`
