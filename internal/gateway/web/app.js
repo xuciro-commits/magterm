@@ -32,6 +32,7 @@ function renderJobs(){ $("stat-active").textContent=jobs.filter(active).length;$
 async function refresh(){if(!me||loading)return;loading=true;try{[workspaces,jobs]=await Promise.all([api("/workspaces"),api("/jobs")]);renderWorkspaces();renderJobs();if(me.admin)await refreshClients();}finally{loading=false}}
 const localGuides={gemini:["Gemini","在 Gemini Mac App 中进入自定义关联应用 → 本地 MCP。名称填客户端名称，说明填 QuickRun 本地执行网关，命令粘贴生成的完整命令。点击 Next 并确认授权。"],claude:["Claude Desktop","在 Claude Desktop 的开发者设置中编辑 MCP 配置，将生成的 mcpServers 条目合并到现有配置，然后按客户端要求重新加载。"],codex:["Codex","在 Codex MCP 设置中添加本地命令，或将生成的 TOML 条目合并到 ~/.codex/config.toml。"],cursor:["Cursor","在 Cursor MCP 设置中添加本地 MCP，或将生成的 mcpServers 条目合并到现有 mcp.json。"],vscode:["VS Code","在 VS Code 的 MCP 添加服务器入口选择 Command (stdio)，粘贴生成命令或分别填入程序与参数。"]};
 let locals=[];
+const geminiSetupFeedback=new Map();
 const isLocal=p=>Object.hasOwn(localGuides,p);
 function localState(c){return c.revoked?"已撤销":c.last_seen?"曾成功接入":"等待客户端接入"}
 function copyControl(text,label){const b=node("button",label,"secondary");b.onclick=async()=>{try{await navigator.clipboard.writeText(text);b.textContent="已复制"}catch(e){showError(e)}};return b}
@@ -40,6 +41,7 @@ function renderLocalDetail(c,el){
  const head=node("div",undefined,"card-head"),title=node("div");title.append(node("h2",c.name),node("p",localGuides[c.provider][0]+" · 本地 stdio MCP"));const close=node("button","关闭","quiet");close.onclick=()=>{detailName="";renderTunnelDetail()};head.append(title,close);el.append(head,node("span",localState(c),"tag "+(!c.revoked&&c.last_seen?"active":"running")),node("p",c.last_seen?"最近收到 MCP 初始化完成通知或成功工具调用："+new Date(c.last_seen).toLocaleString("zh-CN")+"（并非实时在线状态）":"尚未收到此客户端的 MCP 初始化或工具调用。"));
  if(c.revoked)return;
  el.append(node("p",localGuides[c.provider][1]));
+ if(c.provider==="gemini"){const block=node("div",undefined,"connection");block.append(node("label","快捷接入（复制命令并打开 Gemini）"));const launch=node("button","复制命令并打开 Gemini","secondary"),check=node("button","检查本地配置","secondary");const msg=node("p",geminiSetupFeedback.get(c.name)||"仅使用 Gemini 自身的配置与授权界面，不写入私有数据库。","hint");const report=t=>{geminiSetupFeedback.set(c.name,t);msg.textContent=t;};launch.onclick=async()=>{try{await navigator.clipboard.writeText(c.command);await api("/integrations/local/"+encodeURIComponent(c.name)+"/open-gemini","POST");report("命令已复制，Gemini 已打开；在本地 MCP 中粘贴，点击 Next 并确认授权。若持续转圈，先刷新列表。")}catch(e){report(e.message||String(e))}};check.onclick=async()=>{try{const v=await api("/integrations/local/"+encodeURIComponent(c.name)+"/gemini-config");report(v.message+(v.count?" 匹配记录："+v.count:""))}catch(e){report(e.message||String(e))}};block.append(launch,check,msg);el.append(block,node("label","手动接入"));}
  const row=node("div",undefined,"connection");row.append(node("label","命令"),node("code",c.command),copyControl(c.command,"复制完整命令"));el.append(row);
  const cfg=configFor(c);if(cfg){const block=node("div",undefined,"connection");block.append(node("label","配置片段（合并，不覆盖原有配置）"),node("pre",cfg),copyControl(cfg,"复制配置"));el.append(block)}
  el.append(node("p","本地执行使用专属授权，不在命令中传输密钥。若宿主应用拒绝访问或网络连接，请遵循其授权流程，不绕过沙箱。","hint"));

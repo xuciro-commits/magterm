@@ -47,6 +47,7 @@ func (s Server) localView(r *http.Request, v engine.LocalClient) LocalView {
 	return LocalView{LocalClient: v, Command: cmd, Executable: exe, Args: args}
 }
 func (s Server) registerLocalClients(mux *http.ServeMux) {
+	s.registerGeminiSetup(mux)
 	mux.HandleFunc("GET /api/v1/integrations/local", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		vs, e := s.Store.LocalClients(p)
 		if e != nil {

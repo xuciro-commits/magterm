@@ -153,6 +153,9 @@ try{
   const cmd=await page.locator("#client-detail code").textContent();
   assert.ok(cmd.includes("gemini-web")&&cmd.includes("--client")&&!cmd.includes("qr_"));
   await page.locator("#client-detail").getByText("等待客户端接入",{exact:true}).waitFor();
+  await page.locator("#client-detail").getByRole("button",{name:"复制命令并打开 Gemini",exact:true}).waitFor();
+  await page.locator("#client-detail").getByRole("button",{name:"检查本地配置",exact:true}).click();
+  await page.locator("#client-detail").getByText(/当前数据库未发现匹配的命令|无法读取 Gemini 本地配置|仅 macOS 上支持本地配置检查/).waitFor();
   console.log("PASS real Chrome Gemini local profile: generated command and truthful pending status");
   const geminiRow=page.locator("#client-rows tr").filter({hasText:"gemini-web"});
   await geminiRow.getByRole("button",{name:"编辑",exact:true}).click();

@@ -112,6 +112,7 @@ QuickRun 重启时按持久化启用状态恢复连接；不修改其他工具�
 - Gemini Mac App、Claude Desktop、Codex、Cursor、VS Code：客户端负责启动 stdio MCP 适配器，适配器经回环 HTTP 访问唯一的常驻执行服务。选择工作区、确认授权后生成专属命令；Claude Desktop / Cursor 提供 JSON 配置，Codex 提供 TOML 配置。VS Code 可直接选择 Command (stdio)。
 
 Gemini Mac App 的「自定义关联应用 → 本地 MCP」填写名称、说明与生成的完整命令，点击 Next 并确认权限。无需提供 Google API Key、OpenAI 隧道或公网端口。
+QuickRun 同时提供「复制命令并打开 Gemini」快捷入口与手动接入；「检查本地配置」仅读取 Gemini 当前 SQLite 存储中与命令匹配的记录，不能替代宿主应用的授权或在线状态。若 Next 持续等待，先刷新列表，避免重复添加。不会写入 Gemini 的私有 Core Data 数据库。
 
 本地配置示例（由控制台按实际安装位置、数据目录、端口生成）：
 
