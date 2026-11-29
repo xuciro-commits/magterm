@@ -11,7 +11,11 @@ import (
 	"strconv"
 )
 
-const label = "dev.quickrun"
+const (
+	label             = "dev.quickrun"
+	bundleID          = "dev.quickrun.app"
+	macAppExecutable  = "/Applications/QuickRun.app/Contents/MacOS/quickrun"
+)
 
 func servicePath() (string, error) {
 	h, e := os.UserHomeDir()
@@ -37,16 +41,41 @@ func escapeXML(s string) string {
 	}
 	return out
 }
+
+func preferredServiceExecutable() (string, error) {
+	if st, err := os.Stat(macAppExecutable); err == nil && !st.IsDir() {
+		return macAppExecutable, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(exe)
+}
+
+func renderServicePlist(exe, home string) string {
+	assoc := ""
+	if exe == macAppExecutable {
+		assoc = fmt.Sprintf("\n<key>AssociatedBundleIdentifiers</key><array><string>%s</string></array>", bundleID)
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>%s</string>%s
+<key>ProgramArguments</key><array><string>%s</string><string>serve</string></array>
+<key>EnvironmentVariables</key><dict><key>QUICKRUN_HOME</key><string>%s</string></dict>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>AbandonProcessGroup</key><true/>
+<key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>
+</dict></plist>`, label, assoc, escaped(exe), escaped(home), escaped(filepath.Join(home, "service.log")), escaped(filepath.Join(home, "service.log")))
+}
+
 func install() error {
 	p, e := servicePath()
 	if e != nil {
 		return e
 	}
-	exe, e := os.Executable()
-	if e != nil {
-		return e
-	}
-	exe, e = filepath.EvalSymlinks(exe)
+	exe, e := preferredServiceExecutable()
 	if e != nil {
 		return e
 	}
@@ -63,17 +92,7 @@ func install() error {
 	if _, e = os.Stat(p); e == nil {
 		return errors.New("服务已安装，请先卸载")
 	}
-	raw := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>%s</string>
-<key>ProgramArguments</key><array><string>%s</string><string>serve</string></array>
-<key>EnvironmentVariables</key><dict><key>QUICKRUN_HOME</key><string>%s</string></dict>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>AbandonProcessGroup</key><true/>
-<key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>
-</dict></plist>`, label, escaped(exe), escaped(home), escaped(filepath.Join(home, "service.log")), escaped(filepath.Join(home, "service.log")))
-	// Validate XML before installing.
+	raw := renderServicePlist(exe, home)
 	var v any
 	if e = xml.Unmarshal([]byte(raw), &v); e != nil {
 		return e
@@ -87,9 +106,10 @@ func install() error {
 		_ = os.Remove(p)
 		return fmt.Errorf("launchctl: %s: %w", out, e)
 	}
-	fmt.Println("installed", label)
+	fmt.Println("installed", label, "->", exe)
 	return nil
 }
+
 func uninstall() error {
 	p, e := servicePath()
 	if e != nil {

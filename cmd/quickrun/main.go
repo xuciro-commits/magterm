@@ -38,7 +38,7 @@ func usage() {
 	fmt.Print(`QuickRun — 透明的本地与跨网络原生执行基础设施
 
   quickrun serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781]
-  quickrun install | uninstall | status | token | dashboard
+  quickrun install | uninstall | status | permissions [--request] | token | dashboard
   quickrun workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
   quickrun nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   quickrun tailscale
@@ -138,6 +138,8 @@ func run(args []string) error {
 			return e
 		}
 		return serve(*addr, *allowRemote, *mcpAddr)
+	case "permissions":
+		return runPermissions(args[1:])
 	case "install":
 		return install()
 	case "uninstall":
