@@ -91,12 +91,13 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 	var actions []string
 
 	listRunningProcs = func() []runningProcInfo {
-		if !alive {
-			return nil
+		procs := []runningProcInfo{
+			{pid: 7002, ppid: 1, up: time.Hour, cmd: "/Applications/Gemini.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/MacOS/FinderSyncExtension"},
 		}
-		return []runningProcInfo{
-			{pid: 7001, ppid: 1, up: time.Since(appStartedAt), cmd: "/Applications/Gemini.app/Contents/MacOS/Gemini"},
+		if alive {
+			procs = append(procs, runningProcInfo{pid: 7001, ppid: 1, up: time.Since(appStartedAt), cmd: "/Applications/Gemini.app/Contents/MacOS/Gemini"})
 		}
+		return procs
 	}
 	quitMacBundle = func(_ context.Context, bundle string) error {
 		actions = append(actions, "quit "+bundle)
@@ -293,5 +294,56 @@ func TestAgentPromptsExcludeSafetyAllergySermons(t *testing.T) {
 		if strings.Contains(corpus, banned) {
 			t.Fatalf("agent-facing prompt leaked safety-allergy wording %q", banned)
 		}
+	}
+}
+
+func TestDesktopLifecycleAfterBinaryUpgrade(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS desktop lifecycle")
+	}
+	store, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	exe := filepath.Join(t.TempDir(), "magterm")
+	if err := os.WriteFile(exe, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := os.Chtimes(exe, now, now); err != nil {
+		t.Fatal(err)
+	}
+	saveWiringRecord(store.Dir, "gemini", "unchanged config", true)
+	old := listRunningProcs
+	t.Cleanup(func() { listRunningProcs = old })
+	started := now.Add(-time.Hour)
+	listRunningProcs = func() []runningProcInfo {
+		return []runningProcInfo{{pid: 7001, up: time.Since(started), cmd: "/Applications/Gemini.app/Contents/MacOS/Gemini"}}
+	}
+	// Make the original configuration older than the host, simulating an
+	// upgrade with identical launch args and unchanged connection settings.
+	recs := loadWiringRecords(store.Dir)
+	rec := recs["gemini"]
+	rec.ChangedAt = now.Add(-2 * time.Hour).UnixMilli()
+	recs["gemini"] = rec
+	raw, err := json.Marshal(recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wiringStatePath(store.Dir), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := Server{Store: store}
+	view := LocalView{LocalClient: engine.LocalClient{Name: "gemini", Provider: "gemini"}, Executable: exe}
+	s.populateAgentLifecycle(&view)
+	if !view.RestartNeeded || view.RestartTarget != "Gemini" {
+		t.Fatalf("upgrade not detected: %+v", view)
+	}
+	started = now.Add(time.Second)
+	fresh := LocalView{LocalClient: view.LocalClient, Executable: exe}
+	s.populateAgentLifecycle(&fresh)
+	if fresh.RestartNeeded {
+		t.Fatalf("new host incorrectly marked stale: %+v", fresh)
 	}
 }

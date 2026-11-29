@@ -750,16 +750,22 @@ func (s Server) populateAgentLifecycle(view *LocalView) {
 	if spec, ok := desktopTargetForClient(view.LocalClient); ok {
 		view.EffectMode = "restart_app"
 		procs := listRunningProcs()
-		sinceMs, pids := findRunningBundleMain(procs, spec)
-		if len(pids) > 0 && sinceMs > 0 && changedAt > 0 && sinceMs < changedAt-1000 {
+		sinceMs, _ := findRunningBundleMain(procs, spec)
+		// Upgrades can change the exported tool schema without changing the
+		// launch command or client settings. Detect the older host process.
+		refreshAt := changedAt
+		if st, err := os.Stat(view.Executable); err == nil && st.ModTime().UnixMilli() > refreshAt {
+			refreshAt = st.ModTime().UnixMilli()
+		}
+		if sinceMs > 0 && refreshAt > 0 && sinceMs < refreshAt-1000 {
 			view.RestartNeeded = true
 			view.RestartKind = "app"
 			view.RestartTarget = spec.label
 			view.RestartSince = sinceMs
-			view.EffectHint = "配置已写入 · 点右侧「重启」后立即生效（权限变更平时静默热生效）"
+			view.EffectHint = "配置或程序已更新 · 重启以刷新工具目录"
 			return
 		}
-		view.EffectHint = "已就绪 · 节点/PTY/Cua 权限改动实时静默生效"
+		view.EffectHint = "接入已配置 · 实际连接以调用记录为准"
 		return
 	}
 
@@ -839,8 +845,10 @@ func (s Server) restartLocalAgentApp(ctx context.Context, v LocalView) error {
 	deadline := time.Now().Add(appQuitWaitLimit)
 	for {
 		invalidateProcCache()
-		_, pids := findRunningBundleMain(listRunningProcs(), spec)
-		if len(pids) == 0 {
+		// Finder extensions and crash reporters may outlive the main app.
+		// They must not prevent a normal user-requested restart.
+		sinceMs, _ := findRunningBundleMain(listRunningProcs(), spec)
+		if sinceMs == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
