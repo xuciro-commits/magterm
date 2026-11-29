@@ -191,3 +191,42 @@ func TestLibraryMCPHTTP(t *testing.T) {
 		t.Fatal("accepted plaintext credential")
 	}
 }
+
+func TestLibraryMCPSSHScope(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir(), Shell: true}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.NewClient(engine.Admin, "local-only", "test"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.AddNode(engine.Admin, engine.NodeCreate{Name: "ssh-fixture", Mode: "ssh", SSHTarget: "fixture@localhost"}); e != nil {
+		t.Fatal(e)
+	}
+	v, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "remote", Transport: "ssh", Node: "ssh-fixture", Command: "/usr/bin/true"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if v.Node != "ssh-fixture" {
+		t.Fatal("wrong node")
+	}
+	if e = s.SetCapabilityBinding(engine.Admin, v.ID, v.Node, true); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SetCapabilityGrant(engine.Admin, "local-only", v.ID, v.Node, true); !errors.Is(e, engine.ErrDenied) {
+		t.Fatal("remote grant escaped node scope", e)
+	}
+	if _, e = invokeLibraryMCP(context.Background(), s, engine.Admin, "local", ExecArgs{Capability: v.ID, Operation: "test"}); !errors.Is(e, engine.ErrDenied) {
+		t.Fatal("wrong node invocation", e)
+	}
+	if e = s.DeleteNode(engine.Admin, v.Node); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.MCPServer(v.ID); !errors.Is(e, engine.ErrNotFound) {
+		t.Fatal("dangling MCP resource", e)
+	}
+}

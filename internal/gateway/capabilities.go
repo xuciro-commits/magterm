@@ -335,8 +335,12 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 			return
 		}
 		names := []string{"local"}
+		sshNames := []string{}
 		for _, n := range ns {
 			names = append(names, n.Name)
+			if n.IsNativeSSH() {
+				sshNames = append(sshNames, n.Name)
+			}
 		}
 		cs, e := s.Store.Clients(p)
 		if e != nil {
@@ -345,14 +349,22 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 		}
 		grants := map[string]bool{}
 		eligible := map[string]bool{}
+		eligibleNodes := map[string][]string{}
 		for _, c := range cs {
 			if !c.Revoked {
 				grants[c.Name] = s.Store.CapabilityGrant(c.Name, "cua-driver", "local")
 				cp := engine.Principal{Name: c.Name, Workspace: c.Workspace, Grants: c.Grants}
 				eligible[c.Name] = cp.AllowsNode("local") && capabilityShell(s.Store, cp)
+				if capabilityShell(s.Store, cp) {
+					for _, n := range names {
+						if cp.AllowsNode(n) {
+							eligibleNodes[c.Name] = append(eligibleNodes[c.Name], n)
+						}
+					}
+				}
 			}
 		}
-		write(w, 200, map[string]any{"catalog": capabilityCatalog, "bindings": v, "nodes": names, "clients": cs, "grants": grants, "eligible": eligible, "instructions": capabilityInstructions})
+		write(w, 200, map[string]any{"catalog": capabilityCatalog, "bindings": v, "nodes": names, "clients": cs, "grants": grants, "eligible": eligible, "eligible_nodes": eligibleNodes, "ssh_nodes": sshNames, "instructions": capabilityInstructions})
 	}))
 	mux.HandleFunc("PUT /api/v1/capabilities/binding", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var x engine.CapabilityBinding

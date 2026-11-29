@@ -284,6 +284,12 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "mcp_servers", "transport TEXT NOT NULL DEFAULT 'stdio'")
 	ensureColumn(db, "mcp_servers", "endpoint TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "mcp_servers", "bearer TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "mcp_servers", "node TEXT NOT NULL DEFAULT 'local'")
+	if _, err = db.Exec("CREATE TRIGGER IF NOT EXISTS mcp_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM mcp_servers WHERE node=OLD.name; END;"); err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	ensureColumn(db, "jobs", "mode TEXT NOT NULL DEFAULT 'exec'")
 	ensureColumn(db, "jobs", "persistent INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "jobs", "pid INTEGER NOT NULL DEFAULT 0")

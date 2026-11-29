@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -15,6 +13,7 @@ import (
 type MCPServer struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
+	Node      string   `json:"node"`
 	Transport string   `json:"transport"`
 	Endpoint  string   `json:"endpoint,omitempty"`
 	Bearer    string   `json:"bearer,omitempty"`
@@ -40,21 +39,31 @@ func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 	if v.Transport == "" {
 		v.Transport = "stdio"
 	}
+	if v.Node == "" {
+		v.Node = "local"
+	}
 	switch v.Transport {
 	case "stdio":
-		if v.Endpoint != "" || v.Bearer != "" {
+		if v.Node != "local" || v.Endpoint != "" || v.Bearer != "" {
 			return v, errors.New("stdio does not accept HTTP configuration")
 		}
-		bin, e := exec.LookPath(v.Command)
+		bin, e := executable(v.Command)
 		if e != nil {
 			return v, errors.New("MCP executable not found")
 		}
-		bin, e = filepath.Abs(bin)
-		if e != nil {
-			return v, e
-		}
 		v.Command = bin
+	case "ssh":
+		n, e := s.Node(v.Node)
+		if e != nil || !n.IsNativeSSH() {
+			return v, errors.New("select a Native or Reliable SSH terminal")
+		}
+		if v.Command == "" || strings.ContainsRune(v.Command, 0) || v.Endpoint != "" || v.Bearer != "" {
+			return v, errors.New("invalid SSH MCP configuration")
+		}
 	case "http":
+		if v.Node != "local" {
+			return v, errors.New("HTTP connection is owned by the gateway")
+		}
 		u, e := url.Parse(v.Endpoint)
 		if e != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" || len(v.Endpoint) > 4096 {
 			return v, errors.New("enter a valid HTTP MCP endpoint")
@@ -87,10 +96,10 @@ func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 		return v, e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args,transport,endpoint,bearer) VALUES(?,?,?,?,?,?,?)", v.ID, v.Name, v.Command, string(args), v.Transport, v.Endpoint, v.Bearer); e != nil {
+	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args,transport,endpoint,bearer,node) VALUES(?,?,?,?,?,?,?,?)", v.ID, v.Name, v.Command, string(args), v.Transport, v.Endpoint, v.Bearer, v.Node); e != nil {
 		return v, e
 	}
-	if _, e = tx.Exec("INSERT INTO capability_bindings VALUES(?,'local',0,'unknown','',0)", v.ID); e != nil {
+	if _, e = tx.Exec("INSERT INTO capability_bindings VALUES(?,?,0,'unknown','',0)", v.ID, v.Node); e != nil {
 		return v, e
 	}
 	if _, e = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "mcp.register", v.ID); e != nil {
@@ -103,7 +112,7 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	if !p.Admin {
 		return nil, ErrDenied
 	}
-	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node='local' ORDER BY m.name,m.id")
+	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.node FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node=m.node ORDER BY m.name,m.id")
 	if e != nil {
 		return nil, e
 	}
@@ -111,7 +120,7 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	for rows.Next() {
 		var v MCPServer
 		var args string
-		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint); e != nil {
+		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Node); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -127,7 +136,7 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	if e != nil {
 		return nil, e
 	}
-	rows, e = s.DB.Query("SELECT g.capability,g.actor FROM capability_grants g JOIN clients c ON c.name=g.actor AND c.revoked=0 WHERE g.enabled=1 AND g.node='local'")
+	rows, e = s.DB.Query("SELECT g.capability,g.actor FROM capability_grants g JOIN clients c ON c.name=g.actor AND c.revoked=0 WHERE g.enabled=1")
 	if e != nil {
 		return nil, e
 	}
@@ -148,7 +157,7 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 func (s *Store) MCPServer(id string) (MCPServer, error) {
 	var v MCPServer
 	var args string
-	e := s.DB.QueryRow("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.bearer FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node='local' WHERE m.id=?", id).Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Bearer)
+	e := s.DB.QueryRow("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.bearer,m.node FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node=m.node WHERE m.id=?", id).Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Bearer, &v.Node)
 	if errors.Is(e, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
@@ -175,10 +184,10 @@ func (s *Store) DeleteMCPServer(p Principal, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, e = tx.Exec("DELETE FROM capability_grants WHERE capability=? AND node='local'", id); e != nil {
+	if _, e = tx.Exec("DELETE FROM capability_grants WHERE capability=?", id); e != nil {
 		return e
 	}
-	if _, e = tx.Exec("DELETE FROM capability_bindings WHERE capability=? AND node='local'", id); e != nil {
+	if _, e = tx.Exec("DELETE FROM capability_bindings WHERE capability=?", id); e != nil {
 		return e
 	}
 	if _, e = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "mcp.remove", id); e != nil {

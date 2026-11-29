@@ -1659,3 +1659,26 @@ loop:
 	_ = f.Sync()
 	return s.finish(id, state, code, sigStr, detail, fw.Truncated())
 }
+
+// MCPCommand uses the same SSH control socket as terminal execution, without
+// PTY, stdin suppression, login-shell banners, or a remote Magterm install.
+func (s *Store) MCPCommand(n Node, program string, argv []string) (*exec.Cmd, error) {
+	if !n.IsNativeSSH() || s.Mux == nil {
+		return nil, ErrDenied
+	}
+	ssh, e := executable("ssh")
+	if e != nil {
+		return nil, e
+	}
+	words := []string{shellQuote(program)}
+	for _, a := range argv {
+		words = append(words, shellQuote(a))
+	}
+	args := append([]string{"-T"}, s.Mux.MuxArgs(n, true)...)
+	// Use a POSIX shell explicitly for quoting and preserve stdin/stdout as JSON-RPC.
+	remote := "exec " + strings.Join(words, " ")
+	args = append(args, "--", n.SSHTarget, "/bin/sh -c "+shellQuote(remote))
+	cmd := exec.Command(ssh, args...)
+	cmd.Env = cleanEnv()
+	return cmd, nil
+}

@@ -2411,7 +2411,7 @@ function renderSharedMCP(){
  const q=$("cap-search").value.trim().toLowerCase();
  for(const s of sharedMCP.filter(s=>(!q||s.name.toLowerCase().includes(q))&&(!$("cap-enabled-only").checked||s.enabled))){
   const group=node("div",undefined,"cap-item"),row=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
-  title.append(node("strong",s.name),node("span",s.transport==="http"?"网关共享 · HTTP":"网关共享 · 本机","tag"));
+  title.append(node("strong",s.name),node("span",s.transport==="http"?"网关共享 · HTTP":s.transport==="ssh"?"终端 · "+s.node:"网关共享 · 本机","tag"));
   who.append(title,node("div",(s.enabled?"已启用":"未启用")+" · "+s.agents.length+" 个智能体","cap-muted"));
   const actions=node("div",undefined,"cap-controls");
   actions.append(capButton(mcpExpanded.has(s.id)?"收起":"详情 ›",async()=>{if(mcpExpanded.has(s.id))mcpExpanded.delete(s.id);else mcpExpanded.add(s.id);renderSharedMCP()}),
@@ -2430,22 +2430,24 @@ function renderSharedMCP(){
    detail.append(node("strong","分配给智能体"));
    for(const c of (capData?.clients||[]).filter(c=>!c.revoked)){
     const r=node("div",undefined,"cap-row"),on=s.agents.includes(c.name),sw=skillSwitch(s.name+" 分配给 "+c.name,on,()=>api("/mcp-servers/"+s.id+"/grant","PUT",{actor:c.name,enabled:!on}));
-    sw.disabled=!s.enabled||(!capData.eligible?.[c.name]&&!on);r.append(node("span",c.label||c.name),sw);detail.append(r)
+    sw.disabled=!s.enabled||(!(capData.eligible_nodes?.[c.name]||[]).includes(s.node||"local")&&!on);r.append(node("span",c.label||c.name),sw);detail.append(r)
    }
-   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint}:{command:s.command,args:s.args},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
+   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint}:{node:s.node,command:s.command,args:s.args},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
   }
   box.append(group)
  }
  if(!box.childNodes.length)box.append(node("div","暂无共享服务器","cap-empty"));
 }
 function syncMCPForm(){
- const http=$("mcp-transport").value==="http";
- $("mcp-stdio-fields").hidden=http;$("mcp-http-fields").hidden=!http;
- $("mcp-command").required=!http;$("mcp-endpoint").required=http;
+ const mode=$("mcp-transport").value,http=mode==="http",ssh=mode==="ssh";
+ $("mcp-stdio-fields").hidden=http;$("mcp-http-fields").hidden=!http;$("mcp-ssh-fields").hidden=!ssh;
+ capFillSelect($("mcp-node"),(capData?.ssh_nodes||[]).map(n=>[n,n]));
+ $("mcp-command").required=!http;$("mcp-endpoint").required=http;$("mcp-node").required=ssh;
+ $("mcp-form").querySelector('[type=submit]').disabled=ssh&&!$("mcp-node").value;
 }
 $("mcp-transport").onchange=syncMCPForm;
 $("mcp-add").onclick=()=>{syncMCPForm();$("mcp-form").hidden=false;$("mcp-name").focus()};
 $("mcp-cancel").onclick=()=>{$("mcp-form").hidden=true;$("mcp-form").reset()};
 $("mcp-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('[type=submit]');b.disabled=true;try{
- const v=await api("/mcp-servers","POST",{name:$("mcp-name").value,transport:$("mcp-transport").value,...($("mcp-transport").value==="http"?{endpoint:$("mcp-endpoint").value,bearer:$("mcp-bearer").value}:{command:$("mcp-command").value,args:$("mcp-args").value.split(/\r?\n/).filter(a=>a!=="")})});mcpExpanded.add(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;await refreshCapabilities();toast("服务器已添加")
+ const v=await api("/mcp-servers","POST",{name:$("mcp-name").value,transport:$("mcp-transport").value,node:$("mcp-transport").value==="ssh"?$("mcp-node").value:"local",...($("mcp-transport").value==="http"?{endpoint:$("mcp-endpoint").value,bearer:$("mcp-bearer").value}:{command:$("mcp-command").value,args:$("mcp-args").value.split(/\r?\n/).filter(a=>a!=="")})});mcpExpanded.add(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;await refreshCapabilities();toast("服务器已添加")
 }catch(e){showError(e)}finally{b.disabled=false}};
