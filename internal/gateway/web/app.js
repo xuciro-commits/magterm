@@ -1799,28 +1799,27 @@ $("refresh-desktop-btn").onclick = () => refreshDesktop().then(() => toast("å·²å
 async function refresh(forceMeta = false) {
   const now = Date.now();
   const needMeta = forceMeta || (now - lastMetaFetch > 8000);
-  const tasks = [api(nodePath("/workspaces")), api(nodePath("/jobs"))];
-  if (needMeta) {
-    tasks.push(api(nodePath("/runtime")));
-    tasks.push(api("/nodes"));
-  }
-  const res = await Promise.allSettled(tasks);
-  if (res[0].status !== "fulfilled") throw res[0].reason;
-  if (res[1].status !== "fulfilled") throw res[1].reason;
-  workspaces = res[0].value;
-  jobs = res[1].value;
-  if (needMeta) {
-    if (res[2]?.status === "fulfilled") runtimeInfo = res[2].value;
-    if (res[3]?.status === "fulfilled") {
-      fleetNodes = res[3].value;
-      populateNodeSelects();
-      renderNodesMatrix();
-    }
-    lastMetaFetch = now;
-  }
+  const [wsRes, jobRes] = await Promise.allSettled([api(nodePath("/workspaces")), api(nodePath("/jobs"))]);
+  if (wsRes.status !== "fulfilled") throw wsRes.reason;
+  if (jobRes.status !== "fulfilled") throw jobRes.reason;
+  workspaces = wsRes.value;
+  jobs = jobRes.value;
   renderWorkspaces();
   renderJobs();
-  if (me?.admin && needMeta) await refreshClients();
+
+  if (needMeta) {
+    lastMetaFetch = now;
+    if (me?.admin) refreshClients().catch(showError);
+    Promise.allSettled([api(nodePath("/runtime")), api("/nodes")]).then(([rtRes, ndRes]) => {
+      if (rtRes?.status === "fulfilled") runtimeInfo = rtRes.value;
+      if (ndRes?.status === "fulfilled") {
+        fleetNodes = ndRes.value;
+        populateNodeSelects();
+        renderNodesMatrix();
+        if (me?.admin) renderClients(clientsCache);
+      }
+    });
+  }
 }
 
 /* ==================== 5 PURE PRIMITIVES WIRE INSPECTOR ==================== */
