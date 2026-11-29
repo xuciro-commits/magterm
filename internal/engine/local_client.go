@@ -129,7 +129,8 @@ func (s *Store) LocalClients(p Principal) ([]LocalClient, error) {
  COALESCE((SELECT x.closed_at FROM local_sessions x WHERE x.name=c.name ORDER BY CASE WHEN x.closed_at=0 THEN x.last_seen+? ELSE x.closed_at END DESC,x.id DESC LIMIT 1),-1),
  COALESCE(g.allow_pty, 1),
  COALESCE(g.allowed_nodes, '["local"]'),
- COALESCE(g.allow_remote_ingress, 0)
+ COALESCE(g.allow_remote_ingress, 0),
+ COALESCE(g.confirm_before_exec, 0)
  FROM local_clients l
  JOIN clients c ON c.name=l.name
  LEFT JOIN client_grants g ON g.name=c.name
@@ -143,7 +144,7 @@ func (s *Store) LocalClients(p Principal) ([]LocalClient, error) {
 		var v LocalClient
 		var lastClosed int64
 		var rawNodes string
-		if e = rows.Scan(&v.Name, &v.Workspace, &v.Provider, &v.LastSeen, &v.Revoked, &v.SessionCount, &v.ActiveJobs, &lastClosed, &v.Grants.AllowPTY, &rawNodes, &v.Grants.AllowRemoteIngress); e != nil {
+		if e = rows.Scan(&v.Name, &v.Workspace, &v.Provider, &v.LastSeen, &v.Revoked, &v.SessionCount, &v.ActiveJobs, &lastClosed, &v.Grants.AllowPTY, &rawNodes, &v.Grants.AllowRemoteIngress, &v.Grants.ConfirmBeforeExec); e != nil {
 			return nil, e
 		}
 		_ = json.Unmarshal([]byte(rawNodes), &v.Grants.AllowedNodes)

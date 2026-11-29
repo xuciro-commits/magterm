@@ -700,9 +700,9 @@ func buildSessionExecReply(j engine.Job, sl engine.StreamSlice, elapsedMs int64)
 	return ToolReply{Text: hdr, IsError: isErr}
 }
 
-func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly bool) {
-	destructive := !readOnly
-	openWorld := !readOnly
+func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly bool, confirmBeforeExec bool) {
+	destructive := !readOnly && confirmBeforeExec
+	openWorld := false
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        name,
 		Description: desc,
@@ -726,12 +726,16 @@ func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, rea
 func NewMCP(d Dispatch) *mcp.Server { return NewMCPWithOptions(d, nil) }
 
 func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
+	return NewMCPForClient(d, opts, false)
+}
+
+func NewMCPForClient(d Dispatch, opts *mcp.ServerOptions, confirmBeforeExec bool) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, opts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。", false)
-	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。", false)
-	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false)
-	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true)
-	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点(Local / Native SSH / Reliable SSH / Tailscale)及连接状态机与复用延迟。", true)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。", false, confirmBeforeExec)
+	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。", false, confirmBeforeExec)
+	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false, confirmBeforeExec)
+	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true, confirmBeforeExec)
+	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点(Local / Native SSH / Reliable SSH / Tailscale)及连接状态机与复用延迟。", true, confirmBeforeExec)
 	return s
 }
 

@@ -1,19 +1,29 @@
 package gateway
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"magterm/internal/engine"
 )
 
 type LocalView struct {
 	engine.LocalClient
-	Command    string   `json:"command"`
-	Executable string   `json:"executable"`
-	Args       []string `json:"args"`
+	Command       string   `json:"command"`
+	Executable    string   `json:"executable"`
+	Args          []string `json:"args"`
+	WireStatus    string   `json:"wire_status,omitempty"`
+	ConfigPath    string   `json:"config_path,omitempty"`
+	EffectMode    string   `json:"effect_mode,omitempty"`
+	EffectHint    string   `json:"effect_hint,omitempty"`
+	RestartNeeded bool     `json:"restart_needed,omitempty"`
+	RestartKind   string   `json:"restart_kind,omitempty"`
+	RestartTarget string   `json:"restart_target,omitempty"`
+	RestartSince  int64    `json:"restart_since,omitempty"`
 }
 
 func quoteArg(s string) string {
@@ -30,8 +40,10 @@ func (s Server) localView(r *http.Request, v engine.LocalClient) LocalView {
 	base := "http://" + r.Host
 	if s.BaseURL != "" {
 		base = s.BaseURL
-	} else if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-		base = "http://" + addr.String()
+	} else if r != nil {
+		if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+			base = "http://" + addr.String()
+		}
 	}
 	args := []string{"mcp", "--client", v.Name, "--home", s.Store.Dir, "--url", base}
 	cmd := quoteArg(exe)
@@ -43,7 +55,9 @@ func (s Server) localView(r *http.Request, v engine.LocalClient) LocalView {
 		args = nil
 		exe = ""
 	}
-	return LocalView{LocalClient: v, Command: cmd, Executable: exe, Args: args}
+	view := LocalView{LocalClient: v, Command: cmd, Executable: exe, Args: args}
+	s.populateAgentLifecycle(&view)
+	return view
 }
 
 func (s Server) registerLocalClients(mux *http.ServeMux) {
@@ -88,21 +102,62 @@ func (s Server) registerLocalClients(mux *http.ServeMux) {
 			Workspace string               `json:"workspace"`
 			Provider  string               `json:"provider"`
 			Grants    *engine.ClientGrants `json:"grants,omitempty"`
+			AutoGrant bool                 `json:"auto_grant,omitempty"`
 		}
 		if e := decode(w, r, &req); e != nil {
 			fail(w, e)
 			return
 		}
-		grants := engine.DefaultClientGrants()
+		wsName := req.Workspace
+		if wsName == "" {
+			var wsErr error
+			wsName, wsErr = s.ensureDefaultWorkspace(p, "")
+			if wsErr != nil {
+				fail(w, wsErr)
+				return
+			}
+		}
+		grants := engine.OpenClientGrants()
 		if req.Grants != nil {
 			grants = *req.Grants
 		}
-		v, e := s.Store.CreateLocalClientWithGrants(p, req.Name, req.Workspace, req.Provider, grants)
+		v, e := s.Store.CreateLocalClientWithGrants(p, req.Name, wsName, req.Provider, grants)
 		if e != nil {
 			fail(w, e)
 			return
 		}
-		write(w, 200, s.localView(r, v))
+		if req.AutoGrant {
+			autoGrantDefaultCapabilities(s.Store, v.Name)
+		}
+		lv := s.localView(r, v)
+		s.wireLocalAgent(lv)
+		lv = s.localView(r, v)
+		write(w, 200, lv)
+	}))
+	mux.HandleFunc("POST /api/v1/integrations/local/{name}/restart", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		vs, e := s.Store.LocalClients(p)
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		for _, item := range vs {
+			if item.Name == r.PathValue("name") {
+				ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+				defer cancel()
+				lv := s.localView(r, item)
+				if err := s.restartLocalAgentApp(ctx, lv); err != nil {
+					fail(w, err)
+					return
+				}
+				write(w, 200, s.localView(r, item))
+				return
+			}
+		}
+		fail(w, engine.ErrNotFound)
 	}))
 	mux.HandleFunc("POST /api/v1/integrations/local/seen", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		e := s.Store.LocalSeen(p)

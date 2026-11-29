@@ -41,6 +41,7 @@ type ClientGrants struct {
 	AllowPTY           bool     `json:"allow_pty"`
 	AllowedNodes       []string `json:"allowed_nodes"`
 	AllowRemoteIngress bool     `json:"allow_remote_ingress"`
+	ConfirmBeforeExec  bool     `json:"confirm_before_exec"`
 }
 
 func DefaultClientGrants() ClientGrants {
@@ -48,6 +49,16 @@ func DefaultClientGrants() ClientGrants {
 		AllowPTY:           true,
 		AllowedNodes:       []string{"local"},
 		AllowRemoteIngress: false,
+		ConfirmBeforeExec:  false,
+	}
+}
+
+func OpenClientGrants() ClientGrants {
+	return ClientGrants{
+		AllowPTY:           true,
+		AllowedNodes:       []string{"*"},
+		AllowRemoteIngress: false,
+		ConfirmBeforeExec:  false,
 	}
 }
 
@@ -239,7 +250,7 @@ func Open(dir string) (*Store, error) {
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL, shell INTEGER NOT NULL, programs TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS client_metadata(name TEXT PRIMARY KEY REFERENCES clients(name), label TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
- CREATE TABLE IF NOT EXISTS client_grants(name TEXT PRIMARY KEY REFERENCES clients(name) ON DELETE CASCADE, allow_pty INTEGER NOT NULL DEFAULT 1, allowed_nodes TEXT NOT NULL DEFAULT '["local"]', allow_remote_ingress INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS client_grants(name TEXT PRIMARY KEY REFERENCES clients(name) ON DELETE CASCADE, allow_pty INTEGER NOT NULL DEFAULT 1, allowed_nodes TEXT NOT NULL DEFAULT '["local"]', allow_remote_ingress INTEGER NOT NULL DEFAULT 0, confirm_before_exec INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS local_clients(name TEXT PRIMARY KEY REFERENCES clients(name), provider TEXT NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS local_sessions(name TEXT NOT NULL REFERENCES local_clients(name) ON DELETE CASCADE, id TEXT NOT NULL, last_seen INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name,id));
  CREATE INDEX IF NOT EXISTS local_sessions_name_seen ON local_sessions(name,last_seen);
@@ -270,6 +281,7 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "nodes", "ssh_identity TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
+	ensureColumn(db, "client_grants", "confirm_before_exec INTEGER NOT NULL DEFAULT 0")
 
 	_, _ = db.Exec("INSERT OR IGNORE INTO workspaces(name,root,shell,programs) VALUES(?,?,1,'[]')", InternalSSHWorkspace, "/")
 
@@ -354,10 +366,11 @@ func (s *Store) Auth(token, admin string) (Principal, error) {
 	err := s.DB.QueryRow(`SELECT c.name, c.workspace,
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
-		COALESCE(g.allow_remote_ingress, 0)
+		COALESCE(g.allow_remote_ingress, 0),
+		COALESCE(g.confirm_before_exec, 0)
 		FROM clients c LEFT JOIN client_grants g ON g.name = c.name
 		WHERE c.digest=? AND c.revoked=0`, digest(token)).Scan(
-		&p.Name, &p.Workspace, &p.Grants.AllowPTY, &rawNodes, &p.Grants.AllowRemoteIngress,
+		&p.Name, &p.Workspace, &p.Grants.AllowPTY, &rawNodes, &p.Grants.AllowRemoteIngress, &p.Grants.ConfirmBeforeExec,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrDenied
@@ -540,9 +553,9 @@ func saveGrantsTx(tx *sql.Tx, name string, g ClientGrants) error {
 	g = normalizeGrants(g)
 	rawNodes, _ := json.Marshal(g.AllowedNodes)
 	_, err := tx.Exec(
-		`INSERT INTO client_grants(name, allow_pty, allowed_nodes, allow_remote_ingress) VALUES(?,?,?,?)
-		 ON CONFLICT(name) DO UPDATE SET allow_pty=excluded.allow_pty, allowed_nodes=excluded.allowed_nodes, allow_remote_ingress=excluded.allow_remote_ingress`,
-		name, g.AllowPTY, string(rawNodes), g.AllowRemoteIngress,
+		`INSERT INTO client_grants(name, allow_pty, allowed_nodes, allow_remote_ingress, confirm_before_exec) VALUES(?,?,?,?,?)
+		 ON CONFLICT(name) DO UPDATE SET allow_pty=excluded.allow_pty, allowed_nodes=excluded.allowed_nodes, allow_remote_ingress=excluded.allow_remote_ingress, confirm_before_exec=excluded.confirm_before_exec`,
+		name, g.AllowPTY, string(rawNodes), g.AllowRemoteIngress, g.ConfirmBeforeExec,
 	)
 	return err
 }
@@ -592,7 +605,8 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 		COALESCE(m.label, c.name),
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
-		COALESCE(g.allow_remote_ingress, 0)
+		COALESCE(g.allow_remote_ingress, 0),
+		COALESCE(g.confirm_before_exec, 0)
 		FROM clients c
 		LEFT JOIN client_metadata m ON m.name = c.name
 		LEFT JOIN client_grants g ON g.name = c.name
@@ -606,7 +620,7 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 	for rows.Next() {
 		var c Client
 		var rawNodes string
-		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked, &c.Label, &c.Grants.AllowPTY, &rawNodes, &c.Grants.AllowRemoteIngress); err != nil {
+		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked, &c.Label, &c.Grants.AllowPTY, &rawNodes, &c.Grants.AllowRemoteIngress, &c.Grants.ConfirmBeforeExec); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(rawNodes), &c.Grants.AllowedNodes)

@@ -1248,17 +1248,52 @@ function detectIconForClient(c, t, local) {
 }
 
 async function patchClientGrants(c, nextPatch) {
-  const g = c.grants || { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false };
+  const g = c.grants || { allow_pty: true, allowed_nodes: ["*"], allow_remote_ingress: false, confirm_before_exec: false };
   await api("/clients/" + encodeURIComponent(c.name), "PATCH", {
     label: nextPatch.label ?? (c.label || c.name),
     workspace: nextPatch.workspace ?? c.workspace,
     grants: {
       allow_pty: nextPatch.allow_pty ?? !!g.allow_pty,
       allow_remote_ingress: nextPatch.allow_remote_ingress ?? !!g.allow_remote_ingress,
-      allowed_nodes: nextPatch.allowed_nodes ?? (g.allowed_nodes || ["local"])
+      allowed_nodes: nextPatch.allowed_nodes ?? (g.allowed_nodes || ["*"]),
+      confirm_before_exec: nextPatch.confirm_before_exec ?? !!g.confirm_before_exec
     }
   });
   await refreshClients();
+}
+
+function buildAgentRestartButton(local) {
+  const target = local.restart_target || (localGuides[local.provider]?.[0] || local.name);
+  const btn = node("button", undefined, "ag-restart");
+  btn.type = "button";
+  const sinceStr = local.restart_since ? new Date(local.restart_since).toLocaleTimeString() : "修改前";
+  btn.title = target + " 启动于 " + sinceStr + "（早于最新配置写入），点击一键重开使其生效";
+  const ic = document.createElement("span");
+  ic.style.cssText = "display:inline-flex;align-items:center";
+  ic.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M13.2 8a5.2 5.2 0 1 1-1.45-3.6M13.4 2.6v2.6h-2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const txt = node("span", "重启");
+  btn.append(ic, txt);
+  btn.onclick = async e => {
+    e.stopPropagation();
+    const msg = local.restart_kind === "daemon"
+      ? ("重启 " + target + "？\n\n仅刷新后台 app-server 以加载新配置，桌面窗口保持打开；正在生成的回复会中断。")
+      : ("重启 " + target + "？\n\nMagterm 将优雅退出并重新打开 " + target + " 以加载最新接入配置，正在进行的对话会中断。");
+    if (!confirm(msg)) return;
+    btn.disabled = true;
+    btn.classList.add("busy");
+    txt.textContent = "重启中…";
+    try {
+      await api("/integrations/local/" + encodeURIComponent(local.name) + "/restart", "POST");
+      toast(target + " 已重启并加载最新配置");
+      await refreshClients();
+    } catch (err) {
+      btn.disabled = false;
+      btn.classList.remove("busy");
+      txt.textContent = "重启";
+      showError(err);
+    }
+  };
+  return btn;
 }
 
 function buildAgentInlineExpansion(c, t, local) {
@@ -1274,27 +1309,40 @@ function buildAgentInlineExpansion(c, t, local) {
     grid.append(kv);
   };
 
-  addKV("三权独立边界", v => {
+  addKV("实时权限（免重启）", v => {
+    const note = node("div", "默认全开 · 勾选或关闭均在网关实时静默生效，无需重启宿主软件", "ag-mode-note");
+    v.append(note);
     const line = node("div", undefined, "ag-vl");
+
+    const curNodes = new Set(g.allowed_nodes || ["*"]);
+    const allWrap = node("label", undefined, "check-chip");
+    const allCb = document.createElement("input");
+    allCb.type = "checkbox";
+    allCb.checked = curNodes.has("*");
+    allCb.onchange = () => {
+      const nextNodes = allCb.checked ? ["*"] : ["local"];
+      patchClientGrants(c, { allowed_nodes: nextNodes }).then(() => toast("已实时更新终端节点范围")).catch(showError);
+    };
+    allWrap.append(allCb, node("span", "允许全部终端 (*)"));
+
     const ptyWrap = node("label", undefined, "check-chip");
     const ptyCb = document.createElement("input");
     ptyCb.type = "checkbox";
     ptyCb.checked = !!g.allow_pty;
-    ptyCb.onchange = () => patchClientGrants(c, { allow_pty: ptyCb.checked }).then(() => toast("已更新 PTY 权限")).catch(showError);
+    ptyCb.onchange = () => patchClientGrants(c, { allow_pty: ptyCb.checked }).then(() => toast("PTY 权限已实时生效")).catch(showError);
     ptyWrap.append(ptyCb, node("span", "允许持久 PTY 终端"));
 
     const ingWrap = node("label", undefined, "check-chip");
     const ingCb = document.createElement("input");
     ingCb.type = "checkbox";
     ingCb.checked = !!g.allow_remote_ingress;
-    ingCb.onchange = () => patchClientGrants(c, { allow_remote_ingress: ingCb.checked }).then(() => toast("已更新 :18781 远程口权限")).catch(showError);
+    ingCb.onchange = () => patchClientGrants(c, { allow_remote_ingress: ingCb.checked }).then(() => toast("远程口权限已实时生效")).catch(showError);
     ingWrap.append(ingCb, node("span", "允许 :18781 远程入口"));
 
-    line.append(ptyWrap, ingWrap);
+    line.append(allWrap, ptyWrap, ingWrap);
     v.append(line);
 
     const nodeLine = node("div", undefined, "ag-vl");
-    const curNodes = new Set(g.allowed_nodes || ["local"]);
     const allNodeNames = ["local", ...fleetNodes.filter(n => !n.is_local).map(n => n.name)];
     for (const nn of allNodeNames) {
       const chip = node("label", undefined, "check-chip");
@@ -1302,11 +1350,11 @@ function buildAgentInlineExpansion(c, t, local) {
       cb.type = "checkbox";
       cb.checked = curNodes.has(nn) || curNodes.has("*");
       cb.onchange = () => {
-        const next = new Set(curNodes);
-        next.delete("*");
-        if (cb.checked) next.add(nn); else next.delete(nn);
-        const arr = [...next];
-        patchClientGrants(c, { allowed_nodes: arr.length ? arr : ["local"] }).then(() => toast("已更新允许调度的节点")).catch(showError);
+        const baseSet = curNodes.has("*") ? new Set(allNodeNames) : new Set(curNodes);
+        baseSet.delete("*");
+        if (cb.checked) baseSet.add(nn); else baseSet.delete(nn);
+        const arr = [...baseSet];
+        patchClientGrants(c, { allowed_nodes: arr.length ? arr : ["local"] }).then(() => toast("节点权限已实时生效")).catch(showError);
       };
       chip.append(cb, node("span", "节点: " + nn));
       nodeLine.append(chip);
@@ -1315,7 +1363,29 @@ function buildAgentInlineExpansion(c, t, local) {
   });
 
   if (local && !c.revoked) {
-    addKV("本地启动命令", v => {
+    addKV("确认弹窗（需重启）", v => {
+      const line = node("div", undefined, "ag-vl");
+      const silentWrap = node("label", undefined, "check-chip");
+      const silentCb = document.createElement("input");
+      silentCb.type = "checkbox";
+      silentCb.checked = !g.confirm_before_exec;
+      silentCb.onchange = () => {
+        const wantConfirm = !silentCb.checked;
+        patchClientGrants(c, { confirm_before_exec: wantConfirm })
+          .then(() => toast(wantConfirm ? "已切换为每次弹窗确认 · 若宿主正在运行请点行上「重启」" : "已切换为默认静默执行 · 若宿主正在运行请点行上「重启」"))
+          .catch(showError);
+      };
+      silentWrap.append(silentCb, node("span", "静默执行（默认开启 · 不弹每次确认框）"));
+      line.append(silentWrap);
+      if (local.config_path) {
+        line.append(node("code", local.config_path, "ag-code"));
+      }
+      v.append(line);
+    });
+  }
+
+  if (local && !c.revoked) {
+    addKV("手动备用（第二条路）", v => {
       const line = node("div", undefined, "ag-vl");
       line.append(node("code", local.command, "ag-code"), copyControl(local.command, "复制命令"));
       if (local.provider === "gemini") {
@@ -1475,6 +1545,10 @@ function renderClients(clients) {
     who.append(tLine, st);
     row.append(who);
 
+    if (local && !c.revoked && local.restart_needed) {
+      row.append(buildAgentRestartButton(local));
+    }
+
     const isExp = expandedAgents.has(c.name);
     const detBtn = node("button", isExp ? "收起 ▴" : "详情 ›", "ag-link" + (isExp ? " open" : ""));
     detBtn.type = "button";
@@ -1548,30 +1622,35 @@ function renderClients(clients) {
     row.append(wsPill);
 
     const sw = makeSwitch(false, "接入 " + pr.title, async () => {
-      const chosenWs = wsSel.value || workspaces[0]?.name;
-      if (!chosenWs) { showError(new Error("请先创建一个工作区目录")); return; }
+      const chosenWs = wsSel?.value || workspaces[0]?.name || "";
       if (pr.provider === "chatgpt" || pr.provider === "generic") {
         $("client-editor").hidden = false;
         $("client-form").reset();
         $("new-grant-pty").checked = true;
-        renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
+        renderGrantNodeCheckboxes($("new-grant-nodes"), ["*"]);
         selectProvider(pr.provider);
         $("client-name").value = pr.defaultId;
-        $("client-workspace").value = chosenWs;
+        if (chosenWs) $("client-workspace").value = chosenWs;
         $("client-editor").scrollIntoView({ behavior: "smooth", block: "nearest" });
         return;
       }
       try {
-        const allNodes = ["local", ...fleetNodes.filter(n => !n.is_local).map(n => n.name)];
         const v = await api("/integrations/local", "POST", {
           name: pr.defaultId,
           provider: pr.provider,
           workspace: chosenWs,
-          grants: { allow_pty: true, allow_remote_ingress: false, allowed_nodes: allNodes }
+          auto_grant: true,
+          grants: { allow_pty: true, allow_remote_ingress: false, allowed_nodes: ["*"], confirm_before_exec: false }
         });
-        expandedAgents.add(v.name);
-        toast("已启用 " + pr.title + " · 展开查看接入命令");
-        await refreshClients();
+        if (v.wire_status !== "wired") {
+          expandedAgents.add(v.name);
+          toast("已启用 " + pr.title + " · 请在详情复制配置完成手动接入");
+        } else if (v.restart_needed) {
+          toast("已自动写入 " + pr.title + " · 点行右侧「重启」立即生效");
+        } else {
+          toast("已自动接入 " + pr.title + " · 默认全权限静默就绪");
+        }
+        await refresh();
       } catch (e) { showError(e); }
     });
     row.append(sw);

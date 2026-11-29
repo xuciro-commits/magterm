@@ -45,8 +45,9 @@ func namedMCP(args []string) error {
 		return e
 	}
 	var me struct {
-		Name  string `json:"name"`
-		Admin bool   `json:"admin"`
+		Name   string              `json:"name"`
+		Admin  bool                `json:"admin"`
+		Grants engine.ClientGrants `json:"grants"`
 	}
 	if e = json.Unmarshal(raw, &me); e != nil || me.Admin || me.Name != *name {
 		return errors.New("本地客户端授权不匹配")
@@ -96,12 +97,12 @@ func namedMCP(args []string) error {
 		default:
 		}
 	}()
-	srv := gateway.NewMCPWithOptions(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
+	srv := gateway.NewMCPForClient(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
 		v, e := remote.Dispatch(ctx, name, raw)
 		if e == nil {
 			activate()
 		}
 		return v, e
-	}, &mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }})
+	}, &mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }}, me.Grants.ConfirmBeforeExec)
 	return srv.Run(life, &mcp.StdioTransport{})
 }

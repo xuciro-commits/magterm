@@ -39,13 +39,14 @@ func DesktopChromeScript() string {
 }
 
 type Server struct {
-	Store         *engine.Store
-	AdminToken    string
-	BaseURL       string
-	Tunnels       *tunnel.Manager
-	AllowRemote   bool
-	ScopedMCPPort int
-	Browser       *BrowserConsole
+	Store              *engine.Store
+	WiringHomeOverride string
+	AdminToken         string
+	BaseURL            string
+	Tunnels            *tunnel.Manager
+	AllowRemote        bool
+	ScopedMCPPort      int
+	Browser            *BrowserConsole
 }
 
 func write(w http.ResponseWriter, code int, value any) {
@@ -356,15 +357,38 @@ func (s Server) Handler() http.Handler {
 		respond(w, map[string]string{"token": t}, e)
 	}))
 	mux.HandleFunc("POST /api/v1/clients/{name}/revoke", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		name := r.PathValue("name")
+		var prevLocal *engine.LocalClient
+		if ls, err := s.Store.LocalClients(p); err == nil {
+			for i := range ls {
+				if ls[i].Name == name {
+					prevLocal = &ls[i]
+					break
+				}
+			}
+		}
 		var e error
 		if s.Tunnels != nil {
-			e = s.Tunnels.Revoke(p, r.PathValue("name"))
+			e = s.Tunnels.Revoke(p, name)
 		} else {
-			e = s.Store.Revoke(p, r.PathValue("name"))
+			e = s.Store.Revoke(p, name)
+		}
+		if e == nil && prevLocal != nil {
+			s.unwireLocalAgent(*prevLocal)
 		}
 		respond(w, map[string]bool{"revoked": e == nil}, e)
 	}))
 	mux.HandleFunc("PATCH /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		name := r.PathValue("name")
+		var prevLocal *engine.LocalClient
+		if ls, err := s.Store.LocalClients(p); err == nil {
+			for i := range ls {
+				if ls[i].Name == name {
+					prevLocal = &ls[i]
+					break
+				}
+			}
+		}
 		var v struct {
 			Label     string               `json:"label"`
 			Workspace string               `json:"workspace"`
@@ -376,14 +400,35 @@ func (s Server) Handler() http.Handler {
 		}
 		var e error
 		if s.Tunnels != nil {
-			e = s.Tunnels.EditWithGrants(p, r.PathValue("name"), v.Label, v.Workspace, v.Grants)
+			e = s.Tunnels.EditWithGrants(p, name, v.Label, v.Workspace, v.Grants)
 		} else {
-			e = s.Store.EditClientWithGrants(p, r.PathValue("name"), v.Label, v.Workspace, v.Grants)
+			e = s.Store.EditClientWithGrants(p, name, v.Label, v.Workspace, v.Grants)
+		}
+		// Only re-wire host startup config (and trigger Restart badge) if ConfirmBeforeExec changed!
+		// PTY, AllowedNodes, RemoteIngress, and Workspace changes take effect silently in 0ms on the gateway.
+		if e == nil && prevLocal != nil && v.Grants != nil && prevLocal.Grants.ConfirmBeforeExec != v.Grants.ConfirmBeforeExec {
+			if ls, err := s.Store.LocalClients(p); err == nil {
+				for _, cur := range ls {
+					if cur.Name == name {
+						s.wireLocalAgent(s.localView(r, cur))
+						break
+					}
+				}
+			}
 		}
 		respond(w, map[string]bool{"updated": e == nil}, e)
 	}))
 	mux.HandleFunc("DELETE /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		name := r.PathValue("name")
+		var prevLocal *engine.LocalClient
+		if ls, err := s.Store.LocalClients(p); err == nil {
+			for i := range ls {
+				if ls[i].Name == name {
+					prevLocal = &ls[i]
+					break
+				}
+			}
+		}
 		var e error
 		if s.Tunnels != nil {
 			e = s.Tunnels.Delete(p, name)
@@ -392,6 +437,9 @@ func (s Server) Handler() http.Handler {
 			if e == nil {
 				e = s.Store.ArchiveClient(p, name)
 			}
+		}
+		if e == nil && prevLocal != nil {
+			s.unwireLocalAgent(*prevLocal)
 		}
 		respond(w, map[string]bool{"deleted": e == nil}, e)
 	}))
@@ -755,7 +803,7 @@ func (s Server) Handler() http.Handler {
 		if base == "" {
 			base = "http://" + r.Host
 		}
-		return NewMCP(LocalWithBase(s.Store, p, base))
+		return NewMCPForClient(LocalWithBase(s.Store, p, base), nil, p.Grants.ConfirmBeforeExec)
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 4 << 20})
 	mux.Handle("/mcp", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) { mcpHTTP.ServeHTTP(w, r) }))
 
