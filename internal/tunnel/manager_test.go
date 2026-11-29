@@ -1,6 +1,8 @@
 package tunnel
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"quickrun/internal/engine"
@@ -30,5 +32,20 @@ func TestProfileReferencesPrivateCredentials(t *testing.T) {
 	st, e := os.Stat(n.profile(v))
 	if e != nil || st.Mode().Perm() != 0600 {
 		t.Fatal(st, e)
+	}
+}
+
+func TestDiscoveryStatus(t *testing.T) {
+	for _, c := range []struct{ body, state string }{
+		{"{}", "awaiting"},
+		{`{"components":{"dispatcher":{"details":{"failures":4}},"harpoon":{"details":{"target_count":0}}}}`, "discovery_failed"},
+		{`{"components":{"mcp":{"details":{"initialize":{"ok":true},"tools_list":{"ok":true}}}}}`, "ready"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(c.body)) }))
+		st := discoveryStatus(srv.URL)
+		srv.Close()
+		if st.State != c.state || !st.Ready {
+			t.Fatal(st, c.state)
+		}
 	}
 }

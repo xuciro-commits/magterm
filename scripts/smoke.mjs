@@ -188,7 +188,7 @@ try{
   await page.locator("#client-detail").getByText("chatgpt-ui",{exact:true}).waitFor();
   assert.ok(submitted);assert.equal(await page.locator("#runtime-key").inputValue(),"");
   synthetic={...synthetic,state:"ready",ready:true,message:"隧道已就绪"};
-  await page.locator("#client-detail").getByText("隧道已就绪",{exact:true}).first().waitFor();
+  await page.locator("#client-detail").getByText("MCP 已发现",{exact:true}).first().waitFor();
   await page.locator("#client-detail").getByRole("link",{name:/打开 ChatGPT 插件设置/}).waitFor();
   await page.locator("#client-detail").getByRole("button",{name:"更新运行时密钥"}).click();
   await page.locator("#rotate-key").fill("fixture-new-local-key");

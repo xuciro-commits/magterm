@@ -7,7 +7,7 @@ function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefi
 function showError(e){$("error").textContent=e.message||String(e);$("error").hidden=false}
 function clearError(){$("error").hidden=true}
 async function api(path,method="GET",body){
- const r=await fetch("/api/v1"+path,{method,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
+ let r;try{r=await fetch("/api/v1"+path,{method,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)})}catch(e){throw new Error("本机服务请求失败："+path+"，请刷新或重试。")}
  const v=await r.json();if(!r.ok){if(r.status===401&&me)logout();throw new Error(v.error||("HTTP "+r.status))}return v;
 }
 function panel(name){
@@ -46,7 +46,7 @@ function renderLocalDetail(c,el){
 }
 
 let provider="chatgpt",tunnelAvailable=false,tunnels=[],detailName="",rotateName="",clientSubmitting=false;
-const tunnelState=s=>({ready:"隧道已就绪",starting:"启动中",connecting:"连接中",stopped:"已停止",revoked:"已撤销",error:"异常"}[s]||s);
+const tunnelState=s=>({ready:"MCP 已发现",awaiting:"隧道在线 · 等待发现",discovery_failed:"工具发现异常",starting:"启动中",connecting:"连接中",stopped:"已停止",revoked:"已撤销",error:"异常"}[s]||s);
 function selectProvider(value){provider=value;for(const b of document.querySelectorAll("[data-provider]"))b.classList.toggle("selected",b.dataset.provider===value);const chat=value==="chatgpt",local=isLocal(value);$("local-fields").hidden=!local;$("local-consent").required=local;$("local-guide").textContent=local?localGuides[value][1]:"";$("chatgpt-fields").hidden=!chat;$("tunnel-id").required=chat;$("runtime-key").required=chat;$("tunnel-consent").required=chat;$("client-submit").textContent=chat?"创建并启动隧道":local?"生成接入配置":"签发令牌";$("client-submit").disabled=chat&&!tunnelAvailable;$("client-name").placeholder=chat?"chatgpt-personal":local?value+"-local":"local-mcp";$("issued").hidden=true;}
 $("add-client").onclick=()=>{$("client-editor").hidden=false;$("client-form").reset();selectProvider("chatgpt");$("client-name").focus();};
 $("cancel-client").onclick=()=>{$("client-editor").hidden=true;$("client-form").reset();$("issued-token").value="";$("issued").hidden=true;};
@@ -56,12 +56,12 @@ $("rotate-cancel").onclick=closeRotate;
 $("rotate-form").onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector("button");b.disabled=true;try{const v=await api("/integrations/chatgpt/"+encodeURIComponent(rotateName)+"/rotate","POST",{runtime_key:$("rotate-key").value.trim()});closeRotate();await refreshClients();if(v.state==="error")showError(new Error(v.message))}catch(err){showError(err)}finally{b.disabled=false}};
 function renderTunnelDetail(){
  const t=tunnels.find(x=>x.name===detailName),c=$("client-detail");c.replaceChildren();const local=locals.find(x=>x.name===detailName);c.hidden=!t&&!local;if(local){renderLocalDetail(local,c);return}if(!t)return;
- const head=node("div",undefined,"card-head"),title=node("div");title.append(node("h2",t.name),node("p","ChatGPT · OpenAI 安全 MCP 隧道"));const close=node("button","关闭","quiet");close.onclick=()=>{closeRotate();detailName="";renderTunnelDetail()};head.append(title,close);c.append(head,node("span",tunnelState(t.state),"tag "+(t.ready?"active":t.state==="error"?"failed":"running")),node("p",t.message||""));
+ const head=node("div",undefined,"card-head"),title=node("div");title.append(node("h2",t.name),node("p","ChatGPT · OpenAI 安全 MCP 隧道"));const close=node("button","关闭","quiet");close.onclick=()=>{closeRotate();detailName="";renderTunnelDetail()};head.append(title,close);c.append(head,node("span",tunnelState(t.state),"tag "+(t.state==="ready"?"active":["error","discovery_failed"].includes(t.state)?"failed":"running")),node("p",t.message||""));
  const row=node("div",undefined,"connection"),id=node("code",t.tunnel_id),copy=node("button","复制隧道 ID","secondary");copy.onclick=async()=>{try{await navigator.clipboard.writeText(t.tunnel_id);copy.textContent="已复制"}catch(e){showError(e)}};row.append(node("label","隧道 ID"),id,copy);c.append(row);if(!t.revoked){const rotate=node("button","更新运行时密钥","secondary");rotate.onclick=()=>{rotateName=t.name;$("rotate-name").textContent=t.name;$("rotate-key").value="";$("rotate-card").hidden=false;$("rotate-key").focus()};c.append(rotate)}
- if(t.ready){const h=node("p","已验证官方健康检查与控制面轮询。若尚未创建插件，请在 ChatGPT 中手动完成首次连接。");c.append(h)}
+ if(t.ready){const h=node("p","已验证隧道健康与控制面轮询。若已有插件，使用原插件；首次连接请选择无额外认证（本地专用令牌由 QuickRun 管理），并确认授权。");c.append(h)}
  const link=node("a","打开 ChatGPT 插件设置 ↗","secondary link-button");link.href="https://chatgpt.com/#settings/Connectors";link.target="_blank";link.rel="noopener noreferrer";c.append(link,node("p","隧道就绪不等同于插件已创建；QuickRun 无法读取你的 ChatGPT 插件列表。","hint"));
 }
-async function refreshClients(){const [clients,info,localList]=await Promise.all([api("/clients"),api("/integrations/chatgpt"),api("/integrations/local")]);locals=localList;tunnels=info.tunnels;tunnelAvailable=info.available;$("tunnel-availability").textContent=tunnelAvailable?"已检测到官方 tunnel-client，可自动启动独立服务。":"未检测到可用的官方客户端。请先安装：brew install openai/tools/tunnel-client";$("client-submit").disabled=clientSubmitting||(provider==="chatgpt"&&!tunnelAvailable);renderClients(clients);renderTunnelDetail();}
+async function refreshClients(){const [cr,tr,lr]=await Promise.allSettled([api("/clients"),api("/integrations/chatgpt"),api("/integrations/local")]);if(cr.status!=="fulfilled")throw cr.reason;const clients=cr.value;if(lr.status==="fulfilled")locals=lr.value;if(tr.status==="fulfilled"){tunnels=tr.value.tunnels;tunnelAvailable=tr.value.available;}$("tunnel-availability").textContent=tunnelAvailable?"已检测到官方 tunnel-client，可自动启动独立服务。":"未检测到可用的官方客户端。请先安装：brew install openai/tools/tunnel-client";$("client-submit").disabled=clientSubmitting||(provider==="chatgpt"&&!tunnelAvailable);renderClients(clients);renderTunnelDetail();if(tr.status==="rejected"||lr.status==="rejected")throw new Error("部分连接状态读取失败，已保留客户端列表，请重试。");}
 let editClientID="";
 function closeEditClient(){editClientID="";$("edit-client-card").hidden=true;}
 $("edit-client-cancel").onclick=closeEditClient;
@@ -72,7 +72,7 @@ $("edit-client-form").onsubmit=async e=>{
 function renderClients(clients){
  $("client-rows").replaceChildren();$("clients-empty").hidden=clients.length>0;
  for(const c of clients){const t=tunnels.find(x=>x.name===c.name),local=locals.find(x=>x.name===c.name),tr=node("tr");const nameCell=node("td");nameCell.append(node("span",c.label||c.name));if(c.label&&c.label!==c.name)nameCell.append(node("div",c.name,"hint"));tr.append(nameCell,node("td",t?"ChatGPT":local?localGuides[local.provider][0]:"通用 MCP"),node("td",c.workspace));
- const state=node("td"),stateText=t?tunnelState(t.state):local?localState(local):c.revoked?"已撤销":"已授权";state.append(node("span",stateText,"tag "+(c.revoked?"":t?t.ready?"active":t.state==="error"?"failed":"running":"active")));tr.append(state);
+ const state=node("td"),stateText=t?tunnelState(t.state):local?localState(local):c.revoked?"已撤销":"已授权";state.append(node("span",stateText,"tag "+(c.revoked?"":t?t.state==="ready"?"active":["error","discovery_failed"].includes(t.state)?"failed":"running":"active")));tr.append(state);
  const td=node("td",undefined,"client-actions");
  if(!c.revoked){const b=node("button","编辑","secondary");b.onclick=()=>{editClientID=c.name;$("edit-client-id").textContent="内部 ID："+c.name;$("edit-client-label").value=c.label||c.name;fillSelect($("edit-client-workspace"));$("edit-client-workspace").value=c.workspace;$("edit-client-card").hidden=false;$("edit-client-label").focus()};td.append(b)}
  if(local){const detail=node("button","接入配置","secondary");detail.onclick=()=>{detailName=c.name;renderTunnelDetail()};td.append(detail)}
