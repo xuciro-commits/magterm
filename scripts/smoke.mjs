@@ -65,6 +65,34 @@ try{
  adapter.stdin.end();await sleep(150);
  await stopDaemon();await startDaemon();assert.equal((await wait(job.id)).state,"succeeded");
  console.log("PASS stdio MCP, disconnect and daemon restart survival");
+
+ // Real named local MCP connection: emulate the desktop app launching exactly the generated argv.
+ const profile=await ok("/api/v1/integrations/local",{method:"POST",body:{name:"gemini-fixture",workspace:"alpha",provider:"gemini"}});
+ assert.equal(profile.last_seen,0);
+ assert.equal(profile.provider,"gemini");assert.equal(profile.executable,bin);
+ assert.ok(!JSON.stringify(profile).includes("qr_"));
+ assert.equal((await request("/api/v1/integrations/local",{method:"POST",token:client,body:{name:"unauthorized",workspace:"alpha",provider:"gemini"}})).status,403);
+ assert.equal((await request("/api/v1/integrations/local",{method:"POST",body:{name:"gemini-fixture",workspace:"alpha",provider:"gemini"}})).status,400);
+ const local=spawn(profile.executable,profile.args,{env:{HOME:root,PATH:"/usr/bin:/bin"},stdio:["pipe","pipe","pipe"]});
+ adapter=local;const localRL=createInterface({input:local.stdout});const localReplies=new Map();
+ local.stderr.on("data",x=>process.stderr.write(x));
+ localRL.on("line",l=>{const v=JSON.parse(l);localReplies.get(v.id)?.(v);localReplies.delete(v.id)});
+ function localRPC(id,method,params){return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error("named MCP timeout "+method)),8000);localReplies.set(id,v=>{clearTimeout(timer);resolve(v)});local.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n")})}
+ try{
+ assert.ok((await localRPC(11,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"local-host-smoke",version:"1"}})).result);
+ local.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+ assert.ok((await localRPC(12,"tools/list",{})).result.tools.some(x=>x.name==="run"));
+ const response=await localRPC(13,"tools/call",{name:"run",arguments:{argv:["printf","gemini-local-ok"]}});
+ assert.equal(JSON.parse(response.result.content[0].text).log,"gemini-local-ok");
+ const denied=await localRPC(14,"tools/call",{name:"run",arguments:{workspace:"beta",argv:["printf","denied"]}});
+ assert.ok(denied.error||denied.result?.isError,"cross workspace must fail");
+ const profiles=await ok("/api/v1/integrations/local");assert.ok(profiles.find(x=>x.name==="gemini-fixture").last_seen>0);
+ await ok("/api/v1/clients/gemini-fixture",{method:"DELETE"});
+ const revoked=await localRPC(15,"tools/call",{name:"jobs",arguments:{}});assert.ok(revoked.error||revoked.result?.isError);
+ const after=await ok("/api/v1/integrations/local");assert.equal(after.find(x=>x.name==="gemini-fixture").command,"");
+ console.log("PASS real named stdio MCP: generated argv, handshake, execution, activity, cross-workspace refusal and revocation");
+ }finally{local.stdin.end();local.kill("SIGTERM")}
+
  const cancelled=await start({workspace:"beta",command:"sleep 30 & wait"});await sleep(400);await ok("/api/v1/jobs/"+cancelled.id+"/stop",{method:"POST"});assert.equal((await wait(cancelled.id)).state,"cancelled");
  const timed=await start({workspace:"alpha",argv:["sleep","15"],timeout_s:1});assert.equal((await wait(timed.id)).state,"timed_out");
  const rev=await start({workspace:"alpha",argv:["sleep","20"]},client);await ok("/api/v1/clients/test-client",{method:"DELETE"});assert.equal((await request("/api/v1/jobs",{token:client})).status,401);assert.equal((await wait(rev.id)).state,"cancelled");
@@ -105,6 +133,19 @@ try{
   await page.locator("#output").getByText("web-ui-ok",{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
   console.log("PASS real Chrome Web UI: login, workspace creation, client token, execution and logs");
+  await page.getByRole("button",{name:"客户端与授权",exact:true}).click();
+  await page.locator("#add-client").click();
+  await page.locator("[data-provider=gemini]").click();
+  await page.locator("#client-name").fill("gemini-web");
+  await page.locator("#client-workspace").selectOption("web-test");
+  await page.locator("#local-consent").check();
+  await page.locator("#client-submit").click();
+  await page.locator("#client-detail").getByText("gemini-web",{exact:true}).waitFor();
+  const cmd=await page.locator("#client-detail code").textContent();
+  assert.ok(cmd.includes("gemini-web")&&cmd.includes("--client")&&!cmd.includes("qr_"));
+  await page.locator("#client-detail").getByText("等待客户端接入",{exact:true}).waitFor();
+  console.log("PASS real Chrome Gemini local profile: generated command and truthful pending status");
+
 
   // UI-only provider simulation: no production credentials or cloud calls.
   await page.getByRole("button",{name:"客户端与授权",exact:true}).click();

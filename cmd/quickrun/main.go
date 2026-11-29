@@ -63,6 +63,9 @@ func parseBase() (string, error) {
 	if base == "" {
 		base = defaultURL
 	}
+	return validateBase(base)
+}
+func validateBase(base string) (string, error) {
 	u, e := url.Parse(base)
 	if e != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return "", errors.New("QUICKRUN_URL 必须为本机 HTTP 地址")
@@ -172,6 +175,9 @@ func run(args []string) error {
 		}
 		return e
 	case "mcp":
+		if len(args) > 1 {
+			return namedMCP(args[1:])
+		}
 		remote, e := localRemote(true)
 		if e != nil {
 			return e
@@ -323,7 +329,7 @@ func serve(addr string) error {
 		return e
 	}
 	integrations := tunnel.New(store, "http://"+listener.Addr().String())
-	srv := &http.Server{Handler: gateway.Server{Store: store, AdminToken: token, Tunnels: integrations}.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+	srv := &http.Server{Handler: gateway.Server{Store: store, AdminToken: token, Tunnels: integrations, BaseURL: "http://" + listener.Addr().String()}.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go integrations.Reconcile()

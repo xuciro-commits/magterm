@@ -25,6 +25,7 @@ var assets embed.FS
 type Server struct {
 	Store      *engine.Store
 	AdminToken string
+	BaseURL    string
 	Tunnels    *tunnel.Manager
 }
 
@@ -135,6 +136,7 @@ func (s Server) Handler() http.Handler {
 		respond(w, map[string]bool{"revoked": e == nil}, e)
 	}))
 	s.registerTunnels(mux)
+	s.registerLocalClients(mux)
 	mux.HandleFunc("GET /api/v1/jobs", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		v, e := s.Store.Jobs(p)
 		respond(w, v, e)

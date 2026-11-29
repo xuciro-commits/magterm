@@ -18,7 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const Version = "0.2.0"
+const Version = "0.3.0"
 const MaxActive = 8
 const MaxLogBytes = 16 << 20
 
@@ -137,6 +137,7 @@ func Open(dir string) (*Store, error) {
 	s := &Store{DB: db, Dir: dir}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL, shell INTEGER NOT NULL, programs TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS local_clients(name TEXT PRIMARY KEY REFERENCES clients(name), provider TEXT NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS tunnels(name TEXT PRIMARY KEY REFERENCES clients(name), tunnel_id TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), actor TEXT NOT NULL, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER, error TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, cancel_requested INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS jobs_workspace_created ON jobs(workspace, created DESC);
@@ -354,7 +355,10 @@ func (s *Store) Revoke(p Principal, name string) error {
 	if _, err = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "client.revoke", name); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return s.RemoveLocalToken(name)
 }
 
 const jobCols = "id,actor,spec,state,exit_code,error,created,updated,cancel_requested,truncated"

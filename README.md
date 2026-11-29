@@ -103,3 +103,29 @@ QuickRun 重启时按持久化启用状态恢复连接；不修改其他工具�
   真实 macOS 服务启停，模拟隧道客户端，不连接公网。
 - `node scripts/tunnel-smoke.mjs`：实际官方 tunnel-client 与本机模拟控制面（故意拒绝），验证配置及健康状态，不发送真实密钥。
 - 原 Chrome 测试覆盖 ChatGPT 类型向导及模拟连接状态，不宣称真实云端已接通。
+
+## 本地 AI 客户端接入（v0.3）
+
+「客户端与授权 → 添加客户端」按平台提供两类连接方式：
+
+- ChatGPT：官方安全隧道，QuickRun 管理本地 tunnel-client，ChatGPT 中仍需首次手动创建插件。
+- Gemini Mac App、Claude Desktop、Codex、Cursor、VS Code：客户端负责启动 stdio MCP 适配器，适配器经回环 HTTP 访问唯一的常驻执行服务。选择工作区、确认授权后生成专属命令；Claude Desktop / Cursor 提供 JSON 配置，Codex 提供 TOML 配置。VS Code 可直接选择 Command (stdio)。
+
+Gemini Mac App 的「自定义关联应用 → 本地 MCP」填写名称、说明与生成的完整命令，点击 Next 并确认权限。无需提供 Google API Key、OpenAI 隧道或公网端口。
+
+本地配置示例（由控制台按实际安装位置、数据目录、端口生成）：
+
+```sh
+/path/to/quickrun mcp --client gemini-local --home /path/to/state --url http://127.0.0.1:18780
+```
+
+命令不含密钥；专属令牌保存在对应本地连接的 0600 私有文件中。
+适配器启动时核对授权身份，守护进程不可用或授权失效时直接失败；不回退执行。
+控制台记录最近收到的初始化完成通知或成功工具调用，显示「曾成功接入」，不是实时在线状态。
+撤销授权后删除专属令牌、禁止后续调用并取消该身份的活跃任务。
+此功能不修改其他客户端配置、不代替宿主的权限审批、不绕过沙箱。
+请仅在可信本机用户环境使用；工作区授权不构成操作系统隔离。
+
+当前 Gemini App 启动 MCP 子进程的行为已在本机进程树确认。
+隔离 smoke 测试使用真实命令启动新适配器，验证 MCP 握手、执行、状态、越权拒绝及撤销；
+Chrome 测试验证 Gemini 添加入口与生成命令。各客户端自身的首次授权仍需用户完成。

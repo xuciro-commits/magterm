@@ -107,8 +107,9 @@ func add[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly boo
 	})
 }
 
-func NewMCP(d Dispatch) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "quickrun", Version: engine.Version}, nil)
+func NewMCP(d Dispatch) *mcp.Server { return NewMCPWithOptions(d, nil) }
+func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "quickrun", Version: engine.Version}, opts)
 	add[RunArgs](s, d, "run", "在已授权工作区执行命令，最多等待 25 秒并返回任务 ID、状态和尾部日志。若仍运行，请使用 wait/logs。提供 argv 或明确启用的可信 Shell 命令。", false)
 	add[RunArgs](s, d, "start", "启动持久化执行任务。监督进程存续期间，客户端断开或服务重启不影响任务。提供 argv 或 command；默认超时 600 秒，最大 7200 秒。", false)
 	add[LogsArgs](s, d, "logs", "读取尾部日志或指定字节偏移的日志片段（最大 64 KiB），同时返回任务状态。", true)
