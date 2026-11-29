@@ -1,6 +1,6 @@
 # Magterm — Universal Agent Execution Gateway
 
-Status: product direction and implementation roadmap. Existing execution primitives remain compatible. v0.8.2 implements the initial node capability library and local Cua Driver MCP proxy. The generic downstream server registry and Skills extension remain planned.
+Status: concise English architectural summary (authoritative 6-part Chinese product & system contract suite: [docs/design/README.md](design/README.md)). Existing five execution primitives remain compatible. v0.8.2–v0.8.3 implement the node capability library, local Cua Driver MCP proxy, standard SEP-2640 Skills transport, and zero-friction local client wiring/restart. Generic on-demand downstream MCP proxy and reversible stash uninstall are scheduled for v0.9.
 
 ## Product boundary
 

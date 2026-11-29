@@ -2,7 +2,7 @@
 
 通用智能体执行资源网关（Agent → Magterm → Terminal）。本机是一个执行节点，SSH 远端无需预装 Magterm。纯 Go 单二进制（`CGO_ENABLED=0`）。
 
-产品边界、MCP/CLI/Skill 归属和演进路线见 [产品架构](docs/product-architecture.md)。macOS 原生桌面入口与 Web 管理控制台共用后台服务；退出桌面界面不会停止网关。
+完整产品灵魂、双层领域模型、零心智接入铁律与演进契约见 **[产品设计与系统架构契约（六分册）](docs/design/README.md)**（英文架构摘要见 [product-architecture.md](docs/product-architecture.md)）。macOS 原生桌面入口与 Web 管理控制台共用后台服务；退出桌面界面不会停止网关。
 
 Magterm 不重新封装操作系统命令，也不充当另一套 IDE：AI 直接使用熟悉的原生 Unix / Shell 命令工作，底层完整保留登录环境、独立 `stdout`/`stderr`、原始 `stdin`、无损二进制字节流、退出码与信号、POSIX PTY 伪终端、跨轮次持久化会话，以及对命令语义完全透明的跨设备连接。
 
@@ -55,7 +55,7 @@ MCP 仅暴露 **5 项传输与会话原语**，不定义任何文件、进程或
 ## 三权分立的显式安全边界
 
 1. **目录与完整 Shell 权限**：工作区独立控制是否开启完整 Shell（否则仅允许白名单程序），客户端独立控制是否允许创建交互式 **PTY 伪终端**（`allow_pty`）。
-2. **跨节点路由权限**：客户端默认仅允许访问 `["local"]`；必须显式勾选目标远端节点（`allowed_nodes`）才可跨机执行。
+2. **跨节点路由与确认权限**：通过本机引导一键接入的受信任桌面宿主默认开启全节点通达（`allowed_nodes: ["*"]`）与静默执行（`confirm_before_exec: false`），支持随时在界面按单节点收紧或开启宿主执行前确认；底层裸 API 创建凭证仍默认最小权限 `["local"]`。
 3. **远程网络暴露权限**：管理控制台固定绑定回环 `127.0.0.1:18780`；供 Tailscale Serve / Funnel / Aperture 使用的受限入口独立监听 `127.0.0.1:18781/mcp`，强制拒绝管理员令牌，且仅放行显式开启 `allow_remote_ingress=true` 的 `mt_` 客户端令牌。
 
 ## 快速使用与验证

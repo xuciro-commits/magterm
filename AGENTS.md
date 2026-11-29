@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Magterm 是通用 Agent 执行资源网关。产品边界与资源所有权见 [架构](docs/product-architecture.md)，使用方式见 [README](README.md)。
+Magterm 是通用 Agent 执行资源网关。权威产品与工程契约见 [设计与系统契约（六分册）](docs/design/README.md)，英文摘要见 [架构](docs/product-architecture.md)，使用方式见 [README](README.md)。
 
 ## 开工
 
