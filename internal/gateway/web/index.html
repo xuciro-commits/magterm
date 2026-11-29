@@ -4,7 +4,7 @@
 <body>
 <header class="top"><div class="brand"><span class="mark">↳</span><span>quickrun<small>本地执行网关</small></span></div><div class="top-right"><span class="status"><i></i> 本机服务</span><span id="identity"></span><button class="quiet" id="logout" hidden>退出登录</button></div></header>
 <main>
-<section id="login" class="login"><p class="eyebrow">本地访问</p><h1>连接你的计算机</h1><p>使用本机管理员令牌或专用工作区客户端令牌登录。</p><form id="login-form"><label for="token">访问令牌</label><input id="token" type="password" autocomplete="off" required placeholder="粘贴访问令牌"><button class="primary" type="submit">登录</button></form><p class="hint">在本机终端执行 <code>quickrun token</code> 获取管理员令牌。请勿将管理员令牌交给外部客户端。</p><p id="login-error" role="alert"></p></section>
+<section id="login" class="login"><p class="eyebrow">本地访问</p><h1>连接你的计算机</h1><p>使用本机管理员令牌或专用工作区客户端令牌登录。当前浏览器标签页刷新时自动恢复登录，退出登录将清除会话。</p><form id="login-form"><label for="token">访问令牌</label><input id="token" type="password" autocomplete="off" required placeholder="粘贴访问令牌"><button class="primary" type="submit">登录</button></form><p class="hint">在本机终端执行 <code>quickrun token</code> 获取管理员令牌。请勿将管理员令牌交给外部客户端。</p><p id="login-error" role="alert"></p></section>
 <div id="console" hidden>
 <div class="layout"><aside><p class="eyebrow">工作空间</p><button data-panel="overview" class="nav selected">总览</button><button data-panel="jobs" class="nav">执行任务</button><button data-panel="workspaces" class="nav">工作区</button><button data-panel="clients" class="nav admin-only">客户端与授权</button><div class="aside-note"><i></i> 仅本机访问<br><span>受信任的本地执行</span></div></aside>
 <div class="content"><div id="error" class="error" role="alert" hidden></div>

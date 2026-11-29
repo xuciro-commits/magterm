@@ -1,14 +1,17 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let token="",me=null,workspaces=[],jobs=[],selected="",offset=0,loading=false,polling=false;
+const sessionKey="quickrun.console.session";
+function savedToken(){try{return sessionStorage.getItem(sessionKey)||""}catch{return ""}}
+function rememberToken(value){try{if(value)sessionStorage.setItem(sessionKey,value);else sessionStorage.removeItem(sessionKey)}catch{/* Storage may be disabled; the current login still works. */}}
 const active=j=>["starting","running"].includes(j.state);
 const stateLabel=s=>({starting:"启动中",running:"运行中",succeeded:"成功",failed:"失败",cancelled:"已取消",timed_out:"已超时",lost:"已失联"}[s]||s);
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function showError(e){$("error").textContent=e.message||String(e);$("error").hidden=false}
 function clearError(){$("error").hidden=true}
 async function api(path,method="GET",body){
- let r;try{r=await fetch("/api/v1"+path,{method,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)})}catch(e){throw new Error("本机服务请求失败："+path+"，请刷新或重试。")}
- const v=await r.json();if(!r.ok){if(r.status===401&&me)logout();throw new Error(v.error||("HTTP "+r.status))}return v;
+ const requestToken=token;let r;try{r=await fetch("/api/v1"+path,{method,headers:{Authorization:"Bearer "+requestToken,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)})}catch(e){throw new Error("本机服务请求失败："+path+"，请刷新或重试。")}
+ const v=await r.json();if(!r.ok){if(r.status===401&&me&&token===requestToken)logout();const err=new Error(v.error||("HTTP "+r.status));err.status=r.status;throw err}return v;
 }
 function panel(name){
  if(name==="clients"&&!me?.admin)return;
@@ -16,9 +19,27 @@ function panel(name){
  for(const el of document.querySelectorAll(".nav"))el.classList.toggle("selected",el.dataset.panel===name);
  clearError();
 }
-function logout(){closeEditClient();closeRotate();detailName="";tunnels=[];locals=[];$("runtime-key").value="";$("client-editor").hidden=true;$("client-detail").hidden=true;token="";me=null;selected="";offset=0;$("issued-token").value="";$("issued").hidden=true;$("output").textContent="";$("console").hidden=true;$("login").hidden=false;$("logout").hidden=true;$("identity").textContent="";$("token").value="";}
+function logout(){rememberToken("");closeEditClient();closeRotate();detailName="";tunnels=[];locals=[];$("runtime-key").value="";$("client-editor").hidden=true;$("client-detail").hidden=true;token="";me=null;selected="";offset=0;$("issued-token").value="";$("issued").hidden=true;$("output").textContent="";$("console").hidden=true;$("login").hidden=false;$("logout").hidden=true;$("identity").textContent="";$("token").value="";}
 $("logout").onclick=logout;
-$("login-form").onsubmit=async e=>{e.preventDefault();$("login-error").textContent="";token=$("token").value.trim();try{me=await api("/me");$("token").value="";$("login").hidden=true;$("console").hidden=false;$("logout").hidden=false;$("identity").textContent=me.admin?"本机管理员":me.name;for(const el of document.querySelectorAll(".admin-only"))el.hidden=!me.admin;$("mcp-url").textContent=location.origin+"/mcp";panel("overview");await refresh()}catch(err){logout();$("login-error").textContent=err.message}};
+async function loginWith(value,restoring=false){
+ const form=$("login-form"),button=form.querySelector("button");
+ button.disabled=true;$("token").disabled=true;$("login-error").textContent=restoring?"正在恢复本机登录…":"";
+ token=value;
+ try{
+  me=await api("/me");
+  rememberToken(value);
+  $("token").value="";$("login").hidden=true;$("console").hidden=false;$("logout").hidden=false;$("identity").textContent=me.admin?"本机管理员":me.name;
+  for(const el of document.querySelectorAll(".admin-only"))el.hidden=!me.admin;
+  $("mcp-url").textContent=location.origin+"/mcp";panel("overview");
+ }catch(err){
+  if(!restoring||err.status===401||err.status===403)logout();else{token="";me=null}
+  $("login-error").textContent=restoring&&err.status!==401&&err.status!==403?"暂时无法恢复登录，请重试或刷新页面。":err.message;
+  return;
+ }finally{button.disabled=false;$("token").disabled=false}
+ try{await refresh()}catch(err){showError(err)}
+}
+$("login-form").onsubmit=e=>{e.preventDefault();const value=$("token").value.trim();if(value)loginWith(value)};
+
 for(const el of document.querySelectorAll(".nav"))el.onclick=()=>panel(el.dataset.panel);
 $("new-job").onclick=()=>panel("overview");
 $("refresh").onclick=()=>refresh().catch(showError);
@@ -94,3 +115,5 @@ async function openJob(id){selected=id;offset=0;$("output").textContent="";$("lo
 async function loadLog(){if(!selected||polling||!me)return;polling=true;const id=selected;try{const v=await api("/jobs/"+id+"/logs?offset="+offset);if(id!==selected)return;const j=v.job;offset=v.offset;$("detail-title").textContent=command(j);$("detail-meta").textContent=j.id+" · "+j.actor+" · "+stateLabel(j.state)+(j.exit_code!==undefined?" · 退出码 "+j.exit_code:"");$("stop-job").hidden=!active(j);$("output").textContent=($("output").textContent+v.text).slice(-300000);$("output").scrollTop=$("output").scrollHeight;$("log-note").textContent=(j.error||"")+(j.truncated?" · 日志存储上限为 16 MiB。":"")+(offset>300000?" · 仅显示最近 30 万个字符。":"");}finally{polling=false}}
 $("stop-job").onclick=async()=>{try{await api("/jobs/"+selected+"/stop","POST");await loadLog();await refresh()}catch(e){showError(e)}};
 setInterval(()=>{if(me){refresh().catch(showError);if(selected&&!$("jobs").hidden)loadLog().catch(showError)}},1500);
+
+const previousSession=savedToken();if(previousSession)loginWith(previousSession,true);

@@ -140,6 +140,18 @@ try{
   await page.locator("#token").fill(admin);
   await page.locator("#login-form button").click();
   await page.locator("#console").waitFor({state:"visible"});
+  await page.reload();
+  await page.locator("#console").waitFor({state:"visible"});
+  assert.equal(await page.locator("#identity").textContent(),"本机管理员");
+  assert.equal(await page.locator("#login").isVisible(),false);
+  await page.getByRole("button",{name:"退出登录",exact:true}).click();
+  await page.reload();
+  await page.locator("#login").waitFor({state:"visible"});
+  assert.equal(await page.locator("#console").isVisible(),false);
+  await page.locator("#token").fill(admin);
+  await page.locator("#login-form button").click();
+  await page.locator("#console").waitFor({state:"visible"});
+  console.log("PASS browser reload restores validated session; logout clears it");
   await page.getByRole("button",{name:"工作区",exact:true}).click();
   await page.locator("#ws-name").fill("web-test");
   await page.locator("#ws-root").fill(a);
