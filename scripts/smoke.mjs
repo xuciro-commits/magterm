@@ -1,0 +1,113 @@
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createServer } from "node:net";
+import { createInterface } from "node:readline";
+import assert from "node:assert/strict";
+
+const root=mkdtempSync(join(tmpdir(),"quickrun-smoke-"));
+const bin=resolve("bin/quickrun");
+const a=join(root,"alpha"),b=join(root,"beta");mkdirSync(a);mkdirSync(b);
+const listener=createServer();await new Promise(r=>listener.listen(0,"127.0.0.1",r));
+const port=listener.address().port;await new Promise(r=>listener.close(r));
+const base="http://127.0.0.1:"+port;
+const env={...process.env,QUICKRUN_HOME:join(root,"state"),QUICKRUN_URL:base};
+delete env.QUICKRUN_TOKEN;
+let daemon,adapter,admin,client;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function request(path,{token=admin,method="GET",body,headers={}}={}){
+ const res=await fetch(base+path,{method,headers:{Authorization:"Bearer "+(token||""),"Content-Type":"application/json",...headers},body:body===undefined?undefined:JSON.stringify(body)});
+ const raw=await res.text();let data;try{data=JSON.parse(raw)}catch{data=raw}return {status:res.status,data};
+}
+async function ok(path,options){const r=await request(path,options);assert.equal(r.status,200,JSON.stringify(r.data));return r.data;}
+async function startDaemon(){
+ daemon=spawn(bin,["serve","--addr","127.0.0.1:"+port],{env,stdio:["ignore","ignore","pipe"]});
+ daemon.stderr.on("data",x=>process.stderr.write(x));
+ for(let i=0;i<100;i++){try{const r=await fetch(base+"/healthz");if(r.ok)return}catch{}if(daemon.exitCode!==null)throw Error("daemon exited");await sleep(50)}throw Error("daemon unavailable");
+}
+async function stopDaemon(){if(!daemon||daemon.exitCode!==null)return;const d=daemon;d.kill("SIGTERM");for(let i=0;i<80&&d.exitCode===null;i++)await sleep(50);assert.notEqual(d.exitCode,null,"daemon shutdown");daemon=null;}
+async function wait(id,token=admin,seconds=15){let j;for(let i=0;i<seconds*10;i++){j=await ok("/api/v1/jobs/"+id,{token});if(!["starting","running"].includes(j.state))return j;await sleep(100)}throw Error("job timeout "+JSON.stringify(j));}
+async function start(spec,token=admin){return ok("/api/v1/jobs",{token,method:"POST",body:spec});}
+async function mcpRPC(body,token=client){const res=await fetch(base+"/mcp",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},body:JSON.stringify(body)});assert.equal(res.status,200,await res.clone().text());return res.json();}
+try{
+ await startDaemon();
+ admin=readFileSync(join(env.QUICKRUN_HOME,"admin.token"),"utf8").trim();
+ assert.equal((await request("/api/v1/jobs",{token:""})).status,401);
+ assert.equal((await request("/api/v1/jobs",{headers:{Origin:"https://example.com"}})).status,403);
+ await ok("/api/v1/workspaces",{method:"POST",body:{name:"alpha",root:a,shell:false,programs:["printf","sleep"]}});
+ await ok("/api/v1/workspaces",{method:"POST",body:{name:"beta",root:b,shell:true,programs:["printf","sleep"]}});
+ client=(await ok("/api/v1/clients",{method:"POST",body:{name:"test-client",workspace:"alpha"}})).token;
+ assert.equal((await ok("/api/v1/workspaces",{token:client})).length,1);
+ assert.equal((await request("/api/v1/jobs",{method:"POST",token:client,body:{workspace:"beta",argv:["printf","bad"]}})).status,403);
+ assert.equal((await request("/api/v1/jobs",{method:"POST",token:client,body:{workspace:"alpha",command:"echo bad"}})).status,400);
+ assert.equal((await request("/api/v1/jobs",{method:"POST",token:client,body:{workspace:"alpha",cwd:b,argv:["printf","bad"]}})).status,400);
+ const r=await start({workspace:"alpha",argv:["printf","quickrun-ok"]},client);assert.equal((await wait(r.id)).state,"succeeded");
+ assert.equal((await ok("/api/v1/jobs/"+r.id+"/logs?offset=0",{token:client})).text,"quickrun-ok");
+ console.log("PASS authenticated API, scoped policy, real process, persistent log");
+ const cli=JSON.parse(execFileSync(bin,["exec","alpha","--","printf","cli-ok"],{env,encoding:"utf8",timeout:10000}));assert.equal(cli.log,"cli-ok");assert.equal(cli.job.state,"succeeded");
+ console.log("PASS CLI uses same daemon");
+ const init=await mcpRPC({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"quickrun-smoke",version:"1"}}});assert.ok(init.result?.serverInfo);
+ const list=await mcpRPC({jsonrpc:"2.0",id:2,method:"tools/list",params:{}});assert.ok(list.result?.tools.some(x=>x.name==="run"));
+ const call=await mcpRPC({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"run",arguments:{workspace:"alpha",argv:["printf","http-mcp-ok"]}}});
+ assert.ok(!call.result.isError,JSON.stringify(call));assert.equal(JSON.parse(call.result.content[0].text).log,"http-mcp-ok");
+ console.log("PASS Streamable HTTP MCP initialize, list, call");
+ adapter=spawn(bin,["mcp"],{env:{...env,QUICKRUN_TOKEN:client},stdio:["pipe","pipe","pipe"]});
+ adapter.stderr.on("data",x=>process.stderr.write(x));
+ const rl=createInterface({input:adapter.stdout});const replies=new Map();
+ rl.on("line",l=>{const v=JSON.parse(l);if(replies.has(v.id)){replies.get(v.id)(v);replies.delete(v.id)}});
+ function rpc(id,method,params){return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error("stdio timeout "+method)),12000);replies.set(id,v=>{clearTimeout(timer);resolve(v)});adapter.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n")})}
+ assert.ok((await rpc(1,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"smoke",version:"1"}})).result);
+ adapter.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+ assert.ok((await rpc(2,"tools/list",{})).result.tools.length>=6);
+ const std=await rpc(3,"tools/call",{name:"run",arguments:{workspace:"alpha",argv:["printf","stdio-ok"]}});assert.equal(JSON.parse(std.result.content[0].text).log,"stdio-ok");
+ const pending=await rpc(4,"tools/call",{name:"start",arguments:{workspace:"alpha",argv:["sleep","4"]}});const job=JSON.parse(pending.result.content[0].text);
+ adapter.stdin.end();await sleep(150);
+ await stopDaemon();await startDaemon();assert.equal((await wait(job.id)).state,"succeeded");
+ console.log("PASS stdio MCP, disconnect and daemon restart survival");
+ const cancelled=await start({workspace:"beta",command:"sleep 30 & wait"});await sleep(400);await ok("/api/v1/jobs/"+cancelled.id+"/stop",{method:"POST"});assert.equal((await wait(cancelled.id)).state,"cancelled");
+ const timed=await start({workspace:"alpha",argv:["sleep","15"],timeout_s:1});assert.equal((await wait(timed.id)).state,"timed_out");
+ const rev=await start({workspace:"alpha",argv:["sleep","20"]},client);await ok("/api/v1/clients/test-client",{method:"DELETE"});assert.equal((await request("/api/v1/jobs",{token:client})).status,401);assert.equal((await wait(rev.id)).state,"cancelled");
+ console.log("PASS cancellation, deadline and token revocation");
+ assert.match(await (await fetch(base+"/")).text(),/QuickRun/);
+ assert.match(await (await fetch(base+"/app.js")).text(),/loadLog/);
+ console.log("PASS embedded web assets");
+ if(process.env.QUICKRUN_PLAYWRIGHT){
+ const {createRequire}=await import("node:module");
+ const require=createRequire(process.env.QUICKRUN_PLAYWRIGHT);
+ const {chromium}=require("@playwright/test");
+ const browser=await chromium.launch({executablePath:"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",headless:true});
+ try{
+  const page=await browser.newPage({viewport:{width:1440,height:900}});
+  const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  await page.goto(base);
+  await page.locator("#token").fill(admin);
+  await page.locator("#login-form button").click();
+  await page.locator("#console").waitFor({state:"visible"});
+  await page.getByRole("button",{name:"Workspaces",exact:true}).click();
+  await page.locator("#ws-name").fill("web-test");
+  await page.locator("#ws-root").fill(a);
+  await page.locator("#ws-programs").fill("printf");
+  await page.locator("#workspace-form button").click();
+  await page.locator("#workspace-cards").getByText("web-test",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Clients & access",exact:true}).click();
+  await page.locator("#client-name").fill("web-client");
+  await page.locator("#client-workspace").selectOption("web-test");
+  await page.locator("#client-form button").click();
+  await page.locator("#issued").waitFor({state:"visible"});
+  assert.ok((await page.locator("#issued-token").inputValue()).startsWith("qr_"));
+  await page.getByRole("button",{name:"Overview",exact:true}).click();
+  await page.locator("#workspace").selectOption("web-test");
+  await page.locator("#command").fill('["printf","web-ui-ok"]');
+  await page.locator("#execute-form button").click();
+  await page.locator("#output").getByText("web-ui-ok",{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+  console.log("PASS real Chrome Web UI: login, workspace creation, client token, execution and logs");
+ } finally {await browser.close()}
+}
+ console.log("ALL SMOKE CHECKS PASSED");
+}finally{
+ if(adapter&&adapter.exitCode===null)adapter.kill();
+ if(admin&&daemon&&daemon.exitCode===null){try{for(const j of await ok("/api/v1/jobs"))if(["starting","running"].includes(j.state))await ok("/api/v1/jobs/"+j.id+"/stop",{method:"POST"});for(const j of await ok("/api/v1/jobs"))if(["starting","running"].includes(j.state))await wait(j.id)}catch(e){console.error("cleanup",e.message)}}
+ await stopDaemon();rmSync(root,{recursive:true,force:true});
+}
