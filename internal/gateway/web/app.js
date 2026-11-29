@@ -1606,7 +1606,8 @@ function renderClients(clients) {
       node("span", statusStr, "ag-st-t"),
       node("span", g.confirm_before_exec ? "弹窗确认" : "静默 ✓", "ag-acc"),
       node("span", g.allow_pty ? "PTY ✓" : "无 PTY", "ag-acc"),
-      node("span", nodeSummary, "ag-acc")
+      node("span", nodeSummary, "ag-acc"),
+      node("span", g.allow_remote_ingress ? ":18781 已开" : "仅本机口", "ag-acc")
     );
     who.append(tLine, st);
     row.append(who);
@@ -1716,7 +1717,7 @@ function renderClients(clients) {
         } else {
           toast("已自动接入 " + pr.title + " · 默认全权限静默就绪");
         }
-        await refresh();
+        await refreshClients(true);
       } catch (e) { showError(e); }
     });
     row.append(sw);
@@ -2230,19 +2231,20 @@ function capFillSelect(el,items){const prior=el.value;el.replaceChildren();for(c
 async function refreshCapabilities(){
  if(!me?.admin)return;
  const epoch=++capEpoch, t=token;
- const [d,c,skills]=await Promise.all([api("/capabilities"),api("/capabilities/compatibility"),api("/skills")]);
+ const [d,c,skills,servers]=await Promise.all([api("/capabilities"),api("/capabilities/compatibility"),api("/skills"),api("/mcp-servers")]);
  if(epoch!==capEpoch||token!==t||!me?.admin)return;
- capData=d;capCompat=c;skillData=skills;
+ capData=d;capCompat=c;skillData=skills;sharedMCP=servers;
  capFillSelect($("cap-node"),d.nodes.map(x=>[x,x==="local"?"本机 (local)":x]));
  capFillSelect($("cap-op"),capOps.map(x=>[x,x]));
  capFillSelect($("cap-report-actor"),d.clients.filter(x=>!x.revoked).map(x=>[x.name,x.label||x.name]));
  $("cap-report-save").disabled=!$("cap-report-actor").value;
  $("badge-capabilities").textContent=d.bindings.filter(b=>b.enabled).length;
  $("cap-guide").textContent=d.instructions;
- renderCapabilityBindings();renderCapabilityGrants();renderCapabilityCompatibility();renderSkillsLibrary();
+ renderCapabilityBindings();renderCapabilityGrants();renderCapabilityCompatibility();renderSkillsLibrary();renderSharedMCP();
 }
 function selectLibraryTab(tab){
  libTab=tab;
+ $("mcp-library").hidden=tab!=="mcp";
  if(currentPanel==="capabilities"){currentView=tab;syncNavigation()}
  for(const b of document.querySelectorAll("[data-lib-tab]"))b.setAttribute("aria-selected",String(b.dataset.libTab===tab));
  $("cap-library-pane").hidden=!["all","mcp","cli"].includes(tab);
@@ -2250,7 +2252,7 @@ function selectLibraryTab(tab){
  $("cap-skills-pane").hidden=tab!=="skills";
  $("cap-compat-pane").hidden=tab!=="compat";
  $("cap-advanced").hidden=tab==="compat"||tab==="skills";
- if(capData){renderCapabilityBindings();if(tab==="skills")renderSkillsLibrary()}
+ if(capData){renderCapabilityBindings();if(tab==="skills")renderSkillsLibrary();if(tab==="mcp")renderSharedMCP()}
 }
 function renderCapabilityBindings(){
  if(!capData)return;
@@ -2284,8 +2286,8 @@ function renderCapabilityBindings(){
  if(!items.length)box.append(node("div","没有符合条件的资源","cap-empty"));
 }
 for(const b of document.querySelectorAll("[data-lib-tab]"))b.onclick=()=>selectLibraryTab(b.dataset.libTab);
-$("cap-search").oninput=renderCapabilityBindings;
-$("cap-enabled-only").onchange=renderCapabilityBindings;
+$("cap-search").oninput=()=>{renderCapabilityBindings();renderSharedMCP()};
+$("cap-enabled-only").onchange=()=>{renderCapabilityBindings();renderSharedMCP()};
 function renderCapabilityGrants(){
  const box=$("cap-grants");box.replaceChildren();
  const bound=capData.bindings.some(x=>x.id==="cua-driver"&&x.node==="local"&&x.enabled);
@@ -2400,3 +2402,44 @@ $("skill-import-confirm").onclick=async()=>{
   await api("/skills/import","POST",{folder:pending.folder,files});skillPending=null;$("skill-import-preview").hidden=true;await refreshCapabilities();toast("技能已导入，请检查后启用")
  }catch(e){showError(e)}finally{b.disabled=false}
 };
+
+// Shared MCP resources use the same assignment and enable interaction as Skills.
+let sharedMCP=[];
+const mcpExpanded=new Set(), mcpProbes=new Map();
+function renderSharedMCP(){
+ const box=$("mcp-list");box.replaceChildren();
+ const q=$("cap-search").value.trim().toLowerCase();
+ for(const s of sharedMCP.filter(s=>(!q||s.name.toLowerCase().includes(q))&&(!$("cap-enabled-only").checked||s.enabled))){
+  const group=node("div",undefined,"cap-item"),row=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
+  title.append(node("strong",s.name),node("span","网关共享 · 本机","tag"));
+  who.append(title,node("div",(s.enabled?"已启用":"未启用")+" · "+s.agents.length+" 个智能体","cap-muted"));
+  const actions=node("div",undefined,"cap-controls");
+  actions.append(capButton(mcpExpanded.has(s.id)?"收起":"详情 ›",async()=>{if(mcpExpanded.has(s.id))mcpExpanded.delete(s.id);else mcpExpanded.add(s.id);renderSharedMCP()}),
+   skillSwitch(s.name+" 启用",s.enabled,async()=>{await api("/mcp-servers/"+s.id,"PUT",{enabled:!s.enabled});mcpProbes.delete(s.id)}));
+  row.append(who,actions);group.append(row);
+  if(mcpExpanded.has(s.id)){
+   const detail=node("div",undefined,"cap-detail"),buttons=node("div",undefined,"cap-controls");
+   const probe=capButton("检查连接",async()=>{
+    try{const r=await api("/mcp-servers/"+s.id+"/probe","POST");mcpProbes.set(s.id,{ok:true,tools:r.tools||[],more:!!r.nextCursor})}
+    catch(e){mcpProbes.set(s.id,{ok:false,error:e.message})}
+    renderSharedMCP()
+   });probe.disabled=!s.enabled;
+   buttons.append(probe,capButton("移除",async()=>{if(!confirm("移除此服务器及其分配？不会卸载原程序。"))return;await api("/mcp-servers/"+s.id,"DELETE");mcpProbes.delete(s.id);await refreshCapabilities()}));detail.append(buttons);
+   const result=mcpProbes.get(s.id);
+   if(result){detail.append(node("span",result.ok?"连接成功 · "+result.tools.length+" 个工具"+(result.more?"（另有更多）":""):"连接失败","cap-muted"));const info=node("details");info.append(node("summary","检查详情"),node("pre",result.ok?result.tools.map(t=>t.name).join("\n"):result.error,"pg-pre"));detail.append(info)}
+   detail.append(node("strong","分配给智能体"));
+   for(const c of (capData?.clients||[]).filter(c=>!c.revoked)){
+    const r=node("div",undefined,"cap-row"),on=s.agents.includes(c.name),sw=skillSwitch(s.name+" 分配给 "+c.name,on,()=>api("/mcp-servers/"+s.id+"/grant","PUT",{actor:c.name,enabled:!on}));
+    sw.disabled=!s.enabled||(!capData.eligible?.[c.name]&&!on);r.append(node("span",c.label||c.name),sw);detail.append(r)
+   }
+   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify({command:s.command,args:s.args},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
+  }
+  box.append(group)
+ }
+ if(!box.childNodes.length)box.append(node("div","暂无共享服务器","cap-empty"));
+}
+$("mcp-add").onclick=()=>{$("mcp-form").hidden=false;$("mcp-name").focus()};
+$("mcp-cancel").onclick=()=>{$("mcp-form").hidden=true;$("mcp-form").reset()};
+$("mcp-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('[type=submit]');b.disabled=true;try{
+ const v=await api("/mcp-servers","POST",{name:$("mcp-name").value,command:$("mcp-command").value,args:$("mcp-args").value.split(/\r?\n/).filter(a=>a!=="")});mcpExpanded.add(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;await refreshCapabilities();toast("服务器已添加")
+}catch(e){showError(e)}finally{b.disabled=false}};
