@@ -24,10 +24,11 @@ import (
 )
 
 type Status struct {
-	State   string `json:"state"`
-	Healthy bool   `json:"healthy"`
-	Ready   bool   `json:"ready"`
-	Message string `json:"message,omitempty"`
+	State    string             `json:"state"`
+	Healthy  bool               `json:"healthy"`
+	Ready    bool               `json:"ready"`
+	Message  string             `json:"message,omitempty"`
+	Evidence ConnectionEvidence `json:"evidence"`
 }
 type View struct {
 	engine.Tunnel
@@ -40,9 +41,11 @@ type Driver interface {
 	Status(engine.Tunnel) Status
 }
 type Manager struct {
-	Store  *engine.Store
-	Driver Driver
-	mu     sync.Mutex
+	Store        *engine.Store
+	Driver       Driver
+	mu           sync.Mutex
+	generationMu sync.Mutex
+	generations  map[string]generationSample
 }
 
 func New(s *engine.Store, base string) *Manager {
@@ -51,6 +54,10 @@ func New(s *engine.Store, base string) *Manager {
 func (m *Manager) Available() bool { return m.Driver.Available() }
 func (m *Manager) view(t engine.Tunnel) View {
 	st := m.Driver.Status(t)
+	if t.Enabled && !t.Revoked {
+		st = m.withObservation(t.Name, st)
+	}
+
 	if !t.Enabled || t.Revoked {
 		if st.State == "stopped" {
 			if t.Revoked {
@@ -106,6 +113,7 @@ func (m *Manager) Set(p engine.Principal, name string, enabled bool) (View, erro
 	if e != nil {
 		return View{}, e
 	}
+	m.Store.MCP.Reset(name)
 	if enabled {
 		e = m.Driver.Start(t)
 	} else {
@@ -129,6 +137,7 @@ func (m *Manager) Rotate(p engine.Principal, name, key string) (View, error) {
 	if !m.Available() {
 		return View{}, errors.New("OpenAI tunnel-client 不可用")
 	}
+	m.Store.MCP.Reset(name)
 	if e = m.Store.RotateTunnelKey(p, name, key); e != nil {
 		return View{}, e
 	}
@@ -157,6 +166,7 @@ func (m *Manager) revokeLocked(p engine.Principal, name string) error {
 	if e != nil {
 		return e
 	}
+	m.Store.MCP.Reset(name)
 	if e = m.Store.Revoke(p, name); e != nil {
 		return e
 	}
@@ -294,7 +304,7 @@ func cleanEnv() []string {
 }
 
 func discoveryStatus(base string) Status {
-	status := Status{State: "awaiting", Healthy: true, Ready: true, Message: "隧道在线；尚未确认 MCP 工具发现。"}
+	status := Status{State: "awaiting", Healthy: true, Ready: true, Message: "隧道在线；尚未确认 MCP 工具发现。", Evidence: ConnectionEvidence{ObservedAt: time.Now().UnixMilli()}}
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	resp, e := client.Get(base + "/health?details=true")
@@ -306,10 +316,24 @@ func discoveryStatus(base string) Status {
 		return status
 	}
 	var h struct {
+		Runtime struct {
+			StartedAt time.Time `json:"started_at"`
+		} `json:"runtime"`
 		Components struct {
+			ResponseDelivery struct {
+				Details struct {
+					Completed        int       `json:"completed"`
+					Accepted         int       `json:"accepted"`
+					TerminalFailures int       `json:"terminal_failures"`
+					LastCompleted    time.Time `json:"last_completed"`
+				} `json:"details"`
+			} `json:"response-delivery"`
+
 			MCP struct {
 				Details struct {
-					Initialize struct {
+					ChildState      string `json:"child_state"`
+					ChildGeneration string `json:"child_generation"`
+					Initialize      struct {
 						OK bool `json:"ok"`
 					} `json:"initialize"`
 					Tools struct {
@@ -319,7 +343,9 @@ func discoveryStatus(base string) Status {
 			} `json:"mcp"`
 			Dispatcher struct {
 				Details struct {
-					Failures int `json:"failures"`
+					Failures  int `json:"failures"`
+					Completed int `json:"completed"`
+					Active    int `json:"active"`
 				} `json:"details"`
 			} `json:"dispatcher"`
 			Harpoon struct {
@@ -332,15 +358,107 @@ func discoveryStatus(base string) Status {
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&h) != nil {
 		return status
 	}
-	if h.Components.MCP.Details.Tools.OK {
-		status.State = "ready"
-		status.Message = "隧道在线，MCP 工具发现成功；历史请求失败不代表当前连接异常。"
-	} else if h.Components.Dispatcher.Details.Failures > 0 {
-		status.State = "discovery_failed"
-		status.Message = "隧道在线，但请求分发曾失败，主 MCP 尚未完成工具发现。请检查 ChatGPT 连接认证配置。"
-		if h.Components.Harpoon.Details.TargetCount == 0 {
-			status.Message += " 当前未配置 Harpoon/OAuth 目标；此 stdio 连接使用本地专用令牌，不应选择 OAuth。"
-		}
+	evi := &status.Evidence
+	evi.ChildState = h.Components.MCP.Details.ChildState
+	evi.ChildGeneration = h.Components.MCP.Details.ChildGeneration
+	if !h.Runtime.StartedAt.IsZero() {
+		evi.GenerationStartedAt = h.Runtime.StartedAt.UnixMilli()
 	}
-	return status
+	evi.InitializeObserved = h.Components.MCP.Details.Initialize.OK
+	evi.ToolsObserved = h.Components.MCP.Details.Tools.OK
+	evi.Dispatched = h.Components.Dispatcher.Details.Completed
+	evi.DispatchFailures = h.Components.Dispatcher.Details.Failures
+	evi.Delivered = h.Components.ResponseDelivery.Details.Completed
+	evi.DeliveryFailures = h.Components.ResponseDelivery.Details.TerminalFailures
+	if !h.Components.ResponseDelivery.Details.LastCompleted.IsZero() {
+		evi.LastDeliveredAt = h.Components.ResponseDelivery.Details.LastCompleted.UnixMilli()
+	}
+	return deriveStatus(status, engine.MCPObservation{})
+}
+
+// Evidence sources intentionally have separate semantics. Official aggregate
+// delivery counters are not per-tool acknowledgements.
+type ConnectionEvidence struct {
+	ChildGeneration     string `json:"child_generation,omitempty"`
+	EvidenceSince       int64  `json:"evidence_since,omitempty"`
+	DiscoverObserved    bool   `json:"discover_observed"`
+	ObservedAt          int64  `json:"observed_at,omitempty"`
+	GenerationStartedAt int64  `json:"generation_started_at,omitempty"`
+	ChildState          string `json:"child_state,omitempty"`
+	InitializeObserved  bool   `json:"initialize_observed"`
+	ToolsObserved       bool   `json:"tools_observed"`
+	LastCallAt          int64  `json:"last_call_at,omitempty"`
+	LastGatewayCallAt   int64  `json:"last_gateway_call_at,omitempty"`
+	LastDeliveredAt     int64  `json:"last_delivered_at,omitempty"`
+	Dispatched          int    `json:"dispatched"`
+	DispatchFailures    int    `json:"dispatch_failures"`
+	Delivered           int    `json:"delivered"`
+	DeliveryFailures    int    `json:"delivery_failures"`
+}
+
+func deriveStatus(st Status, o engine.MCPObservation) Status {
+	if !st.Healthy || !st.Ready {
+		return st
+	}
+	e := &st.Evidence
+	current := func(t int64) bool {
+		return t > 0 && (max(e.GenerationStartedAt, e.EvidenceSince) == 0 || t >= max(e.GenerationStartedAt, e.EvidenceSince))
+	}
+	e.InitializeObserved = e.InitializeObserved || current(o.InitializedAt)
+	e.DiscoverObserved = current(o.DiscoveredAt)
+	e.ToolsObserved = e.ToolsObserved || current(o.ToolsListedAt)
+	if current(o.LastCallAt) {
+		e.LastCallAt = o.LastCallAt
+	}
+	if current(o.LastGatewayCallAt) {
+		e.LastGatewayCallAt = o.LastGatewayCallAt
+	}
+	switch {
+	case e.ChildState != "" && e.ChildState != "running":
+		st.State = "awaiting"
+		st.Message = "控制面在线，等待 MCP 子进程就绪"
+	case e.LastCallAt > 0:
+		st.State = "ready"
+		st.Message = "已确认 MCP 调用返回；远端交付统计单独观测"
+	case e.ToolsObserved:
+		st.State = "ready"
+		st.Message = "隧道在线，已确认 MCP 工具发现"
+	case e.LastGatewayCallAt > 0 && e.Delivered > 0:
+		st.State = "ready"
+		st.Message = "已验证鉴权网关调用及隧道响应交付；工具发现尚未观测"
+	case e.DispatchFailures > 0 && e.Delivered == 0:
+		st.State = "discovery_failed"
+		st.Message = "隧道在线，存在分发失败且尚无成功交付；请检查连接"
+	default:
+		st.State = "awaiting"
+		st.Message = "隧道在线，等待工具发现或实际调用证据"
+	}
+	return st
+}
+
+type generationSample struct {
+	id                string
+	observedAt, since int64
+}
+
+func (m *Manager) withObservation(name string, st Status) Status {
+	e := &st.Evidence
+	if e.ChildGeneration != "" && e.ObservedAt > 0 {
+		m.generationMu.Lock()
+		if m.generations == nil {
+			m.generations = map[string]generationSample{}
+		}
+		g := m.generations[name]
+		if e.ObservedAt >= g.observedAt {
+			if g.id != "" && g.id != e.ChildGeneration {
+				g.since = e.ObservedAt
+			}
+			g.id = e.ChildGeneration
+			g.observedAt = e.ObservedAt
+			m.generations[name] = g
+		}
+		e.EvidenceSince = g.since
+		m.generationMu.Unlock()
+	}
+	return deriveStatus(st, m.Store.MCP.Get(name))
 }

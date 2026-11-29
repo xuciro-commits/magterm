@@ -211,7 +211,7 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
-		return gateway.NewMCP(remote.Dispatch).Run(context.Background(), &mcp.StdioTransport{})
+		return gateway.ObserveMCP(gateway.NewMCPWithOptions(remote.Dispatch, gateway.ObservedMCPOptions(nil, remote.ObserveMCP)), remote.ObserveMCP).Run(context.Background(), &mcp.StdioTransport{})
 	}
 
 	remote, e := localRemote(false)

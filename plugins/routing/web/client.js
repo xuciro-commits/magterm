@@ -10,7 +10,7 @@ magterm.plugin("routing", ctx => {
   let main,stage,agents,terminals,hub,wires,sky,ledger,summary,indicator,clock;
   let visible=false, timer=0, raf=0, generation=0, previous=new Map(), flights=new Map(), waiting=new Map(), roster="";
   const outbound=new Set();
-  let seeded=false, busy=0;
+  let seeded=false, busy=0, connectionSnapshot=null, delivery;
   const motion=()=>!matchMedia("(prefers-reduced-motion: reduce)").matches;
   const shown=()=>visible && main && !main.hidden && !document.hidden;
   const stopFlight=()=>{ if(raf) cancelAnimationFrame(raf); raf=0; flights.clear(); waiting.clear(); outbound.clear(); sky?.replaceChildren(); };
@@ -116,6 +116,11 @@ magterm.plugin("routing", ctx => {
     cards(rows);
     summary.textContent="最近 "+rows.length+" 次调用 · "+rows.filter(r=>!r.ended).length+" 次等待返回";
     clock.textContent=new Date().toLocaleTimeString("zh-CN");
+    if(delivery){
+      const fresh=connectionSnapshot&&Date.now()-connectionSnapshot.received<15000&&!connectionSnapshot.data.tunnel_error;
+      const ts=fresh?connectionSnapshot.data.tunnels:[];
+      delivery.textContent=ts.length? "官方隧道累计交付 "+ts.reduce((n,t)=>n+(t.evidence?.delivered||0),0)+" 次 · 终止失败 "+ts.reduce((n,t)=>n+(t.evidence?.delivery_failures||0),0)+" 次（不与单次动画强行关联）": "隧道交付：暂无新鲜统计";
+    }
     if(!seeded){for(const r of rows)if(!r.ended)hold(r);seeded=true;}
     else for(const r of rows) {
       const old=previousForRender.get(key(r));if(!old||old.phase!==r.phase)play(r,old);
@@ -141,19 +146,21 @@ magterm.plugin("routing", ctx => {
   function close(){visible=false;generation++;clearTimeout(timer);timer=0;stopFlight();busy=0;}
   function mount(n){
     main=n;stage=n.querySelector(".rt-stage");agents=n.querySelector(".rt-srcs");terminals=n.querySelector(".rt-dsts");hub=n.querySelector(".rt-hub");wires=n.querySelector(".rt-wires");sky=n.querySelector(".rt-sky");
-    ledger=n.querySelector(".rt-ledger");summary=n.querySelector(".rt-summary");indicator=n.querySelector(".rt-live");clock=n.querySelector(".rt-clock");
+    ledger=n.querySelector(".rt-ledger");summary=n.querySelector(".rt-summary");indicator=n.querySelector(".rt-live");clock=n.querySelector(".rt-clock");delivery=n.querySelector(".rt-delivery");
     n.querySelector(".rt-refresh").onclick=()=>{close();open();};
   }
   const visibility=()=>{if(document.hidden)close();else if(main?.isConnected&&!main.hidden)open();};
   const resize=()=>{if(shown()){drawWires();for(const {dot,r} of waiting.values()){const p=edge(find(terminals,r.node),"left");if(p){dot.setAttribute("cx",p.x-6);dot.setAttribute("cy",p.y);}}}};
+  const onConnections=e=>{connectionSnapshot={data:e.detail,received:Date.now()};};
+  document.addEventListener("magterm:connection-snapshot",onConnections);
   document.addEventListener("visibilitychange",visibility);
   window.addEventListener("resize",resize);
-  ctx.onDispose(()=>{close(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);});
+  ctx.onDispose(()=>{close(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);});
   ctx.slots.add("page",{
     key:"routing",title:"路由",icon:'<path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
     html:`<div class="ag-lead"><span>实时观察智能体与执行终端之间的调用。</span><button class="secondary rt-refresh">刷新</button></div>
       <section class="rt"><div class="rt-head"><strong>Agent → Magterm → Terminal</strong><span class="rt-live">等待连接</span></div>
-      <div class="rt-summary">正在读取网关调用记录…</div><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>执行资源网关</small></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
+      <div class="rt-summary">正在读取网关调用记录…</div><p class="rt-note rt-delivery">隧道交付：等待统计</p><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>执行资源网关</small></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
       <div class="rt-foot"><span>实心 · 请求　空心 · 返回　红色 · 失败</span><span class="rt-clock"></span></div></section>
       <div class="ag-lead"><strong>最近调用</strong><span>仅记录调用元数据，不记录命令、凭证、输入或输出。</span></div><div class="list rt-ledger"></div>
       <p class="rt-note">节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期请查看会话页面。</p>`,

@@ -6,6 +6,7 @@ const $ = id => document.getElementById(id);
 let token = "", me = null, activeNode = "local";
 let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null, sshHosts = [], desktopInfo = null;
 let clientsCache = [], tunnels = [], locals = [];
+let connectionAbort = null, connectionSeen = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {};
 let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
@@ -250,6 +251,7 @@ $("switch-back-local").onclick = () => switchActiveNode("local");
 /* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
   window.magterm?.reset();
+  stopConnectionEvents(); connectionSeen=0; tunnelStale=localStale=true; observations={};
   rememberToken("");
   closeEditClient();
   closeRotate();
@@ -341,7 +343,7 @@ async function loginWith(value, restoring = false) {
     for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.admin;
     syncActiveNodeChrome();
     panel(me.admin ? "clients" : "overview");
-    if (me.admin) refreshBrowserConsole();
+    if (me.admin) {refreshBrowserConsole(); startConnectionEvents();}
     if (me.admin) window.magterm?.load(api, panel).catch(e => console.error("插件加载失败",e));
   } catch (err) {
     if (!restoring || err.status === 401 || err.status === 403) logout();
@@ -1230,7 +1232,7 @@ function copyControl(text, label = "复制") {
 }
 
 const tunnelState = s => ({
-  ready: "已接入 · MCP 隧道就绪", awaiting: "隧道在线 · 等待发现", discovery_failed: "工具发现异常",
+  ready: "已连接 · MCP 可用", awaiting: "隧道在线 · 待验证", discovery_failed: "工具发现异常",
   starting: "隧道启动中", connecting: "隧道连接中", stopped: "已暂停", revoked: "已撤销", error: "隧道异常"
 }[s] || s);
 
@@ -1285,7 +1287,7 @@ function buildAgentRestartButton(local) {
     try {
       await api("/integrations/local/" + encodeURIComponent(local.name) + "/restart", "POST");
       toast(target + " 已重启并加载最新配置");
-      await refreshClients();
+      await refreshClients(true);
     } catch (err) {
       btn.disabled = false;
       btn.classList.remove("busy");
@@ -1410,6 +1412,20 @@ function buildAgentInlineExpansion(c, t, local) {
   }
 
   if (t) {
+    addKV("连接证据", v => {
+      const e=t.evidence||{}, stamp=x=>x?new Date(x).toLocaleTimeString():"未观测";
+      const values=[
+        ["控制面",tunnelStale?"状态过期":t.ready?"在线":"未就绪"],
+        ["MCP 子进程",e.child_state||"未观测"],
+        ["协议握手 / 工具发现",(e.discover_observed?"server/discover":e.initialize_observed?"initialize":"未观测")+" / "+(e.tools_observed?"已观测":"未观测")],
+        ["最近 MCP 调用",stamp(e.last_call_at)],
+        ["最近鉴权网关调用",stamp(e.last_gateway_call_at)],
+        ["隧道累计交付",String(e.delivered||0)+" 次 · 失败 "+String(e.delivery_failures||0)],
+        ["最近隧道交付",stamp(e.last_delivered_at)]
+      ];
+      for(const [k,x] of values){const line=node("div",undefined,"ag-vl");line.append(node("span",k+"：","ag-ver"),node("span",x));v.append(line);}
+      v.append(node("div",t.message||"","ag-ver"));
+    });
     addKV("OpenAI 隧道", v => {
       const line = node("div", undefined, "ag-vl");
       line.append(node("code", t.tunnel_id, "ag-code"), copyControl(t.tunnel_id, "复制隧道 ID"));
@@ -1531,16 +1547,20 @@ function renderClients(clients) {
     const kindText = t ? "OpenAI 安全隧道" : local ? (localGuides[local.provider]?.[0] + " · 本地 stdio") : "Bearer 令牌";
     tLine.append(node("span", c.label || c.name, "name"), node("span", c.name + " · " + kindText, "ag-ver"));
 
-    const isOnline = !c.revoked && ((t && t.state === "ready") || (local && ["connected", "running"].includes(local.state)) || (!t && !local));
-    const isErr = c.revoked || (t && ["error", "discovery_failed"].includes(t.state)) || (local && local.state === "error");
+    const stale = t ? tunnelStale : local ? localStale : Date.now()-connectionSeen>15000;
+    const recent = observations[c.name]?.last_call_at || 0;
+    const isOnline = !c.revoked && !stale && ((t && t.state === "ready") || (local && ["connected", "running"].includes(local.state)) || (!t && !local && recent>0 && Date.now()-recent<60000));
+    const isErr = c.revoked || (!stale && ((t && ["error", "discovery_failed"].includes(t.state)) || (local && local.state === "error")));
     const st = node("div", undefined, "ag-st " + (isErr ? "bad" : isOnline ? "on" : "wait"));
     st.append(node("i", undefined, "ag-dot"));
-    const statusStr = c.revoked ? "已撤销" : t ? tunnelState(t.state) : local ? localState(local) : "已签发令牌";
+    const statusStr = c.revoked ? "已撤销" : t && !t.enabled ? "已暂停" : stale && (t || local) ? "状态待确认 · 同步中" : local?.restart_needed ? (local.effect_hint || "配置已更新 · 点右侧「重启」生效") : t ? tunnelState(t.state) : local ? (isOnline ? localState(local) : (local.effect_hint || localState(local))) : isOnline ? "最近 MCP 调用成功" : "已签发令牌 · 未验证在线";
+    st.title = local?.effect_hint || t?.message || local?.status_message || "";
+    const nodeSummary = (g.allowed_nodes || []).includes("*") ? "全部终端" : ("节点: " + (g.allowed_nodes || ["local"]).join(","));
     st.append(
       node("span", statusStr, "ag-st-t"),
+      node("span", g.confirm_before_exec ? "弹窗确认" : "静默 ✓", "ag-acc"),
       node("span", g.allow_pty ? "PTY ✓" : "无 PTY", "ag-acc"),
-      node("span", "节点: " + (g.allowed_nodes || ["local"]).join(","), "ag-acc"),
-      node("span", g.allow_remote_ingress ? ":18781 已开" : "仅本机口", "ag-acc")
+      node("span", nodeSummary, "ag-acc")
     );
     who.append(tLine, st);
     row.append(who);
@@ -1686,7 +1706,7 @@ function renderTunnelDetail() {
   close.type = "button";
   close.onclick = () => { closeRotate(); detailName = ""; renderTunnelDetail(); };
   head.append(title, close);
-  c.append(head, node("span", tunnelState(t.state), "tag active"));
+  c.append(head, node("span", tunnelStale?"状态待确认":tunnelState(t.state), "tag active"), node("p",t.message||""));
 }
 
 function selectProvider(value) {
@@ -1806,26 +1826,77 @@ $("copy-token").onclick = async () => {
   try { await navigator.clipboard.writeText($("issued-token").value); toast("已复制令牌"); } catch {}
 };
 
-async function refreshClients() {
-  const [cr, tr, lr] = await Promise.allSettled([api("/clients"), api("/integrations/chatgpt"), api("/integrations/local")]);
-  if (cr.status !== "fulfilled") throw cr.reason;
-  clientsCache = cr.value;
-  if (lr.status === "fulfilled") locals = lr.value;
-  if (tr.status === "fulfilled") { tunnels = tr.value.tunnels; tunnelAvailable = tr.value.available; }
+function paintConnections() {
+  if (!me?.admin) return;
   $("tunnel-availability").textContent = tunnelAvailable
     ? "已检测到官方 tunnel-client，可自动托管启动。"
     : "未检测到 tunnel-client（brew install openai/tools/tunnel-client）。";
   $("client-submit").disabled = clientSubmitting || (provider === "chatgpt" && !tunnelAvailable);
-
   const activeClients = clientsCache.filter(c => !c.revoked);
-  const onlineSessions = locals.filter(l => ["connected", "running"].includes(l.state)).length + tunnels.filter(t => t.state === "ready").length;
+  const onlineSessions = (localStale?0:locals.filter(l => ["connected", "running"].includes(l.state)).length) + (tunnelStale?0:tunnels.filter(t => t.state === "ready").length);
   $("badge-clients").textContent = activeClients.length;
   $("stat-clients").textContent = onlineSessions + " / " + activeClients.length;
-  $("stat-clients-sub").textContent = onlineSessions ? (onlineSessions + " 个 Agent 实时在线") : (activeClients.length + " 个已配置 Agent");
-
-  renderClients(clientsCache);
-  renderTunnelDetail();
+  $("stat-clients-sub").textContent = onlineSessions ? onlineSessions + " 个 Agent 接入已验证" : activeClients.length + " 个已配置 Agent";
+  renderClients(clientsCache); renderTunnelDetail();
 }
+async function refreshClients(force=true) {
+  const epoch=connectionSeen, sessionToken=token;
+  const fresh=!force && Date.now()-connectionSeen<10000;
+  const [cr,tr,lr] = await Promise.allSettled([api("/clients"),fresh?Promise.resolve(null):api("/integrations/chatgpt"),fresh?Promise.resolve(null):api("/integrations/local")]);
+  if(sessionToken!==token||!me?.admin)return;
+  if(cr.status!=="fulfilled")throw cr.reason;
+  clientsCache=cr.value;
+  if(!fresh&&connectionSeen===epoch){
+    localStale=lr.status!=="fulfilled";
+    tunnelStale=tr.status!=="fulfilled";
+    if(!localStale)locals=lr.value;
+    if(!tunnelStale){tunnels=tr.value.tunnels;tunnelAvailable=tr.value.available;}
+  }
+  paintConnections();
+}
+function stopConnectionEvents(){
+  clearTimeout(connectionRetry);connectionRetry=0;
+  if(connectionAbort){connectionAbort.abort();connectionAbort=null;}
+}
+function startConnectionEvents(){
+  if(connectionAbort||!me?.admin||document.hidden)return;
+  clearTimeout(connectionRetry);connectionRetry=0;
+  const ctrl=new AbortController();connectionAbort=ctrl;
+  const sessionToken=token;
+  (async()=>{
+    try{
+      const r=await fetch("/api/v1/integrations/status/events",{headers:{Authorization:"Bearer "+sessionToken,Accept:"text/event-stream"},signal:ctrl.signal,cache:"no-store"});
+      if(!r.ok||!r.body)throw Error("connection stream unavailable");
+      const reader=r.body.getReader(), decoder=new TextDecoder();let buffer="";
+      for(;;){
+        const {done,value}=await reader.read();if(done)break;
+        if(ctrl.signal.aborted||sessionToken!==token)return;
+        buffer+=decoder.decode(value,{stream:true});
+        let i;while((i=buffer.indexOf("\n\n"))>=0){
+          const frame=buffer.slice(0,i);buffer=buffer.slice(i+2);
+          const line=frame.split("\n").find(x=>x.startsWith("data: "));
+          if(!line)continue;
+          const snap=JSON.parse(line.slice(6));
+          connectionSeen=Date.now();tunnelStale=!!snap.tunnel_error;localStale=!!snap.local_error;
+          if(!tunnelStale){tunnels=snap.tunnels;tunnelAvailable=snap.available;}
+          if(!localStale)locals=snap.locals;
+          observations=snap.observations||{};
+          document.dispatchEvent(new CustomEvent("magterm:connection-snapshot",{detail:snap}));
+          paintConnections();
+        }
+        if(buffer.length>1048576)throw Error("oversized connection frame");
+      }
+    }catch(e){
+      if(!ctrl.signal.aborted&&sessionToken===token){tunnelStale=localStale=true;paintConnections();}
+    }finally{
+      if(connectionAbort===ctrl){connectionAbort=null;if(me?.admin&&!document.hidden)connectionRetry=setTimeout(startConnectionEvents,1200);}
+    }
+  })();
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden)stopConnectionEvents();
+  else if(me?.admin){if(Date.now()-connectionSeen>15000){tunnelStale=localStale=true;paintConnections();}startConnectionEvents();}
+});
 
 /* ==================== DESKTOP DRIVER (CUA DRIVER + MACOS TCC) ==================== */
 async function refreshDesktop() {
@@ -1924,7 +1995,7 @@ async function refresh(forceMeta = false) {
 
   if (needMeta) {
     lastMetaFetch = now;
-    if (me?.admin) {refreshClients().catch(showError);refreshBrowserConsole();}
+    if (me?.admin) {refreshClients(false).catch(showError);refreshBrowserConsole();}
     Promise.allSettled([api(nodePath("/runtime")), api("/nodes")]).then(([rtRes, ndRes]) => {
       if (rtRes?.status === "fulfilled") runtimeInfo = rtRes.value;
       if (ndRes?.status === "fulfilled") {
@@ -1992,6 +2063,13 @@ $("pg-form").onsubmit = async e => {
     const ms = Math.round(performance.now() - t0);
     $("pg-latency").textContent = ms + " ms · " + (res.is_error ? "NON-ZERO" : "OK");
     $("pg-output").textContent = res.text || "";
+    for(const item of res.native?.content || res.contents || []){
+      if(item.type==="image" && ["image/png","image/jpeg","image/gif"].includes(item.mimeType)){
+        const img=document.createElement("img");img.alt="MCP ImageContent";img.style.cssText="display:block;max-width:100%;max-height:480px;margin-top:8px";img.src="data:"+item.mimeType+";base64,"+item.data;$("pg-output").append(img);
+      } else if(item.type!=="text") $("pg-output").append(document.createTextNode("\n[MCP "+item.type+"]"));
+    }
+
+    if(res.structured||res.native?.structuredContent) $("pg-output").append(document.createTextNode("\n[StructuredContent]\n"+JSON.stringify(res.structured||res.native.structuredContent,null,2)));
     if (["exec", "session", "io"].includes(pgSelectedTool)) refresh().catch(() => {});
   } catch (err) {
     const ms = Math.round(performance.now() - t0);
@@ -2089,6 +2167,9 @@ setInterval(() => {
     fetch("/healthz",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error();browserFailures=0;}).catch(()=>{
       if(++browserFailures>=3) location.replace("about:blank");
     });
+  }
+  if (me?.admin && !document.hidden && connectionSeen && Date.now()-connectionSeen>15000 && connectionAbort) {
+    stopConnectionEvents();tunnelStale=localStale=true;paintConnections();startConnectionEvents();
   }
   if (me && !document.hidden) {
     refresh().catch(() => {});

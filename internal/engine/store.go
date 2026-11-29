@@ -18,7 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const Version = "0.8.0"
+const Version = "0.8.1"
 const MaxActive = 16
 const MaxLogBytes = 128 << 20
 const InternalSSHWorkspace = "__ssh__"
@@ -171,6 +171,7 @@ func (j Job) Active() bool { return j.State == "starting" || j.State == "running
 
 type Store struct {
 	Routes  RouteTrace
+	MCP     MCPObservations
 	DB      *sql.DB
 	Dir     string
 	SSH     *SSHPool

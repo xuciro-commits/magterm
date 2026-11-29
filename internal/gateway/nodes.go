@@ -243,7 +243,7 @@ func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 		if err != nil || p.Admin || !p.Grants.AllowRemoteIngress {
 			return nil
 		}
-		return NewMCP(LocalWithBase(store, p, baseURL))
+		return StoreMCP(store, p, LocalWithBase(store, p, baseURL))
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 4 << 20})
 
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {

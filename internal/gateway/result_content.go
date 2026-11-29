@@ -1,0 +1,137 @@
+package gateway
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"magterm/internal/engine"
+)
+
+// Explicit typed stdout is opt-in. No implicit filesystem reads, data URI
+// inference, or automatic conversion of arbitrary shell output.
+const maxTypedBytes = 4 << 20
+
+type ReplyContent struct {
+	Type     string                `json:"type"`
+	MIMEType string                `json:"mimeType,omitempty"`
+	Data     []byte                `json:"data,omitempty"`
+	Resource *mcp.ResourceContents `json:"resource,omitempty"`
+	URI      string                `json:"uri,omitempty"`
+	Name     string                `json:"name,omitempty"`
+}
+
+func typedEncoding(s string) bool {
+	switch s {
+	case "image", "audio", "resource", "resource_link", "json":
+		return true
+	}
+	return false
+}
+func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encoding string) (ToolReply, error) {
+	rep := ToolReply{Text: header, IsError: !j.Active() && j.State != "succeeded"}
+	if j.Persistent || j.Mode != "exec" {
+		return rep, errors.New("typed output requires a non-PTY exec job")
+	}
+	if j.Active() {
+		rep.Text += "\nTyped output pending; call io with the same job id and encoding after completion (cursor 0)."
+		return rep, nil
+	}
+	if rep.IsError {
+		return rep, nil
+	}
+	j, sl, err := s.ReadJobStream(p, j.ID, 0, maxTypedBytes+1, "all")
+	if err != nil {
+		return rep, err
+	}
+	if j.Truncated || sl.More || len(sl.Stdout)+len(sl.Stderr) > maxTypedBytes {
+		return rep, errors.New("typed output exceeds 4 MiB or was truncated; use base64 io slices or resize the output")
+	}
+	if len(sl.Stdout) == 0 {
+		return rep, errors.New("typed output has empty stdout")
+	}
+	if len(sl.Stderr) > 0 {
+		rep.Text += "\n[stderr]\n" + safeUTF8Window(sl.Stderr, j.ID)
+	}
+	data := sl.Stdout
+	mime := http.DetectContentType(data)
+	switch encoding {
+	case "image":
+		cfg, format, e := image.DecodeConfig(bytes.NewReader(data))
+		if e != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 40000000 {
+			return rep, errors.New("invalid or oversized PNG/JPEG/GIF image")
+		}
+		if format == "jpeg" {
+			mime = "image/jpeg"
+		} else {
+			mime = "image/" + format
+		}
+		rep.Contents = []ReplyContent{{Type: "image", MIMEType: mime, Data: data}}
+	case "audio":
+		if !strings.HasPrefix(mime, "audio/") {
+			return rep, errors.New("stdout is not recognized audio")
+		}
+		rep.Contents = []ReplyContent{{Type: "audio", MIMEType: mime, Data: data}}
+	case "resource":
+		rep.Contents = []ReplyContent{{Type: "resource", Resource: &mcp.ResourceContents{URI: "magterm://job/" + j.ID + "/stdout", MIMEType: mime, Blob: data}}}
+	case "resource_link":
+		var link struct {
+			URI      string `json:"uri"`
+			Name     string `json:"name"`
+			MIMEType string `json:"mimeType"`
+		}
+		if json.Unmarshal(data, &link) != nil {
+			return rep, errors.New("resource_link expects a JSON object with uri, name, optional mimeType")
+		}
+		u, e := url.Parse(link.URI)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || link.Name == "" || len(link.URI) > 4096 || len(link.Name) > 256 {
+			return rep, errors.New("resource_link requires an explicit HTTPS URI and name; no URL is fetched")
+		}
+		rep.Contents = []ReplyContent{{Type: "resource_link", URI: link.URI, Name: link.Name, MIMEType: link.MIMEType}}
+		rep.Text += "\n" + link.Name + ": " + link.URI
+	case "json":
+		var value map[string]any
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		if !json.Valid(data) || dec.Decode(&value) != nil || value == nil {
+			return rep, errors.New("json encoding requires one valid JSON object")
+		}
+		rep.Structured = value
+		// Standard text fallback for clients without structuredContent support.
+		rep.Text += "\n" + string(data)
+	}
+	if len(rep.Contents) > 0 {
+		rep.Text += fmt.Sprintf("\n%s output: %d bytes (%s). Native MCP payload included; model receipt unknown. If payload is not visible, report the limitation.", encoding, len(data), mime)
+	}
+	return rep, nil
+}
+func (r ToolReply) MCPResult() *mcp.CallToolResult {
+	if r.Native != nil {
+		return r.Native
+	}
+	out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: r.Text}}, IsError: r.IsError, StructuredContent: r.Structured}
+	for _, c := range r.Contents {
+		switch c.Type {
+		case "image":
+			out.Content = append(out.Content, &mcp.ImageContent{Data: c.Data, MIMEType: c.MIMEType})
+		case "audio":
+			out.Content = append(out.Content, &mcp.AudioContent{Data: c.Data, MIMEType: c.MIMEType})
+		case "resource":
+			if c.Resource != nil {
+				out.Content = append(out.Content, &mcp.EmbeddedResource{Resource: c.Resource})
+			}
+		case "resource_link":
+			out.Content = append(out.Content, &mcp.ResourceLink{URI: c.URI, Name: c.Name, MIMEType: c.MIMEType})
+		}
+	}
+	return out
+}

@@ -17,7 +17,7 @@
       <div class="login-head">
         <span class="bird-mark" aria-hidden="true"></span>
         <span>magterm</span>
-        <span class="ag-ver" id="version-badge">v0.8.0</span>
+        <span class="ag-ver" id="version-badge">v0.8.1</span>
       </div>
       <p class="login-desc">输入本机管理员令牌进入控制台（执行 <code>magterm dashboard</code> 可免粘贴直达）。</p>
       <div class="token-tools">
@@ -655,7 +655,7 @@
       <!-- ==================== VIEW 7: 5 PURE PRIMITIVES INSPECTOR ==================== -->
       <section id="playground" class="panel" hidden>
         <div class="ag-lead">
-          <span>直接检视 AI 收到的真实 MCP 纯文本响应（1 行状态头 + 零 JSON 转义污染的原生终端流）。</span>
+          <span>直接检视网关生成的 MCP 响应（文本、图片及结构化数据）；客户端模型是否收到须独立验收。</span>
         </div>
 
         <div class="playground-split">
@@ -677,7 +677,7 @@
                 <button type="button" class="secondary" id="pg-copy-res">复制输出</button>
               </div>
             </form>
-            <pre id="pg-output" class="pg-pre" style="border-radius:8px">// 点击上方「发送调用」查看 AI 实际收到的 MCP TextContent</pre>
+            <pre id="pg-output" class="pg-pre" style="border-radius:8px">// 点击「发送调用」查看网关生成的 MCP 结果</pre>
           </div>
         </div>
       </section>

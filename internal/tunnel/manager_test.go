@@ -50,3 +50,33 @@ func TestDiscoveryStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceStateGeneration(t *testing.T) {
+	base := Status{State: "awaiting", Healthy: true, Ready: true, Evidence: ConnectionEvidence{GenerationStartedAt: 100, ChildState: "running", Delivered: 9, DispatchFailures: 3}}
+	for _, c := range []struct {
+		name  string
+		obs   engine.MCPObservation
+		state string
+	}{
+		{"delivery alone is not proof", engine.MCPObservation{}, "awaiting"},
+		{"prior process", engine.MCPObservation{LastCallAt: 99}, "awaiting"},
+		{"cached tool catalog call", engine.MCPObservation{LastCallAt: 101}, "ready"},
+		{"old bridge fallback", engine.MCPObservation{LastGatewayCallAt: 101}, "ready"},
+		{"discovery", engine.MCPObservation{ToolsListedAt: 101}, "ready"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := deriveStatus(base, c.obs); got.State != c.state {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+	base.Evidence.EvidenceSince = 200
+	if got := deriveStatus(base, engine.MCPObservation{LastCallAt: 101}); got.State != "awaiting" {
+		t.Fatal("previous child evidence accepted", got)
+	}
+	base.Ready = false
+	base.State = "connecting"
+	if got := deriveStatus(base, engine.MCPObservation{LastCallAt: 201}); got.State != "connecting" {
+		t.Fatal("stale call overrides connectivity", got)
+	}
+}

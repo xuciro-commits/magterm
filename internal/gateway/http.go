@@ -445,6 +445,8 @@ func (s Server) Handler() http.Handler {
 	}))
 
 	s.registerTunnels(mux)
+	s.registerMCPObservation(mux)
+	s.registerConnectionEvents(mux)
 	s.registerLocalClients(mux)
 	s.registerNodes(mux)
 	s.registerDesktop(mux)
@@ -791,6 +793,9 @@ func (s Server) Handler() http.Handler {
 			base = "http://" + r.Host
 		}
 		v, e := LocalWithBase(s.Store, p, base)(r.Context(), r.PathValue("name"), raw)
+		if e == nil && !p.Admin {
+			s.Store.MCP.Record(p.Name, "gateway/call", v.IsError)
+		}
 		respond(w, v, e)
 	}))
 
@@ -803,7 +808,7 @@ func (s Server) Handler() http.Handler {
 		if base == "" {
 			base = "http://" + r.Host
 		}
-		return NewMCPForClient(LocalWithBase(s.Store, p, base), nil, p.Grants.ConfirmBeforeExec)
+		return StoreMCP(s.Store, p, LocalWithBase(s.Store, p, base))
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 4 << 20})
 	mux.Handle("/mcp", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) { mcpHTTP.ServeHTTP(w, r) }))
 
@@ -886,6 +891,8 @@ func (r Remote) Dispatch(ctx context.Context, name string, raw json.RawMessage) 
 		return ToolReply{}, e
 	}
 	var v ToolReply
-	e = json.Unmarshal(data, &v)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	e = dec.Decode(&v)
 	return v, e
 }

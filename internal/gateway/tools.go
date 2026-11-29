@@ -15,8 +15,11 @@ import (
 )
 
 type ToolReply struct {
-	Text    string `json:"text"`
-	IsError bool   `json:"is_error,omitempty"`
+	Text       string              `json:"text"`
+	IsError    bool                `json:"is_error,omitempty"`
+	Contents   []ReplyContent      `json:"contents,omitempty"`
+	Structured map[string]any      `json:"structured,omitempty"`
+	Native     *mcp.CallToolResult `json:"native,omitempty"`
 }
 
 type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
@@ -39,7 +42,7 @@ type ExecArgs struct {
 	WaitMs      *int              `json:"wait_ms,omitempty"`
 	Cols        uint16            `json:"cols,omitempty"`
 	Rows        uint16            `json:"rows,omitempty"`
-	Encoding    string            `json:"encoding,omitempty"` // "utf8" | "base64"
+	Encoding    string            `json:"encoding,omitempty" jsonschema:"stdout format: utf8 (default), base64 (lossless slices), image (PNG/JPEG/GIF), audio, resource, resource_link (HTTPS link JSON), json (object). Typed formats require completed non-PTY exec, max 4 MiB; use io with same encoding after yield."` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
 }
 
 type SessionArgs struct {
@@ -66,8 +69,8 @@ type IOArgs struct {
 	EOF         bool   `json:"eof,omitempty"`
 	Signal      string `json:"signal,omitempty"` // SIGINT, SIGTSTP, SIGCONT, SIGTERM, SIGKILL, SIGHUP, SIGQUIT, EOF
 	Cursor      *int64 `json:"cursor,omitempty"`
-	Stream      string `json:"stream,omitempty"`   // "all" | "stdout" | "stderr"
-	Encoding    string `json:"encoding,omitempty"` // "utf8" | "base64"
+	Stream      string `json:"stream,omitempty"`                                                                                                                                                                                                                                                                // "all" | "stdout" | "stderr"
+	Encoding    string `json:"encoding,omitempty" jsonschema:"stdout format: utf8 (default), base64 (lossless slices), image (PNG/JPEG/GIF), audio, resource, resource_link (HTTPS link JSON), json (object). Typed formats require completed non-PTY exec, max 4 MiB; use io with same encoding after yield."` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
 	YieldMs     *int   `json:"yield_ms,omitempty"`
 	WaitMs      *int   `json:"wait_ms,omitempty"`
 }
@@ -211,6 +214,41 @@ func Local(s *engine.Store, p engine.Principal) Dispatch {
 func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch {
 	return func(ctx context.Context, name string, raw json.RawMessage) (reply ToolReply, retErr error) {
 		dispatchStart := time.Now()
+		defer func() {
+			if retErr != nil || reply.IsError || p.Admin {
+				return
+			}
+			kinds := map[string]bool{}
+			for _, x := range reply.Contents {
+				kinds[x.Type] = true
+			}
+			if reply.Structured != nil {
+				kinds["json"] = true
+			}
+			if reply.Native != nil {
+				for _, x := range reply.Native.Content {
+					switch x.(type) {
+					case *mcp.ImageContent:
+						kinds["image"] = true
+					case *mcp.AudioContent:
+						kinds["audio"] = true
+					case *mcp.EmbeddedResource:
+						kinds["resource"] = true
+					case *mcp.ResourceLink:
+						kinds["resource_link"] = true
+					}
+				}
+				if reply.Native.StructuredContent != nil {
+					kinds["json"] = true
+				}
+			}
+			var list []string
+			for k := range kinds {
+				list = append(list, k)
+			}
+			s.MCP.RecordPayload(p.Name, list)
+		}()
+
 		// Observe real calls at the dispatch boundary, independent of the UI plugin.
 		// A route means a selected and authorized target, not proof of process start.
 		// A returned MCP call may still have an active background job.
@@ -296,6 +334,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return ToolReply{}, err
 			}
+			if typedEncoding(v.Encoding) && (v.PTY || v.KeepStdin) {
+				return ToolReply{}, errors.New("typed output requires non-PTY exec")
+			}
 			mode := "exec"
 			if v.PTY {
 				mode = "pty"
@@ -372,6 +413,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if j.Error != "" && exitVal == -1 {
 					hdr += " error=" + strconvQuote(j.Error)
 				}
+			}
+			if typedEncoding(v.Encoding) {
+				return typedReply(s, p, j, attachNodeHeader(hdr, j.Node), v.Encoding)
 			}
 			body := formatStreamBody(sl, j.Mode, v.Encoding, j.ID)
 			txt := hdr
@@ -522,6 +566,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if v.ID == "" {
 				return ToolReply{}, errors.New("请提供目标任务或会话 id")
 			}
+			if typedEncoding(v.Encoding) && (v.Stdin != "" || v.StdinBase64 != "" || v.Signal != "" || v.EOF) {
+				return ToolReply{}, errors.New("typed io is read-only")
+			}
 			var preCursor *int64
 			wroteOrSignaled := false
 			if v.Stdin != "" || v.StdinBase64 != "" || v.EOF {
@@ -604,6 +651,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				"id="+j.ID,
 			)
 			hdr := strings.Join(parts, " ")
+			if typedEncoding(v.Encoding) {
+				return typedReply(s, p, j, attachNodeHeader(hdr, j.Node), v.Encoding)
+			}
 			body := formatStreamBody(sl, j.Mode, v.Encoding, j.ID)
 			if body != "" {
 				hdr += "\n" + body
@@ -716,10 +766,7 @@ func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, rea
 		if err != nil {
 			return nil, nil, err
 		}
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: rep.Text}},
-			IsError: rep.IsError,
-		}, nil, nil
+		return rep.MCPResult(), nil, nil
 	})
 }
 
@@ -731,11 +778,11 @@ func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
 
 func NewMCPForClient(d Dispatch, opts *mcp.ServerOptions, confirmBeforeExec bool) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, opts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。", false, confirmBeforeExec)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；encoding=image/audio/resource/resource_link/json 可将完整 stdout 作为标准 MCP 图片、音频、内嵌资源或 JSON 对象返回（非 PTY，最多 4 MiB，后台任务完成后通过 io 同 encoding 读取）；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。", false, confirmBeforeExec)
 	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。", false, confirmBeforeExec)
-	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false, confirmBeforeExec)
+	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr；encoding=image/audio/resource/resource_link/json 可读取已完成非 PTY exec 的完整 stdout（最多 4 MiB）(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false, confirmBeforeExec)
 	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true, confirmBeforeExec)
-	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点(Local / Native SSH / Reliable SSH / Tailscale)及连接状态机与复用延迟。", true, confirmBeforeExec)
+	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点及连接状态。", true, confirmBeforeExec)
 	return s
 }
 

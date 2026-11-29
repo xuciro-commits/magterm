@@ -18,6 +18,23 @@ MCP 仅暴露 **5 项传输与会话原语**，不定义任何文件、进程或
 | `jobs` | `jobs -l` | 列出活跃持久会话与后台进程状态 |
 | `nodes` | 节点路由与复用池 | 列出当前客户端获准访问的计算节点、连接状态机（`ready`/`reconnecting`/`offline`）与 `ControlMaster` 复用延迟 |
 
+## 标准 MCP 多类型结果（v0.8.1）
+
+五项原语保持不变。非 PTY 的 `exec` 可显式指定 `encoding`：
+
+| encoding | 结果 |
+| --- | --- |
+| utf8 / base64 | 兼容原有文本 / 无损二进制切片 |
+| image | PNG、JPEG、GIF 的 MCP ImageContent |
+| audio | 可识别音频的 MCP AudioContent |
+| resource | stdout 作为 EmbeddedResource |
+| resource_link | 显式 HTTPS URI、name 的 JSON 对象作为 ResourceLink（不自动读取 URL） |
+| json | JSON 对象作为 StructuredContent，并保留原始文本 |
+
+例如 `{"command":"cat screenshot.png","encoding":"image"}`。类型化输出限制 4 MiB；任务让出后用同一 job id 的 `io` 和同一 encoding 读取完整 stdout。没有新增文件读取权限，客户端仍需具备原有执行授权。客户端是否展示多媒体由其自身决定。
+
+连接状态分别观测控制面、协议发现、鉴权调用和远端交付统计；通过 SSE 推送，断线时标记状态过期。兼容旧版 initialize 和新版 server/discover。
+
 ## 双层免装原生 SSH 架构
 
 只要本机能免密 SSH 登录目标设备（Mac mini、Linux 服务器、路由器或边缘工控机），**远端无需预装 Magterm 服务、无需配置节点令牌**即可获得与操作本机完全一致的原生体验：

@@ -103,6 +103,9 @@ func namedMCP(args []string) error {
 			activate()
 		}
 		return v, e
-	}, &mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }}, me.Grants.ConfirmBeforeExec)
-	return srv.Run(life, &mcp.StdioTransport{})
+	}, gateway.ObservedMCPOptions(&mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }}, remote.ObserveMCP), me.Grants.ConfirmBeforeExec)
+	return gateway.ObserveMCP(srv, func(ctx context.Context, method string, failed bool) {
+		activate()
+		remote.ObserveMCP(ctx, method, failed)
+	}).Run(life, &mcp.StdioTransport{})
 }
