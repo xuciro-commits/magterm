@@ -24,10 +24,10 @@ check:
 	go build ./...
 	go vet ./...
 	@test -z "$$(gofmt -l cmd internal plugins)"
-	@find internal/gateway/web plugins -name '*.js' -type f -exec node --check {} \;
+	@find internal/gateway/web plugins -name '*.js' -type f -exec sh -c 'for f do node --check "$$f" || exit 1; done' sh {} +
 	git diff --check
 	git diff --cached --check
-	node --test scripts/check-commit-msg.test.mjs
+	node --test scripts/check-commit-msg.test.mjs scripts/check-pre-commit.test.mjs
 
 verify: check test
 	mkdir -p bin
