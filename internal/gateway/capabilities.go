@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 const capabilityInstructions = "Magterm exposes five execution primitives. Call nodes with action=discover to list enabled node capabilities; nodes(action=describe, capability=ID, node=local, operation=TOOL) returns usage and parameter schemas. When Cua Driver is listed, use exec(capability=\"cua-driver\", operation=TOOL, arguments={...}) if proxy_allowed is true, or exec argv=[\"cua-driver\",\"list-tools\"] / describe TOOL otherwise. Use fresh AX element_token and delivery_mode=background without foreground escalation. Report image content based only on actual ImageContent blocks returned."

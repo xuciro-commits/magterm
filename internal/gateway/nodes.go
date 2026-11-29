@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 func isLocalNode(node string) bool {

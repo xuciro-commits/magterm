@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 type MCPObserver func(context.Context, string, bool)

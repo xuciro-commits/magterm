@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 const mcpLibraryInstructions = "Shared MCP servers: nodes(action=mcp/list) lists assigned servers, nodes(action=mcp/tools,capability=ID,cursor=...) lists tool names and descriptions, nodes(action=mcp/describe,capability=ID,operation=NAME) obtains the full schema. Invoke exec(node=listed_node,capability=ID,operation=NAME,arguments={...}). No need to install the server in the host."

@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -23,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 // Exact 219-byte NSKeyedArchiver empty NSArray produced by Gemini.app's SwiftData store.
@@ -359,7 +358,41 @@ func removeJSONMCPServer(targetPath, topKey string) {
 	}
 }
 
-var codexMagtermBlockRe = regexp.MustCompile(`(?ms)^\n?# --- magterm mcp start ---\n.*?# --- magterm mcp end ---\n?|^\[mcp_servers\.(?:"magterm"|magterm)\]\n(?:[^\[\n]*\n)*`)
+func stripCodexMagtermBlocks(input string) string {
+	lines := strings.Split(input, "\n")
+	out := make([]string, 0, len(lines))
+	inMarker := false
+	inSection := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "# --- magterm mcp start ---" {
+			if len(out) > 0 && out[len(out)-1] == "" {
+				out = out[:len(out)-1]
+			}
+			inMarker = true
+			continue
+		}
+		if inMarker {
+			if trimmed == "# --- magterm mcp end ---" {
+				inMarker = false
+			}
+			continue
+		}
+		if trimmed == "[mcp_servers.magterm]" || trimmed == `[mcp_servers."magterm"]` {
+			inSection = true
+			continue
+		}
+		if inSection {
+			if strings.HasPrefix(trimmed, "[") {
+				inSection = false
+			} else {
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
 
 func wireCodexTOML(storeDir, targetPath, exe string, args []string) error {
 	backupTargetOnce(storeDir, "codex", targetPath)
@@ -367,7 +400,7 @@ func wireCodexTOML(storeDir, targetPath, exe string, args []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	cleaned := codexMagtermBlockRe.ReplaceAllString(string(existing), "")
+	cleaned := stripCodexMagtermBlocks(string(existing))
 	cleaned = strings.TrimRight(cleaned, "\n")
 	argJSON, _ := json.Marshal(args)
 	exeJSON, _ := json.Marshal(exe)
@@ -393,7 +426,7 @@ func unwireCodexTOML(targetPath string) {
 	if err != nil {
 		return
 	}
-	cleaned := strings.TrimSpace(codexMagtermBlockRe.ReplaceAllString(string(existing), ""))
+	cleaned := strings.TrimSpace(stripCodexMagtermBlocks(string(existing)))
 	if cleaned != "" {
 		cleaned += "\n"
 	}

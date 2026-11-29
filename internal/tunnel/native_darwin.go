@@ -5,14 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,21 +31,33 @@ func launch(args ...string) (string, error) {
 	return string(b), e
 }
 
-var pidLine = regexp.MustCompile("(?m)^\\s*pid = ([0-9]+)\\s*$")
+var xmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
 
 func (n *native) loaded(t engine.Tunnel) (bool, int) {
 	b, e := launch("print", n.target(t))
 	if e != nil {
 		return false, 0
 	}
-	m := pidLine.FindStringSubmatch(b)
-	if len(m) < 2 {
-		return true, 0
+	for _, line := range strings.Split(b, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "pid = ")
+		if !ok || rest == "" {
+			continue
+		}
+		allDigits := true
+		for i := 0; i < len(rest); i++ {
+			if rest[i] < '0' || rest[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			pid, _ := strconv.Atoi(rest)
+			return true, pid
+		}
 	}
-	pid, _ := strconv.Atoi(m[1])
-	return true, pid
+	return true, 0
 }
-func x(s string) string { var b strings.Builder; _ = xml.EscapeText(&b, []byte(s)); return b.String() }
+func x(s string) string { return xmlEscaper.Replace(s) }
 
 // runtimeRevision binds a loaded LaunchAgent to the executable and profile
 // it was started with. The public version alone is insufficient for rebuilds.

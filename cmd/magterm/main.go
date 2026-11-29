@@ -14,13 +14,14 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
 	"magterm/internal/gateway"
+	"magterm/internal/mcp"
 	"magterm/internal/tunnel"
 	_ "magterm/plugins/all"
 )
@@ -120,6 +121,8 @@ func run(args []string) error {
 		fmt.Println(engine.Version)
 		return nil
 	case "worker":
+		debug.SetGCPercent(40)
+		debug.SetMemoryLimit(12 << 20)
 		f := flag.NewFlagSet("worker", flag.ContinueOnError)
 		home := f.String("home", "", "")
 		if e := f.Parse(args[1:]); e != nil {
@@ -135,6 +138,8 @@ func run(args []string) error {
 		defer s.Close()
 		return s.Worker(f.Arg(0))
 	case "serve":
+		debug.SetGCPercent(50)
+		debug.SetMemoryLimit(20 << 20)
 		f := flag.NewFlagSet("serve", flag.ContinueOnError)
 		addr := f.String("addr", defaultAddr, "监听地址")
 		allowRemote := f.Bool("allow-remote", false, "允许局域网或 Tailscale 节点访问")
@@ -204,6 +209,8 @@ func run(args []string) error {
 		}
 		return e
 	case "mcp":
+		debug.SetGCPercent(30)
+		debug.SetMemoryLimit(8 << 20)
 		if len(args) > 1 {
 			return namedMCP(args[1:])
 		}

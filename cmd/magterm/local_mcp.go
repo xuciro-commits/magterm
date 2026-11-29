@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
 	"magterm/internal/gateway"
+	"magterm/internal/mcp"
 )
 
 func namedMCP(args []string) error {

@@ -10,13 +10,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"magterm/internal/capability"
-	_ "modernc.org/sqlite"
+	_ "magterm/internal/sqlite"
 )
 
 const Version = "0.8.4"
@@ -27,9 +26,57 @@ const InternalSSHWorkspace = "__ssh__"
 var ErrNotFound = errors.New("未找到")
 var ErrDenied = errors.New("未授权")
 var ErrCapacity = errors.New("执行并发已达上限")
-var validName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
-var validJob = regexp.MustCompile("^[a-f0-9]{32}$")
-var validEnvKey = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
+
+type asciiMatcher func(string) bool
+
+func (m asciiMatcher) MatchString(s string) bool { return m(s) }
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+var validName = asciiMatcher(func(s string) bool {
+	if len(s) == 0 || len(s) > 64 || !isASCIIAlnum(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlnum(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+})
+
+var validJob = asciiMatcher(func(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+})
+
+var validEnvKey = asciiMatcher(func(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlnum(c) && c != '_' {
+			return false
+		}
+	}
+	return true
+})
 
 type Workspace struct {
 	Name     string   `json:"name"`

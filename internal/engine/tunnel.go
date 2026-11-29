@@ -5,12 +5,33 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
 
-var tunnelIDPattern = regexp.MustCompile("^tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}$")
+func isLowerAlnumRun(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+var tunnelIDPattern = asciiMatcher(func(s string) bool {
+	rest, ok := strings.CutPrefix(s, "tunnel_")
+	if !ok {
+		return false
+	}
+	if len(rest) == 32 {
+		return isLowerAlnumRun(rest)
+	}
+	if len(rest) == 37 && rest[4] == '_' {
+		return isLowerAlnumRun(rest[:4]) && isLowerAlnumRun(rest[5:])
+	}
+	return false
+})
 
 type Tunnel struct {
 	Name      string `json:"name"`

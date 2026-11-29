@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"magterm/internal/engine"
@@ -35,6 +34,8 @@ func escapeXML(s string) string {
 			out += "&gt;"
 		case '"':
 			out += "&quot;"
+		case '\'':
+			out += "&apos;"
 		default:
 			out += string(r)
 		}
@@ -93,10 +94,6 @@ func install() error {
 		return errors.New("服务已安装，请先卸载")
 	}
 	raw := renderServicePlist(exe, home)
-	var v any
-	if e = xml.Unmarshal([]byte(raw), &v); e != nil {
-		return e
-	}
 	if e = os.WriteFile(p, []byte(raw), 0600); e != nil {
 		return e
 	}

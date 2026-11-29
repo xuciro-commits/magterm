@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"structs"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -52,6 +54,7 @@ type desktopHost struct {
 	dragViews                                                  []objc.ID
 	container                                                  objc.ID
 	windowOnly                                                 bool
+	hiddenSeq                                                  atomic.Uint64
 }
 
 // The desktop shell only trusts a loopback gateway with its local admin token.
@@ -125,6 +128,13 @@ func desktopLaunch(args []string) error {
 		return fmt.Errorf("desktop [--tray|--window]")
 	}
 	windowOnly := len(args) == 1 && args[0] == "--window"
+	if windowOnly {
+		debug.SetGCPercent(50)
+		debug.SetMemoryLimit(16 << 20)
+	} else {
+		debug.SetGCPercent(30)
+		debug.SetMemoryLimit(8 << 20)
+	}
 	if err := os.MkdirAll(engine.DefaultDir(), 0700); err != nil {
 		return err
 	}
@@ -194,6 +204,10 @@ func desktopLaunch(args []string) error {
 				return
 			}
 		}},
+		{Cmd: sel("windowDidMiniaturize:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.scheduleIdleReclaim() }},
+		{Cmd: sel("windowDidDeminiaturize:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.cancelIdleReclaim() }},
+		{Cmd: sel("applicationDidHide:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.scheduleIdleReclaim() }},
+		{Cmd: sel("applicationDidUnhide:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.cancelIdleReclaim() }},
 		{Cmd: sel("applicationShouldTerminateAfterLastWindowClosed:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool { return h.windowOnly }},
 		{Cmd: sel("applicationShouldHandleReopen:hasVisibleWindows:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, _ bool) bool { h.openWindow(); return true }},
 		{Cmd: sel("trayClicked:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.trayClicked() }},
@@ -211,13 +225,15 @@ func desktopLaunch(args []string) error {
 	h.target = objc.ID(c).Send(sel("new"))
 	h.app.Send(sel("setDelegate:"), h.target)
 	h.installMainMenu()
-	bundle := cls("NSBundle").Send(sel("mainBundle"))
-	iconPath := bundle.Send(sel("pathForResource:ofType:"), str("AppIcon"), str("icns"))
-	if iconPath != 0 {
-		icon := cls("NSImage").Send(sel("alloc")).Send(sel("initWithContentsOfFile:"), iconPath)
-		if icon != 0 {
-			h.app.Send(sel("setApplicationIconImage:"), icon)
-			icon.Send(sel("release"))
+	if windowOnly {
+		bundle := cls("NSBundle").Send(sel("mainBundle"))
+		iconPath := bundle.Send(sel("pathForResource:ofType:"), str("AppIcon"), str("icns"))
+		if iconPath != 0 {
+			icon := cls("NSImage").Send(sel("alloc")).Send(sel("initWithContentsOfFile:"), iconPath)
+			if icon != 0 {
+				h.app.Send(sel("setApplicationIconImage:"), icon)
+				icon.Send(sel("release"))
+			}
 		}
 	}
 	if windowOnly {
@@ -293,6 +309,9 @@ func (h *desktopHost) installMainMenu() {
 	add(edit, "复制", "copy:", "c", command)
 	add(edit, "粘贴", "paste:", "v", command)
 	add(edit, "全选", "selectAll:", "a", command)
+	wm := submenu("窗口")
+	add(wm, "关闭窗口", "performClose:", "w", command)
+	add(wm, "最小化", "performMiniaturize:", "m", command)
 	h.app.Send(sel("setMainMenu:"), main)
 	main.Send(sel("release"))
 }
@@ -304,6 +323,8 @@ func (h *desktopHost) addMenu(title, action string) {
 	m.Send(sel("release"))
 }
 func (h *desktopHost) trayClicked() {
+	pool := cls("NSAutoreleasePool").Send(sel("new"))
+	defer pool.Send(sel("drain"))
 	ev := h.app.Send(sel("currentEvent"))
 	if ev != 0 && uint64(ev.Send(sel("type"))) == 4 {
 		if h.panel != 0 {
@@ -326,6 +347,8 @@ func (h *desktopHost) trayClicked() {
 	h.panel.Send(sel("showRelativeToRect:ofView:preferredEdge:"), bounds, h.button, uint64(1))
 }
 func (h *desktopHost) refresh() {
+	pool := cls("NSAutoreleasePool").Send(sel("new"))
+	defer pool.Send(sel("drain"))
 	if h.label == 0 {
 		return
 	}
@@ -501,6 +524,8 @@ func (h *desktopHost) openBrowser() {
 // The webview reports geometry only. The actual drag starts synchronously from
 // a real AppKit mouse-down; buttons, links and editable content remain WebKit's.
 func (h *desktopHost) setDragRegions(message objc.ID) {
+	pool := cls("NSAutoreleasePool").Send(sel("new"))
+	defer pool.Send(sel("drain"))
 	if message.Send(sel("webView")) != h.web {
 		return
 	}
@@ -556,4 +581,21 @@ func (h *desktopHost) setDragRegions(message objc.ID) {
 		h.container.Send(sel("addSubview:positioned:relativeTo:"), view, int64(1), h.web)
 		h.dragViews = append(h.dragViews, view)
 	}
+}
+
+func (h *desktopHost) scheduleIdleReclaim() {
+	if !h.windowOnly {
+		return
+	}
+	seq := h.hiddenSeq.Add(1)
+	go func() {
+		time.Sleep(2 * time.Minute)
+		if h.hiddenSeq.Load() == seq {
+			os.Exit(0)
+		}
+	}()
+}
+
+func (h *desktopHost) cancelIdleReclaim() {
+	h.hiddenSeq.Add(1)
 }

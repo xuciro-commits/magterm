@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
-	"regexp"
 	"sort"
 	"sync"
 
@@ -27,7 +26,23 @@ type Manifest struct {
 
 var mu sync.RWMutex
 var entries = map[string]Manifest{}
-var idPattern = regexp.MustCompile("^[a-z][a-z0-9-]*$")
+
+type asciiMatcher func(string) bool
+
+func (m asciiMatcher) MatchString(s string) bool { return m(s) }
+
+var idPattern = asciiMatcher(func(s string) bool {
+	if len(s) == 0 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+})
 
 func Register(m Manifest) {
 	mu.Lock()

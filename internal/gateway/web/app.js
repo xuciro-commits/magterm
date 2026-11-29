@@ -2204,7 +2204,7 @@ document.addEventListener("keydown", e => {
 // An old browser tab stops executing the console after its listener disappears.
 let browserFailures=0;
 setInterval(() => {
-  if (!document.documentElement.classList.contains("native-desktop")) {
+  if (!document.documentElement.classList.contains("native-desktop") && (!document.hidden || browserFailures > 0)) {
     fetch("/healthz",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error();browserFailures=0;}).catch(()=>{
       if(++browserFailures>=3) location.replace("about:blank");
     });

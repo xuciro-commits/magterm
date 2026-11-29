@@ -2,19 +2,16 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"net/http"
 	"net/url"
 	"strings"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 // Explicit typed stdout is opt-in. No implicit filesystem reads, data URI
@@ -66,15 +63,11 @@ func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encod
 	mime := http.DetectContentType(data)
 	switch encoding {
 	case "image":
-		cfg, format, e := image.DecodeConfig(bytes.NewReader(data))
-		if e != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 40000000 {
+		w, h, format, ok := decodeImageHeader(data)
+		if !ok || w <= 0 || h <= 0 || int64(w)*int64(h) > 40000000 {
 			return rep, errors.New("invalid or oversized PNG/JPEG/GIF image")
 		}
-		if format == "jpeg" {
-			mime = "image/jpeg"
-		} else {
-			mime = "image/" + format
-		}
+		mime = "image/" + format
 		rep.Contents = []ReplyContent{{Type: "image", MIMEType: mime, Data: data}}
 	case "audio":
 		if !strings.HasPrefix(mime, "audio/") {
@@ -134,4 +127,56 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 		}
 	}
 	return out
+}
+
+func decodeImageHeader(b []byte) (int, int, string, bool) {
+	if len(b) >= 24 && string(b[:8]) == "\x89PNG\r\n\x1a\n" && string(b[12:16]) == "IHDR" {
+		w := int(binary.BigEndian.Uint32(b[16:20]))
+		h := int(binary.BigEndian.Uint32(b[20:24]))
+		return w, h, "png", true
+	}
+	if len(b) >= 10 && (string(b[:6]) == "GIF87a" || string(b[:6]) == "GIF89a") {
+		w := int(binary.LittleEndian.Uint16(b[6:8]))
+		h := int(binary.LittleEndian.Uint16(b[8:10]))
+		return w, h, "gif", true
+	}
+	if len(b) >= 4 && b[0] == 0xFF && b[1] == 0xD8 {
+		i := 2
+		for i+1 < len(b) {
+			if b[i] != 0xFF {
+				return 0, 0, "", false
+			}
+			for i < len(b) && b[i] == 0xFF {
+				i++
+			}
+			if i >= len(b) {
+				break
+			}
+			marker := b[i]
+			i++
+			if marker == 0xD9 || marker == 0xDA {
+				break
+			}
+			if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+				continue
+			}
+			if i+2 > len(b) {
+				return 0, 0, "", false
+			}
+			segLen := int(binary.BigEndian.Uint16(b[i : i+2]))
+			if segLen < 2 || i+segLen > len(b) {
+				return 0, 0, "", false
+			}
+			if (marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF) {
+				if segLen < 7 {
+					return 0, 0, "", false
+				}
+				h := int(binary.BigEndian.Uint16(b[i+3 : i+5]))
+				w := int(binary.BigEndian.Uint16(b[i+5 : i+7]))
+				return w, h, "jpeg", true
+			}
+			i += segLen
+		}
+	}
+	return 0, 0, "", false
 }

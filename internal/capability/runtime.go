@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"magterm/internal/mcp"
 )
 
 type lease struct {

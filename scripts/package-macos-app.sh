@@ -12,7 +12,7 @@ DEST_APP="${MAGTERM_APP_PATH:-/Applications/${APP_NAME}.app}"
 
 mkdir -p "$ROOT_DIR/bin"
 TMP_BIN="$ROOT_DIR/bin/.magterm.build.$$"
-CGO_ENABLED=0 go build -trimpath -o "$TMP_BIN" ./cmd/magterm
+CGO_ENABLED=0 go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o "$TMP_BIN" ./cmd/magterm
 chmod 0755 "$TMP_BIN"
 
 VERSION="$("$TMP_BIN" --version 2>/dev/null || echo "0.8.4")"

@@ -12,12 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
-
-	"gopkg.in/yaml.v3"
 )
 
 //go:embed skills/computer-use/SKILL.md
@@ -29,7 +26,27 @@ const skillMaxBytes = 16 << 20
 // Keep a single read within the existing 8 MiB gateway JSON transport.
 const skillMaxFile = 4 << 20
 
-var skillNameRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+var skillNameRE = asciiMatcher(func(s string) bool {
+	if len(s) == 0 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	prevDash := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' {
+			if prevDash {
+				return false
+			}
+			prevDash = true
+			continue
+		}
+		prevDash = false
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+})
 
 type SkillResource struct {
 	URI    string `json:"uri"`
@@ -81,8 +98,8 @@ func skillFrontmatter(b []byte) (map[string]any, error) {
 	if len(front) > 64<<10 {
 		return nil, errors.New("skill frontmatter exceeds 64 KiB")
 	}
-	var fm map[string]any
-	if e := yaml.Unmarshal([]byte(front), &fm); e != nil {
+	fm, e := parseSimpleYAMLMap(front)
+	if e != nil {
 		return nil, e
 	}
 	name, _ := fm["name"].(string)
@@ -365,4 +382,152 @@ func (s *Store) ReadSkillFile(p Principal, uri string) (SkillFile, error) {
 // Exact immutable bytes are used for all reads, including binary assets.
 func (f SkillFile) IsText() bool {
 	return utf8.Valid(f.Data) && !bytes.ContainsRune(f.Data, 0) && (strings.HasPrefix(f.MIMEType, "text/") || strings.Contains(f.MIMEType, "json") || strings.Contains(f.MIMEType, "xml"))
+}
+
+func parseYAMLScalar(s string) (any, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "~" || s == "null" {
+		return nil, nil
+	}
+	if strings.HasPrefix(s, "\"") {
+		if !strings.HasSuffix(s, "\"") || len(s) < 2 {
+			return nil, errors.New("unclosed double quote in YAML")
+		}
+		var out string
+		if e := json.Unmarshal([]byte(s), &out); e != nil {
+			return nil, e
+		}
+		return out, nil
+	}
+	if strings.HasPrefix(s, "'") {
+		if !strings.HasSuffix(s, "'") || len(s) < 2 {
+			return nil, errors.New("unclosed single quote in YAML")
+		}
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'"), nil
+	}
+	if s == "true" {
+		return true, nil
+	}
+	if s == "false" {
+		return false, nil
+	}
+	if strings.HasPrefix(s, "[") || strings.HasPrefix(s, "{") {
+		var v any
+		if e := json.Unmarshal([]byte(s), &v); e != nil {
+			return nil, e
+		}
+		return v, nil
+	}
+	return s, nil
+}
+
+func parseSimpleYAMLMap(src string) (map[string]any, error) {
+	out := map[string]any{}
+	lines := strings.Split(src, "\n")
+	for i := 0; i < len(lines); {
+		raw := lines[i]
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			i++
+			continue
+		}
+		if strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t") {
+			return nil, errors.New("unexpected indentation in YAML frontmatter")
+		}
+		colon := strings.IndexByte(raw, ':')
+		if colon <= 0 {
+			return nil, errors.New("invalid YAML key-value line")
+		}
+		key := strings.TrimSpace(raw[:colon])
+		rest := strings.TrimSpace(raw[colon+1:])
+		i++
+		if rest == "|" || rest == ">" || rest == "|-" || rest == ">-" {
+			fold := strings.HasPrefix(rest, ">")
+			var block []string
+			baseIndent := 0
+			for i < len(lines) {
+				nl := lines[i]
+				if strings.TrimSpace(nl) == "" {
+					block = append(block, "")
+					i++
+					continue
+				}
+				ind := len(nl) - len(strings.TrimLeft(nl, " "))
+				if ind == 0 {
+					break
+				}
+				if baseIndent == 0 {
+					baseIndent = ind
+				}
+				cut := min(ind, baseIndent)
+				block = append(block, nl[cut:])
+				i++
+			}
+			sep := "\n"
+			if fold {
+				sep = " "
+			}
+			out[key] = strings.TrimSpace(strings.Join(block, sep))
+			continue
+		}
+		if rest != "" {
+			val, err := parseYAMLScalar(rest)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = val
+			continue
+		}
+		// Nested map or list block
+		var subLines []string
+		for i < len(lines) {
+			nl := lines[i]
+			t := strings.TrimSpace(nl)
+			if t == "" || strings.HasPrefix(t, "#") {
+				i++
+				continue
+			}
+			if !strings.HasPrefix(nl, " ") && !strings.HasPrefix(nl, "\t") {
+				break
+			}
+			subLines = append(subLines, nl)
+			i++
+		}
+		if len(subLines) == 0 {
+			out[key] = nil
+			continue
+		}
+		first := strings.TrimSpace(subLines[0])
+		if strings.HasPrefix(first, "- ") || first == "-" {
+			var arr []any
+			for _, sl := range subLines {
+				st := strings.TrimSpace(sl)
+				if !strings.HasPrefix(st, "-") {
+					return nil, errors.New("mixed list and map in YAML")
+				}
+				v, err := parseYAMLScalar(strings.TrimSpace(st[1:]))
+				if err != nil {
+					return nil, err
+				}
+				arr = append(arr, v)
+			}
+			out[key] = arr
+		} else {
+			subMap := map[string]any{}
+			for _, sl := range subLines {
+				st := strings.TrimSpace(sl)
+				sc := strings.IndexByte(st, ':')
+				if sc <= 0 {
+					return nil, errors.New("invalid nested YAML entry")
+				}
+				v, err := parseYAMLScalar(st[sc+1:])
+				if err != nil {
+					return nil, err
+				}
+				subMap[strings.TrimSpace(st[:sc])] = v
+			}
+			out[key] = subMap
+		}
+	}
+	return out, nil
 }

@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
+	"magterm/internal/mcp/jsonrpc"
 )
 
 const SkillsExtensionID = "io.modelcontextprotocol/skills"
