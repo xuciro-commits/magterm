@@ -18,6 +18,12 @@ MCP 的 **5 项核心执行原语** 保留原生终端语义；标准资源与 S
 | `jobs` | `jobs -l` | 列出活跃持久会话与后台进程状态 |
 | `nodes` | 节点路由与复用池 | 列出当前客户端获准访问的计算节点、连接状态机（`ready`/`reconnecting`/`offline`）与 `ControlMaster` 复用延迟 |
 
+## MCP 资源库
+
+资源库 → MCP 服务器 → 添加 MCP。选择本机程序、HTTP 服务或已连接的 SSH 终端，保存后启用、检查连接并分配智能体。HTTP 支持 Streamable HTTP 与可选 Bearer 令牌，SSH 复用已有连接，无需远端安装 Magterm。支持按需工具摘要、完整 Schema 与类型化调用；不全量铺开下游工具。
+
+五个执行原语保留：`nodes(action=mcp/list)` 查找已授权服务，`nodes(action=mcp/tools,capability=ID)` 查看工具，`nodes(action=mcp/describe,capability=ID,operation=NAME)` 获取 Schema，`exec(node=listed_node,capability=ID,operation=NAME,arguments={...})` 调用。当前调用超时 18 秒，长任务异步续读、OAuth 登录、旧式 HTTP SSE 与通用下游资源/提示转发尚未接入；关闭资源不撤回已有完整 Shell 权限。
+
 ## Skills（v0.8.3）
 
 资源库 → Skills → 导入技能文件夹（含 SKILL.md 和附件），检查清单后启用、分配给 Agent。内置 computer-use 技能提供后台桌面操作指南，不会增加执行权限。支持 SEP-2640 标准扩展 skills/list、skills/get 与 resources/read，以及旧宿主的 nodes(action=skills/list|skills/get|skills/read) 兼容入口。每个文件都有 SHA-256 清单；导入默认关闭，按 Agent 授权，不修改原始文件。现阶段为网关托管快照；终端/项目扫描和第三方 MCP 通用注册尚未开放。
