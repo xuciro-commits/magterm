@@ -1,8 +1,10 @@
-# QuickRun
+# Magterm
 
-透明的本地与跨网络原生执行基础设施（纯 Go 单二进制，`CGO_ENABLED=0`，远端机器零预装依赖）。
+通用智能体执行资源网关（Agent → Magterm → Terminal）。本机是一个执行节点，SSH 远端无需预装 Magterm。纯 Go 单二进制（`CGO_ENABLED=0`）。
 
-QuickRun 不重新封装操作系统命令，也不充当另一套 IDE：AI 直接使用熟悉的原生 Unix / Shell 命令工作，底层完整保留登录环境、独立 `stdout`/`stderr`、原始 `stdin`、无损二进制字节流、退出码与信号、POSIX PTY 伪终端、跨轮次持久化会话，以及对命令语义完全透明的跨设备连接。
+产品边界、MCP/CLI/Skill 归属和演进路线见 [产品架构](docs/product-architecture.md)。macOS 原生桌面入口与 Web 管理控制台共用后台服务；退出桌面界面不会停止网关。
+
+Magterm 不重新封装操作系统命令，也不充当另一套 IDE：AI 直接使用熟悉的原生 Unix / Shell 命令工作，底层完整保留登录环境、独立 `stdout`/`stderr`、原始 `stdin`、无损二进制字节流、退出码与信号、POSIX PTY 伪终端、跨轮次持久化会话，以及对命令语义完全透明的跨设备连接。
 
 ## 核心架构与五项纯净原语
 
@@ -18,26 +20,28 @@ MCP 仅暴露 **5 项传输与会话原语**，不定义任何文件、进程或
 
 ## 双层免装原生 SSH 架构
 
-只要本机能免密 SSH 登录目标设备（Mac mini、Linux 服务器、路由器或边缘工控机），**远端无需预装 QuickRun 服务、无需配置节点令牌**即可获得与操作本机完全一致的原生体验：
+只要本机能免密 SSH 登录目标设备（Mac mini、Linux 服务器、路由器或边缘工控机），**远端无需预装 Magterm 服务、无需配置节点令牌**即可获得与操作本机完全一致的原生体验：
 
 - **Native SSH (`mode: "ssh"`)**：基于 OpenSSH `ControlMaster` 长连接复用（`ControlPersist=10m`）单跳直连执行，局域网/Tailnet 短命令延迟低至 `~10–30ms`。
-- **Reliable SSH (`mode: "reliable_ssh"`)**：按需在远端 `~/.cache/quickrun-remote/<id>/` 拉起零依赖 POSIX 守护进程组，即使 SSH/Tailscale 网络闪断，远端构建与测试任务依然持续运行，恢复网络后按精确字节游标无损续传日志且绝不重复执行。
+- **Reliable SSH (`mode: "reliable_ssh"`)**：按需在远端 `~/.cache/magterm-remote/<id>/` 拉起零依赖 POSIX 守护进程组，即使 SSH/Tailscale 网络闪断，远端构建与测试任务依然持续运行，恢复网络后按精确字节游标无损续传日志且绝不重复执行。
 
 ## 三权分立的显式安全边界
 
 1. **目录与完整 Shell 权限**：工作区独立控制是否开启完整 Shell（否则仅允许白名单程序），客户端独立控制是否允许创建交互式 **PTY 伪终端**（`allow_pty`）。
 2. **跨节点路由权限**：客户端默认仅允许访问 `["local"]`；必须显式勾选目标远端节点（`allowed_nodes`）才可跨机执行。
-3. **远程网络暴露权限**：管理控制台固定绑定回环 `127.0.0.1:18780`；供 Tailscale Serve / Funnel / Aperture 使用的受限入口独立监听 `127.0.0.1:18781/mcp`，强制拒绝管理员令牌，且仅放行显式开启 `allow_remote_ingress=true` 的 `qr_` 客户端令牌。
+3. **远程网络暴露权限**：管理控制台固定绑定回环 `127.0.0.1:18780`；供 Tailscale Serve / Funnel / Aperture 使用的受限入口独立监听 `127.0.0.1:18781/mcp`，强制拒绝管理员令牌，且仅放行显式开启 `allow_remote_ingress=true` 的 `mt_` 客户端令牌。
 
 ## 快速使用与验证
 
 ```sh
 make build
 go test -race -count=1 ./...
-QUICKRUN_PLAYWRIGHT=/path/to/playwright/package.json node scripts/smoke.mjs
+MAGTERM_PLAYWRIGHT=/path/to/playwright/package.json node scripts/smoke.mjs
 
-./bin/quickrun install                                           # 安装/重载 macOS LaunchAgent 常驻守护进程
-./bin/quickrun node add macserver macserver --mode reliable_ssh  # 免装远端服务一键挂载 SSH 节点
-./bin/quickrun token                                             # 获取本机控制台管理员令牌
-./bin/quickrun dashboard                                         # 打开 http://127.0.0.1:18780 控制面
+./bin/magterm install                                           # 安装/重载 macOS LaunchAgent 常驻守护进程
+./bin/magterm node add macserver macserver --mode reliable_ssh  # 免装远端服务一键挂载 SSH 节点
+./bin/magterm token                                             # 获取本机控制台管理员令牌
+./bin/magterm desktop                                           # macOS 原生桌面窗口与状态栏
+./bin/magterm desktop --tray                                    # 仅启动状态栏
+./bin/magterm dashboard                                         # 保留浏览器 Web 控制面
 ```

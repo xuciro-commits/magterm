@@ -57,7 +57,7 @@ func (s *Store) CreateTunnel(p Principal, v TunnelCreate) (Tunnel, error) {
 	if err != nil {
 		return t, err
 	}
-	token = "qr_" + token
+	token = "mt_" + token
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return t, err

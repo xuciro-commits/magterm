@@ -71,7 +71,7 @@ func UserShell() string {
 func probeUserLoginEnv() []string {
 	base := cleanEnv()
 	sh := UserShell()
-	const sentinel = "__QUICKRUN_LOGIN_ENV_BEGIN__"
+	const sentinel = "__MAGTERM_LOGIN_ENV_BEGIN__"
 	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 	defer cancel()
 
@@ -97,7 +97,7 @@ func probeUserLoginEnv() []string {
 		if !ok || k == "" {
 			continue
 		}
-		if strings.HasPrefix(k, "QUICKRUN_") || k == "_" || k == "SHLVL" || k == "PWD" || k == "OLDPWD" {
+		if strings.HasPrefix(k, "MAGTERM_") || k == "_" || k == "SHLVL" || k == "PWD" || k == "OLDPWD" {
 			continue
 		}
 		parsed[k] = v

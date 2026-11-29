@@ -4,68 +4,32 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-APP_NAME="QuickRun"
-BUNDLE_ID="dev.quickrun.app"
-BIN_PATH="$ROOT_DIR/bin/quickrun"
+APP_NAME="Magterm"
+BUNDLE_ID="dev.magterm.app"
+BIN_PATH="$ROOT_DIR/bin/magterm"
 STAGE_APP="$ROOT_DIR/bin/${APP_NAME}.app"
-DEST_APP="${QUICKRUN_APP_PATH:-/Applications/${APP_NAME}.app}"
+DEST_APP="${MAGTERM_APP_PATH:-/Applications/${APP_NAME}.app}"
 
 mkdir -p "$ROOT_DIR/bin"
-TMP_BIN="$ROOT_DIR/bin/.quickrun.build.$$"
-CGO_ENABLED=0 go build -trimpath -o "$TMP_BIN" ./cmd/quickrun
+TMP_BIN="$ROOT_DIR/bin/.magterm.build.$$"
+CGO_ENABLED=0 go build -trimpath -o "$TMP_BIN" ./cmd/magterm
 chmod 0755 "$TMP_BIN"
 
 VERSION="$("$TMP_BIN" --version 2>/dev/null || echo "0.8.0")"
 
 rm -rf "$STAGE_APP"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
-cp "$TMP_BIN" "$STAGE_APP/Contents/MacOS/quickrun"
-chmod 0755 "$STAGE_APP/Contents/MacOS/quickrun"
+cp "$TMP_BIN" "$STAGE_APP/Contents/MacOS/magterm"
+chmod 0755 "$STAGE_APP/Contents/MacOS/magterm"
 
-# Generate native AppIcon.icns once and cache in .build/AppIcon.icns
-mkdir -p "$ROOT_DIR/.build"
-ICON_CACHE="$ROOT_DIR/.build/AppIcon.icns"
-if [[ ! -f "$ICON_CACHE" ]] && command -v swift >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-  TMP_ICONSET="$(mktemp -d)/AppIcon.iconset"
-  mkdir -p "$TMP_ICONSET"
-  swift - "$TMP_ICONSET" <<'SWIFT' >/dev/null 2>&1 || true
-import AppKit
-let outDir = CommandLine.arguments[1]
-let sizes = [16, 32, 64, 128, 256, 512, 1024]
-for sz in sizes {
-    let img = NSImage(size: NSSize(width: sz, height: sz))
-    img.lockFocus()
-    let rect = NSRect(x: Double(sz)*0.08, y: Double(sz)*0.08, width: Double(sz)*0.84, height: Double(sz)*0.84)
-    let path = NSBezierPath(roundedRect: rect, xRadius: Double(sz)*0.20, yRadius: Double(sz)*0.20)
-    NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 1.0).setFill()
-    path.fill()
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedSystemFont(ofSize: Double(sz)*0.40, weight: .bold),
-        .foregroundColor: NSColor(calibratedRed: 0.35, green: 0.72, blue: 1.0, alpha: 1.0)
-    ]
-    let s = NSString(string: ">_")
-    let tsize = s.size(withAttributes: attrs)
-    s.draw(at: NSPoint(x: (Double(sz)-tsize.width)/2.0, y: (Double(sz)-tsize.height)/2.0), withAttributes: attrs)
-    img.unlockFocus()
-    if let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-       let png = rep.representation(using: .png, properties: [:]) {
-        if sz <= 512 {
-            try? png.write(to: URL(fileURLWithPath: "\(outDir)/icon_\(sz)x\(sz).png"))
-        }
-        if sz >= 32 {
-            let half = sz / 2
-            try? png.write(to: URL(fileURLWithPath: "\(outDir)/icon_\(half)x\(half)@2x.png"))
-        }
-    }
-}
-SWIFT
-  iconutil -c icns "$TMP_ICONSET" -o "$ICON_CACHE" >/dev/null 2>&1 || true
-  rm -rf "$(dirname "$TMP_ICONSET")"
-fi
-
-if [[ -f "$ICON_CACHE" ]]; then
-  cp "$ICON_CACHE" "$STAGE_APP/Contents/Resources/AppIcon.icns"
-fi
+# One vector source for the web mark, native template tray and application icon.
+ICON_SOURCE="$ROOT_DIR/internal/gateway/web/favicon.svg"
+ICON_DIR="$(mktemp -d)"
+trap 'rm -rf "$ICON_DIR"' EXIT
+mkdir -p "$ICON_DIR/AppIcon.iconset"
+swift "$ROOT_DIR/scripts/render-macos-icon.swift" "$ICON_SOURCE" "$ICON_DIR"
+iconutil -c icns "$ICON_DIR/AppIcon.iconset" -o "$STAGE_APP/Contents/Resources/AppIcon.icns"
+cp "$ICON_DIR/TrayBird.png" "$STAGE_APP/Contents/Resources/TrayBird.png"
 
 cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -77,7 +41,7 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key>
   <string>${APP_NAME}</string>
   <key>CFBundleExecutable</key>
-  <string>quickrun</string>
+  <string>magterm</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
@@ -97,15 +61,15 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
   <key>LSUIElement</key>
   <true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>QuickRun 需要自动化权限以执行原生 AppleScript 与桌面控制命令。</string>
+  <string>Magterm 需要自动化权限以执行原生 AppleScript 与桌面控制命令。</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>QuickRun 需要屏幕录制权限以支持原生屏幕与窗口截图。</string>
+  <string>Magterm 需要屏幕录制权限以支持原生屏幕与窗口截图。</string>
   <key>NSDesktopFolderUsageDescription</key>
-  <string>QuickRun 需要访问桌面目录以执行本地终端任务。</string>
+  <string>Magterm 需要访问桌面目录以执行本地终端任务。</string>
   <key>NSDocumentsFolderUsageDescription</key>
-  <string>QuickRun 需要访问文稿目录以执行本地终端任务。</string>
+  <string>Magterm 需要访问文稿目录以执行本地终端任务。</string>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>QuickRun 需要访问下载目录以执行本地终端任务。</string>
+  <string>Magterm 需要访问下载目录以执行本地终端任务。</string>
 </dict>
 </plist>
 PLIST
@@ -142,3 +106,13 @@ if [[ -w "$(dirname "$DEST_APP")" ]]; then
 fi
 
 mv -f "$TMP_BIN" "$BIN_PATH"
+
+if [[ "$DEST_APP" == "/Applications/Magterm.app" ]]; then
+  mkdir -p "$HOME/.local/bin"
+  CLI="$HOME/.local/bin/magterm"
+  if [[ ! -e "$CLI" && ! -L "$CLI" ]]; then
+    ln -s "$DEST_APP/Contents/MacOS/magterm" "$CLI"
+  elif [[ "$(readlink "$CLI" 2>/dev/null || true)" != "$DEST_APP/Contents/MacOS/magterm" ]]; then
+    echo "Existing CLI preserved: $CLI" >&2
+  fi
+fi

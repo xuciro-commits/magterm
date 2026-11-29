@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"time"
 
-	"quickrun/internal/engine"
+	"magterm/internal/engine"
 )
 
 type geminiConfigStatus struct {

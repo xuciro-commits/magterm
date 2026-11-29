@@ -548,13 +548,13 @@ func preparePersistentShellRC(rcDir, shellPath string) (args []string, extraEnv 
 unsetopt PROMPT_SP
 [[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
 unsetopt PROMPT_SP
-__qr_precmd() {
+__mt_precmd() {
   local ec=$?
   printf '\033]133;D;%d;%s\007' "$ec" "$PWD"
 }
 typeset -ga precmd_functions
-if (( ! ${precmd_functions[(I)__qr_precmd]} )); then
-  precmd_functions+=(__qr_precmd)
+if (( ! ${precmd_functions[(I)__mt_precmd]} )); then
+  precmd_functions+=(__mt_precmd)
 fi
 `
 		if err = os.WriteFile(filepath.Join(rcDir, ".zshenv"), []byte(zshenv), 0600); err != nil {
@@ -578,11 +578,11 @@ if [[ -f "$HOME/.bash_profile" ]]; then
 elif [[ -f "$HOME/.bashrc" ]]; then
   source "$HOME/.bashrc"
 fi
-__qr_pc() {
+__mt_pc() {
   local ec=$?
   printf '\033]133;D;%d;%s\007' "$ec" "$PWD"
 }
-PROMPT_COMMAND="__qr_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+PROMPT_COMMAND="__mt_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 `
 		if err = os.WriteFile(rcFile, []byte(bashrc), 0600); err != nil {
 			return nil, nil, err
@@ -1139,11 +1139,16 @@ func (s *Store) ResizeSession(ctx context.Context, p Principal, id string, cols,
 	return s.Job(p, id)
 }
 
+const (
+	DefaultYieldMs = 15000
+	MaxYieldMs     = 20000
+)
+
 func (s *Store) Wait(ctx context.Context, p Principal, id string, waitMs int) (Job, error) {
 	if waitMs <= 0 {
-		waitMs = 20000
+		waitMs = DefaultYieldMs
 	}
-	waitMs = min(waitMs, 25000)
+	waitMs = min(waitMs, MaxYieldMs)
 	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
 	defer cancel()
 	for {
@@ -1166,7 +1171,7 @@ func (s *Store) WaitOutput(ctx context.Context, p Principal, id string, cursor i
 	if err != nil || waitMs <= 0 || !j.Active() || (cursor >= 0 && sl.NextCursor > cursor) {
 		return j, sl, err
 	}
-	waitMs = min(waitMs, 25000)
+	waitMs = min(waitMs, MaxYieldMs)
 	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
 	defer cancel()
 	for {
@@ -1180,6 +1185,40 @@ func (s *Store) WaitOutput(ctx context.Context, p Principal, id string, cursor i
 		s.waitWorkerEvent(wCtx, id, waitCur, -1, false)
 		j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
 		if err != nil || !j.Active() || (cursor >= 0 && sl.NextCursor > cursor) || len(sl.Merged) > 0 {
+			if err == nil && j.Active() {
+				sCtx, sCancel := context.WithTimeout(ctx, 25*time.Millisecond)
+				s.waitWorkerEvent(sCtx, id, -1, -1, true)
+				sCancel()
+				j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
+			}
+			return j, sl, err
+		}
+	}
+}
+
+func (s *Store) WaitExecChunk(ctx context.Context, p Principal, id string, cursor int64, waitMs int, maxBytes int, streamFilter string) (Job, StreamSlice, error) {
+	if maxBytes <= 0 {
+		maxBytes = 128 << 10
+	}
+	j, sl, err := s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
+	if err != nil || waitMs <= 0 || !j.Active() || sl.More {
+		return j, sl, err
+	}
+	waitMs = min(waitMs, MaxYieldMs)
+	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
+	defer cancel()
+	baseCur := sl.TotalSize
+	if cursor >= 0 && cursor < baseCur {
+		baseCur = cursor
+	}
+	threshold := baseCur + int64(maxBytes)
+	for {
+		if wCtx.Err() != nil {
+			return s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
+		}
+		s.waitWorkerEvent(wCtx, id, threshold, -1, false)
+		j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
+		if err != nil || !j.Active() || sl.More {
 			return j, sl, err
 		}
 	}
@@ -1238,9 +1277,9 @@ func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string
 		return j, StreamSlice{}, err
 	}
 	if waitMs <= 0 {
-		waitMs = 20000
+		waitMs = DefaultYieldMs
 	}
-	waitMs = min(waitMs, 25000)
+	waitMs = min(waitMs, MaxYieldMs)
 	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
 	defer cancel()
 	for {

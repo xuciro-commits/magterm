@@ -19,36 +19,41 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"quickrun/internal/engine"
-	"quickrun/internal/gateway"
-	"quickrun/internal/tunnel"
+	"magterm/internal/engine"
+	"magterm/internal/gateway"
+	"magterm/internal/tunnel"
+	_ "magterm/plugins/all"
 )
 
 const defaultAddr = "127.0.0.1:18780"
 const defaultURL = "http://" + defaultAddr
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "quickrun:", err)
+	args := os.Args[1:]
+	if len(args) == 0 && strings.Contains(os.Args[0], ".app/Contents/MacOS/") {
+		args = []string{"desktop"}
+	}
+	if err := run(args); err != nil {
+		fmt.Fprintln(os.Stderr, "magterm:", err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Print(`QuickRun — 透明的本地与跨网络原生执行基础设施
+	fmt.Print(`Magterm — 透明的本地与跨网络原生执行基础设施
 
-  quickrun serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781]
-  quickrun install | uninstall | status | permissions [--request] | token | dashboard
-  quickrun workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
-  quickrun nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
-  quickrun tailscale
-  quickrun client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
-  quickrun exec WORKSPACE -- PROGRAM [ARGS...]
-  quickrun shell WORKSPACE "COMMAND"
-  quickrun start WORKSPACE -- PROGRAM [ARGS...]
-  quickrun session [open|exec|list|close] [WORKSPACE_OR_ID] [COMMAND]
-  quickrun jobs | io ID [--stdin TEXT] [--signal SIGINT] [--cursor 0] | stop ID
-  quickrun mcp
+  magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web]
+  magterm install | uninstall | status | permissions [--request] | token | dashboard | desktop [--tray]
+  magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
+  magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
+  magterm tailscale
+  magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
+  magterm exec WORKSPACE -- PROGRAM [ARGS...]
+  magterm shell WORKSPACE "COMMAND"
+  magterm start WORKSPACE -- PROGRAM [ARGS...]
+  magterm session [open|exec|list|close] [WORKSPACE_OR_ID] [COMMAND]
+  magterm jobs | io ID [--stdin TEXT] [--signal SIGINT] [--cursor 0] | stop ID
+  magterm mcp
 `)
 }
 
@@ -59,7 +64,7 @@ func printJSON(v any) error {
 }
 
 func parseBase() (string, error) {
-	base := os.Getenv("QUICKRUN_URL")
+	base := os.Getenv("MAGTERM_URL")
 	if base == "" {
 		base = defaultURL
 	}
@@ -69,7 +74,7 @@ func parseBase() (string, error) {
 func validateBase(base string) (string, error) {
 	u, e := url.Parse(base)
 	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", errors.New("QUICKRUN_URL 必须为有效的 HTTP/HTTPS 地址")
+		return "", errors.New("MAGTERM_URL 必须为有效的 HTTP/HTTPS 地址")
 	}
 	return strings.TrimRight(base, "/"), nil
 }
@@ -79,9 +84,9 @@ func localRemote(mcpMode bool) (gateway.Remote, error) {
 	if e != nil {
 		return gateway.Remote{}, e
 	}
-	token := os.Getenv("QUICKRUN_TOKEN")
-	if mcpMode && os.Getenv("QUICKRUN_TOKEN_FILE") != "" {
-		p := os.Getenv("QUICKRUN_TOKEN_FILE")
+	token := os.Getenv("MAGTERM_TOKEN")
+	if mcpMode && os.Getenv("MAGTERM_TOKEN_FILE") != "" {
+		p := os.Getenv("MAGTERM_TOKEN_FILE")
 		st, e := os.Stat(p)
 		if e != nil || st.Mode().Perm()&0077 != 0 {
 			return gateway.Remote{}, errors.New("客户端令牌文件缺失或权限不安全")
@@ -93,7 +98,7 @@ func localRemote(mcpMode bool) (gateway.Remote, error) {
 		token = strings.TrimSpace(string(b))
 	}
 	if token == "" && mcpMode {
-		return gateway.Remote{}, errors.New("请通过 QUICKRUN_TOKEN 设置专用客户端令牌")
+		return gateway.Remote{}, errors.New("请通过 MAGTERM_TOKEN 设置专用客户端令牌")
 	}
 	if token == "" {
 		b, e := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token"))
@@ -133,11 +138,13 @@ func run(args []string) error {
 		f := flag.NewFlagSet("serve", flag.ContinueOnError)
 		addr := f.String("addr", defaultAddr, "监听地址")
 		allowRemote := f.Bool("allow-remote", false, "允许局域网或 Tailscale 节点访问")
+		webAddr := f.String("web-addr", gateway.DefaultBrowserConsoleAddr, "独立本机 Web 控制台地址")
+		webEnabled := f.Bool("web", false, "启动时开启浏览器控制台")
 		mcpAddr := f.String("mcp-addr", "", "独立受限 MCP 入口监听地址（供 Tailscale Funnel / Serve / Aperture 使用）")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
-		return serve(*addr, *allowRemote, *mcpAddr)
+		return serve(*addr, *allowRemote, *mcpAddr, *webAddr, *webEnabled)
 	case "permissions":
 		return runPermissions(args[1:])
 	case "install":
@@ -155,14 +162,28 @@ func run(args []string) error {
 			fmt.Println(t)
 		}
 		return e
+	case "desktop":
+		return desktopLaunch(args[1:])
 	case "dashboard":
-		u, e := parseBase()
+		remote, e := localRemote(false)
 		if e != nil {
 			return e
 		}
+		raw, e := remote.Request(context.Background(), "PUT", "/api/v1/web-console", strings.NewReader(`{"enabled":true}`))
+		if e != nil {
+			return e
+		}
+		var status gateway.BrowserConsoleStatus
+		if e = json.Unmarshal(raw, &status); e != nil {
+			return e
+		}
+		if !status.Enabled || status.URL == "" {
+			return errors.New("Web 控制台未开启")
+		}
+		u := status.URL + "/"
 		if b, err := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token")); err == nil {
 			if tok := strings.TrimSpace(string(b)); tok != "" {
-				u += "/#token=" + tok
+				u += "#token=" + url.PathEscape(tok)
 			}
 		}
 		return exec.Command("open", u).Run()
@@ -390,7 +411,7 @@ func run(args []string) error {
 	}
 }
 
-func serve(addr string, allowRemote bool, mcpAddr string) error {
+func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bool) error {
 	host, _, e := net.SplitHostPort(addr)
 	if e != nil {
 		return e
@@ -461,15 +482,25 @@ func serve(addr string, allowRemote bool, mcpAddr string) error {
 	}
 
 	integrations := tunnel.New(store, baseURL)
+	browser := gateway.NewBrowserConsole(webAddr)
+	handler := gateway.Server{
+		Store:         store,
+		AdminToken:    token,
+		Tunnels:       integrations,
+		BaseURL:       baseURL,
+		AllowRemote:   allowRemote,
+		ScopedMCPPort: scopedPort,
+		Browser:       browser,
+	}.Handler()
+	browser.Bind(handler)
+	if webEnabled {
+		if _, err := browser.SetEnabled(true); err != nil {
+			return err
+		}
+	}
+	defer browser.SetEnabled(false)
 	srv := &http.Server{
-		Handler: gateway.Server{
-			Store:         store,
-			AdminToken:    token,
-			Tunnels:       integrations,
-			BaseURL:       baseURL,
-			AllowRemote:   allowRemote,
-			ScopedMCPPort: scopedPort,
-		}.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		WriteTimeout:      2 * time.Minute,
@@ -481,7 +512,7 @@ func serve(addr string, allowRemote bool, mcpAddr string) error {
 	go integrations.Reconcile()
 	if scopedSrv != nil && scopedLn != nil {
 		go func() {
-			fmt.Fprintln(os.Stderr, "QuickRun Scoped MCP (Funnel/Aperture) 正在监听 http://"+scopedLn.Addr().String()+"/mcp")
+			fmt.Fprintln(os.Stderr, "Magterm Scoped MCP (Funnel/Aperture) 正在监听 http://"+scopedLn.Addr().String()+"/mcp")
 			_ = scopedSrv.Serve(scopedLn)
 		}()
 	}
@@ -506,7 +537,7 @@ func serve(addr string, allowRemote bool, mcpAddr string) error {
 		}
 		_ = srv.Shutdown(c)
 	}()
-	fmt.Fprintln(os.Stderr, "QuickRun", engine.Version, "正在监听 http://"+listener.Addr().String())
+	fmt.Fprintln(os.Stderr, "Magterm", engine.Version, "正在监听 http://"+listener.Addr().String())
 	e = srv.Serve(listener)
 	if errors.Is(e, http.ErrServerClosed) {
 		return nil

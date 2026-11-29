@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"quickrun/internal/engine"
+	"magterm/internal/engine"
 )
 
 type LocalView struct {

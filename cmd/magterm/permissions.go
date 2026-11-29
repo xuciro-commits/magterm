@@ -2,7 +2,7 @@ package main
 
 import (
 	"flag"
-	"quickrun/internal/tcc"
+	"magterm/internal/tcc"
 )
 
 func runPermissions(args []string) error {

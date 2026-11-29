@@ -46,7 +46,7 @@ func ReadLocalToken(home, name string) (string, error) {
 		return "", e
 	}
 	token := strings.TrimSpace(string(b))
-	if !strings.HasPrefix(token, "qr_") || len(token) != 67 {
+	if !strings.HasPrefix(token, "mt_") || len(token) != 67 {
 		return "", errors.New("本地客户端令牌无效")
 	}
 	return token, nil
@@ -76,7 +76,7 @@ func (s *Store) CreateLocalClientWithGrants(p Principal, name, workspace, provid
 	if e != nil {
 		return v, e
 	}
-	token = "qr_" + token
+	token = "mt_" + token
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return v, e

@@ -1,0 +1,30 @@
+/* macOS desktop chrome, using the same surface as the web control plane.
+   Traffic lights belong to AppKit; reserve their inset in the HTML header. */
+.native-desktop .console-shell { --side-w: 240px; }
+.native-desktop .side-top { height: 48px; padding-left: 96px; padding-right: 8px; gap: 8px; }
+.native-desktop .side-top .side-toggle { flex: 0 0 26px; }
+.native-desktop .brand { gap: 6px; white-space: nowrap; }
+.native-desktop .top { height: 48px; padding-left: 20px; }
+.native-desktop .console-shell.side-collapsed .top { padding-left: 96px; }
+.native-desktop .top-actions { min-width: 0; }
+.native-desktop .node-switcher { max-width: 220px; min-width: 96px; }
+.native-desktop .node-switcher select { min-width: 0; width: 100%; }
+.native-desktop .login-shell { padding-top: 48px; }
+@media (max-width: 900px) {
+ .native-desktop .top-actions #identity, .native-desktop .top-actions #logout { display:none; }
+ .native-desktop .top-actions .node-switcher { max-width:130px; }
+}
+@media (max-width: 780px) {
+ .native-desktop .top { padding-left:96px; }
+ .native-desktop .side-top { padding-left:96px; }
+}
+
+/* Explicit native titlebar hit regions: the browser layout is unchanged. */
+.native-desktop .native-window-drag {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.native-desktop .side-top .native-window-drag { margin: 0 -4px 0 0; }

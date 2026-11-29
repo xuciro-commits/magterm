@@ -269,7 +269,7 @@ func (p *SSHPool) Ensure(n Node) (string, error) {
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}
-	return "", errors.New("SSH 隧道握手超时，请检查免密公钥与远端 QuickRun 服务状态")
+	return "", errors.New("SSH 隧道握手超时，请检查免密公钥与远端 Magterm 服务状态")
 }
 
 func (s *Store) nodeTokenPath(name string) string {
@@ -355,7 +355,7 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 
 	tok := strings.TrimSpace(v.Token)
 	if requireToken && len(tok) < 8 {
-		return Node{}, "", errors.New("请提供远端 QuickRun 网关节点的访问令牌")
+		return Node{}, "", errors.New("请提供远端 Magterm 网关节点的访问令牌")
 	}
 	tags := make([]string, 0, len(v.Tags))
 	for _, t := range v.Tags {
@@ -715,7 +715,7 @@ func InspectTailscale(scopedPort int) TailscaleInfo {
 	}
 	bin := findTailscaleBinary()
 	if bin == "" {
-		info.ApertureSnippet = fmt.Sprintf("# Tailscale Aperture MCP 聚合示例（仅接受开启了“远程网络入口权限”的 qr_ 令牌）\nmcp_servers:\n  - name: quickrun-mac\n    url: %s\n    auth_header: \"Bearer <qr_客户端令牌>\"", scopedLocal)
+		info.ApertureSnippet = fmt.Sprintf("# Tailscale Aperture MCP 聚合示例（仅接受开启了“远程网络入口权限”的 mt_ 令牌）\nmcp_servers:\n  - name: magterm-mac\n    url: %s\n    auth_header: \"Bearer <mt_客户端令牌>\"", scopedLocal)
 		return info
 	}
 	info.Installed = true
@@ -777,6 +777,6 @@ func InspectTailscale(scopedPort int) TailscaleInfo {
 	if host == "" {
 		host = "node"
 	}
-	info.ApertureSnippet = fmt.Sprintf("# Tailscale Aperture 专用受限 MCP 入口（与管理端口物理隔离）\nmcp_servers:\n  - name: quickrun-%s\n    url: %s\n    auth_header: \"Bearer <已开启远程入口权限的 qr_ 令牌>\"", host, mcpTarget)
+	info.ApertureSnippet = fmt.Sprintf("# Tailscale Aperture 专用受限 MCP 入口（与管理端口物理隔离）\nmcp_servers:\n  - name: magterm-%s\n    url: %s\n    auth_header: \"Bearer <已开启远程入口权限的 mt_ 令牌>\"", host, mcpTarget)
 	return info
 }

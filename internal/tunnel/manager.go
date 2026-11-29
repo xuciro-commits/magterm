@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"quickrun/internal/engine"
+	"magterm/internal/engine"
 )
 
 type Status struct {
@@ -199,10 +200,14 @@ func (m *Manager) Reconcile() {
 		return
 	}
 	for _, t := range ts {
+		var err error
 		if t.Enabled && !t.Revoked {
-			_ = m.Driver.Start(t)
+			err = m.Driver.Start(t)
 		} else {
-			_ = m.Driver.Stop(t)
+			err = m.Driver.Stop(t)
+		}
+		if err != nil {
+			log.Printf("magterm: tunnel %q reconcile: %v", t.Name, err)
 		}
 	}
 }
@@ -225,7 +230,7 @@ func (n *native) dir(t engine.Tunnel) string {
 }
 func (n *native) label(t engine.Tunnel) string {
 	h := sha256.Sum256([]byte(n.root + "\x00" + t.Name))
-	return "dev.quickrun.chatgpt." + hex.EncodeToString(h[:12])
+	return "dev.magterm.chatgpt." + hex.EncodeToString(h[:12])
 }
 func (n *native) profile(t engine.Tunnel) string    { return filepath.Join(n.dir(t), "profile.yaml") }
 func (n *native) healthFile(t engine.Tunnel) string { return filepath.Join(n.dir(t), "health.url") }

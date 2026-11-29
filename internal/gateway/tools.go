@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"quickrun/internal/engine"
+	"magterm/internal/engine"
 )
 
 type ToolReply struct {
@@ -35,6 +35,7 @@ type ExecArgs struct {
 	PTY         bool              `json:"pty,omitempty"`
 	Background  bool              `json:"background,omitempty"`
 	TimeoutS    *int              `json:"timeout_s,omitempty"`
+	YieldMs     *int              `json:"yield_ms,omitempty"`
 	WaitMs      *int              `json:"wait_ms,omitempty"`
 	Cols        uint16            `json:"cols,omitempty"`
 	Rows        uint16            `json:"rows,omitempty"`
@@ -53,6 +54,7 @@ type SessionArgs struct {
 	Env       map[string]string `json:"env,omitempty"`
 	Cols      uint16            `json:"cols,omitempty"`
 	Rows      uint16            `json:"rows,omitempty"`
+	YieldMs   *int              `json:"yield_ms,omitempty"`
 	WaitMs    *int              `json:"wait_ms,omitempty"`
 }
 
@@ -66,7 +68,31 @@ type IOArgs struct {
 	Cursor      *int64 `json:"cursor,omitempty"`
 	Stream      string `json:"stream,omitempty"`   // "all" | "stdout" | "stderr"
 	Encoding    string `json:"encoding,omitempty"` // "utf8" | "base64"
+	YieldMs     *int   `json:"yield_ms,omitempty"`
 	WaitMs      *int   `json:"wait_ms,omitempty"`
+}
+
+const (
+	DefaultYieldMs = engine.DefaultYieldMs
+	MaxMCPYieldMs  = engine.MaxYieldMs
+)
+
+func resolveYieldMs(yieldMs, waitMs *int, defaultMs int, startedAt time.Time) int {
+	ms := defaultMs
+	if yieldMs != nil {
+		ms = *yieldMs
+	} else if waitMs != nil {
+		ms = *waitMs
+	}
+	if ms <= 0 {
+		return 0
+	}
+	ms = min(ms, MaxMCPYieldMs)
+	elapsed := int(time.Since(startedAt).Milliseconds())
+	if elapsed >= ms {
+		return 1
+	}
+	return ms - elapsed
 }
 
 type JobsArgs struct {
@@ -183,7 +209,23 @@ func Local(s *engine.Store, p engine.Principal) Dispatch {
 }
 
 func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch {
-	return func(ctx context.Context, name string, raw json.RawMessage) (ToolReply, error) {
+	return func(ctx context.Context, name string, raw json.RawMessage) (reply ToolReply, retErr error) {
+		dispatchStart := time.Now()
+		// Observe real calls at the dispatch boundary, independent of the UI plugin.
+		// A route means a selected and authorized target, not proof of process start.
+		// A returned MCP call may still have an active background job.
+		node, _ := stripNodeField(raw)
+		if node == "" {
+			node = "local"
+		}
+		var traceID uint64
+		switch name {
+		case "exec", "session", "io":
+			traceID = s.Routes.Begin(p.Name, node, name)
+		}
+		if traceID != 0 {
+			defer func() { s.Routes.End(traceID, retErr != nil || reply.IsError) }()
+		}
 		if name == "nodes" {
 			views, err := s.FleetViews(ctx, p, baseURL)
 			if err != nil {
@@ -231,6 +273,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if rErr != nil {
 					return ToolReply{}, rErr
 				}
+				if traceID != 0 {
+					s.Routes.Route(traceID)
+				}
 				rep, dErr := NewRemote(base, tok).Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {
 					return ToolReply{}, dErr
@@ -239,6 +284,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return rep, nil
 			}
 			execNode = targetNode
+		}
+		if traceID != 0 {
+			s.Routes.Route(traceID)
 		}
 		raw = cleanedRaw
 
@@ -283,11 +331,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
-			waitMs := 20000
-			if v.Background {
-				waitMs = 0
-			} else if v.WaitMs != nil {
-				waitMs = *v.WaitMs
+			waitMs := 0
+			if !v.Background {
+				waitMs = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
 			}
 			if waitMs > 0 && j.Active() {
 				j, _ = s.Wait(ctx, p, j.ID, waitMs)
@@ -379,9 +425,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 				if v.Command != "" && !reused {
-					waitMs := 20000
-					if v.WaitMs != nil {
-						waitMs = *v.WaitMs
+					waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
+					if waitMs == 0 {
+						waitMs = 1
 					}
 					t0 := time.Now()
 					j, sl, err = s.SessionExec(ctx, p, j.ID, v.Command, waitMs)
@@ -408,9 +454,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if v.ID == "" || v.Command == "" {
 					return ToolReply{}, errors.New("session exec 需要提供会话 id 与 command")
 				}
-				waitMs := 20000
-				if v.WaitMs != nil {
-					waitMs = *v.WaitMs
+				waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
+				if waitMs == 0 {
+					waitMs = 1
 				}
 				t0 := time.Now()
 				j, sl, err := s.SessionExec(ctx, p, v.ID, v.Command, waitMs)
@@ -517,13 +563,29 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			} else if preCursor != nil {
 				cursor = *preCursor
 			}
+			hasExplicitWait := v.YieldMs != nil || v.WaitMs != nil
 			waitMs := 0
-			if v.WaitMs != nil {
-				waitMs = *v.WaitMs
+			if hasExplicitWait {
+				waitMs = resolveYieldMs(v.YieldMs, v.WaitMs, 0, dispatchStart)
 			} else if wroteOrSignaled {
-				waitMs = 250
+				waitMs = resolveYieldMs(nil, nil, 250, dispatchStart)
+			} else if v.Cursor != nil {
+				waitMs = resolveYieldMs(nil, nil, DefaultYieldMs, dispatchStart)
 			}
-			j, sl, err := s.WaitOutput(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+			var (
+				j   engine.Job
+				sl  engine.StreamSlice
+				err error
+			)
+			if !hasExplicitWait && !wroteOrSignaled && v.Cursor != nil {
+				if curJob, jErr := s.Job(p, v.ID); jErr == nil && curJob.Active() && curJob.Mode == "exec" && !curJob.Persistent {
+					j, sl, err = s.WaitExecChunk(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+				} else {
+					j, sl, err = s.WaitOutput(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+				}
+			} else {
+				j, sl, err = s.WaitOutput(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+			}
 			if err != nil {
 				return ToolReply{}, err
 			}
@@ -664,10 +726,10 @@ func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, rea
 func NewMCP(d Dispatch) *mcp.Server { return NewMCPWithOptions(d, nil) }
 
 func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "quickrun", Version: engine.Version}, opts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；支持 request_id 断线幂等去重与 timeout_s=0 无限后台运行。", false)
-	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义。", false)
-	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按偏移量分流读取 stdout/stderr。", false)
+	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, opts)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。", false)
+	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。", false)
+	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false)
 	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true)
 	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点(Local / Native SSH / Reliable SSH / Tailscale)及连接状态机与复用延迟。", true)
 	return s

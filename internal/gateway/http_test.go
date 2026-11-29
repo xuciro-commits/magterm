@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"quickrun/internal/engine"
+	"magterm/internal/engine"
 )
 
 func TestHTTPBoundary(t *testing.T) {

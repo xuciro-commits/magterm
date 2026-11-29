@@ -168,7 +168,7 @@ type streamWriterFunc func([]byte) (int, error)
 
 func (f streamWriterFunc) Write(p []byte) (int, error) { return f(p) }
 
-// osc133Filter intercepts QuickRun's internal persistent-shell prompt markers:
+// osc133Filter intercepts Magterm's internal persistent-shell prompt markers:
 // \x1b]133;D;<exit>;<cwd>\x07
 // while passing all normal terminal output and ANSI sequences untouched.
 type osc133Filter struct {

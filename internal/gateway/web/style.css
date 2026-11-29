@@ -1,4 +1,4 @@
-/* quickrun web — built on magpie's core surface grammar:
+/* magterm web — built on magpie's core surface grammar:
    one quiet surface, real logos, controls that read as pop-up buttons. */
 :root {
   --find-gap: 10px;
@@ -1075,3 +1075,34 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
   .form-row, .form-row.two-col, .playground-split { grid-template-columns: 1fr; }
   .field.ag-start { width: 140px; }
 }
+
+.brand .bird-mark, .login-head .bird-mark { width: 20px; height: 20px; display: block; background: currentColor; mask: url("/favicon.svg") center / contain no-repeat; -webkit-mask: url("/favicon.svg") center / contain no-repeat; }
+
+/* macOS desktop chrome, using the same surface as the web control plane.
+   Traffic lights belong to AppKit; reserve their inset in the HTML header. */
+.native-desktop .console-shell { --side-w: 240px; }
+.native-desktop .side-top { height: 48px; padding-left: 96px; padding-right: 8px; gap: 8px; }
+.native-desktop .side-top .side-toggle { flex: 0 0 26px; }
+.native-desktop .brand { gap: 6px; white-space: nowrap; }
+.native-desktop .top { height: 48px; padding-left: 20px; }
+.native-desktop .console-shell.side-collapsed .top { padding-left: 96px; }
+.native-desktop .top-actions { min-width: 0; }
+.native-desktop .node-switcher { max-width: 220px; min-width: 96px; }
+.native-desktop .node-switcher select { min-width: 0; width: 100%; }
+.native-desktop .login-shell { padding-top: 48px; }
+@media (max-width: 900px) {
+ .native-desktop .top-actions #identity, .native-desktop .top-actions #logout { display:none; }
+ .native-desktop .top-actions .node-switcher { max-width:130px; }
+}
+@media (max-width: 780px) {
+ .native-desktop .top { padding-left:96px; }
+ .native-desktop .side-top { padding-left:96px; }
+}
+
+.side-web {display:flex;flex-direction:column;gap:2px}
+.side-web .web-switch {width:27px;height:15px;border-radius:999px;background:var(--line);margin-left:auto;position:relative;flex:none}
+.side-web .web-switch::after {content:"";position:absolute;left:2px;top:2px;width:11px;height:11px;border-radius:50%;background:var(--muted);transition:transform .15s}
+.side-web [aria-checked="true"] .web-switch {background:var(--green)}
+.side-web [aria-checked="true"] .web-switch::after {transform:translateX(12px);background:white}
+.side-web a {font-size:11px;color:var(--muted);padding:2px 8px 4px 32px;text-decoration:none}
+.side-web a:hover {color:var(--fg)}

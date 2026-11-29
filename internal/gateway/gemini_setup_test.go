@@ -3,9 +3,9 @@ package gateway
 import (
 	"context"
 	"database/sql"
+	"magterm/internal/engine"
 	"net/http/httptest"
 	"path/filepath"
-	"quickrun/internal/engine"
 	"strings"
 	"testing"
 )
@@ -16,11 +16,11 @@ func TestGeminiConfigReadOnly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = db.Exec("CREATE TABLE ZPERSISTENTCUSTOMLOCALMCPSERVER (ZCOMMAND TEXT, ZSANDBOXCONFIGDATA BLOB); INSERT INTO ZPERSISTENTCUSTOMLOCALMCPSERVER VALUES ('quickrun mcp --client example', X'01'), ('other', X'02')"); e != nil {
+	if _, e = db.Exec("CREATE TABLE ZPERSISTENTCUSTOMLOCALMCPSERVER (ZCOMMAND TEXT, ZSANDBOXCONFIGDATA BLOB); INSERT INTO ZPERSISTENTCUSTOMLOCALMCPSERVER VALUES ('magterm mcp --client example', X'01'), ('other', X'02')"); e != nil {
 		t.Fatal(e)
 	}
 	db.Close()
-	a := inspectGeminiConfig(context.Background(), p, []string{"quickrun mcp --client example", "alternate"})
+	a := inspectGeminiConfig(context.Background(), p, []string{"magterm mcp --client example", "alternate"})
 	if a.State != "saved" || a.Count != 1 {
 		t.Fatal(a)
 	}

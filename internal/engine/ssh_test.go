@@ -488,7 +488,7 @@ exit 7`,
 	}
 
 	homeDir, _ := os.UserHomeDir()
-	remStatePath := filepath.Join(homeDir, ".cache", "quickrun-remote", relJob.ID)
+	remStatePath := filepath.Join(homeDir, ".cache", "magterm-remote", relJob.ID)
 	if _, stErr := os.Stat(remStatePath); !os.IsNotExist(stErr) {
 		t.Fatalf("expected remote supervisor state dir %s to be cleaned up", remStatePath)
 	}

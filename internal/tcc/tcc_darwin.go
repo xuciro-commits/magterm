@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	defaultAppBundle         = "/Applications/QuickRun.app"
+	defaultAppBundle         = "/Applications/Magterm.app"
 	procPIDPathInfoMaxSize   = 4096
 	kCFStringEncodingUTF8    = 0x08000100
 	kSecCSDefaultFlags       = 0
@@ -28,16 +28,16 @@ var (
 	responsibilityGetPID func(pid int32) int32
 	procPIDPath          func(pid int32, buf *byte, bufSize uint32) int32
 
-	cfDictionaryCreate  func(allocator, keys, values uintptr, numValues int, keyCB, valCB uintptr) uintptr
-	cfDictionaryGetVal  func(dict, key uintptr) uintptr
-	cfStringCreateUTF8  func(allocator uintptr, cstr *byte, encoding uint32) uintptr
-	cfStringGetCString  func(str uintptr, buf *byte, bufSize int, encoding uint32) bool
-	cfURLCreateFSPath   func(allocator, filePath uintptr, pathStyle int, isDir bool) uintptr
-	cfRelease           func(cf uintptr)
+	cfDictionaryCreate func(allocator, keys, values uintptr, numValues int, keyCB, valCB uintptr) uintptr
+	cfDictionaryGetVal func(dict, key uintptr) uintptr
+	cfStringCreateUTF8 func(allocator uintptr, cstr *byte, encoding uint32) uintptr
+	cfStringGetCString func(str uintptr, buf *byte, bufSize int, encoding uint32) bool
+	cfURLCreateFSPath  func(allocator, filePath uintptr, pathStyle int, isDir bool) uintptr
+	cfRelease          func(cf uintptr)
 
-	symCFBooleanTrue       uintptr
-	symCFDictKeyCallBacks  uintptr
-	symCFDictValCallBacks  uintptr
+	symCFBooleanTrue      uintptr
+	symCFDictKeyCallBacks uintptr
+	symCFDictValCallBacks uintptr
 
 	axIsProcessTrusted            func() bool
 	axIsProcessTrustedWithOptions func(options uintptr) bool
@@ -122,7 +122,7 @@ func derefPtr(sym uintptr) uintptr {
 	if sym == 0 {
 		return 0
 	}
-	return *(*uintptr)(unsafe.Pointer(sym))
+	return **(**uintptr)(unsafe.Pointer(&sym))
 }
 
 func pidExecutablePath(pid int32) string {

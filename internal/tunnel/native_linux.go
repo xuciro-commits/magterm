@@ -2,7 +2,7 @@ package tunnel
 
 import (
 	"errors"
-	"quickrun/internal/engine"
+	"magterm/internal/engine"
 )
 
 func (n *native) Available() bool { return false }

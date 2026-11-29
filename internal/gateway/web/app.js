@@ -1,3 +1,5 @@
+// Native full-size content window: leave room for the real macOS window controls.
+if (navigator.userAgent.includes("MagtermDesktop/1")) document.documentElement.classList.add("native-desktop");
 "use strict";
 const $ = id => document.getElementById(id);
 
@@ -10,9 +12,9 @@ let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName =
 let expandedAgents = new Set(), agentFoldOpen = true;
 const geminiSetupFeedback = new Map();
 
-const sessionKey = "quickrun.console.session";
-const themeKey = "quickrun.console.theme";
-const sideWidthKey = "quickrun.console.sidew";
+const sessionKey = "magterm.console.session";
+const themeKey = "magterm.console.theme";
+const sideWidthKey = "magterm.console.sidew";
 
 const localGuides = {
   gemini: ["Gemini", "Mac App 本地 MCP 直连", "/icons/gemini-color.svg", false],
@@ -201,6 +203,7 @@ function panel(name) {
   if (name === "clients") renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
   if (name === "desktop") refreshDesktop().catch(() => {});
   if (name === "playground") renderPlaygroundCatalog();
+  window.magterm?.navigate(name);
 }
 
 for (const el of document.querySelectorAll(".nav")) el.onclick = () => panel(el.dataset.panel);
@@ -246,6 +249,7 @@ $("switch-back-local").onclick = () => switchActiveNode("local");
 
 /* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
+  window.magterm?.reset();
   rememberToken("");
   closeEditClient();
   closeRotate();
@@ -266,7 +270,7 @@ function logout() {
 $("logout").onclick = logout;
 
 $("copy-cli-cmd").onclick = async () => {
-  try { await navigator.clipboard.writeText("quickrun token"); toast("已复制：quickrun token"); } catch {}
+  try { await navigator.clipboard.writeText("magterm token"); toast("已复制：magterm token"); } catch {}
 };
 $("paste-token-btn").onclick = async () => {
   try {
@@ -280,6 +284,36 @@ $("toggle-token-vis").onclick = () => {
   inp.type = next;
   $("toggle-token-vis").textContent = next === "password" ? "显示明文" : "隐藏明文";
 };
+
+let browserConsoleStatus = null;
+function renderBrowserConsole(status) {
+  browserConsoleStatus = status;
+  const control = $("web-console-control"), toggle = $("web-console-toggle"), link = $("web-console-link");
+  if (!control || !toggle || !link) return;
+  control.hidden = !me?.admin || !status;
+  toggle.setAttribute("aria-checked", String(!!status?.enabled));
+  link.hidden = !status?.enabled || !document.documentElement.classList.contains("native-desktop");
+  if (status?.enabled && status.url) link.href = status.url + "/";
+}
+async function refreshBrowserConsole() {
+  if (!me?.admin) return;
+  try { renderBrowserConsole(await api("/web-console")); }
+  catch(e) { if(e.status===404)renderBrowserConsole(null); }
+}
+$("web-console-toggle")?.addEventListener("click",async () => {
+  if (!me?.admin || !browserConsoleStatus) return;
+  const button=$("web-console-toggle");button.disabled=true;
+  try {
+    const status=await api("/web-console","PUT",{enabled:!browserConsoleStatus.enabled});
+    renderBrowserConsole(status);
+    if (!status.enabled && !document.documentElement.classList.contains("native-desktop")) location.replace("about:blank");
+  } catch(e) {showError(e);}
+  finally {button.disabled=false;}
+});
+$("web-console-link")?.addEventListener("click",e=>{
+  const bridge=window.webkit?.messageHandlers?.magtermOpenBrowser;
+  if (bridge) {e.preventDefault();bridge.postMessage(true);}
+});
 
 async function loginWith(value, restoring = false) {
   const form = $("login-form"), button = form.querySelector("button");
@@ -307,6 +341,8 @@ async function loginWith(value, restoring = false) {
     for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.admin;
     syncActiveNodeChrome();
     panel(me.admin ? "clients" : "overview");
+    if (me.admin) refreshBrowserConsole();
+    if (me.admin) window.magterm?.load(api, panel).catch(e => console.error("插件加载失败",e));
   } catch (err) {
     if (!restoring || err.status === 401 || err.status === 403) logout();
     else { token = ""; me = null; }
@@ -541,7 +577,7 @@ function renderNodesMatrix() {
     st.append(node("i", undefined, "ag-dot"));
     const modeDesc = n.mode === "reliable_ssh" ? "Reliable SSH 断网续跑"
       : n.mode === "ssh" ? "Native SSH 免装直连"
-      : n.mode === "tailscale" ? "远端 QuickRun 网关"
+      : n.mode === "tailscale" ? "远端 Magterm 网关"
       : "本机直连";
     const rtDesc = n.runtime ? (" · " + n.runtime.os + "/" + n.runtime.arch + (n.runtime.cpus ? " " + n.runtime.cpus + "核" : "")) : "";
     st.append(node("span", (n.online ? (connStateText(n.conn_state || "ready") + " " + n.latency_ms + "ms · ") : "离线 · ") + modeDesc + rtDesc, "ag-st-t"));
@@ -1178,7 +1214,7 @@ function localState(c) {
 }
 
 function configFor(c) {
-  const n = "quickrun-" + c.name, v = { command: c.executable, args: c.args };
+  const n = "magterm-" + c.name, v = { command: c.executable, args: c.args };
   if (c.provider === "codex") return "[mcp_servers." + JSON.stringify(n) + "]\ncommand = " + JSON.stringify(v.command) + "\nargs = " + JSON.stringify(v.args);
   if (["claude", "cursor"].includes(c.provider)) return JSON.stringify({ mcpServers: { [n]: v } }, null, 2);
   return "";
@@ -1720,7 +1756,7 @@ async function refreshDesktop() {
   box.replaceChildren();
 
   const cua = desktopInfo.cua_driver || {};
-  const tcc = desktopInfo.quickrun_tcc || {};
+  const tcc = desktopInfo.magterm_tcc || {};
 
   if (cua.installed) {
     $("cua-strip-summary").textContent = (cua.version || "Cua Driver") + " 已安装 · 辅助功能: " + (cua.accessibility ? "已开" : "待开启") + " · 屏幕录制: " + (cua.screen_recording ? "已开" : "待开启");
@@ -1759,7 +1795,7 @@ async function refreshDesktop() {
   }
   box.append(r1);
 
-  /* Row 2: QuickRun.app Native Bundle & purego TCC */
+  /* Row 2: Magterm.app Native Bundle & purego TCC */
   const r2 = node("div", undefined, "row conn");
   r2.append(brandIcon("", {
     fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5 15.5 4.5v4.5c0 3.4-2.3 6.1-5.5 7.4-3.2-1.3-5.5-4-5.5-7.4V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
@@ -1767,8 +1803,8 @@ async function refreshDesktop() {
   const w2 = node("div", undefined, "who");
   const tl2 = node("div", undefined, "title-line");
   tl2.append(
-    node("span", "QuickRun.app 原生宿主签名", "name"),
-    node("span", (tcc.signing_identifier || "dev.quickrun.app") + (tcc.team_identifier ? " · Team " + tcc.team_identifier : "") + " · purego 零外部依赖", "ag-ver")
+    node("span", "Magterm.app 原生宿主签名", "name"),
+    node("span", (tcc.signing_identifier || "dev.magterm.app") + (tcc.team_identifier ? " · Team " + tcc.team_identifier : "") + " · purego 零外部依赖", "ag-ver")
   );
   const st2 = node("div", undefined, "ag-st " + (tcc.accessibility ? "on" : ""));
   st2.append(
@@ -1784,8 +1820,8 @@ async function refreshDesktop() {
   qrGrantBtn.type = "button";
   qrGrantBtn.onclick = async () => {
     try {
-      await api("/desktop/grant", "POST", { target: "quickrun" });
-      toast("已触发 QuickRun.app 系统权限请求");
+      await api("/desktop/grant", "POST", { target: "magterm" });
+      toast("已触发 Magterm.app 系统权限请求");
       setTimeout(() => refreshDesktop().catch(() => {}), 1000);
     } catch (e) { showError(e); }
   };
@@ -1809,7 +1845,7 @@ async function refresh(forceMeta = false) {
 
   if (needMeta) {
     lastMetaFetch = now;
-    if (me?.admin) refreshClients().catch(showError);
+    if (me?.admin) {refreshClients().catch(showError);refreshBrowserConsole();}
     Promise.allSettled([api(nodePath("/runtime")), api("/nodes")]).then(([rtRes, ndRes]) => {
       if (rtRes?.status === "fulfilled") runtimeInfo = rtRes.value;
       if (ndRes?.status === "fulfilled") {
@@ -1838,7 +1874,7 @@ function selectPgTool(name) {
   const item = mcpCatalog.find(t => t.name === name) || mcpCatalog[0];
   $("pg-tool-title").textContent = item.name;
   $("pg-tool-desc").textContent = item.desc;
-  const ws = $("workspace").value || workspaces[0]?.name || "quickrun";
+  const ws = $("workspace").value || workspaces[0]?.name || "magterm";
   $("pg-args").value = JSON.stringify(item.sample(ws), null, 2);
   for (const el of document.querySelectorAll(".tool-item")) el.classList.toggle("selected", el.dataset.tool === name);
 }
@@ -1919,6 +1955,7 @@ function buildCmdKItems(q) {
     { label: "观测与扩展 / 原语验证", meta: "5 项 MCP 原语", run: () => panel("playground") },
     { label: "新建持久 PTY 交互终端", meta: "@" + activeNode, run: () => startNewSession("pty") }
   ];
+  for (const p of window.magterm?.pages() || []) items.push({label: "观测与扩展 / "+p.title, meta:"插件", run:()=>panel(p.key)});
   for (const n of fleetNodes) {
     items.push({ label: "切换节点至: " + (n.label || n.name), meta: n.ssh_target || n.url || "local", run: () => switchActiveNode(n.name) });
   }
@@ -1966,8 +2003,15 @@ document.addEventListener("keydown", e => {
   }
 });
 
+// An old browser tab stops executing the console after its listener disappears.
+let browserFailures=0;
 setInterval(() => {
-  if (me) {
+  if (!document.documentElement.classList.contains("native-desktop")) {
+    fetch("/healthz",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error();browserFailures=0;}).catch(()=>{
+      if(++browserFailures>=3) location.replace("about:blank");
+    });
+  }
+  if (me && !document.hidden) {
     refresh().catch(() => {});
     if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(() => {});
   }

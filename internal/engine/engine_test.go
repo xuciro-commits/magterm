@@ -218,7 +218,7 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 		t.Fatalf("PTY tty check failed: %q err=%v", string(slTTY.Merged), err)
 	}
 
-	sess, _, err = s.SessionExec(ctx, Admin, sess.ID, "mkdir -p sub_dir && cd sub_dir && export QR_KEEP='persisted-val-99'", 5000)
+	sess, _, err = s.SessionExec(ctx, Admin, sess.ID, "mkdir -p sub_dir && cd sub_dir && export MT_KEEP='persisted-val-99'", 5000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 		t.Fatalf("expected persistent session cwd to end with /sub_dir, got %q", sess.Cwd)
 	}
 
-	sess, slState, err := s.SessionExec(ctx, Admin, sess.ID, "echo \"VAL=$QR_KEEP\"", 5000)
+	sess, slState, err := s.SessionExec(ctx, Admin, sess.ID, "echo \"VAL=$MT_KEEP\"", 5000)
 	if err != nil || !strings.Contains(string(slState.Merged), "VAL=persisted-val-99") {
 		t.Fatalf("persistent env variable lost across turns: %q err=%v", string(slState.Merged), err)
 	}

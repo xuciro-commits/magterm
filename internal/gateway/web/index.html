@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>quickrun</title>
+  <title>magterm</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <script src="/kernel.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -14,21 +15,19 @@
   <section id="login" class="login-shell">
     <div class="login-card">
       <div class="login-head">
-        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
-          <path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span>quickrun</span>
+        <span class="bird-mark" aria-hidden="true"></span>
+        <span>magterm</span>
         <span class="ag-ver" id="version-badge">v0.8.0</span>
       </div>
-      <p class="login-desc">输入本机管理员令牌进入控制台（执行 <code>quickrun dashboard</code> 可免粘贴直达）。</p>
+      <p class="login-desc">输入本机管理员令牌进入控制台（执行 <code>magterm dashboard</code> 可免粘贴直达）。</p>
       <div class="token-tools">
-        <code id="cli-token-cmd">quickrun token</code>
+        <code id="cli-token-cmd">magterm token</code>
         <button type="button" class="chip-btn" id="copy-cli-cmd">复制命令</button>
         <button type="button" class="chip-btn" id="paste-token-btn">粘贴</button>
       </div>
       <form id="login-form">
         <label for="token">访问令牌</label>
-        <input id="token" type="password" autocomplete="off" required placeholder="粘贴 64 位管理员令牌或 qr_ 客户端令牌">
+        <input id="token" type="password" autocomplete="off" required placeholder="粘贴 64 位管理员令牌或 mt_ 客户端令牌">
         <button class="primary login-submit" type="submit">进入控制台</button>
       </form>
       <div class="login-toggle-row">
@@ -53,10 +52,8 @@
           </svg>
         </button>
         <div class="brand">
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <span>quickrun</span>
+          <span class="bird-mark" aria-hidden="true"></span>
+          <span>magterm</span>
         </div>
       </div>
 
@@ -89,6 +86,7 @@
         </button>
 
         <span class="nav-gl">观测与扩展</span>
+        <template data-slot="nav"></template>
         <button type="button" data-panel="desktop" data-group="观测与扩展" data-crumb="桌面驱动" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>桌面驱动</span>
@@ -101,6 +99,13 @@
       </nav>
 
       <div class="side-foot">
+        <div class="side-web admin-only" id="web-console-control" hidden>
+          <button type="button" class="side-foot-btn" id="web-console-toggle" role="switch" aria-checked="false" title="独立浏览器入口，不影响 MCP 网关">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c4 4 4 10 0 14M10 3c-4 4-4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>
+            <span>Web 控制台</span><i class="web-switch" aria-hidden="true"></i>
+          </button>
+          <a id="web-console-link" hidden target="_blank" rel="noopener noreferrer">打开浏览器 ↗</a>
+        </div>
         <button type="button" class="side-foot-btn admin-only" id="refresh-env-btn" title="重新读取用户的 .zprofile 登录环境变量">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
           <span>同步环境变量</span>
@@ -163,7 +168,7 @@
       <!-- ==================== VIEW 1: AGENT (MAGPIE BENCHMARK VIEW) ==================== -->
       <section id="clients" class="panel">
         <div class="ag-lead">
-          <span>打开「<b>接入</b>」后，QuickRun 的 5 个纯净终端原语将直接提供给对应 Agent；也可在右侧直接切换默认工作区目录。</span>
+          <span>打开「<b>接入</b>」后，Magterm 的 5 个纯净终端原语将直接提供给对应 Agent；也可在右侧直接切换默认工作区目录。</span>
         </div>
 
         <div class="list" id="agents-list">
@@ -506,11 +511,11 @@
           <div class="seg-tabs" id="node-mode-tabs" style="margin-bottom:10px">
             <button type="button" class="seg active" data-nmode="reliable_ssh">Reliable SSH（推荐 · 断网续跑）</button>
             <button type="button" class="seg" data-nmode="ssh">Native SSH（极速直连）</button>
-            <button type="button" class="seg" data-nmode="tailscale">远端 QuickRun 网关</button>
+            <button type="button" class="seg" data-nmode="tailscale">远端 Magterm 网关</button>
           </div>
 
           <div id="remote-boot-bar" class="token-tools" hidden>
-            <code id="remote-boot-hint">quickrun serve --addr 0.0.0.0:18780 --allow-remote &amp;&amp; quickrun token</code>
+            <code id="remote-boot-hint">magterm serve --addr 0.0.0.0:18780 --allow-remote &amp;&amp; magterm token</code>
             <button type="button" class="chip-btn" id="copy-remote-boot">复制</button>
           </div>
 
@@ -545,7 +550,7 @@
               </div>
             </div>
             <div id="node-url-row" hidden style="margin-bottom:8px">
-              <label for="node-url">远端 QuickRun 网关地址</label>
+              <label for="node-url">远端 Magterm 网关地址</label>
               <input id="node-url" placeholder="http://100.64.0.8:18780">
             </div>
             <div id="node-token-wrap" hidden style="margin-bottom:8px">
@@ -634,6 +639,7 @@
         </div>
       </section>
 
+      <template data-slot="page"></template>
       <!-- ==================== VIEW 6: CUA DRIVER & MACOS TCC ==================== -->
       <section id="desktop" class="panel" hidden>
         <div class="ag-lead">

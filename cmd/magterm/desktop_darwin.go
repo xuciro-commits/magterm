@@ -1,0 +1,559 @@
+//go:build darwin
+
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"structs"
+	"syscall"
+	"time"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+	"magterm/internal/engine"
+	"magterm/internal/gateway"
+)
+
+func init() { runtime.LockOSThread() }
+
+type nativePoint struct {
+	_    structs.HostLayout
+	X, Y float64
+}
+type nativeSize struct {
+	_    structs.HostLayout
+	W, H float64
+}
+type nativeRect struct {
+	_      structs.HostLayout
+	Origin nativePoint
+	Size   nativeSize
+}
+
+func rect(x, y, w, h float64) nativeRect {
+	return nativeRect{Origin: nativePoint{X: x, Y: y}, Size: nativeSize{W: w, H: h}}
+}
+func sel(s string) objc.SEL { return objc.RegisterName(s) }
+func cls(s string) objc.ID  { return objc.ID(objc.GetClass(s)) }
+func str(s string) objc.ID  { return cls("NSString").Send(sel("stringWithUTF8String:"), s) }
+
+type desktopHost struct {
+	app, target, item, button, menu, panel, label, window, web objc.ID
+	dragViewClass                                              objc.Class
+	dragViews                                                  []objc.ID
+	container                                                  objc.ID
+	windowOnly                                                 bool
+}
+
+// The desktop shell only trusts a loopback gateway with its local admin token.
+func desktopBase() string {
+	base, err := parseBase()
+	if err != nil {
+		return defaultURL
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return defaultURL
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return defaultURL
+	}
+	return base
+}
+func localDashboardURL() string {
+	u := desktopBase()
+	if b, e := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token")); e == nil {
+		if token := strings.TrimSpace(string(b)); token != "" {
+			u += "/#token=" + url.PathEscape(token)
+		}
+	}
+	return u
+}
+func daemonReady() bool {
+	c := http.Client{Timeout: 450 * time.Millisecond}
+	r, e := c.Get(desktopBase() + "/healthz")
+	if e != nil {
+		return false
+	}
+	defer r.Body.Close()
+	return r.StatusCode == http.StatusOK
+}
+func ensureDesktopDaemon() {
+	if daemonReady() || desktopBase() != defaultURL {
+		return
+	}
+	if exec.Command("launchctl", "kickstart", domain()+"/"+label).Run() == nil {
+		return
+	}
+	// A directly opened bundle can start its own daemon if no LaunchAgent is installed.
+	exe, e := os.Executable()
+	if e != nil {
+		return
+	}
+	home := engine.DefaultDir()
+	if os.MkdirAll(home, 0700) != nil {
+		return
+	}
+	f, e := os.OpenFile(filepath.Join(home, "service.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		return
+	}
+	defer f.Close()
+	cmd := exec.Command(exe, "serve")
+	cmd.Stdout = f
+	cmd.Stderr = f
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if cmd.Start() == nil {
+		go func() { _ = cmd.Wait() }()
+	}
+}
+
+// A separate short-lived renderer process is the resource boundary. The tray
+// never loads WebKit, and quitting the renderer releases its XPC processes.
+func desktopLaunch(args []string) error {
+	if len(args) > 1 || (len(args) == 1 && args[0] != "--tray" && args[0] != "--window") {
+		return fmt.Errorf("desktop [--tray|--window]")
+	}
+	windowOnly := len(args) == 1 && args[0] == "--window"
+	if err := os.MkdirAll(engine.DefaultDir(), 0700); err != nil {
+		return err
+	}
+	lockName := "desktop.lock"
+	if windowOnly {
+		lockName = "desktop-window.lock"
+	}
+	lock, err := os.OpenFile(filepath.Join(engine.DefaultDir(), lockName), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if !windowOnly && len(args) == 0 {
+			return launchDesktopWindow()
+		}
+		return nil
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if windowOnly {
+		_ = lock.Truncate(0)
+		_, _ = lock.Seek(0, 0)
+		_, _ = fmt.Fprint(lock, os.Getpid())
+	}
+	frameworks := []string{"/System/Library/Frameworks/AppKit.framework/AppKit"}
+	if windowOnly {
+		frameworks = append(frameworks, "/System/Library/Frameworks/WebKit.framework/WebKit")
+	}
+	for _, p := range frameworks {
+		if _, err := purego.Dlopen(p, purego.RTLD_GLOBAL|purego.RTLD_LAZY); err != nil {
+			return err
+		}
+	}
+	go ensureDesktopDaemon()
+	pool := cls("NSAutoreleasePool").Send(sel("new"))
+	defer pool.Send(sel("drain"))
+	h := &desktopHost{app: cls("NSApplication").Send(sel("sharedApplication")), windowOnly: windowOnly}
+	h.app.Send(sel("setActivationPolicy:"), 1) // accessory: no Dock icon
+	dragViewClass, err := objc.RegisterClass("MagtermDragView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
+		{Cmd: sel("acceptsFirstMouse:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool { return true }},
+		{Cmd: sel("mouseDown:"), Fn: func(view objc.ID, _ objc.SEL, event objc.ID) {
+			window := view.Send(sel("window"))
+			if window != 0 && window.Send(sel("isMovable")) != 0 && uint64(window.Send(sel("styleMask")))&(1<<14) == 0 {
+				window.Send(sel("performWindowDragWithEvent:"), event)
+			}
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	h.dragViewClass = dragViewClass
+	methods := []objc.MethodDef{
+		{Cmd: sel("userContentController:didReceiveScriptMessage:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, message objc.ID) {
+			if message.Send(sel("webView")) != h.web || message.Send(sel("frameInfo")).Send(sel("isMainFrame")) == 0 {
+				return
+			}
+			name := message.Send(sel("name"))
+			if name.Send(sel("isEqualToString:"), str("magtermOpenBrowser")) != 0 {
+				h.openBrowser()
+				return
+			}
+			h.setDragRegions(message)
+		}},
+		{Cmd: sel("windowWillClose:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+			if h.windowOnly {
+				h.app.Send(sel("terminate:"), objc.ID(0))
+				return
+			}
+		}},
+		{Cmd: sel("applicationShouldTerminateAfterLastWindowClosed:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool { return h.windowOnly }},
+		{Cmd: sel("applicationShouldHandleReopen:hasVisibleWindows:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, _ bool) bool { h.openWindow(); return true }},
+		{Cmd: sel("trayClicked:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.trayClicked() }},
+		{Cmd: sel("openDashboard:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.openWindow() }},
+		{Cmd: sel("openBrowser:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+			h.openBrowser()
+		}},
+		{Cmd: sel("refreshStatus:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.refresh() }},
+		{Cmd: sel("quitDesktop:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.app.Send(sel("terminate:"), objc.ID(0)) }},
+	}
+	c, err := objc.RegisterClass("MagtermNativeTarget", objc.GetClass("NSObject"), nil, nil, methods)
+	if err != nil {
+		return err
+	}
+	h.target = objc.ID(c).Send(sel("new"))
+	h.app.Send(sel("setDelegate:"), h.target)
+	h.installMainMenu()
+	bundle := cls("NSBundle").Send(sel("mainBundle"))
+	iconPath := bundle.Send(sel("pathForResource:ofType:"), str("AppIcon"), str("icns"))
+	if iconPath != 0 {
+		icon := cls("NSImage").Send(sel("alloc")).Send(sel("initWithContentsOfFile:"), iconPath)
+		if icon != 0 {
+			h.app.Send(sel("setApplicationIconImage:"), icon)
+			icon.Send(sel("release"))
+		}
+	}
+	if windowOnly {
+		h.app.Send(sel("finishLaunching"))
+		h.openWindow()
+		h.app.Send(sel("run"))
+		runtime.KeepAlive(h)
+		return nil
+	}
+	h.menu = cls("NSMenu").Send(sel("new"))
+	h.addMenu("打开 Magterm", "openDashboard:")
+	h.addMenu("在浏览器中打开", "openBrowser:")
+	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
+	h.addMenu("刷新连接状态", "refreshStatus:")
+	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
+	h.addMenu("退出桌面界面（保持网关）", "quitDesktop:")
+	bar := cls("NSStatusBar").Send(sel("systemStatusBar"))
+	h.item = bar.Send(sel("statusItemWithLength:"), float64(-1))
+	h.item.Send(sel("retain"))
+	h.button = h.item.Send(sel("button"))
+	img := cls("NSImage").Send(sel("imageNamed:"), str("TrayBird"))
+	if img == 0 {
+		img = cls("NSImage").Send(sel("imageWithSystemSymbolName:accessibilityDescription:"), str("bird.fill"), str("Magterm"))
+	}
+	if img != 0 {
+		img.Send(sel("setTemplate:"), true)
+		img.Send(sel("setSize:"), nativeSize{W: 19, H: 19})
+		h.button.Send(sel("setImage:"), img)
+	} else {
+		h.button.Send(sel("setTitle:"), str("MT"))
+	}
+	h.button.Send(sel("setToolTip:"), str("Magterm · 执行资源网关"))
+	h.button.Send(sel("setTarget:"), h.target)
+	h.button.Send(sel("setAction:"), sel("trayClicked:"))
+	h.button.Send(sel("sendActionOn:"), uint64((1<<2)|(1<<4)))
+	h.app.Send(sel("finishLaunching"))
+	if len(args) == 0 {
+		h.openWindow()
+	}
+	h.app.Send(sel("run"))
+	runtime.KeepAlive(h)
+	return nil
+}
+
+// Route standard edit actions through AppKit's responder chain to WKWebView.
+func (h *desktopHost) installMainMenu() {
+	main := cls("NSMenu").Send(sel("new"))
+	add := func(menu objc.ID, title, action, key string, modifiers uint64) {
+		item := cls("NSMenuItem").Send(sel("alloc")).Send(sel("initWithTitle:action:keyEquivalent:"), str(title), sel(action), str(key))
+		item.Send(sel("setKeyEquivalentModifierMask:"), modifiers)
+		menu.Send(sel("addItem:"), item)
+		item.Send(sel("release"))
+	}
+	submenu := func(title string) objc.ID {
+		item := cls("NSMenuItem").Send(sel("new"))
+		item.Send(sel("setTitle:"), str(title))
+		menu := cls("NSMenu").Send(sel("alloc")).Send(sel("initWithTitle:"), str(title))
+		item.Send(sel("setSubmenu:"), menu)
+		main.Send(sel("addItem:"), item)
+		item.Send(sel("release"))
+		menu.Send(sel("release"))
+		return menu
+	}
+	const command = uint64(1 << 20)
+	const shift = uint64(1 << 17)
+	appMenu := submenu("Magterm")
+	add(appMenu, "退出 Magterm", "terminate:", "q", command)
+	edit := submenu("编辑")
+	add(edit, "撤销", "undo:", "z", command)
+	add(edit, "重做", "redo:", "z", command|shift)
+	edit.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
+	add(edit, "剪切", "cut:", "x", command)
+	add(edit, "复制", "copy:", "c", command)
+	add(edit, "粘贴", "paste:", "v", command)
+	add(edit, "全选", "selectAll:", "a", command)
+	h.app.Send(sel("setMainMenu:"), main)
+	main.Send(sel("release"))
+}
+
+func (h *desktopHost) addMenu(title, action string) {
+	m := cls("NSMenuItem").Send(sel("alloc")).Send(sel("initWithTitle:action:keyEquivalent:"), str(title), sel(action), str(""))
+	m.Send(sel("setTarget:"), h.target)
+	h.menu.Send(sel("addItem:"), m)
+	m.Send(sel("release"))
+}
+func (h *desktopHost) trayClicked() {
+	ev := h.app.Send(sel("currentEvent"))
+	if ev != 0 && uint64(ev.Send(sel("type"))) == 4 {
+		if h.panel != 0 {
+			h.panel.Send(sel("performClose:"), objc.ID(0))
+		}
+		h.item.Send(sel("setMenu:"), h.menu)
+		h.button.Send(sel("performClick:"), objc.ID(0))
+		h.item.Send(sel("setMenu:"), objc.ID(0))
+		return
+	}
+	if h.panel == 0 {
+		h.createPanel()
+	}
+	if h.panel.Send(sel("isShown")) != 0 {
+		h.panel.Send(sel("performClose:"), objc.ID(0))
+		return
+	}
+	h.refresh()
+	bounds := objc.Send[nativeRect](h.button, sel("bounds"))
+	h.panel.Send(sel("showRelativeToRect:ofView:preferredEdge:"), bounds, h.button, uint64(1))
+}
+func (h *desktopHost) refresh() {
+	if h.label == 0 {
+		return
+	}
+	text := "●  网关未连接"
+	if daemonReady() {
+		text = "●  本机网关在线"
+	}
+	h.label.Send(sel("setStringValue:"), str(text))
+}
+func (h *desktopHost) createPanel() {
+	h.panel = cls("NSPopover").Send(sel("new"))
+	h.panel.Send(sel("setBehavior:"), uint64(1)) // transient
+	h.panel.Send(sel("setContentSize:"), nativeSize{W: 340, H: 188})
+	vc := cls("NSViewController").Send(sel("new"))
+	view := cls("NSView").Send(sel("alloc")).Send(sel("initWithFrame:"), rect(0, 0, 340, 188))
+	title := cls("NSTextField").Send(sel("labelWithString:"), str("Magterm · Execution Gateway"))
+	title.Send(sel("setFrame:"), rect(20, 145, 300, 25))
+	title.Send(sel("setFont:"), cls("NSFont").Send(sel("boldSystemFontOfSize:"), float64(16)))
+	view.Send(sel("addSubview:"), title)
+	h.label = cls("NSTextField").Send(sel("labelWithString:"), str("正在检查…"))
+	h.label.Send(sel("setFrame:"), rect(20, 112, 300, 25))
+	view.Send(sel("addSubview:"), h.label)
+	note := cls("NSTextField").Send(sel("labelWithString:"), str("Agent  →  Gateway  →  Terminals"))
+	note.Send(sel("setFrame:"), rect(20, 79, 300, 22))
+	view.Send(sel("addSubview:"), note)
+	open := cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("打开控制台"), h.target, sel("openDashboard:"))
+	open.Send(sel("setFrame:"), rect(17, 25, 153, 34))
+	view.Send(sel("addSubview:"), open)
+	refresh := cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("刷新状态"), h.target, sel("refreshStatus:"))
+	refresh.Send(sel("setFrame:"), rect(180, 25, 143, 34))
+	view.Send(sel("addSubview:"), refresh)
+	vc.Send(sel("setView:"), view)
+	h.panel.Send(sel("setContentViewController:"), vc)
+	view.Send(sel("release"))
+	vc.Send(sel("release"))
+}
+func (h *desktopHost) openWindow() {
+	if !h.windowOnly {
+		if h.panel != 0 {
+			h.panel.Send(sel("performClose:"), objc.ID(0))
+		}
+		// If already running, activate the existing renderer instead of spawning duplicates.
+		if pid := desktopWindowPID(); pid > 0 {
+			if os.Getenv("MAGTERM_DESKTOP_BACKGROUND") != "1" {
+				app := cls("NSRunningApplication").Send(sel("runningApplicationWithProcessIdentifier:"), int32(pid))
+				if app != 0 {
+					app.Send(sel("activateWithOptions:"), uint64(1))
+				}
+			}
+			return
+		}
+		_ = launchDesktopWindow()
+		return
+	}
+	if h.panel != 0 {
+		h.panel.Send(sel("performClose:"), objc.ID(0))
+	}
+	if h.window == 0 {
+		h.window = cls("NSWindow").Send(sel("alloc")).Send(sel("initWithContentRect:styleMask:backing:defer:"), rect(0, 0, 1160, 760), uint64(15|(1<<15)), uint64(2), false)
+		h.window.Send(sel("setReleasedWhenClosed:"), false)
+		h.window.Send(sel("setDelegate:"), h.target)
+		h.window.Send(sel("setTitle:"), str("Magterm"))
+		h.window.Send(sel("setTitleVisibility:"), uint64(1))
+		h.window.Send(sel("setTitlebarAppearsTransparent:"), true)
+		h.window.Send(sel("setMovableByWindowBackground:"), false)
+		// Keep AppKit's traffic lights and use a full-size content view.
+		// A transparent toolbar gives the standard inset titlebar height.
+		toolbar := cls("NSToolbar").Send(sel("alloc")).Send(sel("initWithIdentifier:"), str("magterm.titlebar"))
+		toolbar.Send(sel("setShowsBaselineSeparator:"), false)
+		h.window.Send(sel("setToolbar:"), toolbar)
+		h.window.Send(sel("setToolbarStyle:"), uint64(3))
+		h.window.Send(sel("setTitlebarSeparatorStyle:"), uint64(1))
+		toolbar.Send(sel("release"))
+		h.window.Send(sel("setMinSize:"), nativeSize{W: 760, H: 520})
+		configuration := cls("WKWebViewConfiguration").Send(sel("new"))
+		configuration.Send(sel("setApplicationNameForUserAgent:"), str("MagtermDesktop/1"))
+		configuration.Send(sel("setWebsiteDataStore:"), cls("WKWebsiteDataStore").Send(sel("nonPersistentDataStore")))
+		script := cls("WKUserScript").Send(sel("alloc")).Send(sel("initWithSource:injectionTime:forMainFrameOnly:"), str(gateway.DesktopChromeScript()), uint64(1), true)
+		controller := configuration.Send(sel("userContentController"))
+		controller.Send(sel("addScriptMessageHandler:name:"), h.target, str("magtermDragRegions"))
+		controller.Send(sel("addScriptMessageHandler:name:"), h.target, str("magtermOpenBrowser"))
+		controller.Send(sel("addUserScript:"), script)
+		script.Send(sel("release"))
+		h.web = cls("WKWebView").Send(sel("alloc")).Send(sel("initWithFrame:configuration:"), rect(0, 0, 1160, 760), configuration)
+		configuration.Send(sel("release"))
+		h.container = cls("NSView").Send(sel("alloc")).Send(sel("initWithFrame:"), rect(0, 0, 1160, 760))
+		h.web.Send(sel("setAutoresizingMask:"), uint64(18))
+		h.container.Send(sel("addSubview:"), h.web)
+		h.window.Send(sel("setContentView:"), h.container)
+		h.window.Send(sel("center"))
+	}
+	// Reload if opening after a previous daemon outage; existing window otherwise keeps UI state.
+	if h.web.Send(sel("URL")) == 0 || !daemonReady() {
+		u := cls("NSURL").Send(sel("URLWithString:"), str(localDashboardURL()))
+		req := cls("NSURLRequest").Send(sel("requestWithURL:"), u)
+		h.web.Send(sel("loadRequest:"), req)
+	}
+	h.app.Send(sel("setActivationPolicy:"), 0)
+	if os.Getenv("MAGTERM_DESKTOP_BACKGROUND") == "1" {
+		// One-shot developer/automation launch: do not front the window.
+		_ = os.Unsetenv("MAGTERM_DESKTOP_BACKGROUND")
+		h.window.Send(sel("orderBack:"), objc.ID(0))
+		return
+	}
+	h.app.Send(sel("activateIgnoringOtherApps:"), true)
+	h.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
+}
+
+// A locked PID file identifies a live renderer without probing unrelated apps.
+func desktopWindowPID() int {
+	f, err := os.OpenFile(filepath.Join(engine.DefaultDir(), "desktop-window.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		return 0
+	}
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+func launchDesktopWindow() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if desktopWindowPID() > 0 {
+		return nil
+	}
+	background := os.Getenv("MAGTERM_DESKTOP_BACKGROUND") == "1"
+	_ = os.Unsetenv("MAGTERM_DESKTOP_BACKGROUND")
+	if i := strings.Index(exe, ".app/Contents/MacOS/"); i >= 0 {
+		args := []string{"-n", "-a", exe[:i+4], "--env", "MAGTERM_HOME=" + engine.DefaultDir(), "--env", "MAGTERM_URL=" + desktopBase()}
+		if background {
+			args = append(args, "-g", "--env", "MAGTERM_DESKTOP_BACKGROUND=1")
+		}
+		args = append(args, "--args", "desktop", "--window")
+		return exec.Command("/usr/bin/open", args...).Run()
+	}
+	cmd := exec.Command(exe, "desktop", "--window")
+	cmd.Env = os.Environ()
+	if background {
+		cmd.Env = append(cmd.Env, "MAGTERM_DESKTOP_BACKGROUND=1")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func (h *desktopHost) openBrowser() {
+	go func() {
+		exe, err := os.Executable()
+		if err != nil {
+			return
+		}
+		cmd := exec.Command(exe, "dashboard")
+		cmd.Env = append(os.Environ(), "MAGTERM_URL="+desktopBase())
+		_ = cmd.Run()
+	}()
+}
+
+// The webview reports geometry only. The actual drag starts synchronously from
+// a real AppKit mouse-down; buttons, links and editable content remain WebKit's.
+func (h *desktopHost) setDragRegions(message objc.ID) {
+	if message.Send(sel("webView")) != h.web {
+		return
+	}
+	if message.Send(sel("frameInfo")).Send(sel("isMainFrame")) == 0 {
+		return
+	}
+	body := message.Send(sel("body"))
+	if body == 0 || body.Send(sel("isKindOfClass:"), cls("NSArray")) == 0 {
+		return
+	}
+	count := int(body.Send(sel("count")))
+	if count > 4 {
+		return
+	}
+	regions := make([]nativeRect, 0, count)
+	for i := 0; i < count; i++ {
+		item := body.Send(sel("objectAtIndex:"), uint64(i))
+		if item.Send(sel("isKindOfClass:"), cls("NSArray")) == 0 || item.Send(sel("count")) != 4 {
+			continue
+		}
+		var v [4]float64
+		valid := true
+		for j := range v {
+			n := item.Send(sel("objectAtIndex:"), uint64(j))
+			if n.Send(sel("isKindOfClass:"), cls("NSNumber")) == 0 {
+				valid = false
+				break
+			}
+			v[j] = objc.Send[float64](n, sel("doubleValue"))
+		}
+		if valid && v[0] >= 0 && v[1] >= 0 && v[2] > 0 && v[3] > 0 && v[1]+v[3] <= 52 && v[0]+v[2] < 10000 {
+			regions = append(regions, rect(v[0], v[1], v[2], v[3]))
+		}
+	}
+	for _, view := range h.dragViews {
+		view.Send(sel("removeFromSuperview"))
+		view.Send(sel("release"))
+	}
+	h.dragViews = nil
+	if h.container == 0 {
+		return
+	}
+	bounds := objc.Send[nativeRect](h.container, sel("bounds"))
+	for _, r := range regions {
+		if r.Origin.X+r.Size.W > bounds.Size.W+1 || r.Origin.Y+r.Size.H > bounds.Size.H {
+			continue
+		}
+		if h.container.Send(sel("isFlipped")) == 0 {
+			r.Origin.Y = bounds.Size.H - r.Origin.Y - r.Size.H
+		}
+		view := objc.ID(h.dragViewClass).Send(sel("alloc")).Send(sel("initWithFrame:"), r)
+		view.Send(sel("setAutoresizingMask:"), uint64(8))
+		h.container.Send(sel("addSubview:positioned:relativeTo:"), view, int64(1), h.web)
+		h.dragViews = append(h.dragViews, view)
+	}
+}

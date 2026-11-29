@@ -19,12 +19,24 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"quickrun/internal/engine"
-	"quickrun/internal/tunnel"
+	"magterm/internal/engine"
+	"magterm/internal/pluginrt"
+	"magterm/internal/tunnel"
 )
 
 //go:embed web/* web/icons/*
 var assets embed.FS
+
+// DesktopChromeScript supplies native chrome even when the live daemon
+// is still running an older embedded web frontend.
+func DesktopChromeScript() string {
+	css, _ := assets.ReadFile("web/desktop.css")
+	bird, _ := assets.ReadFile("web/favicon.svg")
+	css = append(css, []byte(".native-desktop .brand .bird-mark{display:block;width:20px;height:20px;background:currentColor;mask:url(data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(bird)+") center/contain no-repeat;-webkit-mask:url(data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(bird)+") center/contain no-repeat;}")...)
+	encoded, _ := json.Marshal(string(css))
+	drag, _ := assets.ReadFile("web/desktop-drag.js")
+	return `(()=>{document.documentElement.classList.add("native-desktop");const style=document.createElement("style");style.textContent=` + string(encoded) + `;document.head.append(style);const old=document.querySelector(".brand > svg");if(old){const mark=document.createElement("span");mark.className="bird-mark";mark.setAttribute("aria-hidden","true");old.replaceWith(mark);}})();` + "\n" + string(drag)
+}
 
 type Server struct {
 	Store         *engine.Store
@@ -33,6 +45,7 @@ type Server struct {
 	Tunnels       *tunnel.Manager
 	AllowRemote   bool
 	ScopedMCPPort int
+	Browser       *BrowserConsole
 }
 
 func write(w http.ResponseWriter, code int, value any) {
@@ -156,8 +169,46 @@ func (s Server) Handler() http.Handler {
 	mux.Handle("GET /{$}", static)
 	mux.Handle("GET /style.css", static)
 	mux.Handle("GET /app.js", static)
+	mux.Handle("GET /kernel.js", static)
 	mux.Handle("GET /favicon.svg", static)
 	mux.Handle("GET /icons/", static)
+	pluginrt.Mount(mux, s.Store, func(next http.HandlerFunc) http.HandlerFunc {
+		return s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+			if !p.Admin {
+				fail(w, engine.ErrDenied)
+				return
+			}
+			next(w, r)
+		})
+	})
+	if s.Browser != nil {
+		mux.HandleFunc("GET /api/v1/web-console", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+			if !p.Admin {
+				fail(w, engine.ErrDenied)
+				return
+			}
+			write(w, 200, s.Browser.Status())
+		}))
+		mux.HandleFunc("PUT /api/v1/web-console", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+			if !p.Admin {
+				fail(w, engine.ErrDenied)
+				return
+			}
+			var input struct {
+				Enabled *bool `json:"enabled"`
+			}
+			if err := decode(w, r, &input); err != nil {
+				fail(w, err)
+				return
+			}
+			if input.Enabled == nil {
+				fail(w, errors.New("缺少 enabled"))
+				return
+			}
+			status, err := s.Browser.SetEnabled(*input.Enabled)
+			respond(w, status, err)
+		}))
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status": "ok", "version": engine.Version})
 	})
@@ -723,6 +774,18 @@ func (s Server) Handler() http.Handler {
 		}
 		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			http.Error(w, "已拒绝跨站请求", 403)
+			return
+		}
+		// UA identifies the native presentation, NOT an authorization boundary.
+		// All privileged operations still require the existing bearer token.
+		if s.Browser != nil && browserAsset(r.URL.Path) && r.Context().Value(browserRequestKey{}) != true && !strings.Contains(r.UserAgent(), "MagtermDesktop/1") {
+			status := s.Browser.Status()
+			if status.Enabled && r.URL.Path == "/" {
+				http.Redirect(w, r, status.URL+"/", http.StatusTemporaryRedirect)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "Web 控制台已关闭。请在 Magterm 左下角开启。", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")

@@ -1,4 +1,4 @@
-module quickrun
+module magterm
 
 go 1.27.1
 

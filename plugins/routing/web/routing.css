@@ -1,0 +1,53 @@
+/* Adapted from Magpie (MIT): actual packet and wing primitives. */
+.rt-sky { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+/* each agent's requests and answers fly in its colour: a request filled
+   with it, an answer ringed with it, a failure ringed red */
+.rt-sky .pkt { fill: var(--agent, var(--fg)); filter: drop-shadow(0 0 3px var(--agent, var(--muted))); }
+.rt-sky .pkt.back { fill: var(--card); stroke: var(--agent, var(--fg)); stroke-width: 2.25; }
+.rt-sky .pkt.back.err { fill: var(--agent, var(--card)); stroke: var(--red); }
+.rt-sky path.via { fill: none; stroke: none; }
+/* a dot held at an account fades by --rt-held, from the same timer: an
+   animated opacity under its shadow was drawn again every frame */
+.rt-sky .pkt.held { opacity: var(--rt-held, 1); }
+.rt-flier { color: var(--fg); }
+.rt-flier .body, .rt-flier .tail, .rt-flier .wing path:first-child, .rt-flier .wing.far { fill: currentColor; }
+.rt-flier .wing.far { opacity: .45; }
+.rt-flier .belly { fill: var(--card); }
+.rt-flier .wing .bar { fill: none; stroke: var(--card); stroke-width: 1.3; stroke-linecap: round; }
+/* the wings beat from the shoulder: down hard, up easy */
+.rt-flier .wing { transform-box: fill-box; transform-origin: 50% 100%; animation: rtflap .42s cubic-bezier(.45, 0, .3, 1) infinite; }
+.rt-flier .wing.far { animation-delay: -.03s; }
+@keyframes rtflap { 0%, 100% { transform: scaleY(1); } 55% { transform: scaleY(-.62) skewX(-8deg); } }
+.rt-flier .rt-lift { animation: rtcome .3s ease-out; transition: transform .45s cubic-bezier(.3, 0, .2, 1), opacity .45s; }
+/* motion reduced: the magpie only fades in and out, wings still (opacity alone) */
+.rt-flier.calm .wing { animation: none; }
+.rt-flier.calm .rt-lift { animation: rtfade .2s cubic-bezier(.23, 1, .32, 1); transition: opacity .25s cubic-bezier(.23, 1, .32, 1); }
+.rt-flier.calm.away .rt-lift { transform: none; opacity: 0; }
+@keyframes rtfade { from { opacity: 0; } }
+.rt-flier.away .rt-lift { transform: translate(14px, -16px) scale(.8); opacity: 0; }
+@keyframes rtcome { from { transform: translate(-6px, -10px) scale(.85); opacity: 0; } }
+
+.rt { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:20px; }
+.rt-head,.rt-foot {display:flex; justify-content:space-between; align-items:center; gap:10px;}
+.rt-head strong {font-size:14px;}
+.rt-summary,.rt-foot,.rt-note {font-size:12px;color:var(--muted);margin-top:8px;}
+.rt-live {font-size:12px;color:var(--green,#189a58);}
+.rt-stage {position:relative;display:grid;grid-template-columns:minmax(110px,1fr) 130px minmax(110px,1fr);column-gap:clamp(24px,6vw,78px);align-items:center;min-height:170px;padding:28px 3px;}
+.rt-srcs,.rt-dsts {position:relative;z-index:1;display:grid;gap:9px;min-width:0;}
+.rt-wires {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;}
+.rt-wires path {fill:none;stroke:var(--line);stroke-width:1.8;}
+.rt-node {position:relative;z-index:1;display:flex;align-items:center;flex-direction:column;gap:3px;padding:10px 8px;background:var(--card);border:1px solid var(--line);border-radius:12px;min-width:0;text-align:center;}
+.rt-node b {font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;max-width:100%;white-space:nowrap;}
+.rt-node small {font-size:11px;color:var(--muted);}
+.rt-hub {border-color:var(--fg);box-shadow:0 0 0 4px var(--card-2);}
+.rt-bird {display:block;width:32px;height:32px;background:currentColor;mask:url("/favicon.svg") center/contain no-repeat;-webkit-mask:url("/favicon.svg") center/contain no-repeat;}
+.rt-agent-dot {width:9px;height:9px;border-radius:50%;}
+.rt-terminal-icon {font-size:19px;line-height:20px;color:var(--muted);}
+.rt-empty {color:var(--muted);font-size:12px;text-align:center;}
+.rt-result {text-align:right;font-size:12px;white-space:nowrap;}
+.rt-result small {display:block;color:var(--muted);margin-top:3px;}
+.rt-result.ok {color:var(--green,#189a58);}
+.rt-result.bad,.rt-live.bad {color:var(--red,#d64545);}
+.rt-result.pending {color:var(--muted);}
+@media(prefers-reduced-motion:reduce){.rt-flier .wing,.rt-flier .rt-lift{animation:none!important;}}
+@media(max-width:650px){.rt-stage{grid-template-columns:minmax(80px,1fr) 86px minmax(80px,1fr);column-gap:14px;}.rt-node{padding:7px 4px;}.rt-head,.rt-foot{flex-wrap:wrap;}}

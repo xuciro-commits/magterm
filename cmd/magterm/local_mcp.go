@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"quickrun/internal/engine"
-	"quickrun/internal/gateway"
+	"magterm/internal/engine"
+	"magterm/internal/gateway"
 )
 
 func namedMCP(args []string) error {

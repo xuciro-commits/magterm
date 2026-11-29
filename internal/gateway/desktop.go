@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"quickrun/internal/engine"
-	"quickrun/internal/tcc"
+	"magterm/internal/engine"
+	"magterm/internal/tcc"
 )
 
 type cuaDriverStatus struct {
@@ -26,8 +26,8 @@ type cuaDriverStatus struct {
 }
 
 type desktopStatusResponse struct {
-	QuickRunTCC tcc.Status      `json:"quickrun_tcc"`
-	CuaDriver   cuaDriverStatus `json:"cua_driver"`
+	MagtermTCC tcc.Status      `json:"magterm_tcc"`
+	CuaDriver  cuaDriverStatus `json:"cua_driver"`
 }
 
 func resolveCuaBinary() string {
@@ -91,8 +91,8 @@ func (s Server) registerDesktop(mux *http.ServeMux) {
 		}
 		tccSt, _ := tcc.Inspect(false)
 		write(w, 200, desktopStatusResponse{
-			QuickRunTCC: tccSt,
-			CuaDriver:   probeCuaDriver(r.Context()),
+			MagtermTCC: tccSt,
+			CuaDriver:  probeCuaDriver(r.Context()),
 		})
 	}))
 
@@ -105,13 +105,13 @@ func (s Server) registerDesktop(mux *http.ServeMux) {
 			Target string `json:"target"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Target == "quickrun" {
+		if req.Target == "magterm" {
 			st, err := tcc.Inspect(true)
 			if err != nil {
 				fail(w, err)
 				return
 			}
-			write(w, 200, map[string]any{"ok": true, "target": "quickrun", "quickrun_tcc": st})
+			write(w, 200, map[string]any{"ok": true, "target": "magterm", "magterm_tcc": st})
 			return
 		}
 		bin := resolveCuaBinary()

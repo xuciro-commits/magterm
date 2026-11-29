@@ -578,35 +578,35 @@ sh_name=$(basename "$sh_bin")
 if [ "$sh_name" = "zsh" ]; then
   printf '%s\n' '[[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"' > "$rc/.zshenv"
   printf '%s\n' '[[ -f "$HOME/.zprofile" ]] && source "$HOME/.zprofile"' > "$rc/.zprofile"
-  cat > "$rc/.zshrc" <<'__QR_EOF__'
+  cat > "$rc/.zshrc" <<'__MT_EOF__'
 export ZDOTDIR="$HOME"
 unsetopt PROMPT_SP 2>/dev/null || true
 [[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
 unsetopt PROMPT_SP 2>/dev/null || true
-__qr_precmd() {
+__mt_precmd() {
   local ec=$?
   printf '\033]133;D;%d;%s\007' "$ec" "$PWD"
 }
 typeset -ga precmd_functions
-if (( ! ${precmd_functions[(I)__qr_precmd]} )); then
-  precmd_functions+=(__qr_precmd)
+if (( ! ${precmd_functions[(I)__mt_precmd]} )); then
+  precmd_functions+=(__mt_precmd)
 fi
-__QR_EOF__
+__MT_EOF__
   ZDOTDIR="$rc" "$sh_bin" -il
 elif [ "$sh_name" = "bash" ]; then
-  cat > "$rc/bashrc" <<'__QR_EOF__'
+  cat > "$rc/bashrc" <<'__MT_EOF__'
 [[ -f /etc/profile ]] && source /etc/profile
 if [[ -f "$HOME/.bash_profile" ]]; then
   source "$HOME/.bash_profile"
 elif [[ -f "$HOME/.bashrc" ]]; then
   source "$HOME/.bashrc"
 fi
-__qr_pc() {
+__mt_pc() {
   local ec=$?
   printf '\033]133;D;%d;%s\007' "$ec" "$PWD"
 }
-PROMPT_COMMAND="__qr_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-__QR_EOF__
+PROMPT_COMMAND="__mt_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+__MT_EOF__
   "$sh_bin" --rcfile "$rc/bashrc" -i
 else
   PS1='$ ' "$sh_bin" -i
@@ -1127,7 +1127,7 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 }
 
 func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, ws *workerEventState, onPromptMark func(int, string)) error {
-	remDirExpr := `"$HOME/.cache/quickrun-remote/` + id + `"`
+	remDirExpr := `"$HOME/.cache/magterm-remote/` + id + `"`
 	keepLiveStdin := (j.Mode == "stream" || j.Persistent) && !j.Spec.StdinEOF
 	hasStaticStdin := !keepLiveStdin && len(initStdin) > 0
 
@@ -1167,7 +1167,7 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	boot.WriteString("d=" + remDirExpr + "\n")
 	boot.WriteString("mkdir -p \"$d\" && chmod 700 \"$d\"\n")
 	boot.WriteString(": > \"$d/out\"; : > \"$d/err\"\n")
-	boot.WriteString("(" + buildRemoteCdSnippet(n.DefaultCwd, j.Spec.Cwd) + " && pwd -P > \"$d/cwd\") || { rm -rf \"$d\"; echo 'QR_ERR:工作目录不存在'; exit 126; }\n")
+	boot.WriteString("(" + buildRemoteCdSnippet(n.DefaultCwd, j.Spec.Cwd) + " && pwd -P > \"$d/cwd\") || { rm -rf \"$d\"; echo 'MT_ERR:工作目录不存在'; exit 126; }\n")
 	if hasStaticStdin {
 		boot.WriteString("cat > \"$d/in.data\"\n")
 	}
@@ -1175,9 +1175,9 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 		boot.WriteString("mkfifo \"$d/in.fifo\"\n")
 		boot.WriteString("nohup sh -c 'while [ ! -f \"'\"$d\"'/eof\" ]; do sleep 0.15; done' >\"$d/in.fifo\" </dev/null 2>/dev/null & echo $! > \"$d/keeper.pid\"\n")
 	}
-	boot.WriteString("cat > \"$d/run.sh\" <<'__QR_RUN_SH__'\n")
+	boot.WriteString("cat > \"$d/run.sh\" <<'__MT_RUN_SH__'\n")
 	boot.WriteString(runSh.String())
-	boot.WriteString("__QR_RUN_SH__\nchmod 700 \"$d/run.sh\"\n")
+	boot.WriteString("__MT_RUN_SH__\nchmod 700 \"$d/run.sh\"\n")
 	boot.WriteString("nohup sh \"$d/run.sh\" </dev/null >/dev/null 2>&1 &\nsup=$!\necho \"$sup\" > \"$d/sup.pid\"\n")
 	boot.WriteString("printf 'PID=%s\\nCWD=%s\\n' \"$sup\" \"$(cat \"$d/cwd\")\"\n")
 
@@ -1198,7 +1198,7 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	launchCancel()
 	if launchErr != nil {
 		outStr := strings.TrimSpace(string(launchOut))
-		if idx := strings.Index(outStr, "QR_ERR:"); idx >= 0 {
+		if idx := strings.Index(outStr, "MT_ERR:"); idx >= 0 {
 			return s.finish(id, "failed", nil, "", outStr[idx+7:], false)
 		}
 		return s.finish(id, "failed", nil, "", "启动 Reliable SSH 远端守护任务失败："+launchErr.Error(), false)

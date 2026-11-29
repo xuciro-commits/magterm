@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"quickrun/internal/engine"
-	"quickrun/internal/tunnel"
+	"magterm/internal/engine"
+	"magterm/internal/tunnel"
 )
 
 type fakeTunnelDriver struct {
@@ -67,7 +67,7 @@ func TestChatGPTIntegrationLifecycle(t *testing.T) {
 	call("POST", path, ordinary, req, http.StatusForbidden)
 	call("GET", path, ordinary, nil, http.StatusForbidden)
 	raw := call("POST", path, admin, req, 200)
-	if strings.Contains(string(raw), key) || strings.Contains(string(raw), "qr_") {
+	if strings.Contains(string(raw), key) || strings.Contains(string(raw), "mt_") {
 		t.Fatal("credentials leaked")
 	}
 	var v tunnel.View

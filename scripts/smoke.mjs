@@ -6,8 +6,8 @@ import { createServer } from "node:net";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 
-const root = mkdtempSync(join(tmpdir(), "quickrun-smoke-"));
-const bin = resolve("bin/quickrun");
+const root = mkdtempSync(join(tmpdir(), "magterm-smoke-"));
+const bin = resolve("bin/magterm");
 const a = join(root, "alpha"), b = join(root, "beta"), remDir = join(root, "remote-ws");
 mkdirSync(a); mkdirSync(b); mkdirSync(remDir);
 
@@ -23,10 +23,10 @@ const port = await freePort(), scopedPort = await freePort(), remPort = await fr
 const base = "http://127.0.0.1:" + port;
 const scopedBase = "http://127.0.0.1:" + scopedPort;
 const remBase = "http://127.0.0.1:" + remPort;
-const env = { ...process.env, QUICKRUN_HOME: join(root, "state"), QUICKRUN_URL: base };
-const remEnv = { ...process.env, QUICKRUN_HOME: join(root, "remote-state"), QUICKRUN_URL: remBase };
-delete env.QUICKRUN_TOKEN;
-delete remEnv.QUICKRUN_TOKEN;
+const env = { ...process.env, MAGTERM_HOME: join(root, "state"), MAGTERM_URL: base };
+const remEnv = { ...process.env, MAGTERM_HOME: join(root, "remote-state"), MAGTERM_URL: remBase };
+delete env.MAGTERM_TOKEN;
+delete remEnv.MAGTERM_TOKEN;
 
 let daemon, remDaemon, adapter, admin, remAdmin, client, shellLocalOnlyTok, fleetIngressTok;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -50,7 +50,7 @@ async function ok(path, options) {
 }
 
 async function startDaemon() {
-  daemon = spawn(bin, ["serve", "--addr", "127.0.0.1:" + port, "--mcp-addr", "127.0.0.1:" + scopedPort], { env, stdio: ["ignore", "ignore", "pipe"] });
+  daemon = spawn(bin, ["serve", "--web", "--web-addr", "127.0.0.1:0", "--addr", "127.0.0.1:" + port, "--mcp-addr", "127.0.0.1:" + scopedPort], { env, stdio: ["ignore", "ignore", "pipe"] });
   daemon.stderr.on("data", x => process.stderr.write(x));
   for (let i = 0; i < 100; i++) {
     try { const r = await fetch(base + "/healthz"); if (r.ok) return; } catch {}
@@ -61,7 +61,7 @@ async function startDaemon() {
 }
 
 async function startRemoteDaemon() {
-  remDaemon = spawn(bin, ["serve", "--addr", "127.0.0.1:" + remPort, "--allow-remote"], { env: remEnv, stdio: ["ignore", "ignore", "pipe"] });
+  remDaemon = spawn(bin, ["serve", "--web", "--web-addr", "127.0.0.1:0", "--addr", "127.0.0.1:" + remPort, "--allow-remote"], { env: remEnv, stdio: ["ignore", "ignore", "pipe"] });
   remDaemon.stderr.on("data", x => process.stderr.write(x));
   for (let i = 0; i < 100; i++) {
     try { const r = await fetch(remBase + "/healthz"); if (r.ok) return; } catch {}
@@ -107,8 +107,8 @@ async function mcpRPC(body, token = client, url = base + "/mcp") {
 try {
   await startDaemon();
   await startRemoteDaemon();
-  admin = readFileSync(join(env.QUICKRUN_HOME, "admin.token"), "utf8").trim();
-  remAdmin = readFileSync(join(remEnv.QUICKRUN_HOME, "admin.token"), "utf8").trim();
+  admin = readFileSync(join(env.MAGTERM_HOME, "admin.token"), "utf8").trim();
+  remAdmin = readFileSync(join(remEnv.MAGTERM_HOME, "admin.token"), "utf8").trim();
 
   // 1. Auth boundaries & Workspace setup
   assert.equal((await request("/api/v1/jobs", { token: "" })).status, 401);
@@ -231,7 +231,7 @@ try {
   }, shellLocalOnlyTok);
   assert.ok(ptySize.result.content[0].text.includes("42 148"), "PTY resize mismatch: " + ptySize.result.content[0].text);
 
-  // Restart QuickRun HTTP daemon and verify persistent PTY session survives intact!
+  // Restart Magterm HTTP daemon and verify persistent PTY session survives intact!
   await stopDaemon();
   await startDaemon();
   const ptyAfterRestart = await mcpRPC({
@@ -284,7 +284,7 @@ try {
     body: { name: "gemini-fixture", workspace: "alpha", provider: "gemini", grants: { allow_pty: false, allowed_nodes: ["local"], allow_remote_ingress: false } }
   });
   assert.equal(profile.state, "awaiting");
-  assert.ok(!JSON.stringify(profile).includes("qr_"));
+  assert.ok(!JSON.stringify(profile).includes("mt_"));
 
   const local = spawn(profile.executable, profile.args, { env: { HOME: root, PATH: "/usr/bin:/bin" }, stdio: ["pipe", "pipe", "pipe"] });
   adapter = local;
@@ -339,9 +339,9 @@ try {
   console.log("PASS 7/8: Deadline enforcement, active job cancellation on revoke & embedded web assets");
 
   // 8. Real Headless Chrome Control Plane (Magpie Surface, 1-Click Agent Switch, PTY & Cua Driver)
-  if (process.env.QUICKRUN_PLAYWRIGHT) {
+  if (process.env.MAGTERM_PLAYWRIGHT) {
     const { createRequire } = await import("node:module");
-    const require = createRequire(process.env.QUICKRUN_PLAYWRIGHT);
+    const require = createRequire(process.env.MAGTERM_PLAYWRIGHT);
     const { chromium } = require("@playwright/test");
     const browser = await chromium.launch({ executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true });
     try {
@@ -369,7 +369,7 @@ try {
       await page.locator('.nav[data-panel="workspaces"]').click();
       await page.locator("#open-add-node").click();
       await page.locator("#node-editor-card").waitFor({ state: "visible" });
-      assert.equal(await page.locator("#node-token-wrap").isHidden(), true, "Reliable SSH must not ask for remote QuickRun token");
+      assert.equal(await page.locator("#node-token-wrap").isHidden(), true, "Reliable SSH must not ask for remote Magterm token");
       await page.locator("#cancel-node-edit").click();
 
       await page.locator("#focus-add-ws").click();
@@ -379,12 +379,12 @@ try {
       await page.locator("#workspace-form button[type=submit]").click();
       await page.locator("#workspace-cards").getByText("web-shell").waitFor();
 
-      // Gateway & Desktop (Cua Driver + QuickRun TCC)
+      // Gateway & Desktop (Cua Driver + Magterm TCC)
       await page.locator('.nav[data-panel="gateway"]').click();
       await page.locator("#ts-card").waitFor({ state: "visible" });
       await page.locator('.nav[data-panel="desktop"]').click();
       await page.locator("#desktop-list").getByText("Cua Driver").waitFor();
-      await page.locator("#desktop-list").getByText("QuickRun.app 原生宿主签名").waitFor();
+      await page.locator("#desktop-list").getByText("Magterm.app 原生宿主签名").waitFor();
 
       // Open live interactive PTY session directly from Command Console & interact via stdin
       await page.locator('.nav[data-panel="overview"]').click();
@@ -425,8 +425,8 @@ try {
       await geminiRow.locator(".ag-exp").getByText("允许 :18781 远程入口").click();
       await geminiRow.getByText(":18781 已开").waitFor();
 
-      if (process.env.QUICKRUN_UI_SHOT) {
-        await page.screenshot({ path: process.env.QUICKRUN_UI_SHOT });
+      if (process.env.MAGTERM_UI_SHOT) {
+        await page.screenshot({ path: process.env.MAGTERM_UI_SHOT });
       }
 
       assert.deepEqual(errors, []);

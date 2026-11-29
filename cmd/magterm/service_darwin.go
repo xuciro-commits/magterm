@@ -4,17 +4,17 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"magterm/internal/engine"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"quickrun/internal/engine"
 	"strconv"
 )
 
 const (
-	label             = "dev.quickrun"
-	bundleID          = "dev.quickrun.app"
-	macAppExecutable  = "/Applications/QuickRun.app/Contents/MacOS/quickrun"
+	label            = "dev.magterm"
+	bundleID         = "dev.magterm.app"
+	macAppExecutable = "/Applications/Magterm.app/Contents/MacOS/magterm"
 )
 
 func servicePath() (string, error) {
@@ -63,7 +63,7 @@ func renderServicePlist(exe, home string) string {
 <plist version="1.0"><dict>
 <key>Label</key><string>%s</string>%s
 <key>ProgramArguments</key><array><string>%s</string><string>serve</string></array>
-<key>EnvironmentVariables</key><dict><key>QUICKRUN_HOME</key><string>%s</string></dict>
+<key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>AbandonProcessGroup</key><true/>
 <key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>

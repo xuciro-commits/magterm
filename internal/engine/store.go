@@ -159,20 +159,21 @@ type Job struct {
 func (j Job) Active() bool { return j.State == "starting" || j.State == "running" }
 
 type Store struct {
-	DB     *sql.DB
-	Dir    string
-	SSH    *SSHPool
+	Routes  RouteTrace
+	DB      *sql.DB
+	Dir     string
+	SSH     *SSHPool
 	Mux     *SSHControlPool
 	Broker  *StreamBroker
 	ownsMux bool
 }
 
 func DefaultDir() string {
-	if d := os.Getenv("QUICKRUN_HOME"); d != "" {
+	if d := os.Getenv("MAGTERM_HOME"); d != "" {
 		return d
 	}
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".quickrun")
+	return filepath.Join(h, ".magterm")
 }
 
 func Random(n int) (string, error) {
@@ -221,16 +222,16 @@ func Open(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
-	dbPath := filepath.Join(dir, "quickrun.db")
+	dbPath := filepath.Join(dir, "magterm.db")
 	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{
-		DB:     db,
-		Dir:    dir,
-		SSH:    NewSSHPool(),
+		DB:      db,
+		Dir:     dir,
+		SSH:     NewSSHPool(),
 		Mux:     NewSSHControlPool(dir),
 		Broker:  NewStreamBroker(),
 		ownsMux: true,
@@ -279,15 +280,14 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-
 // OpenWorker opens an existing initialized Store directory for a job supervisor subprocess
-// without re-running schema DDL / ALTER TABLE write locks on quickrun.db.
+// without re-running schema DDL / ALTER TABLE write locks on magterm.db.
 func OpenWorker(dir string) (*Store, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	dbPath := filepath.Join(dir, "quickrun.db")
+	dbPath := filepath.Join(dir, "magterm.db")
 	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, err
@@ -565,7 +565,7 @@ func (s *Store) NewClientWithGrants(p Principal, name, workspace string, grants 
 	if err != nil {
 		return "", err
 	}
-	token = "qr_" + token
+	token = "mt_" + token
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return "", err
