@@ -8,6 +8,10 @@ import (
 )
 
 func (s *Store) EditClient(p Principal, name, label, workspace string) error {
+	return s.EditClientWithGrants(p, name, label, workspace, nil)
+}
+
+func (s *Store) EditClientWithGrants(p Principal, name, label, workspace string, grants *ClientGrants) error {
 	if !p.Admin {
 		return ErrDenied
 	}
@@ -32,6 +36,11 @@ func (s *Store) EditClient(p Principal, name, label, workspace string) error {
 	}
 	if _, e = tx.Exec("INSERT INTO client_metadata(name,label,deleted) VALUES(?,?,0) ON CONFLICT(name) DO UPDATE SET label=excluded.label", name, label); e != nil {
 		return e
+	}
+	if grants != nil {
+		if e = saveGrantsTx(tx, name, *grants); e != nil {
+			return e
+		}
 	}
 	if old != workspace {
 		if _, e = tx.Exec("UPDATE jobs SET cancel_requested=1 WHERE actor=? AND state IN ('starting','running')", name); e != nil {
@@ -60,7 +69,7 @@ func (s *Store) ArchiveClient(p Principal, name string) error {
 	if !revoked {
 		return ErrDenied
 	}
-	for _, table := range []string{"tunnels", "local_clients"} {
+	for _, table := range []string{"tunnels", "local_clients", "client_grants"} {
 		if _, e = tx.Exec("DELETE FROM "+table+" WHERE name=?", name); e != nil {
 			return e
 		}

@@ -2,121 +2,631 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"quickrun/internal/engine"
 )
 
-type Dispatch func(context.Context, string, json.RawMessage) (any, error)
-type JobArgs struct {
-	Job string `json:"job"`
+type ToolReply struct {
+	Text    string `json:"text"`
+	IsError bool   `json:"is_error,omitempty"`
 }
-type LogsArgs struct {
-	Job    string `json:"job"`
-	Offset *int64 `json:"offset,omitempty"`
+
+type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
+
+type ExecArgs struct {
+	Node        string            `json:"node,omitempty"`
+	Workspace   string            `json:"workspace,omitempty"`
+	Command     string            `json:"command,omitempty"`
+	Argv        []string          `json:"argv,omitempty"`
+	Cwd         string            `json:"cwd,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	Stdin       string            `json:"stdin,omitempty"`
+	StdinBase64 string            `json:"stdin_base64,omitempty"`
+	KeepStdin   bool              `json:"keep_stdin,omitempty"`
+	PTY         bool              `json:"pty,omitempty"`
+	Background  bool              `json:"background,omitempty"`
+	TimeoutS    *int              `json:"timeout_s,omitempty"`
+	WaitMs      *int              `json:"wait_ms,omitempty"`
+	Cols        uint16            `json:"cols,omitempty"`
+	Rows        uint16            `json:"rows,omitempty"`
+	Encoding    string            `json:"encoding,omitempty"` // "utf8" | "base64"
 }
-type WaitArgs struct {
-	Job   string `json:"job"`
-	WaitS int    `json:"wait_s,omitempty"`
+
+type SessionArgs struct {
+	Node      string            `json:"node,omitempty"`
+	Workspace string            `json:"workspace,omitempty"`
+	Action    string            `json:"action,omitempty"` // "open" | "exec" | "resize" | "list" | "close"
+	ID        string            `json:"id,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	PTY       *bool             `json:"pty,omitempty"`
+	Cwd       string            `json:"cwd,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Cols      uint16            `json:"cols,omitempty"`
+	Rows      uint16            `json:"rows,omitempty"`
+	WaitMs    *int              `json:"wait_ms,omitempty"`
 }
+
+type IOArgs struct {
+	Node        string `json:"node,omitempty"`
+	ID          string `json:"id"`
+	Stdin       string `json:"stdin,omitempty"`
+	StdinBase64 string `json:"stdin_base64,omitempty"`
+	EOF         bool   `json:"eof,omitempty"`
+	Signal      string `json:"signal,omitempty"` // SIGINT, SIGTSTP, SIGCONT, SIGTERM, SIGKILL, SIGHUP, SIGQUIT, EOF
+	Cursor      *int64 `json:"cursor,omitempty"`
+	Stream      string `json:"stream,omitempty"`   // "all" | "stdout" | "stderr"
+	Encoding    string `json:"encoding,omitempty"` // "utf8" | "base64"
+	WaitMs      *int   `json:"wait_ms,omitempty"`
+}
+
+type JobsArgs struct {
+	Node  string `json:"node,omitempty"`
+	State string `json:"state,omitempty"` // "active" | "all"
+	Limit int    `json:"limit,omitempty"`
+}
+
 type Empty struct{}
-type RunArgs = engine.Spec
-type RunResult struct {
-	Job engine.Job `json:"job"`
-	Log string     `json:"log"`
+
+func stripNodeField(raw json.RawMessage) (string, json.RawMessage) {
+	if len(raw) == 0 {
+		return "", raw
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return "", raw
+	}
+	rawNode, ok := m["node"]
+	if !ok {
+		return "", raw
+	}
+	var node string
+	_ = json.Unmarshal(rawNode, &node)
+	delete(m, "node")
+	cleaned, err := json.Marshal(m)
+	if err != nil {
+		return node, raw
+	}
+	return strings.TrimSpace(node), cleaned
+}
+
+func formatElapsed(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	if ms < 60000 {
+		return fmt.Sprintf("%.2fs", float64(ms)/1000.0)
+	}
+	return fmt.Sprintf("%dm%.1fs", ms/60000, float64(ms%60000)/1000.0)
+}
+
+func safeUTF8Window(raw []byte, jobID string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	const headKeep = 16384
+	const tailKeep = 32768
+	const limit = headKeep + tailKeep
+	toText := func(b []byte) string {
+		if utf8.Valid(b) {
+			return string(b)
+		}
+		return strings.ToValidUTF8(string(b), "\ufffd")
+	}
+	if len(raw) <= limit {
+		return toText(raw)
+	}
+	omitted := len(raw) - limit
+	return fmt.Sprintf("%s\n... [omitted %d bytes; call io(id=%q, cursor=...) for lossless slices] ...\n%s",
+		toText(raw[:headKeep]), omitted, jobID, toText(raw[len(raw)-tailKeep:]))
+}
+
+func formatStreamBody(sl engine.StreamSlice, mode, encoding, id string) string {
+	if strings.EqualFold(encoding, "base64") {
+		var lines []string
+		lines = append(lines, fmt.Sprintf("stdout_bytes=%d stderr_bytes=%d cursor=%d next_cursor=%d more=%t",
+			len(sl.Stdout), len(sl.Stderr), sl.Cursor, sl.NextCursor, sl.More))
+		if len(sl.Stdout) > 0 {
+			lines = append(lines, "stdout_base64="+base64.StdEncoding.EncodeToString(sl.Stdout))
+		}
+		if len(sl.Stderr) > 0 {
+			lines = append(lines, "stderr_base64="+base64.StdEncoding.EncodeToString(sl.Stderr))
+		}
+		return strings.Join(lines, "\n")
+	}
+	if mode == "pty" {
+		return safeUTF8Window(sl.Merged, id)
+	}
+	outText := safeUTF8Window(sl.Stdout, id)
+	errText := safeUTF8Window(sl.Stderr, id)
+	if outText != "" && errText != "" {
+		sep := "\n"
+		if strings.HasSuffix(outText, "\n") {
+			sep = ""
+		}
+		return outText + sep + "[stderr]\n" + errText
+	}
+	if errText != "" {
+		return "[stderr]\n" + errText
+	}
+	return outText
+}
+
+func attachNodeHeader(text, node string) string {
+	if isLocalNode(node) || text == "" {
+		return text
+	}
+	first, rest, hasNewline := strings.Cut(text, "\n")
+	if !strings.Contains(first, " node=") {
+		first += " node=" + node
+	}
+	if hasNewline {
+		return first + "\n" + rest
+	}
+	return first
 }
 
 func Local(s *engine.Store, p engine.Principal) Dispatch {
-	return func(ctx context.Context, name string, raw json.RawMessage) (any, error) {
+	return LocalWithBase(s, p, "")
+}
+
+func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch {
+	return func(ctx context.Context, name string, raw json.RawMessage) (ToolReply, error) {
+		if name == "nodes" {
+			views, err := s.FleetViews(ctx, p, baseURL)
+			if err != nil {
+				return ToolReply{}, err
+			}
+			var lines []string
+			for _, v := range views {
+				st := "offline"
+				if v.Online {
+					st = "online"
+				}
+				rtInfo := "-"
+				if v.Runtime != nil {
+					rtInfo = fmt.Sprintf("%s/%s cpus=%d shell=%s", v.Runtime.OS, v.Runtime.Arch, v.Runtime.CPUs, v.Runtime.Shell)
+				}
+				var wsNames []string
+				for _, w := range v.Workspaces {
+					wsNames = append(wsNames, w.Name)
+				}
+				lines = append(lines, fmt.Sprintf("node=%s state=%s latency=%dms mode=%s %s workspaces=[%s]",
+					v.Name, st, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
+			}
+			if len(lines) == 0 {
+				return ToolReply{Text: "no authorized nodes"}, nil
+			}
+			return ToolReply{Text: strings.Join(lines, "\n")}, nil
+		}
+
+		targetNode, cleanedRaw := stripNodeField(raw)
+		if !p.AllowsNode(targetNode) {
+			return ToolReply{}, engine.ErrDenied
+		}
+		if !isLocalNode(targetNode) {
+			base, tok, err := s.ResolveNodeEndpoint(targetNode)
+			if err != nil {
+				return ToolReply{}, err
+			}
+			rep, err := NewRemote(base, tok).Dispatch(ctx, name, cleanedRaw)
+			if err != nil {
+				return ToolReply{}, err
+			}
+			rep.Text = attachNodeHeader(rep.Text, targetNode)
+			return rep, nil
+		}
+		raw = cleanedRaw
+
 		switch name {
-		case "start", "run":
-			var v RunArgs
+		case "exec":
+			var v ExecArgs
 			if err := json.Unmarshal(raw, &v); err != nil {
-				return nil, err
+				return ToolReply{}, err
 			}
-			j, err := s.Start(p, v)
+			mode := "exec"
+			if v.PTY {
+				mode = "pty"
+			} else if v.KeepStdin {
+				mode = "stream"
+			}
+			spec := engine.Spec{
+				Workspace:   v.Workspace,
+				Mode:        mode,
+				Cwd:         v.Cwd,
+				Command:     v.Command,
+				Argv:        v.Argv,
+				Env:         v.Env,
+				Stdin:       v.Stdin,
+				StdinBase64: v.StdinBase64,
+				StdinEOF:    !v.KeepStdin && !v.PTY && (v.Stdin != "" || v.StdinBase64 != ""),
+				Cols:        v.Cols,
+				Rows:        v.Rows,
+			}
+			if v.TimeoutS != nil {
+				if *v.TimeoutS == 0 {
+					spec.NoTimeout = true
+				} else {
+					spec.TimeoutS = *v.TimeoutS
+				}
+			} else if v.Background || v.KeepStdin {
+				spec.NoTimeout = true
+			}
+			t0 := time.Now()
+			j, err := s.Start(p, spec)
 			if err != nil {
-				return nil, err
+				return ToolReply{}, err
 			}
-			if name == "start" {
-				return j, nil
+			waitMs := 20000
+			if v.Background {
+				waitMs = 0
+			} else if v.WaitMs != nil {
+				waitMs = *v.WaitMs
 			}
-			// A synchronous convenience call waits at most 25 seconds. The accepted job
-			// is durable; a disconnected caller can recover it with jobs/wait/logs.
-			j, err = s.Wait(ctx, p, j.ID, 25)
+			if waitMs > 0 && j.Active() {
+				j, _ = s.Wait(ctx, p, j.ID, waitMs)
+			}
+			j, sl, err := s.ReadJobStream(p, j.ID, 0, 256<<10, "all")
 			if err != nil {
-				return RunResult{Job: j}, err
+				return ToolReply{}, err
 			}
-			l, err := s.Log(p, j.ID, 0, true)
-			return RunResult{Job: j, Log: l.Text}, err
+			elapsed := time.Since(t0).Milliseconds()
+			if !j.Active() && j.Updated >= j.Created {
+				elapsed = j.Updated - j.Created
+			}
+			var hdr string
+			if j.Active() {
+				hdr = fmt.Sprintf("state=%s mode=%s pid=%d elapsed=%s cursor=%d next_cursor=%d cwd=%s job=%s",
+					j.State, j.Mode, j.PID, formatElapsed(elapsed), sl.Cursor, sl.NextCursor, j.Cwd, j.ID)
+			} else {
+				exitVal := -1
+				if j.ExitCode != nil {
+					exitVal = *j.ExitCode
+				}
+				sigPart := ""
+				if j.Signal != "" {
+					sigPart = " signal=" + j.Signal
+				}
+				statePart := ""
+				if j.State != "succeeded" && j.State != "failed" {
+					statePart = " state=" + j.State
+				}
+				hdr = fmt.Sprintf("exit=%d%s%s elapsed=%s cwd=%s job=%s",
+					exitVal, sigPart, statePart, formatElapsed(elapsed), j.Cwd, j.ID)
+				if j.Error != "" && exitVal == -1 {
+					hdr += " error=" + strconvQuote(j.Error)
+				}
+			}
+			body := formatStreamBody(sl, j.Mode, v.Encoding, j.ID)
+			txt := hdr
+			if body != "" {
+				txt += "\n" + body
+			}
+			failed := !j.Active() && j.State != "succeeded"
+			return ToolReply{Text: txt, IsError: failed}, nil
+
+		case "session":
+			var v SessionArgs
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &v); err != nil {
+					return ToolReply{}, err
+				}
+			}
+			act := strings.ToLower(strings.TrimSpace(v.Action))
+			if act == "" {
+				if v.ID != "" && v.Command != "" {
+					act = "exec"
+				} else if v.ID == "" {
+					act = "open"
+				} else {
+					act = "list"
+				}
+			}
+			switch act {
+			case "open":
+				usePTY := true
+				if v.PTY != nil {
+					usePTY = *v.PTY
+				}
+				mode := "pty"
+				if !usePTY {
+					mode = "stream"
+				}
+				spec := engine.Spec{
+					Workspace:  v.Workspace,
+					Mode:       mode,
+					Persistent: true,
+					Cwd:        v.Cwd,
+					Env:        v.Env,
+					Cols:       v.Cols,
+					Rows:       v.Rows,
+				}
+				j, sl, err := s.SessionOpen(ctx, p, spec)
+				if err != nil {
+					return ToolReply{}, err
+				}
+				if v.Command != "" {
+					waitMs := 20000
+					if v.WaitMs != nil {
+						waitMs = *v.WaitMs
+					}
+					t0 := time.Now()
+					j, sl, err = s.SessionExec(ctx, p, j.ID, v.Command, waitMs)
+					if err != nil {
+						return ToolReply{}, err
+					}
+					return buildSessionExecReply(j, sl, time.Since(t0).Milliseconds()), nil
+				}
+				hdr := fmt.Sprintf("session=%s state=%s mode=%s pid=%d cols=%d rows=%d cwd=%s",
+					j.ID, j.State, j.Mode, j.PID, j.Cols, j.Rows, j.Cwd)
+				body := formatStreamBody(sl, j.Mode, "utf8", j.ID)
+				if strings.TrimSpace(body) != "" {
+					hdr += "\n" + body
+				}
+				return ToolReply{Text: hdr}, nil
+
+			case "exec":
+				if v.ID == "" || v.Command == "" {
+					return ToolReply{}, errors.New("session exec 需要提供会话 id 与 command")
+				}
+				waitMs := 20000
+				if v.WaitMs != nil {
+					waitMs = *v.WaitMs
+				}
+				t0 := time.Now()
+				j, sl, err := s.SessionExec(ctx, p, v.ID, v.Command, waitMs)
+				if err != nil {
+					return ToolReply{}, err
+				}
+				return buildSessionExecReply(j, sl, time.Since(t0).Milliseconds()), nil
+
+			case "resize":
+				if v.ID == "" || v.Cols == 0 || v.Rows == 0 {
+					return ToolReply{}, errors.New("session resize 需要提供 id、cols 与 rows")
+				}
+				j, err := s.ResizeSession(ctx, p, v.ID, v.Cols, v.Rows)
+				if err != nil {
+					return ToolReply{}, err
+				}
+				return ToolReply{Text: fmt.Sprintf("session=%s state=%s cols=%d rows=%d cwd=%s", j.ID, j.State, j.Cols, j.Rows, j.Cwd)}, nil
+
+			case "close":
+				if v.ID == "" {
+					return ToolReply{}, errors.New("session close 需要提供 id")
+				}
+				j, err := s.Cancel(p, v.ID)
+				if err != nil {
+					return ToolReply{}, err
+				}
+				return ToolReply{Text: fmt.Sprintf("session=%s state=%s", j.ID, j.State)}, nil
+
+			case "list":
+				list, err := s.Sessions(p)
+				if err != nil {
+					return ToolReply{}, err
+				}
+				if len(list) == 0 {
+					return ToolReply{Text: "no active sessions"}, nil
+				}
+				var lines []string
+				now := time.Now().UnixMilli()
+				for _, j := range list {
+					lines = append(lines, fmt.Sprintf("session=%s mode=%s pid=%d cols=%dx%d uptime=%s cwd=%s",
+						j.ID, j.Mode, j.PID, j.Cols, j.Rows, formatElapsed(now-j.Created), j.Cwd))
+				}
+				return ToolReply{Text: strings.Join(lines, "\n")}, nil
+
+			default:
+				return ToolReply{}, errors.New("未知 session 操作，支持 open、exec、resize、list、close")
+			}
+
+		case "io":
+			var v IOArgs
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return ToolReply{}, err
+			}
+			if v.ID == "" {
+				return ToolReply{}, errors.New("请提供目标任务或会话 id")
+			}
+			var preCursor *int64
+			wroteOrSignaled := false
+			if v.Stdin != "" || v.StdinBase64 != "" || v.EOF {
+				if v.Cursor == nil {
+					_, curSl, _ := s.ReadJobStream(p, v.ID, 0, 1, "all")
+					c := curSl.TotalSize
+					preCursor = &c
+				}
+				var data []byte
+				if v.StdinBase64 != "" {
+					var dErr error
+					data, dErr = base64.StdEncoding.DecodeString(v.StdinBase64)
+					if dErr != nil {
+						return ToolReply{}, errors.New("stdin_base64 解码失败")
+					}
+				} else if v.Stdin != "" {
+					data = []byte(v.Stdin)
+				}
+				if err := s.WriteInput(ctx, p, v.ID, data, v.EOF); err != nil {
+					return ToolReply{}, err
+				}
+				wroteOrSignaled = true
+			}
+			if v.Signal != "" {
+				if v.Cursor == nil && preCursor == nil {
+					_, curSl, _ := s.ReadJobStream(p, v.ID, 0, 1, "all")
+					c := curSl.TotalSize
+					preCursor = &c
+				}
+				if _, err := s.SendSignal(ctx, p, v.ID, v.Signal); err != nil {
+					return ToolReply{}, err
+				}
+				wroteOrSignaled = true
+			}
+
+			cursor := int64(-1)
+			if v.Cursor != nil {
+				cursor = *v.Cursor
+			} else if preCursor != nil {
+				cursor = *preCursor
+			}
+			waitMs := 0
+			if v.WaitMs != nil {
+				waitMs = *v.WaitMs
+			} else if wroteOrSignaled {
+				waitMs = 250
+			}
+			j, sl, err := s.WaitOutput(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+			if err != nil {
+				return ToolReply{}, err
+			}
+			parts := []string{fmt.Sprintf("state=%s", j.State)}
+			if !j.Active() && j.ExitCode != nil {
+				parts = append(parts, fmt.Sprintf("exit=%d", *j.ExitCode))
+			}
+			if j.Signal != "" {
+				parts = append(parts, "signal="+j.Signal)
+			}
+			parts = append(parts,
+				fmt.Sprintf("cursor=%d", sl.Cursor),
+				fmt.Sprintf("next_cursor=%d", sl.NextCursor),
+				fmt.Sprintf("more=%t", sl.More),
+				"cwd="+j.Cwd,
+				"id="+j.ID,
+			)
+			hdr := strings.Join(parts, " ")
+			body := formatStreamBody(sl, j.Mode, v.Encoding, j.ID)
+			if body != "" {
+				hdr += "\n" + body
+			}
+			return ToolReply{Text: hdr}, nil
+
 		case "jobs":
-			return s.Jobs(p)
-		case "workspaces":
-			return s.Workspaces(p)
-		case "logs":
-			var v LogsArgs
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return nil, err
+			var v JobsArgs
+			if len(raw) > 0 {
+				_ = json.Unmarshal(raw, &v)
 			}
-			if v.Offset == nil {
-				return s.Log(p, v.Job, 0, true)
+			list, err := s.Jobs(p)
+			if err != nil {
+				return ToolReply{}, err
 			}
-			return s.Log(p, v.Job, *v.Offset, false)
-		case "wait":
-			var v WaitArgs
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return nil, err
+			limit := v.Limit
+			if limit <= 0 || limit > 100 {
+				limit = 30
 			}
-			return s.Wait(ctx, p, v.Job, v.WaitS)
-		case "stop":
-			var v JobArgs
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return nil, err
+			now := time.Now().UnixMilli()
+			var lines []string
+			for _, j := range list {
+				if v.State == "active" && !j.Active() {
+					continue
+				}
+				end := now
+				if !j.Active() {
+					end = j.Updated
+				}
+				cmdDesc := j.Spec.Command
+				if cmdDesc == "" {
+					cmdDesc = strings.Join(j.Spec.Argv, " ")
+				}
+				cmdDesc = strings.ReplaceAll(strings.TrimSpace(cmdDesc), "\n", " ; ")
+				if len(cmdDesc) > 72 {
+					cmdDesc = cmdDesc[:72] + "..."
+				}
+				kind := j.Mode
+				if j.Persistent {
+					kind = "session:" + j.Mode
+				}
+				exitStr := "-"
+				if j.ExitCode != nil {
+					exitStr = fmt.Sprintf("%d", *j.ExitCode)
+				}
+				lines = append(lines, fmt.Sprintf("id=%s kind=%s state=%s exit=%s pid=%d elapsed=%s cwd=%s cmd=%q",
+					j.ID, kind, j.State, exitStr, j.PID, formatElapsed(end-j.Created), j.Cwd, cmdDesc))
+				if len(lines) >= limit {
+					break
+				}
 			}
-			return s.Cancel(p, v.Job)
+			if len(lines) == 0 {
+				return ToolReply{Text: "no matching jobs"}, nil
+			}
+			return ToolReply{Text: strings.Join(lines, "\n")}, nil
+
 		default:
-			return nil, errors.New("未知工具")
+			return ToolReply{}, errors.New("未知传输原语：" + name)
 		}
 	}
 }
 
-func add[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly bool) {
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func buildSessionExecReply(j engine.Job, sl engine.StreamSlice, elapsedMs int64) ToolReply {
+	var hdr string
+	isErr := false
+	if j.Active() && j.LastExit != nil {
+		hdr = fmt.Sprintf("exit=%d elapsed=%s cwd=%s session=%s", *j.LastExit, formatElapsed(elapsedMs), j.Cwd, j.ID)
+		isErr = *j.LastExit != 0
+	} else if j.Active() {
+		hdr = fmt.Sprintf("state=running mode=%s pid=%d elapsed=%s next_cursor=%d cwd=%s session=%s",
+			j.Mode, j.PID, formatElapsed(elapsedMs), sl.NextCursor, j.Cwd, j.ID)
+	} else {
+		code := 0
+		if j.ExitCode != nil {
+			code = *j.ExitCode
+		}
+		hdr = fmt.Sprintf("state=%s exit=%d elapsed=%s cwd=%s session=%s", j.State, code, formatElapsed(elapsedMs), j.Cwd, j.ID)
+		isErr = code != 0
+	}
+	body := formatStreamBody(sl, j.Mode, "utf8", j.ID)
+	if body != "" {
+		hdr += "\n" + body
+	}
+	return ToolReply{Text: hdr, IsError: isErr}
+}
+
+func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly bool) {
 	destructive := !readOnly
 	openWorld := !readOnly
-	mcp.AddTool(server, &mcp.Tool{Name: name, Description: desc, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        name,
+		Description: desc,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, DestructiveHint: &destructive, OpenWorldHint: &openWorld},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		raw, err := json.Marshal(in)
 		if err != nil {
 			return nil, nil, err
 		}
-		out, err := d(ctx, name, raw)
+		rep, err := d(ctx, name, raw)
 		if err != nil {
 			return nil, nil, err
 		}
-		data, err := json.Marshal(out)
-		if err != nil {
-			return nil, nil, err
-		}
-		failed := false
-		if r, ok := out.(RunResult); ok {
-			failed = !r.Job.Active() && r.Job.State != "succeeded"
-		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}, IsError: failed}, nil, nil
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: rep.Text}},
+			IsError: rep.IsError,
+		}, nil, nil
 	})
 }
 
 func NewMCP(d Dispatch) *mcp.Server { return NewMCPWithOptions(d, nil) }
+
 func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "quickrun", Version: engine.Version}, opts)
-	add[RunArgs](s, d, "run", "在已授权工作区执行命令，最多等待 25 秒并返回任务 ID、状态和尾部日志。若仍运行，请使用 wait/logs。提供 argv 或明确启用的可信 Shell 命令。", false)
-	add[RunArgs](s, d, "start", "启动持久化执行任务。监督进程存续期间，客户端断开或服务重启不影响任务。提供 argv 或 command；默认超时 600 秒，最大 7200 秒。", false)
-	add[LogsArgs](s, d, "logs", "读取尾部日志或指定字节偏移的日志片段（最大 64 KiB），同时返回任务状态。", true)
-	add[WaitArgs](s, d, "wait", "最多等待任务 25 秒，即使任务仍在运行也返回当前状态。", true)
-	add[JobArgs](s, d, "stop", "请求取消此任务管理的进程组。", false)
-	add[Empty](s, d, "jobs", "列出已授权工作区的近期任务和运行中任务。", true)
-	add[Empty](s, d, "workspaces", "列出已授权工作区及执行策略。", true)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及可选 Base64 无损二进制 stdin/stdout；timeout_s=0 支持无限后台运行。", false)
+	addPrimitive[SessionArgs](s, d, "session", "管理跨轮次持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义。", false)
+	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按偏移量分流读取 stdout/stderr。", false)
+	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true)
+	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点(Local / SSH / Tailscale)及在线状态。", true)
 	return s
 }
 

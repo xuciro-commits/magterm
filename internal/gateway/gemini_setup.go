@@ -48,6 +48,22 @@ func inspectGeminiConfig(ctx context.Context, dbPath string, commands []string) 
 	return geminiConfigStatus{State: "saved", Count: count, Message: "已找到匹配的本地配置。保存不等于当前在线或已获授权。"}
 }
 
+func openGeminiDesktopApp(ctx context.Context) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("仅 macOS 支持直接唤起 Gemini 桌面端")
+	}
+	const app = "/Applications/Gemini.app"
+	if _, e := os.Stat(app); e != nil {
+		return errors.New("未找到 /Applications/Gemini.app，请手动打开 Gemini 并粘贴指令")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if e := exec.CommandContext(cctx, "/usr/bin/open", "-a", app).Run(); e != nil {
+		return errors.New("无法打开 Gemini，请手动切换至 Gemini 窗口粘贴")
+	}
+	return nil
+}
+
 func (s Server) geminiClient(w http.ResponseWriter, r *http.Request, p engine.Principal) (LocalView, bool) {
 	if !p.Admin {
 		fail(w, engine.ErrDenied)
@@ -70,6 +86,7 @@ func (s Server) geminiClient(w http.ResponseWriter, r *http.Request, p engine.Pr
 	fail(w, engine.ErrNotFound)
 	return LocalView{}, false
 }
+
 func (s Server) registerGeminiSetup(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/integrations/local/{name}/gemini-config", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		v, ok := s.geminiClient(w, r, p)
@@ -93,19 +110,15 @@ func (s Server) registerGeminiSetup(mux *http.ServeMux) {
 		if _, ok := s.geminiClient(w, r, p); !ok {
 			return
 		}
-		if runtime.GOOS != "darwin" {
-			fail(w, errors.New("仅 macOS 支持打开 Gemini"))
+		if err := openGeminiDesktopApp(r.Context()); err != nil {
+			fail(w, err)
 			return
 		}
-		const app = "/Applications/Gemini.app"
-		if _, e := os.Stat(app); e != nil {
-			fail(w, errors.New("未找到 /Applications/Gemini.app，请手动打开 Gemini"))
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
-		if e := exec.CommandContext(ctx, "/usr/bin/open", "-a", app).Run(); e != nil {
-			fail(w, errors.New("无法打开 Gemini，请手动打开"))
+		write(w, 200, map[string]bool{"opened": true})
+	}))
+	mux.HandleFunc("POST /api/v1/ai/open-gemini", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if err := openGeminiDesktopApp(r.Context()); err != nil {
+			fail(w, err)
 			return
 		}
 		write(w, 200, map[string]bool{"opened": true})

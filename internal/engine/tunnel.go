@@ -20,15 +20,17 @@ type Tunnel struct {
 	Revoked   bool   `json:"revoked"`
 }
 type TunnelCreate struct {
-	Name       string `json:"name"`
-	Workspace  string `json:"workspace"`
-	TunnelID   string `json:"tunnel_id"`
-	RuntimeKey string `json:"runtime_key"`
+	Name       string        `json:"name"`
+	Workspace  string        `json:"workspace"`
+	TunnelID   string        `json:"tunnel_id"`
+	RuntimeKey string        `json:"runtime_key"`
+	Grants     *ClientGrants `json:"grants,omitempty"`
 }
 
 func (s *Store) TunnelDir(name string) string {
 	return filepath.Join(s.Dir, "integrations", "chatgpt", name)
 }
+
 func (s *Store) CreateTunnel(p Principal, v TunnelCreate) (Tunnel, error) {
 	t := Tunnel{Name: v.Name, Workspace: v.Workspace, TunnelID: strings.TrimSpace(v.TunnelID), Enabled: true}
 	if !p.Admin {
@@ -47,6 +49,10 @@ func (s *Store) CreateTunnel(p Principal, v TunnelCreate) (Tunnel, error) {
 	if _, err := s.Workspace(p, t.Workspace); err != nil {
 		return t, err
 	}
+	grants := DefaultClientGrants()
+	if v.Grants != nil {
+		grants = *v.Grants
+	}
 	token, err := Random(32)
 	if err != nil {
 		return t, err
@@ -60,6 +66,9 @@ func (s *Store) CreateTunnel(p Principal, v TunnelCreate) (Tunnel, error) {
 	now := time.Now().UnixMilli()
 	if _, err = tx.Exec("INSERT INTO clients(name,workspace,digest,created) VALUES(?,?,?,?)", t.Name, t.Workspace, digest(token), now); err != nil {
 		return t, errors.New("客户端名称已存在或无法保存")
+	}
+	if err = saveGrantsTx(tx, t.Name, grants); err != nil {
+		return t, err
 	}
 	if _, err = tx.Exec("INSERT INTO tunnels(name,tunnel_id,enabled) VALUES(?,?,1)", t.Name, t.TunnelID); err != nil {
 		return t, errors.New("隧道 ID 已绑定或无法保存")

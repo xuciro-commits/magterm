@@ -24,11 +24,10 @@ func quoteArg(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
+
 func (s Server) localView(r *http.Request, v engine.LocalClient) LocalView {
 	exe, _ := os.Executable()
 	base := "http://" + r.Host
-	// The request's Host has passed loopback validation. Use the actual listener
-	// address when provided, not a caller-selected port.
 	if s.BaseURL != "" {
 		base = s.BaseURL
 	} else if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
@@ -46,6 +45,7 @@ func (s Server) localView(r *http.Request, v engine.LocalClient) LocalView {
 	}
 	return LocalView{LocalClient: v, Command: cmd, Executable: exe, Args: args}
 }
+
 func (s Server) registerLocalClients(mux *http.ServeMux) {
 	s.registerGeminiSetup(mux)
 	for _, action := range []string{"heartbeat", "close"} {
@@ -84,15 +84,20 @@ func (s Server) registerLocalClients(mux *http.ServeMux) {
 			return
 		}
 		var req struct {
-			Name      string `json:"name"`
-			Workspace string `json:"workspace"`
-			Provider  string `json:"provider"`
+			Name      string               `json:"name"`
+			Workspace string               `json:"workspace"`
+			Provider  string               `json:"provider"`
+			Grants    *engine.ClientGrants `json:"grants,omitempty"`
 		}
 		if e := decode(w, r, &req); e != nil {
 			fail(w, e)
 			return
 		}
-		v, e := s.Store.CreateLocalClient(p, req.Name, req.Workspace, req.Provider)
+		grants := engine.DefaultClientGrants()
+		if req.Grants != nil {
+			grants = *req.Grants
+		}
+		v, e := s.Store.CreateLocalClientWithGrants(p, req.Name, req.Workspace, req.Provider, grants)
 		if e != nil {
 			fail(w, e)
 			return

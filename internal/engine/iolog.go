@@ -1,0 +1,300 @@
+package engine
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+const (
+	StreamStdout byte = 1
+	StreamStderr byte = 2
+	StreamPTY    byte = 3
+
+	frameHeaderLen = 5 // [1B stream][4B uint32 payload length]
+)
+
+// framedWriter writes lossless raw byte frames with stream separation
+// (stdout vs stderr vs pty) while guaranteeing atomic frame boundaries up to MaxLogBytes.
+type framedWriter struct {
+	mu        sync.Mutex
+	file      *os.File
+	size      int64
+	truncated bool
+	notify    func()
+}
+
+func newFramedWriter(f *os.File, notify func()) *framedWriter {
+	return &framedWriter{file: f, notify: notify}
+}
+
+func (w *framedWriter) WriteStream(stream byte, p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.mu.Lock()
+	avail := MaxLogBytes - w.size - frameHeaderLen
+	if avail <= 0 {
+		w.truncated = true
+		w.mu.Unlock()
+		if w.notify != nil {
+			w.notify()
+		}
+		return len(p), nil
+	}
+	chunk := p
+	if int64(len(chunk)) > avail {
+		chunk = chunk[:avail]
+		w.truncated = true
+	}
+	// Split very large single writes into <= 1 MiB frames
+	offset := 0
+	for offset < len(chunk) {
+		end := min(offset+(1<<20), len(chunk))
+		part := chunk[offset:end]
+		if w.size+frameHeaderLen+int64(len(part)) > MaxLogBytes {
+			availPart := MaxLogBytes - w.size - frameHeaderLen
+			if availPart <= 0 {
+				w.truncated = true
+				break
+			}
+			part = part[:availPart]
+			w.truncated = true
+		}
+		var hdr [frameHeaderLen]byte
+		hdr[0] = stream
+		binary.BigEndian.PutUint32(hdr[1:5], uint32(len(part)))
+		if _, err := w.file.Write(hdr[:]); err != nil {
+			w.mu.Unlock()
+			return len(p), err
+		}
+		if _, err := w.file.Write(part); err != nil {
+			w.mu.Unlock()
+			return len(p), err
+		}
+		w.size += frameHeaderLen + int64(len(part))
+		offset += len(part)
+	}
+	w.mu.Unlock()
+	if w.notify != nil {
+		w.notify()
+	}
+	return len(p), nil
+}
+
+func (w *framedWriter) streamAdapter(stream byte) io.Writer {
+	return streamWriterFunc(func(p []byte) (int, error) {
+		return w.WriteStream(stream, p)
+	})
+}
+
+type streamWriterFunc func([]byte) (int, error)
+
+func (f streamWriterFunc) Write(p []byte) (int, error) { return f(p) }
+
+// osc133Filter intercepts QuickRun's internal persistent-shell prompt markers:
+// \x1b]133;D;<exit>;<cwd>\x07
+// while passing all normal terminal output and ANSI sequences untouched.
+type osc133Filter struct {
+	dst    io.Writer
+	onMark func(exitCode int, cwd string)
+	pend   []byte
+}
+
+var oscPrefix = []byte("\x1b]133;D;")
+
+func (f *osc133Filter) Write(p []byte) (int, error) {
+	origLen := len(p)
+	buf := p
+	if len(f.pend) > 0 {
+		buf = append(f.pend, p...)
+		f.pend = nil
+	}
+	for len(buf) > 0 {
+		idx := bytes.IndexByte(buf, 0x1b)
+		if idx < 0 {
+			_, err := f.dst.Write(buf)
+			return origLen, err
+		}
+		if idx > 0 {
+			if _, err := f.dst.Write(buf[:idx]); err != nil {
+				return origLen, err
+			}
+			buf = buf[idx:]
+		}
+		// buf starts with 0x1b
+		if len(buf) < len(oscPrefix) {
+			if bytes.HasPrefix(oscPrefix, buf) {
+				f.pend = append([]byte(nil), buf...)
+				return origLen, nil
+			}
+			if _, err := f.dst.Write(buf[:1]); err != nil {
+				return origLen, err
+			}
+			buf = buf[1:]
+			continue
+		}
+		if !bytes.HasPrefix(buf, oscPrefix) {
+			if _, err := f.dst.Write(buf[:1]); err != nil {
+				return origLen, err
+			}
+			buf = buf[1:]
+			continue
+		}
+		end := bytes.IndexByte(buf[len(oscPrefix):], 0x07)
+		if end < 0 {
+			if len(buf) > 4096 {
+				// Malformed/unterminated sequence; flush literal ESC
+				if _, err := f.dst.Write(buf[:1]); err != nil {
+					return origLen, err
+				}
+				buf = buf[1:]
+				continue
+			}
+			f.pend = append([]byte(nil), buf...)
+			return origLen, nil
+		}
+		payload := string(buf[len(oscPrefix) : len(oscPrefix)+end])
+		codeStr, cwdStr, ok := strings.Cut(payload, ";")
+		if ok && f.onMark != nil {
+			code, _ := strconv.Atoi(codeStr)
+			f.onMark(code, cwdStr)
+		}
+		buf = buf[len(oscPrefix)+end+1:]
+	}
+	return origLen, nil
+}
+
+type StreamSlice struct {
+	Stdout     []byte
+	Stderr     []byte
+	Merged     []byte
+	Cursor     int64
+	NextCursor int64
+	TotalSize  int64
+	More       bool
+}
+
+func readFramedFile(path string, cursor int64, maxPayload int, streamFilter string) (StreamSlice, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return StreamSlice{}, nil
+	}
+	if err != nil {
+		return StreamSlice{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return StreamSlice{}, err
+	}
+	total := st.Size()
+	if total == 0 {
+		return StreamSlice{TotalSize: 0}, nil
+	}
+	if maxPayload <= 0 {
+		maxPayload = 65536
+	}
+
+	// Scan valid frame offsets when tailing (cursor < 0)
+	if cursor < 0 {
+		type frameMeta struct {
+			off int64
+			len int
+		}
+		var frames []frameMeta
+		var pos int64
+		var hdr [frameHeaderLen]byte
+		for pos+frameHeaderLen <= total {
+			if _, e := f.ReadAt(hdr[:], pos); e != nil {
+				break
+			}
+			plen := int(binary.BigEndian.Uint32(hdr[1:5]))
+			if plen < 0 || pos+frameHeaderLen+int64(plen) > total {
+				break
+			}
+			frames = append(frames, frameMeta{off: pos, len: plen})
+			pos += frameHeaderLen + int64(plen)
+		}
+		if len(frames) == 0 {
+			return StreamSlice{TotalSize: total}, nil
+		}
+		acc := 0
+		startIdx := len(frames) - 1
+		for startIdx > 0 && acc+frames[startIdx].len <= maxPayload {
+			acc += frames[startIdx].len
+			startIdx--
+		}
+		if acc+frames[startIdx].len > maxPayload && startIdx < len(frames)-1 {
+			startIdx++
+		}
+		cursor = frames[startIdx].off
+	}
+
+	if cursor > total {
+		cursor = total
+	}
+
+	out := StreamSlice{Cursor: cursor, NextCursor: cursor, TotalSize: total}
+	var hdr [frameHeaderLen]byte
+	pos := cursor
+	collected := 0
+	for pos+frameHeaderLen <= total {
+		if _, e := f.ReadAt(hdr[:], pos); e != nil {
+			break
+		}
+		stype := hdr[0]
+		plen := int(binary.BigEndian.Uint32(hdr[1:5]))
+		if stype < 1 || stype > 3 || plen < 0 || pos+frameHeaderLen+int64(plen) > total {
+			return out, fmt.Errorf("日志流帧偏移 %d 无效（请从 cursor=0 或最新 next_cursor 读取）", pos)
+		}
+		if collected > 0 && collected+plen > maxPayload {
+			break
+		}
+		readLen := plen
+		partial := false
+		if collected == 0 && readLen > maxPayload {
+			// Single huge frame: read complete frame up to 4 MiB safety cap so cursor advances cleanly
+			if readLen <= 4<<20 {
+				// allow full frame
+			} else {
+				readLen = maxPayload
+				partial = true
+			}
+		}
+		buf := make([]byte, readLen)
+		if _, e := f.ReadAt(buf, pos+frameHeaderLen); e != nil && !errors.Is(e, io.EOF) {
+			return out, e
+		}
+		switch stype {
+		case StreamStdout, StreamPTY:
+			if streamFilter == "" || streamFilter == "all" || streamFilter == "stdout" {
+				out.Stdout = append(out.Stdout, buf...)
+				out.Merged = append(out.Merged, buf...)
+			}
+		case StreamStderr:
+			if streamFilter == "" || streamFilter == "all" || streamFilter == "stderr" {
+				out.Stderr = append(out.Stderr, buf...)
+				out.Merged = append(out.Merged, buf...)
+			}
+		}
+		collected += readLen
+		if partial {
+			out.NextCursor = pos + frameHeaderLen + int64(plen)
+			break
+		}
+		pos += frameHeaderLen + int64(plen)
+		out.NextCursor = pos
+		if collected >= maxPayload {
+			break
+		}
+	}
+	out.More = out.NextCursor < total
+	return out, nil
+}

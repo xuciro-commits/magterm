@@ -1,36 +1,787 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QuickRun — 本地执行网关</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>QuickRun — 透明的本地与跨网络原生执行基础设施</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
 <body>
-<header class="top"><div class="brand"><span class="mark">↳</span><span>quickrun<small>本地执行网关</small></span></div><div class="top-right"><span class="status"><i></i> 本机服务</span><span id="identity"></span><button class="quiet" id="logout" hidden>退出登录</button></div></header>
-<main>
-<section id="login" class="login"><p class="eyebrow">本地访问</p><h1>连接你的计算机</h1><p>使用本机管理员令牌或专用工作区客户端令牌登录。当前浏览器标签页刷新时自动恢复登录，退出登录将清除会话。</p><form id="login-form"><label for="token">访问令牌</label><input id="token" type="password" autocomplete="off" required placeholder="粘贴访问令牌"><button class="primary" type="submit">登录</button></form><p class="hint">在本机终端执行 <code>quickrun token</code> 获取管理员令牌。请勿将管理员令牌交给外部客户端。</p><p id="login-error" role="alert"></p></section>
-<div id="console" hidden>
-<div class="layout"><aside><p class="eyebrow">工作空间</p><button data-panel="overview" class="nav selected">总览</button><button data-panel="jobs" class="nav">执行任务</button><button data-panel="workspaces" class="nav">工作区</button><button data-panel="clients" class="nav admin-only">客户端与授权</button><div class="aside-note"><i></i> 仅本机访问<br><span>受信任的本地执行</span></div></aside>
-<div class="content"><div id="error" class="error" role="alert" hidden></div>
-<section id="overview" class="panel">
-<div class="page-head"><div><p class="eyebrow">控制中心</p><h1>总览</h1><p>集中管理这台计算机上的执行任务。</p></div><button id="refresh" class="secondary">刷新</button></div>
-<div class="stats"><article><label>运行中任务</label><strong id="stat-active">0</strong><small>正在启动或运行</small></article><article><label>近期成功任务</label><strong id="stat-ok">0</strong><small>最近 200 项任务</small></article><article><label>工作区</label><strong id="stat-workspaces">0</strong><small>当前已授权</small></article></div>
-<div class="card"><div class="card-head"><div><h2>新建执行任务</h2><p>提交受管任务，并查看执行输出。</p></div><span class="pill">本地</span></div><form id="execute-form"><div class="form-row"><div><label for="workspace">工作区</label><select id="workspace" required></select></div><div><label for="cwd">工作目录</label><input id="cwd" placeholder="." value="."></div><div><label for="timeout">超时（秒）</label><input id="timeout" type="number" min="1" max="7200" value="600" required></div></div><label for="mode">执行方式</label><select id="mode"><option value="argv">程序及参数（JSON 数组）</option><option value="shell">受信任的 Shell 命令</option></select><label for="command">命令</label><textarea id="command" rows="3" spellcheck="false" required placeholder='["git","status","-sb"]'></textarea><p id="policy" class="hint"></p><button class="primary" type="submit">执行任务 ↗</button></form></div>
-<div class="card"><div class="card-head"><div><h2>连接客户端</h2><p>使用专用的工作区访问令牌。</p></div></div><div class="connection"><label>标准输入输出 MCP</label><code>quickrun mcp</code><label>流式 HTTP MCP</label><code id="mcp-url"></code><p class="hint">标准输入输出模式设置 QUICKRUN_TOKEN；HTTP 模式使用 Authorization: Bearer &lt;客户端令牌&gt;。服务不开放公网端口。</p></div></div>
-</section>
-<section id="jobs" class="panel" hidden><div class="page-head"><div><p class="eyebrow">执行管理</p><h1>执行任务</h1><p>查看近期及运行中的任务，选择任务即可查看实时输出。</p></div><button class="secondary" id="new-job">新建任务</button></div>
-<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>命令</th><th>工作区</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody id="job-rows"></tbody></table></div><p id="jobs-empty" class="empty">暂无执行任务。</p></div>
-<div class="card" id="detail" hidden><div class="card-head"><div><h2 id="detail-title">任务输出</h2><p id="detail-meta"></p></div><button class="danger" id="stop-job" hidden>停止任务</button></div><pre id="output" aria-live="polite"></pre><p id="log-note" class="hint"></p></div></section>
-<section id="workspaces" class="panel" hidden><div class="page-head"><div><p class="eyebrow">资源管理</p><h1>工作区</h1><p>配置项目根目录及受信任的执行策略。</p></div></div><div id="workspace-cards" class="workspace-grid"></div><div class="card admin-only"><h2>添加工作区</h2><p>仅授权可信客户端与程序。此功能并非操作系统沙箱，命令以本机用户身份执行。</p><form id="workspace-form"><label for="ws-name">名称</label><input id="ws-name" placeholder="platform" required><label for="ws-root">绝对路径</label><input id="ws-root" placeholder="/Users/you/Developer/project" required><label for="ws-programs">允许执行的程序名称</label><input id="ws-programs" placeholder="git, go, make"><label class="check"><input id="ws-shell" type="checkbox"> 允许受信任的 Shell 命令（拥有本机用户的完整 Shell 权限）</label><button class="primary">添加工作区</button></form></div></section>
-<section id="clients" class="panel" hidden>
-<div class="page-head"><div><p class="eyebrow">安全管理</p><h1>客户端与授权</h1><p>连接不同平台，为每个可信客户端分配独立的工作区权限。</p></div><button id="add-client" class="primary">＋ 添加客户端</button></div>
-<div class="card"><div class="table-scroll"><table><thead><tr><th>客户端</th><th>类型</th><th>工作区</th><th>连接状态</th><th>操作</th></tr></thead><tbody id="client-rows"></tbody></table></div><p id="clients-empty" class="empty">尚未添加客户端。</p></div>
-<div id="client-detail" class="card" hidden></div><div id="edit-client-card" class="card" hidden><h2>编辑客户端</h2><p id="edit-client-id"></p><form id="edit-client-form"><label for="edit-client-label">显示名称</label><input id="edit-client-label" maxlength="100" required><label for="edit-client-workspace">授权工作区</label><select id="edit-client-workspace" required></select><p class="hint">内部 ID 与接入命令保持不变。切换工作区会取消此客户端正在运行的任务。</p><div class="client-actions"><button class="primary">保存修改</button><button type="button" id="edit-client-cancel" class="quiet">取消</button></div></form></div><div id="rotate-card" class="card" hidden><h2>更新 ChatGPT 运行时密钥</h2><p id="rotate-name"></p><form id="rotate-form"><label for="rotate-key">新的运行时 API Key</label><input type="password" id="rotate-key" autocomplete="off" required><div class="client-actions"><button class="primary">更新密钥并重启</button><button type="button" class="quiet" id="rotate-cancel">取消</button></div></form></div>
-<div id="client-editor" class="card" hidden><div class="card-head"><div><h2>添加客户端</h2><p>选择连接平台，不同平台使用各自的连接方式。</p></div><button class="quiet" id="cancel-client">取消</button></div>
-<div class="provider-grid"><button class="provider selected" data-provider="chatgpt"><strong>ChatGPT</strong><small>OpenAI 安全 MCP 隧道</small></button><button class="provider" data-provider="gemini"><strong>Gemini</strong><small>Mac App · 本地 MCP</small></button><button class="provider" data-provider="claude"><strong>Claude Desktop</strong><small>本地 MCP · JSON 配置</small></button><button class="provider" data-provider="codex"><strong>Codex</strong><small>本地 MCP · TOML 配置</small></button><button class="provider" data-provider="cursor"><strong>Cursor</strong><small>本地 MCP · JSON 配置</small></button><button class="provider" data-provider="vscode"><strong>VS Code</strong><small>本地 MCP · 命令与参数</small></button><button class="provider" data-provider="generic"><strong>通用 MCP</strong><small>本地 stdio / HTTP</small></button></div>
-<form id="client-form"><label for="client-name">客户端名称</label><input id="client-name" required placeholder="chatgpt-personal" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"><label for="client-workspace">工作区</label><select id="client-workspace" required></select>
-<div id="local-fields" hidden class="integration-steps"><div class="step"><span class="step-no">1</span><div><h3>生成专属本地接入配置</h3><p id="local-guide"></p><p>客户端自行启动 MCP 适配器。QuickRun 守护进程保持独立运行，不需要公网地址或隧道。</p></div></div><div class="step"><span class="step-no">2</span><div><h3>授权并添加到客户端</h3><p>生成后复制命令或配置，在对应应用中添加 MCP 并确认权限。请遵守客户端的文件访问和工具审批策略；若权限不足，连接会报错。</p><label class="check"><input id="local-consent" type="checkbox"> 我确认授权此可信客户端调用所选工作区的执行能力。</label></div></div></div>
-<div id="chatgpt-fields" class="integration-steps">
-<div class="step"><span class="step-no">1</span><div><h3>创建 OpenAI 安全隧道</h3><p>在 OpenAI 平台创建新的隧道，关联目标 ChatGPT 工作空间。不要与现有 platform-shell 共用隧道。</p><a href="https://platform.openai.com/settings/organization/tunnels" target="_blank" rel="noopener noreferrer">打开隧道管理 ↗</a><label for="tunnel-id">隧道 ID</label><input id="tunnel-id" placeholder="tunnel_..." autocomplete="off"></div></div>
-<div class="step"><span class="step-no">2</span><div><h3>获取运行时 API Key</h3><p>使用拥有 Tunnels Read + Use 权限的运行时密钥，不需要管理员密钥。密钥仅保存于本机私有文件。</p><a href="https://platform.openai.com/settings/organization/api-keys" target="_blank" rel="noopener noreferrer">获取运行时 API Key ↗</a><label for="runtime-key">运行时 API Key</label><input id="runtime-key" type="password" placeholder="sk-..." autocomplete="off"></div></div>
-<div class="step"><span class="step-no">3</span><div><h3>启动隧道并连接插件</h3><p id="tunnel-availability">正在检测官方 tunnel-client…</p><p>隧道启动后，在 ChatGPT 插件中选择「添加自定义 MCP 服务器」→「隧道」，输入隧道 ID，确认风险并创建插件。此步骤由你在 ChatGPT 中完成。</p><label class="check"><input id="tunnel-consent" type="checkbox"> 我确认此连接允许 ChatGPT 调用该工作区的执行能力。仅授权可信账号。</label></div></div>
-</div><button id="client-submit" class="primary">创建并启动隧道</button></form>
-<div id="issued" hidden class="issued"><strong>请立即复制此令牌，关闭后将无法再次查看。</strong><input id="issued-token" readonly><button id="copy-token" class="secondary">复制令牌</button></div></div></section>
-</div></div></div>
-</main><footer>QUICKRUN <span>·</span> v0.4.0 <span>·</span> 你的计算机，由你掌控。</footer></body></html>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <header class="top">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 28 28" fill="none">
+          <path d="M7.5 9.5L12.5 14L7.5 18.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M14.5 18.5H20.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="19.5" cy="9.5" r="2" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-copy">
+        <div class="brand-row">
+          <span class="brand-title">QuickRun</span>
+          <span class="brand-badge" id="version-badge">KERNEL v0.7</span>
+        </div>
+        <small>透明的本地与跨网络原生 Shell / PTY 基础设施</small>
+      </div>
+    </div>
+
+    <div class="top-center" id="top-omnibox-wrap" hidden>
+      <div class="node-switcher" title="切换当前观测与操控的计算节点">
+        <i class="node-dot online" id="active-node-dot" aria-hidden="true"></i>
+        <select id="active-node-select" aria-label="当前计算节点">
+          <option value="local">🖥 本机 (local)</option>
+        </select>
+      </div>
+      <button type="button" class="omnibox-trigger" id="open-cmdk">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <span>切换节点、打开持久 PTY 终端，或输入 &gt; 原生命令…</span>
+        <kbd>⌘K</kbd>
+      </button>
+    </div>
+
+    <div class="top-right">
+      <span class="status" id="daemon-pill"><i aria-hidden="true"></i><span id="daemon-label">主控在线 :18780</span></span>
+      <button type="button" class="icon-btn" id="theme-toggle" title="切换暗色 / 亮色主题" aria-label="切换主题">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6M12.6 3.4L11.5 4.5M4.5 11.5L3.4 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
+      <span id="identity" class="identity-pill"></span>
+      <button type="button" class="quiet" id="logout" hidden>退出登录</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ==================== LOGIN SCREEN ==================== -->
+    <section id="login" class="login-shell">
+      <div class="login-showcase">
+        <div class="hero-art" aria-hidden="true">
+          <svg viewBox="0 0 420 230" fill="none" class="iso-hero-svg">
+            <defs>
+              <linearGradient id="plateTop" x1="90" y1="40" x2="330" y2="190" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#1E2938"/>
+                <stop offset="1" stop-color="#111722"/>
+              </linearGradient>
+              <linearGradient id="coreGlow" x1="150" y1="65" x2="270" y2="155" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#32E2B2" stop-opacity="0.32"/>
+                <stop offset="1" stop-color="#58B2FF" stop-opacity="0.08"/>
+              </linearGradient>
+            </defs>
+            <polygon points="210,206 82,138 210,70 338,138" fill="url(#plateTop)" stroke="#2E3C50" stroke-width="1.2"/>
+            <polygon points="82,138 210,206 210,218 82,150" fill="#0D121A" stroke="#243040" stroke-width="1"/>
+            <polygon points="338,138 210,206 210,218 338,150" fill="#131B26" stroke="#243040" stroke-width="1"/>
+            <path d="M52 94 L152 124" stroke="#32E2B2" stroke-width="2" stroke-dasharray="8 28" class="iso-flow-line"/>
+            <path d="M268 124 L368 94" stroke="#58B2FF" stroke-width="2" stroke-dasharray="8 28" class="iso-flow-line"/>
+            <polygon points="210,160 142,124 210,88 278,124" fill="url(#coreGlow)" stroke="#32E2B2" stroke-width="1.4"/>
+            <polygon points="210,140 174,121 210,102 246,121" fill="#0B131A" stroke="#32E2B2" stroke-width="1.2"/>
+            <circle cx="210" cy="121" r="5" fill="#32E2B2" class="iso-core-dot"/>
+          </svg>
+        </div>
+        <div class="showcase-copy">
+          <p class="eyebrow">TRANSPARENT NATIVE SHELL KERNEL</p>
+          <h2>零业务工具抽象 · 让 AI 像坐在真实终端前一样工作</h2>
+          <ul class="feature-list">
+            <li><strong>三种原生执行语义</strong><span>Exec 单次执行、Stream 独立 stdin/stdout/stderr 无损字节流、Terminal 持久化 PTY 伪终端</span></li>
+            <li><strong>完整继承操作系统能力</strong><span>自动同步真实登录环境（.zprofile / .zshrc），保留 cd / export 状态、信号与作业控制</span></li>
+            <li><strong>三权分立显式授权</strong><span>完整 Shell/PTY、跨节点路由、远程网络暴露（:18781）独立开关，边界一目了然</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="login-card">
+        <p class="eyebrow">本机基础设施认证</p>
+        <h1>连接 QuickRun 控制面</h1>
+        <p class="login-desc">输入本机管理员令牌或客户端令牌进入控制台。当前标签页刷新自动保持会话。</p>
+        <div class="token-tools">
+          <span class="token-tool-label">获取本机令牌：</span>
+          <code id="cli-token-cmd">quickrun token</code>
+          <button type="button" class="chip-btn" id="copy-cli-cmd">复制命令</button>
+          <button type="button" class="chip-btn" id="paste-token-btn">粘贴令牌</button>
+        </div>
+        <form id="login-form">
+          <label for="token">访问令牌</label>
+          <input id="token" type="password" autocomplete="off" required placeholder="粘贴 64 位管理员令牌或 qr_ 客户端令牌">
+          <button class="primary login-submit" type="submit">进入控制台 →</button>
+        </form>
+        <div class="login-toggle-row">
+          <span class="hint">单二进制纯 Go · 5 项纯净 MCP 传输原语</span>
+          <span class="text-action" id="toggle-token-vis" role="button" tabindex="0">显示明文</span>
+        </div>
+        <p id="login-error" role="alert"></p>
+      </div>
+    </section>
+
+    <!-- ==================== MAIN CONTROL PLANE ==================== -->
+    <div id="console" hidden>
+      <div class="layout">
+        <aside class="rail">
+          <div class="rail-group">
+            <p class="eyebrow">运行态监控</p>
+            <button type="button" data-panel="overview" class="nav selected" aria-label="状态总览">
+              <span class="nav-main"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.4"/></svg><span>状态总览</span></span>
+            </button>
+            <button type="button" data-panel="jobs" class="nav" aria-label="实时终端">
+              <span class="nav-main"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5L6.5 8L3 11.5M8 11.5H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>实时终端</span></span>
+              <span class="nav-badge" id="badge-jobs" aria-hidden="true">0</span>
+            </button>
+          </div>
+
+          <div class="rail-group">
+            <p class="eyebrow">分层配置</p>
+            <button type="button" data-panel="workspaces" class="nav" aria-label="目录与节点">
+              <span class="nav-main"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2.5" width="12" height="4.2" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="2" y="9.3" width="12" height="4.2" rx="1.2" stroke="currentColor" stroke-width="1.4"/><circle cx="4.6" cy="4.6" r="0.9" fill="currentColor"/><circle cx="4.6" cy="11.4" r="0.9" fill="currentColor"/></svg><span>目录与节点</span></span>
+              <span class="nav-badge" id="badge-infra" aria-hidden="true">1</span>
+            </button>
+            <button type="button" data-panel="clients" class="nav admin-only" aria-label="客户端与授权">
+              <span class="nav-main"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="5" cy="5.5" r="2.2" stroke="currentColor" stroke-width="1.4"/><circle cx="11.5" cy="10.5" r="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M6.8 6.8L9.7 9.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><span>客户端与授权</span></span>
+              <span class="nav-badge" id="badge-clients" aria-hidden="true">0</span>
+            </button>
+            <button type="button" data-panel="playground" class="nav" aria-label="原语验证">
+              <span class="nav-main"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 2.5V6L3.2 11.2C2.7 12.1 3.3 13.2 4.4 13.2H11.6C12.7 13.2 13.3 12.1 12.8 11.2L10 6V2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 2.5H11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><span>原语验证</span></span>
+              <span class="nav-badge accent" aria-hidden="true">5</span>
+            </button>
+          </div>
+
+          <div class="rail-footer">
+            <div class="slot-card">
+              <div class="slot-head">
+                <span id="slot-title">并发进程槽位</span>
+                <strong id="slot-label">0 / 16</strong>
+              </div>
+              <div class="slot-leds" id="slot-leds" aria-hidden="true">
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
+              <small id="host-mini-meta">127.0.0.1 · 独立监督进程</small>
+            </div>
+          </div>
+        </aside>
+
+        <div class="content">
+          <div id="remote-context-bar" class="remote-banner" hidden>
+            <div class="remote-banner-main">
+              <span class="pill">REMOTE NODE</span>
+              <strong id="remote-banner-title">当前观测远端节点</strong>
+              <span id="remote-banner-sub" class="hint">所有终端会话与执行命令均在该节点原生运行</span>
+            </div>
+            <button type="button" class="secondary small-btn" id="switch-back-local">切回本机 (local)</button>
+          </div>
+
+          <div id="error" class="error-banner" role="alert" hidden></div>
+
+          <!-- ==================== PANEL 1: AT-A-GLANCE STATUS OVERVIEW ==================== -->
+          <section id="overview" class="panel">
+            <div class="page-head">
+              <div>
+                <p class="eyebrow">LIVE INFRASTRUCTURE PULSE</p>
+                <h1>运行状态与权限全景</h1>
+                <p>一眼看清活跃终端会话、AI 客户端心跳、节点延迟与三层权限边界。</p>
+              </div>
+              <div class="head-actions">
+                <button type="button" class="secondary admin-only" id="refresh-env-btn" title="重新读取用户的登录 Shell 环境变量 (.zprofile)">↻ 同步登录环境</button>
+                <button type="button" class="primary" id="quick-new-pty">＋ 开启持久 PTY 终端</button>
+                <button type="button" id="refresh" class="secondary">刷新状态</button>
+              </div>
+            </div>
+
+            <div class="stats">
+              <article class="stat-card clickable" id="stat-session-card">
+                <div class="stat-top"><label>持久终端 / 运行中进程</label><span class="stat-dot live"></span></div>
+                <strong id="stat-active">0</strong>
+                <small id="stat-active-sub">0 个持久会话 · 16 槽位待命</small>
+              </article>
+              <article class="stat-card clickable" id="stat-client-card">
+                <div class="stat-top"><label>AI 客户端连接</label><span class="stat-dot ok"></span></div>
+                <strong id="stat-clients">0</strong>
+                <small id="stat-clients-sub">本地 stdio 心跳与受限令牌</small>
+              </article>
+              <article class="stat-card clickable" id="stat-node-card">
+                <div class="stat-top"><label>计算节点健康度</label><span class="stat-arrow">↗</span></div>
+                <strong id="stat-nodes">1 / 1</strong>
+                <small id="stat-nodes-sub">本机直连 0ms</small>
+              </article>
+              <article class="stat-card clickable" id="stat-ingress-card">
+                <div class="stat-top"><label>网络暴露与运行环境</label><span class="stat-arrow">↗</span></div>
+                <strong id="stat-shell">zsh</strong>
+                <small id="stat-ingress-sub">管理口仅本机 · 远程入口 :18781 隔离</small>
+              </article>
+            </div>
+
+            <!-- Live Topology & Explicit Grants Matrix -->
+            <div class="card circuit-card">
+              <div class="card-head compact">
+                <div>
+                  <h2>连接链路与三权边界实时视图</h2>
+                  <p>AI 仅通过 5 个纯净原语（<code>exec</code> · <code>session</code> · <code>io</code> · <code>jobs</code> · <code>nodes</code>）透明操作目标终端。</p>
+                </div>
+                <div class="endpoint-badges">
+                  <span class="mono-chip">管理面: <code id="admin-listen-url">127.0.0.1:18780</code></span>
+                  <span class="mono-chip clickable" id="copy-scoped-endpoint" title="点击复制受限远程 MCP 地址">受限 MCP: <code id="scoped-mcp-url">127.0.0.1:18781/mcp</code></span>
+                </div>
+              </div>
+              <div class="circuit-grid">
+                <div class="circuit-col">
+                  <span class="circuit-label">已授权 AI 客户端（状态 · 独立权限）</span>
+                  <div id="circuit-clients" class="circuit-list"></div>
+                </div>
+                <div class="circuit-bridge" aria-hidden="true">
+                  <div class="bridge-line"><span class="pulse-packet"></span></div>
+                  <div class="bridge-core">
+                    <strong>QuickRun 内核</strong>
+                    <small id="bridge-summary">Exec · Stream · PTY</small>
+                  </div>
+                  <div class="bridge-line"><span class="pulse-packet delay"></span></div>
+                </div>
+                <div class="circuit-col">
+                  <span class="circuit-label">计算节点与当前工作区边界</span>
+                  <div id="circuit-nodes" class="circuit-list"></div>
+                  <div id="circuit-workspaces" class="circuit-list sub-circuit"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="studio-split">
+              <div class="card launcher-card">
+                <div class="card-head">
+                  <div>
+                    <h2>原生命令快速执行</h2>
+                    <p>在当前选中节点与目录直接运行原生命令（自动加载用户登录环境），支持 <kbd>⌘Enter</kbd>。</p>
+                  </div>
+                  <span class="pill" id="launcher-mode-pill">Exec 登录环境</span>
+                </div>
+
+                <form id="execute-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="workspace">工作区目录</label>
+                      <select id="workspace" required></select>
+                    </div>
+                    <div>
+                      <label for="mode">执行模式</label>
+                      <select id="mode">
+                        <option value="shell">登录 Shell 命令 ($SHELL -lc)</option>
+                        <option value="pty">伪终端单次执行 (PTY)</option>
+                        <option value="stream">保持标准输入管道 (Stream)</option>
+                        <option value="argv">直接程序参数 (Argv)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="timeout">超时秒数（0=不限）</label>
+                      <input id="timeout" type="number" min="0" value="600" required>
+                    </div>
+                  </div>
+
+                  <div class="form-row two-col">
+                    <div>
+                      <label for="cwd">相对或子目录</label>
+                      <input id="cwd" placeholder="." value=".">
+                    </div>
+                    <div>
+                      <label for="exec-stdin">初始标准输入 stdin（可选）</label>
+                      <input id="exec-stdin" placeholder="留空则为 /dev/null；填入内容将通过管道传入">
+                    </div>
+                  </div>
+
+                  <label for="command">原生命令</label>
+                  <textarea id="command" rows="3" spellcheck="false" required placeholder="输入任意原生命令，如 git status -sb && go test ./..."></textarea>
+                  <p id="policy" class="hint"></p>
+                  <button class="primary" type="submit">执行命令 ⌘↵</button>
+                </form>
+              </div>
+
+              <div class="card feed-card">
+                <div class="card-head">
+                  <div>
+                    <h2>活跃持久会话与近期执行</h2>
+                    <p>点击任意会话或进程可直接进入实时终端查看分流输出、输入交互或发送信号。</p>
+                  </div>
+                  <button type="button" class="quiet" id="goto-all-jobs">打开终端台 →</button>
+                </div>
+                <div id="recent-feed" class="recent-feed"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PANEL 2: LIVE NATIVE TERMINAL & SESSIONS ==================== -->
+          <section id="jobs" class="panel" hidden>
+            <div class="page-head">
+              <div>
+                <p class="eyebrow">NATIVE PTY &amp; STREAM CONSOLE</p>
+                <h1>实时终端与进程管理</h1>
+                <p>查看或接管持久 PTY 会话（保留 <code>cd</code> / <code>export</code> 状态），独立检视 <code>stdout</code> / <code>stderr</code>，直接发送输入与系统信号。</p>
+              </div>
+              <div class="head-actions">
+                <button type="button" class="secondary" id="new-pipe-session">＋ 新建 Pipe 持久会话</button>
+                <button type="button" class="primary" id="new-pty-session">＋ 新建 PTY 交互终端</button>
+              </div>
+            </div>
+
+            <div class="filter-bar">
+              <input id="job-search" type="search" placeholder="过滤命令、会话 ID、PID 或目录…">
+              <div class="seg-tabs" id="job-state-tabs">
+                <button type="button" class="seg active" data-state="all">全部</button>
+                <button type="button" class="seg" data-state="session">持久会话</button>
+                <button type="button" class="seg" data-state="active">运行中</button>
+                <button type="button" class="seg" data-state="failed">非零退出/信号</button>
+              </div>
+              <select id="job-ws-filter"><option value="">全部目录</option></select>
+            </div>
+
+            <div class="jobs-workbench">
+              <div class="card table-card">
+                <div class="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>会话 / 命令</th>
+                        <th>模式 / 目录</th>
+                        <th>状态 / 退出码</th>
+                        <th>耗时</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="job-rows"></tbody>
+                  </table>
+                </div>
+                <p id="jobs-empty" class="empty">当前节点暂无会话或执行记录。</p>
+              </div>
+
+              <div class="card terminal-card" id="detail" hidden>
+                <div class="term-chrome">
+                  <div class="term-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                  <div class="term-title-wrap">
+                    <h2 id="detail-title">终端输出</h2>
+                    <p id="detail-meta"></p>
+                  </div>
+                  <div class="term-actions">
+                    <div class="seg-tabs term-stream-tabs" id="stream-filter-tabs">
+                      <button type="button" class="seg active" data-stream="all">合并流</button>
+                      <button type="button" class="seg" data-stream="stdout">stdout</button>
+                      <button type="button" class="seg" data-stream="stderr">stderr</button>
+                    </div>
+                    <button type="button" class="chip-btn" id="copy-output">复制输出</button>
+                    <button type="button" class="chip-btn active" id="toggle-autoscroll">跟随底部</button>
+                  </div>
+                </div>
+
+                <!-- Signal & PTY Control Bar -->
+                <div class="term-signal-bar" id="term-signal-bar" hidden>
+                  <span class="term-sig-label">信号与作业控制：</span>
+                  <button type="button" class="chip-btn" data-sig="SIGINT" title="发送中断信号 Ctrl+C">Ctrl+C (SIGINT)</button>
+                  <button type="button" class="chip-btn" data-sig="SIGTSTP" title="挂起前台作业 Ctrl+Z">Ctrl+Z (SIGTSTP)</button>
+                  <button type="button" class="chip-btn" data-sig="SIGCONT" title="恢复挂起作业">SIGCONT</button>
+                  <button type="button" class="chip-btn" data-sig="EOF" title="发送标准输入结束符 Ctrl+D">EOF (Ctrl+D)</button>
+                  <button type="button" class="chip-btn" id="resize-pty-btn" title="调整伪终端窗口行列数">窗口 120×36</button>
+                  <button type="button" class="danger small-btn push-right" id="stop-job">终止进程 (SIGTERM)</button>
+                </div>
+
+                <pre id="output" aria-live="polite"></pre>
+
+                <form id="term-input-form" class="term-input-bar" hidden>
+                  <span class="term-prompt-glyph" id="term-prompt-cwd">$</span>
+                  <input id="term-stdin-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入命令或交互应答按 Enter 发送至 stdin / PTY（如 cd .. && pwd、y、fg）…">
+                  <button type="submit" class="primary small-btn">发送 ↵</button>
+                </form>
+
+                <p id="log-note" class="hint term-foot"></p>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PANEL 3: LAYERED INFRASTRUCTURE SETUP ==================== -->
+          <section id="workspaces" class="panel" hidden>
+            <div class="page-head">
+              <div>
+                <p class="eyebrow">LAYERED INFRASTRUCTURE CONFIG</p>
+                <h1>目录边界、计算节点与网络入口</h1>
+                <p>按「第 1 层 目录权限 → 第 2 层 远端节点 → 第 3 层 网络暴露」清晰分层配置，互不耦合。</p>
+              </div>
+              <div class="head-actions admin-only">
+                <button type="button" class="secondary" id="open-add-node">＋ 挂载远端节点</button>
+                <button type="button" class="primary" id="focus-add-ws">＋ 添加工作区目录</button>
+              </div>
+            </div>
+
+            <!-- LAYER 1: WORKSPACES -->
+            <div class="section-block">
+              <div class="layer-head">
+                <span class="step-pill">第 1 层</span>
+                <div>
+                  <h2>工作区目录与完整 Shell 权限（当前节点：<span id="ws-layer-node">local</span>）</h2>
+                  <p>定义允许访问的工程目录根路径，并显式决定该目录是否允许完整登录 Shell / PTY（开启后继承全部系统命令，不自动跨节点）。</p>
+                </div>
+              </div>
+
+              <div id="workspace-cards" class="workspace-grid"></div>
+
+              <div class="card admin-only" id="ws-editor-box">
+                <div class="card-head compact">
+                  <div>
+                    <h3 id="ws-form-title">添加工作区目录</h3>
+                    <p>在当前选中节点注册受信任的工作目录边界。</p>
+                  </div>
+                  <button type="button" class="quiet" id="ws-cancel-edit" hidden>取消编辑</button>
+                </div>
+                <form id="workspace-form">
+                  <input type="hidden" id="ws-editing-name" value="">
+                  <div class="form-row two-col">
+                    <div>
+                      <label for="ws-name">步骤 1 · 目录标识名</label>
+                      <input id="ws-name" placeholder="platform" required>
+                    </div>
+                    <div>
+                      <label for="ws-root">步骤 2 · 节点上的绝对路径</label>
+                      <input id="ws-root" placeholder="/Users/ciro/Developer/platform" required>
+                    </div>
+                  </div>
+                  <div class="grant-box">
+                    <label class="check">
+                      <input id="ws-shell" type="checkbox" checked>
+                      <span><strong>步骤 3 · 授予完整原生 Shell 执行权限</strong>（允许 <code>zsh</code> / <code>bash</code>、管道、重定向与持久 PTY 会话；若取消勾选则仅允许下方白名单程序）</span>
+                    </label>
+                    <div id="ws-programs-wrap">
+                      <label for="ws-programs">受限模式允许程序列表（仅在关闭完整 Shell 时生效，逗号分隔）</label>
+                      <input id="ws-programs" placeholder="git, go, make, printf">
+                    </div>
+                  </div>
+                  <button class="primary" type="submit" id="ws-submit-btn">保存工作区配置</button>
+                </form>
+              </div>
+            </div>
+
+            <!-- LAYER 2: COMPUTE NODES -->
+            <div class="section-block">
+              <div class="layer-head">
+                <span class="step-pill">第 2 层</span>
+                <div>
+                  <h2>跨设备计算节点集群（Local / Tailscale / SSH 隧道）</h2>
+                  <p>挂载你的 Mac mini、Linux 开发机或边缘工控网关；传输层对命令语义完全透明。</p>
+                </div>
+                <button type="button" class="secondary small-btn push-right" id="refresh-nodes-btn">↻ 探测全部节点</button>
+              </div>
+
+              <div class="card inspector-card admin-only" id="node-editor-card" hidden>
+                <div class="card-head compact">
+                  <div>
+                    <h3 id="node-editor-title">分步挂载远端 QuickRun 节点</h3>
+                    <p>支持 Tailscale 内网直连、局域网直连，或通过免密 SSH 自动建立加密回环隧道（远端免开公网端口）。</p>
+                  </div>
+                  <button type="button" class="quiet" id="cancel-node-edit">收起</button>
+                </div>
+
+                <div class="quick-bar">
+                  <span class="quick-label">远端启动参考：</span>
+                  <code id="remote-boot-hint">quickrun serve --addr 0.0.0.0:18780 --allow-remote &amp;&amp; quickrun token</code>
+                  <button type="button" class="chip-btn" id="copy-remote-boot">复制命令</button>
+                </div>
+
+                <div class="seg-tabs" id="node-mode-tabs">
+                  <button type="button" class="seg active" data-nmode="tailscale">1A · Tailscale 直连</button>
+                  <button type="button" class="seg" data-nmode="ssh">1B · SSH 免开端口隧道</button>
+                  <button type="button" class="seg" data-nmode="direct">1C · 局域网直连</button>
+                </div>
+
+                <form id="node-form">
+                  <input type="hidden" id="node-editing-id" value="">
+                  <div class="form-row three-col">
+                    <div>
+                      <label for="node-name">步骤 2 · 节点英文 ID</label>
+                      <input id="node-name" placeholder="mac-mini" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" required>
+                    </div>
+                    <div>
+                      <label for="node-label">显示名称</label>
+                      <input id="node-label" placeholder="Mac mini 常驻节点">
+                    </div>
+                    <div>
+                      <label for="node-tags">分组标签（可选）</label>
+                      <input id="node-tags" placeholder="mini, tailnet">
+                    </div>
+                  </div>
+
+                  <div id="node-url-row">
+                    <label for="node-url">步骤 3 · 远端节点地址</label>
+                    <input id="node-url" placeholder="http://100.64.0.8:18780">
+                  </div>
+
+                  <div id="node-ssh-row" class="form-row three-col" hidden>
+                    <div>
+                      <label for="node-ssh-target">步骤 3 · SSH 登录目标</label>
+                      <input id="node-ssh-target" placeholder="ciro@192.168.1.50">
+                    </div>
+                    <div>
+                      <label for="node-ssh-port">SSH 端口</label>
+                      <input id="node-ssh-port" type="number" value="22" min="1" max="65535">
+                    </div>
+                    <div>
+                      <label for="node-remote-port">远端 QuickRun 端口</label>
+                      <input id="node-remote-port" type="number" value="18780" min="1" max="65535">
+                    </div>
+                  </div>
+
+                  <label for="node-token">步骤 4 · 远端访问令牌（本机以 0600 权限独立加密存储）</label>
+                  <input id="node-token" type="password" autocomplete="off" placeholder="粘贴远端节点的令牌">
+                  <button class="primary" type="submit" id="node-submit-btn">测试连通性并保存节点</button>
+                </form>
+              </div>
+
+              <div id="node-cards" class="workspace-grid"></div>
+            </div>
+
+            <!-- LAYER 3: NETWORK EXPOSURE & TAILSCALE -->
+            <div class="section-block admin-only">
+              <div class="layer-head">
+                <span class="step-pill">第 3 层</span>
+                <div>
+                  <h2>网络暴露边界与 Tailscale 网关接入</h2>
+                  <p>管理控制台固定绑定 <code>127.0.0.1:18780</code>；远程网络入口独立运行于 <code id="ts-scoped-port">:18781/mcp</code>，仅放行显式开启了「远程入口权限」的客户端令牌。</p>
+                </div>
+                <span class="tag push-right" id="ts-state-badge">检测中…</span>
+              </div>
+
+              <div class="card ts-card" id="ts-card">
+                <div class="ts-grid">
+                  <div class="ts-box">
+                    <label>Tailscale Serve / Funnel 暴露受限端口（永不暴露 18780 管理面）</label>
+                    <code id="ts-funnel-cmd">tailscale funnel --bg http://127.0.0.1:18781</code>
+                    <div class="client-actions">
+                      <button type="button" class="chip-btn" id="copy-serve-cmd">复制 Tailnet Serve 命令</button>
+                      <button type="button" class="chip-btn" id="copy-funnel-cmd">复制公网 Funnel 命令</button>
+                    </div>
+                  </div>
+                  <div class="ts-box">
+                    <label>Tailscale Aperture 统一 AI 网关配置片段</label>
+                    <pre id="ts-aperture-pre" class="mini-pre"></pre>
+                    <button type="button" class="chip-btn" id="copy-aperture-btn">复制 Aperture 配置</button>
+                  </div>
+                </div>
+                <div id="ts-peers-wrap" class="ts-peers-wrap" hidden>
+                  <span class="quick-label">自动发现的同网 Tailnet 设备（点击一键填入第 2 层节点配置）：</span>
+                  <div id="ts-peers-list" class="chip-row"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PANEL 4: CLIENTS & EXPLICIT 3-PILLAR GRANTS ==================== -->
+          <section id="clients" class="panel" hidden>
+            <div class="page-head">
+              <div>
+                <p class="eyebrow">EXPLICIT ACCESS &amp; THREE-PILLAR GRANTS</p>
+                <h1>AI 客户端接入与独立三权授权</h1>
+                <p>按步骤完成客户端接入；<strong>PTY 交互权限</strong>、<strong>跨节点路由权限</strong>与<strong>远程网络暴露权限</strong>彼此独立开关，一目了然。</p>
+              </div>
+              <button type="button" id="add-client" class="primary">＋ 分步添加客户端</button>
+            </div>
+
+            <div class="clients-workbench">
+              <div class="clients-master">
+                <div class="card table-card">
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>客户端</th>
+                          <th>接入方式</th>
+                          <th>绑定目录</th>
+                          <th>三项独立权限（PTY · 节点 · 远程口）</th>
+                          <th>实时状态</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody id="client-rows"></tbody>
+                    </table>
+                  </div>
+                  <p id="clients-empty" class="empty">尚未接入客户端，点击右上角「分步添加客户端」开始配置。</p>
+                </div>
+              </div>
+
+              <div class="clients-inspector">
+                <div id="client-detail" class="card inspector-card" hidden></div>
+
+                <div id="edit-client-card" class="card inspector-card" hidden>
+                  <div class="card-head compact">
+                    <div>
+                      <h2>编辑客户端与权限边界</h2>
+                      <p id="edit-client-id"></p>
+                    </div>
+                  </div>
+                  <form id="edit-client-form">
+                    <label for="edit-client-label">显示名称</label>
+                    <input id="edit-client-label" maxlength="100" required>
+                    <label for="edit-client-workspace">绑定工作区目录</label>
+                    <select id="edit-client-workspace" required></select>
+
+                    <div class="grant-box">
+                      <span class="grant-box-title">独立三权开关（实时生效，无需重配客户端命令）</span>
+                      <label class="check"><input type="checkbox" id="edit-grant-pty"> <span>允许 PTY 伪终端与持久化交互会话</span></label>
+                      <label class="check"><input type="checkbox" id="edit-grant-ingress"> <span>允许通过远程受限入口 (<code>:18781/mcp</code> Funnel / Aperture) 调用</span></label>
+                      <label>允许路由的计算节点（默认仅本机 <code>local</code>）</label>
+                      <div id="edit-grant-nodes" class="chip-row"></div>
+                    </div>
+
+                    <div class="client-actions">
+                      <button class="primary" type="submit">保存权限修改</button>
+                      <button type="button" id="edit-client-cancel" class="quiet">取消</button>
+                    </div>
+                  </form>
+                </div>
+
+                <div id="rotate-card" class="card inspector-card" hidden>
+                  <h2>更新 ChatGPT 运行时密钥</h2>
+                  <p id="rotate-name"></p>
+                  <form id="rotate-form">
+                    <label for="rotate-key">新的运行时 API Key</label>
+                    <input type="password" id="rotate-key" autocomplete="off" required>
+                    <div class="client-actions">
+                      <button class="primary" type="submit">更新密钥并重启</button>
+                      <button type="button" class="quiet" id="rotate-cancel">取消</button>
+                    </div>
+                  </form>
+                </div>
+
+                <div id="client-editor" class="card inspector-card" hidden>
+                  <div class="card-head compact">
+                    <div>
+                      <h2>分步接入新 AI 客户端</h2>
+                      <p>按 1 → 2 → 3 步骤明确授权范围并生成接入凭据。</p>
+                    </div>
+                    <button type="button" class="quiet" id="cancel-client">取消</button>
+                  </div>
+
+                  <p class="step-caption">第 1 步 · 选择客户端类型</p>
+                  <div class="provider-grid">
+                    <button type="button" class="provider selected" data-provider="chatgpt"><strong>ChatGPT</strong><small>OpenAI 官方安全隧道</small></button>
+                    <button type="button" class="provider" data-provider="gemini"><strong>Gemini</strong><small>Mac App · 本地直连</small></button>
+                    <button type="button" class="provider" data-provider="claude"><strong>Claude Desktop</strong><small>本地 stdio · JSON</small></button>
+                    <button type="button" class="provider" data-provider="codex"><strong>Codex</strong><small>本地 CLI · TOML</small></button>
+                    <button type="button" class="provider" data-provider="cursor"><strong>Cursor</strong><small>本地 stdio · JSON</small></button>
+                    <button type="button" class="provider" data-provider="vscode"><strong>VS Code</strong><small>本地 stdio · Command</small></button>
+                    <button type="button" class="provider" data-provider="generic"><strong>Tailscale / 远程令牌</strong><small>Funnel · Aperture · HTTP</small></button>
+                  </div>
+
+                  <form id="client-form">
+                    <p class="step-caption">第 2 步 · 标识名称与默认目录</p>
+                    <div class="form-row two-col">
+                      <div>
+                        <label for="client-name">连接标识 ID</label>
+                        <input id="client-name" required placeholder="gemini-local" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}">
+                      </div>
+                      <div>
+                        <label for="client-workspace">绑定工作区目录</label>
+                        <select id="client-workspace" required></select>
+                      </div>
+                    </div>
+
+                    <p class="step-caption">第 3 步 · 独立三权显式授权（互不混同）</p>
+                    <div class="grant-box">
+                      <label class="check"><input type="checkbox" id="new-grant-pty" checked> <span><strong>权限 A · 交互式 PTY 终端</strong>：允许创建持久 Shell 与伪终端会话</span></label>
+                      <label class="check"><input type="checkbox" id="new-grant-ingress"> <span><strong>权限 B · 远程网络入口</strong>：允许通过 <code>:18781/mcp</code>（Tailscale / Aperture）远程接入</span></label>
+                      <label><strong>权限 C · 跨节点执行范围</strong>（勾选允许该客户端调度的设备）：</label>
+                      <div id="new-grant-nodes" class="chip-row"></div>
+                    </div>
+
+                    <div id="local-fields" hidden class="integration-steps">
+                      <div class="step">
+                        <span class="step-no">4</span>
+                        <div>
+                          <h3>生成零密钥本地启动命令</h3>
+                          <p id="local-guide"></p>
+                          <label class="check"><input id="local-consent" type="checkbox"> 确认按上方显式权限启用本地连接</label>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="chatgpt-fields" class="integration-steps">
+                      <div class="step">
+                        <span class="step-no">4</span>
+                        <div>
+                          <h3>配置 OpenAI 隧道凭据</h3>
+                          <a href="https://platform.openai.com/settings/organization/tunnels" target="_blank" rel="noopener noreferrer">打开隧道管理 ↗</a>
+                          <label for="tunnel-id">隧道 ID</label>
+                          <input id="tunnel-id" placeholder="tunnel_..." autocomplete="off">
+                          <a href="https://platform.openai.com/settings/organization/api-keys" target="_blank" rel="noopener noreferrer">获取运行时 API Key ↗</a>
+                          <label for="runtime-key">运行时 API Key</label>
+                          <input id="runtime-key" type="password" placeholder="sk-..." autocomplete="off">
+                          <p id="tunnel-availability">正在检测官方 tunnel-client…</p>
+                          <label class="check"><input id="tunnel-consent" type="checkbox"> 确认启用 ChatGPT 隧道接入</label>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button id="client-submit" class="primary" type="submit">创建并启动隧道</button>
+                  </form>
+
+                  <div id="issued" hidden class="issued">
+                    <strong>请立即复制此客户端令牌（关闭后不再显示）。若已开启「远程网络入口权限」，可直接用于 :18781/mcp。</strong>
+                    <input id="issued-token" readonly>
+                    <button type="button" id="copy-token" class="secondary">复制令牌</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PANEL 5: 5 PURE PRIMITIVES INSPECTOR ==================== -->
+          <section id="playground" class="panel" hidden>
+            <div class="page-head">
+              <div>
+                <p class="eyebrow">PURE MCP WIRE INSPECTOR</p>
+                <h1>AI 视角 · 5 项纯净传输原语验证</h1>
+                <p>直观查看 AI 实际收到的极简原生返回格式（1 行状态头 + 未经 JSON 转义污染的纯净终端输出）。</p>
+              </div>
+            </div>
+
+            <div class="playground-split">
+              <div class="card tool-catalog" id="mcp-tool-list"></div>
+              <div class="card playground-runner">
+                <div class="card-head compact">
+                  <div>
+                    <h2 id="pg-tool-title">exec</h2>
+                    <p id="pg-tool-desc">原生登录 Shell 或程序执行。</p>
+                  </div>
+                  <span class="pill" id="pg-latency">就绪</span>
+                </div>
+                <form id="pg-form">
+                  <label for="pg-args">原语输入参数 (JSON)</label>
+                  <textarea id="pg-args" rows="6" spellcheck="false">{}</textarea>
+                  <div class="client-actions">
+                    <button class="primary" type="submit" id="pg-submit">▶ 发送 MCP 调用 ⌘↵</button>
+                    <button type="button" class="secondary" id="pg-reset-sample">重置示例</button>
+                    <button type="button" class="secondary" id="pg-copy-res">复制输出</button>
+                  </div>
+                </form>
+                <label class="pg-out-label">AI 实际收到的纯文本终端返回 (MCP TextContent)</label>
+                <pre id="pg-output" class="pg-pre">// 点击上方「发送 MCP 调用」查看 AI 视角真实纯文本返回</pre>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ⌘K Global Command Palette -->
+  <div id="cmdk-backdrop" class="cmdk-backdrop" hidden>
+    <div class="cmdk-dialog" role="dialog" aria-modal="true" aria-label="快速切换与执行面板">
+      <div class="cmdk-input-row">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <input id="cmdk-input" type="text" autocomplete="off" placeholder="切换设备节点、开启 PTY 终端，或输入 &gt; 命令立即运行…">
+        <kbd id="cmdk-esc">ESC</kbd>
+      </div>
+      <div id="cmdk-results" class="cmdk-results"></div>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <footer>
+    <span>QUICKRUN KERNEL</span>
+    <span>·</span>
+    <span id="footer-ver">v0.7.0</span>
+    <span>·</span>
+    <span>Zero Command Abstraction · Native Exec / Stream / PTY · Explicit Three-Pillar Grants</span>
+  </footer>
+</body>
+</html>

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,15 +13,16 @@ import (
 var LocalProviders = []string{"gemini", "claude", "codex", "cursor", "vscode"}
 
 type LocalClient struct {
-	Name          string `json:"name"`
-	Workspace     string `json:"workspace"`
-	Provider      string `json:"provider"`
-	LastSeen      int64  `json:"last_seen"`
-	Revoked       bool   `json:"revoked"`
-	State         string `json:"state"`
-	SessionCount  int    `json:"session_count"`
-	ActiveJobs    int    `json:"active_jobs"`
-	StatusMessage string `json:"status_message"`
+	Name          string       `json:"name"`
+	Workspace     string       `json:"workspace"`
+	Provider      string       `json:"provider"`
+	LastSeen      int64        `json:"last_seen"`
+	Revoked       bool         `json:"revoked"`
+	State         string       `json:"state"`
+	SessionCount  int          `json:"session_count"`
+	ActiveJobs    int          `json:"active_jobs"`
+	StatusMessage string       `json:"status_message"`
+	Grants        ClientGrants `json:"grants"`
 }
 
 func LocalTokenPath(home, name string) (string, error) {
@@ -29,6 +31,7 @@ func LocalTokenPath(home, name string) (string, error) {
 	}
 	return filepath.Join(home, "integrations", "local", name, "mcp.token"), nil
 }
+
 func ReadLocalToken(home, name string) (string, error) {
 	path, e := LocalTokenPath(home, name)
 	if e != nil {
@@ -50,7 +53,12 @@ func ReadLocalToken(home, name string) (string, error) {
 }
 
 func (s *Store) CreateLocalClient(p Principal, name, workspace, provider string) (LocalClient, error) {
-	v := LocalClient{Name: name, Workspace: workspace, Provider: provider, State: "awaiting", StatusMessage: "等待 MCP 会话完成初始化"}
+	return s.CreateLocalClientWithGrants(p, name, workspace, provider, DefaultClientGrants())
+}
+
+func (s *Store) CreateLocalClientWithGrants(p Principal, name, workspace, provider string, grants ClientGrants) (LocalClient, error) {
+	grants = normalizeGrants(grants)
+	v := LocalClient{Name: name, Workspace: workspace, Provider: provider, State: "awaiting", StatusMessage: "等待 MCP 会话完成初始化", Grants: grants}
 	if !p.Admin {
 		return v, ErrDenied
 	}
@@ -77,6 +85,9 @@ func (s *Store) CreateLocalClient(p Principal, name, workspace, provider string)
 	now := time.Now().UnixMilli()
 	if _, e = tx.Exec("INSERT INTO clients(name,workspace,digest,created) VALUES(?,?,?,?)", name, workspace, digest(token), now); e != nil {
 		return v, errors.New("客户端名称已存在或无法保存")
+	}
+	if e = saveGrantsTx(tx, name, grants); e != nil {
+		return v, e
 	}
 	if _, e = tx.Exec("INSERT INTO local_clients(name,provider) VALUES(?,?)", name, provider); e != nil {
 		return v, e
@@ -106,6 +117,7 @@ func (s *Store) CreateLocalClient(p Principal, name, workspace, provider string)
 	committed = true
 	return v, nil
 }
+
 func (s *Store) LocalClients(p Principal) ([]LocalClient, error) {
 	if !p.Admin {
 		return nil, ErrDenied
@@ -114,8 +126,14 @@ func (s *Store) LocalClients(p Principal) ([]LocalClient, error) {
 	rows, e := s.DB.Query(`SELECT c.name,c.workspace,l.provider,l.last_seen,c.revoked,
  (SELECT count(*) FROM local_sessions x WHERE x.name=c.name AND x.closed_at=0 AND x.last_seen>=?),
  (SELECT count(*) FROM jobs j WHERE j.actor=c.name AND j.state IN ('starting','running')),
- COALESCE((SELECT x.closed_at FROM local_sessions x WHERE x.name=c.name ORDER BY CASE WHEN x.closed_at=0 THEN x.last_seen+? ELSE x.closed_at END DESC,x.id DESC LIMIT 1),-1)
- FROM local_clients l JOIN clients c ON c.name=l.name ORDER BY c.name`, cutoff, LocalSessionTTL.Milliseconds())
+ COALESCE((SELECT x.closed_at FROM local_sessions x WHERE x.name=c.name ORDER BY CASE WHEN x.closed_at=0 THEN x.last_seen+? ELSE x.closed_at END DESC,x.id DESC LIMIT 1),-1),
+ COALESCE(g.allow_pty, 1),
+ COALESCE(g.allowed_nodes, '["local"]'),
+ COALESCE(g.allow_remote_ingress, 0)
+ FROM local_clients l
+ JOIN clients c ON c.name=l.name
+ LEFT JOIN client_grants g ON g.name=c.name
+ ORDER BY c.name`, cutoff, LocalSessionTTL.Milliseconds())
 	if e != nil {
 		return nil, e
 	}
@@ -124,16 +142,19 @@ func (s *Store) LocalClients(p Principal) ([]LocalClient, error) {
 	for rows.Next() {
 		var v LocalClient
 		var lastClosed int64
-		if e = rows.Scan(&v.Name, &v.Workspace, &v.Provider, &v.LastSeen, &v.Revoked, &v.SessionCount, &v.ActiveJobs, &lastClosed); e != nil {
+		var rawNodes string
+		if e = rows.Scan(&v.Name, &v.Workspace, &v.Provider, &v.LastSeen, &v.Revoked, &v.SessionCount, &v.ActiveJobs, &lastClosed, &v.Grants.AllowPTY, &rawNodes, &v.Grants.AllowRemoteIngress); e != nil {
 			return nil, e
 		}
+		_ = json.Unmarshal([]byte(rawNodes), &v.Grants.AllowedNodes)
+		v.Grants = normalizeGrants(v.Grants)
 		switch {
 		case v.Revoked:
 			v.State = "revoked"
 			v.StatusMessage = "客户端授权已撤销"
 		case v.SessionCount > 0 && v.ActiveJobs > 0:
 			v.State = "running"
-			v.StatusMessage = "MCP 会话在线，存在活跃任务"
+			v.StatusMessage = "MCP 会话在线，存在活跃执行"
 		case v.SessionCount > 0:
 			v.State = "connected"
 			v.StatusMessage = "MCP 会话在线"
@@ -154,6 +175,7 @@ func (s *Store) LocalClients(p Principal) ([]LocalClient, error) {
 	}
 	return out, rows.Err()
 }
+
 func (s *Store) LocalSeen(p Principal) error {
 	if p.Admin {
 		return ErrDenied
@@ -168,6 +190,7 @@ func (s *Store) LocalSeen(p Principal) error {
 	}
 	return nil
 }
+
 func (s *Store) RemoveLocalToken(name string) error {
 	path, e := LocalTokenPath(s.Dir, name)
 	if e != nil {

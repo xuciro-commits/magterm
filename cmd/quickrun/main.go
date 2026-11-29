@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,30 +33,30 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 func usage() {
-	fmt.Print(`QuickRun — 本地执行网关
+	fmt.Print(`QuickRun — 透明的本地与跨网络原生执行基础设施
 
-  quickrun serve [--addr 127.0.0.1:18780]
+  quickrun serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781]
   quickrun install | uninstall | status | token | dashboard
-  quickrun workspace add NAME /absolute/path [--shell] [--programs git,go,make]
-  quickrun workspace list
-  quickrun client add NAME WORKSPACE | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
+  quickrun workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
+  quickrun nodes | tailscale
+  quickrun client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
   quickrun exec WORKSPACE -- PROGRAM [ARGS...]
-  quickrun start WORKSPACE -- PROGRAM [ARGS...]
   quickrun shell WORKSPACE "COMMAND"
-  quickrun jobs | logs JOB [OFFSET] | wait JOB | stop JOB
+  quickrun start WORKSPACE -- PROGRAM [ARGS...]
+  quickrun session [open|exec|list|close] [WORKSPACE_OR_ID] [COMMAND]
+  quickrun jobs | io ID [--stdin TEXT] [--signal SIGINT] [--cursor 0] | stop ID
   quickrun mcp
-
-QUICKRUN_HOME 可覆盖 ~/.quickrun。QUICKRUN_URL 仅允许本机 HTTP 地址。
-MCP 接入需要通过 QUICKRUN_TOKEN 提供专用客户端令牌。
-Shell 模式与程序允许列表仅用于可信本机执行，并非操作系统沙箱。
 `)
 }
+
 func printJSON(v any) error {
 	e := json.NewEncoder(os.Stdout)
 	e.SetIndent("", "  ")
 	return e.Encode(v)
 }
+
 func parseBase() (string, error) {
 	base := os.Getenv("QUICKRUN_URL")
 	if base == "" {
@@ -65,17 +64,15 @@ func parseBase() (string, error) {
 	}
 	return validateBase(base)
 }
+
 func validateBase(base string) (string, error) {
 	u, e := url.Parse(base)
-	if e != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", errors.New("QUICKRUN_URL 必须为本机 HTTP 地址")
-	}
-	ip := net.ParseIP(u.Hostname())
-	if ip == nil || !ip.IsLoopback() {
-		return "", errors.New("QUICKRUN_URL 必须使用本机回环 IP")
+	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", errors.New("QUICKRUN_URL 必须为有效的 HTTP/HTTPS 地址")
 	}
 	return strings.TrimRight(base, "/"), nil
 }
+
 func localRemote(mcpMode bool) (gateway.Remote, error) {
 	base, e := parseBase()
 	if e != nil {
@@ -95,7 +92,7 @@ func localRemote(mcpMode bool) (gateway.Remote, error) {
 		token = strings.TrimSpace(string(b))
 	}
 	if token == "" && mcpMode {
-		return gateway.Remote{}, errors.New("请通过 QUICKRUN_TOKEN 设置专用客户端令牌，不允许隐式使用管理员权限")
+		return gateway.Remote{}, errors.New("请通过 QUICKRUN_TOKEN 设置专用客户端令牌")
 	}
 	if token == "" {
 		b, e := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token"))
@@ -106,6 +103,7 @@ func localRemote(mcpMode bool) (gateway.Remote, error) {
 	}
 	return gateway.NewRemote(base, token), nil
 }
+
 func run(args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		usage()
@@ -132,11 +130,13 @@ func run(args []string) error {
 		return s.Worker(f.Arg(0))
 	case "serve":
 		f := flag.NewFlagSet("serve", flag.ContinueOnError)
-		addr := f.String("addr", defaultAddr, "本机监听地址")
+		addr := f.String("addr", defaultAddr, "监听地址")
+		allowRemote := f.Bool("allow-remote", false, "允许局域网或 Tailscale 节点访问")
+		mcpAddr := f.String("mcp-addr", "", "独立受限 MCP 入口监听地址（供 Tailscale Funnel / Serve / Aperture 使用）")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
-		return serve(*addr)
+		return serve(*addr, *allowRemote, *mcpAddr)
 	case "install":
 		return install()
 	case "uninstall":
@@ -184,6 +184,7 @@ func run(args []string) error {
 		}
 		return gateway.NewMCP(remote.Dispatch).Run(context.Background(), &mcp.StdioTransport{})
 	}
+
 	remote, e := localRemote(false)
 	if e != nil {
 		return e
@@ -206,31 +207,37 @@ func run(args []string) error {
 		if e = json.Unmarshal(raw, &value); e != nil {
 			return e
 		}
-		if e = printJSON(value); e != nil {
+		return printJSON(value)
+	}
+	callTool := func(name string, v any) error {
+		b, e := json.Marshal(v)
+		if e != nil {
 			return e
 		}
-		if path == "/api/v1/tools/run" {
-			var result gateway.RunResult
-			if e = json.Unmarshal(raw, &result); e != nil {
-				return e
-			}
-			if !result.Job.Active() && result.Job.State != "succeeded" {
-				return fmt.Errorf("job %s: %s", result.Job.ID, result.Job.State)
-			}
+		rep, e := remote.Dispatch(ctx, name, b)
+		if e != nil {
+			return e
+		}
+		fmt.Println(rep.Text)
+		if rep.IsError {
+			return errors.New("command exited with non-zero status")
 		}
 		return nil
 	}
-	call := func(name string, v any) error { return request("POST", "/api/v1/tools/"+name, v) }
+
 	switch args[0] {
 	case "workspace":
 		if len(args) == 2 && args[1] == "list" {
 			return request("GET", "/api/v1/workspaces", nil)
 		}
-		if len(args) < 4 || args[1] != "add" {
-			return errors.New("workspace add NAME /path [--shell] [--programs list]")
+		if len(args) == 3 && args[1] == "delete" {
+			return request("DELETE", "/api/v1/workspaces/"+url.PathEscape(args[2]), nil)
+		}
+		if len(args) < 4 || (args[1] != "add" && args[1] != "edit") {
+			return errors.New("workspace add|edit NAME /path [--shell] [--programs list] | delete NAME | list")
 		}
 		f := flag.NewFlagSet("workspace", flag.ContinueOnError)
-		shell := f.Bool("shell", false, "允许可信本机 Shell 执行")
+		shell := f.Bool("shell", false, "允许原生完整 Shell 与 PTY 执行")
 		progs := f.String("programs", "", "允许执行的程序名称")
 		if e = f.Parse(args[4:]); e != nil {
 			return e
@@ -239,13 +246,36 @@ func run(args []string) error {
 		if *progs != "" {
 			programs = strings.Split(*progs, ",")
 		}
-		return request("POST", "/api/v1/workspaces", engine.Workspace{Name: args[2], Root: args[3], Shell: *shell, Programs: programs})
+		ws := engine.Workspace{Name: args[2], Root: args[3], Shell: *shell, Programs: programs}
+		if args[1] == "edit" {
+			return request("PATCH", "/api/v1/workspaces/"+url.PathEscape(args[2]), ws)
+		}
+		return request("POST", "/api/v1/workspaces", ws)
+	case "nodes":
+		return callTool("nodes", gateway.Empty{})
+	case "tailscale":
+		return request("GET", "/api/v1/tailscale", nil)
 	case "client":
 		if len(args) == 2 && args[1] == "list" {
 			return request("GET", "/api/v1/clients", nil)
 		}
-		if len(args) == 4 && args[1] == "add" {
-			return request("POST", "/api/v1/clients", map[string]string{"name": args[2], "workspace": args[3]})
+		if len(args) >= 4 && args[1] == "add" {
+			f := flag.NewFlagSet("client-add", flag.ContinueOnError)
+			pty := f.Bool("pty", true, "允许 PTY 交互会话")
+			nodes := f.String("nodes", "local", "允许路由节点（逗号分隔）")
+			ingress := f.Bool("remote-ingress", false, "允许通过远程受限入口(:18781)接入")
+			if e = f.Parse(args[4:]); e != nil {
+				return e
+			}
+			return request("POST", "/api/v1/clients", map[string]any{
+				"name":      args[2],
+				"workspace": args[3],
+				"grants": engine.ClientGrants{
+					AllowPTY:           *pty,
+					AllowedNodes:       strings.Split(*nodes, ","),
+					AllowRemoteIngress: *ingress,
+				},
+			})
 		}
 		if len(args) == 3 && args[1] == "delete" {
 			return request("DELETE", "/api/v1/clients/"+url.PathEscape(args[2]), nil)
@@ -256,66 +286,96 @@ func run(args []string) error {
 		if len(args) == 3 && args[1] == "revoke" {
 			return request("POST", "/api/v1/clients/"+url.PathEscape(args[2])+"/revoke", nil)
 		}
-		return errors.New("client add NAME WORKSPACE | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME")
+		return errors.New("client add NAME WORKSPACE [--pty] [--nodes list] [--remote-ingress] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME")
 	case "exec", "start":
 		if len(args) < 4 || args[2] != "--" {
 			return errors.New("exec/start WORKSPACE -- PROGRAM [ARGS...]")
 		}
-		name := "start"
-		if args[0] == "exec" {
-			name = "run"
-		}
-		return call(name, engine.Spec{Workspace: args[1], Argv: args[3:]})
+		bg := args[0] == "start"
+		return callTool("exec", gateway.ExecArgs{Workspace: args[1], Argv: args[3:], Background: bg})
 	case "shell":
 		if len(args) != 3 {
 			return errors.New("shell WORKSPACE COMMAND")
 		}
-		return call("run", engine.Spec{Workspace: args[1], Command: args[2]})
-	case "jobs":
-		return call("jobs", gateway.Empty{})
-	case "logs":
-		if len(args) < 2 || len(args) > 3 {
-			return errors.New("logs JOB [OFFSET]")
+		return callTool("exec", gateway.ExecArgs{Workspace: args[1], Command: args[2]})
+	case "session":
+		act := "list"
+		if len(args) > 1 {
+			act = args[1]
 		}
-		v := gateway.LogsArgs{Job: args[1]}
-		if len(args) == 3 {
-			n, e := strconv.ParseInt(args[2], 10, 64)
-			if e != nil {
-				return e
+		switch act {
+		case "list":
+			return callTool("session", gateway.SessionArgs{Action: "list"})
+		case "open":
+			ws := ""
+			if len(args) > 2 {
+				ws = args[2]
 			}
-			v.Offset = &n
+			return callTool("session", gateway.SessionArgs{Action: "open", Workspace: ws})
+		case "exec":
+			if len(args) < 4 {
+				return errors.New("session exec SESSION_ID COMMAND")
+			}
+			return callTool("session", gateway.SessionArgs{Action: "exec", ID: args[2], Command: args[3]})
+		case "close":
+			if len(args) < 3 {
+				return errors.New("session close SESSION_ID")
+			}
+			return callTool("session", gateway.SessionArgs{Action: "close", ID: args[2]})
+		default:
+			return errors.New("session open [WORKSPACE] | exec ID COMMAND | list | close ID")
 		}
-		return call("logs", v)
-	case "wait":
-		if len(args) != 2 {
-			return errors.New("wait JOB")
+	case "jobs":
+		return callTool("jobs", gateway.JobsArgs{})
+	case "io", "logs":
+		if len(args) < 2 {
+			return errors.New("io ID [--stdin TEXT] [--signal SIG] [--cursor N]")
 		}
-		return call("wait", gateway.WaitArgs{Job: args[1], WaitS: 25})
+		id := args[1]
+		f := flag.NewFlagSet("io", flag.ContinueOnError)
+		in := f.String("stdin", "", "写入标准输入")
+		sig := f.String("signal", "", "发送信号")
+		cur := f.Int64("cursor", -1, "流字节偏移")
+		eof := f.Bool("eof", false, "关闭 stdin")
+		if e = f.Parse(args[2:]); e != nil {
+			return e
+		}
+		var curPtr *int64
+		if *cur >= 0 {
+			curPtr = cur
+		}
+		return callTool("io", gateway.IOArgs{ID: id, Stdin: *in, Signal: *sig, Cursor: curPtr, EOF: *eof})
 	case "stop":
 		if len(args) != 2 {
-			return errors.New("stop JOB")
+			return errors.New("stop ID")
 		}
-		return call("stop", gateway.JobArgs{Job: args[1]})
+		return request("POST", "/api/v1/jobs/"+url.PathEscape(args[1])+"/stop", nil)
 	default:
 		usage()
 		return errors.New("未知命令")
 	}
 }
 
-func serve(addr string) error {
+func serve(addr string, allowRemote bool, mcpAddr string) error {
 	host, _, e := net.SplitHostPort(addr)
 	if e != nil {
 		return e
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return errors.New("服务仅允许监听本机回环 IP")
+	isLoop := ip != nil && ip.IsLoopback()
+	if !isLoop {
+		if ip != nil && engine.IsTailscaleIP(ip) {
+			allowRemote = true
+		} else if !allowRemote {
+			return errors.New("非回环或非 Tailscale IP 监听需要显式指定 --allow-remote")
+		}
 	}
 	listener, e := net.Listen("tcp", addr)
 	if e != nil {
 		return e
 	}
 	defer listener.Close()
+
 	store, e := engine.Open(engine.DefaultDir())
 	if e != nil {
 		return e
@@ -334,11 +394,63 @@ func serve(addr string) error {
 	if e != nil {
 		return e
 	}
-	integrations := tunnel.New(store, "http://"+listener.Addr().String())
-	srv := &http.Server{Handler: gateway.Server{Store: store, AdminToken: token, Tunnels: integrations, BaseURL: "http://" + listener.Addr().String()}.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+
+	go func() { _ = engine.LoginEnv() }()
+
+	baseListenHost := listener.Addr().String()
+	if strings.HasPrefix(baseListenHost, "0.0.0.0:") || strings.HasPrefix(baseListenHost, "[::]:") {
+		_, p, _ := net.SplitHostPort(baseListenHost)
+		baseListenHost = "127.0.0.1:" + p
+	}
+	baseURL := "http://" + baseListenHost
+
+	scopedPort := engine.DefaultScopedMCPPort
+	var scopedSrv *http.Server
+	var scopedLn net.Listener
+	targetMCPAddr := mcpAddr
+	if targetMCPAddr == "" && addr == defaultAddr {
+		targetMCPAddr = fmt.Sprintf("127.0.0.1:%d", engine.DefaultScopedMCPPort)
+	}
+	if targetMCPAddr != "" {
+		if ln, err := net.Listen("tcp", targetMCPAddr); err == nil {
+			scopedLn = ln
+			scopedPort = ln.Addr().(*net.TCPAddr).Port
+			scopedSrv = &http.Server{
+				Handler:           gateway.NewScopedMCPHandler(store, baseURL),
+				ReadHeaderTimeout: 5 * time.Second,
+				ReadTimeout:       30 * time.Second,
+				WriteTimeout:      45 * time.Second,
+				IdleTimeout:       60 * time.Second,
+			}
+			defer scopedLn.Close()
+		}
+	}
+
+	integrations := tunnel.New(store, baseURL)
+	srv := &http.Server{
+		Handler: gateway.Server{
+			Store:         store,
+			AdminToken:    token,
+			Tunnels:       integrations,
+			BaseURL:       baseURL,
+			AllowRemote:   allowRemote,
+			ScopedMCPPort: scopedPort,
+		}.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go integrations.Reconcile()
+	if scopedSrv != nil && scopedLn != nil {
+		go func() {
+			fmt.Fprintln(os.Stderr, "QuickRun Scoped MCP (Funnel/Aperture) 正在监听 http://"+scopedLn.Addr().String()+"/mcp")
+			_ = scopedSrv.Serve(scopedLn)
+		}()
+	}
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
@@ -355,6 +467,9 @@ func serve(addr string) error {
 		<-ctx.Done()
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if scopedSrv != nil {
+			_ = scopedSrv.Shutdown(c)
+		}
 		_ = srv.Shutdown(c)
 	}()
 	fmt.Fprintln(os.Stderr, "QuickRun", engine.Version, "正在监听 http://"+listener.Addr().String())

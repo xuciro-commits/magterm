@@ -156,7 +156,6 @@ func (m *Manager) revokeLocked(p engine.Principal, name string) error {
 	if e != nil {
 		return e
 	}
-	// Revoke authorization first: even if stopping the transport fails, it cannot execute.
 	if e = m.Store.Revoke(p, name); e != nil {
 		return e
 	}
@@ -185,9 +184,12 @@ func (m *Manager) Delete(p engine.Principal, name string) error {
 	return m.Store.ArchiveClient(p, name)
 }
 func (m *Manager) Edit(p engine.Principal, name, label, workspace string) error {
+	return m.EditWithGrants(p, name, label, workspace, nil)
+}
+func (m *Manager) EditWithGrants(p engine.Principal, name, label, workspace string, grants *engine.ClientGrants) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.Store.EditClient(p, name, label, workspace)
+	return m.Store.EditClientWithGrants(p, name, label, workspace, grants)
 }
 func (m *Manager) Reconcile() {
 	m.mu.Lock()
@@ -283,8 +285,7 @@ func (n *native) health(t engine.Tunnel, pid int) Status {
 }
 func cleanEnv() []string {
 	h, _ := os.UserHomeDir()
-	env := []string{"HOME=" + h, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8"}
-	return env
+	return []string{"HOME=" + h, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8"}
 }
 
 func discoveryStatus(base string) Status {

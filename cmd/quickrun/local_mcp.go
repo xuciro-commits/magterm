@@ -75,8 +75,6 @@ func namedMCP(args []string) error {
 			return
 		case <-activated:
 		}
-		// Network failures do not block MCP. The lease expires independently and
-		// resumes on a successful heartbeat when the daemon returns.
 		send(life, "heartbeat")
 		ticker := time.NewTicker(engine.LocalHeartbeatInterval)
 		defer ticker.Stop()
@@ -98,7 +96,7 @@ func namedMCP(args []string) error {
 		default:
 		}
 	}()
-	srv := gateway.NewMCPWithOptions(func(ctx context.Context, name string, raw json.RawMessage) (any, error) {
+	srv := gateway.NewMCPWithOptions(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
 		v, e := remote.Dispatch(ctx, name, raw)
 		if e == nil {
 			activate()
