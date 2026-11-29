@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+git diff --cached --check
+git diff --cached --name-only --diff-filter=ACMR -z | while IFS= read -r -d '' path; do
+  if [[ "${path##*/}" == *[Ss]cratch* ]]; then
+    printf '%s\n' "过程产物不提交：$path（临时文件放 .build 或系统临时目录）" >&2
+    exit 1
+  fi
+  case "$path" in
+    .build/*|bin/*|*.db|*.db-wal|*.db-shm|*.pem|*.key|*/admin.token|*/.env|.env)
+      printf '%s\n' "禁止提交运行数据、制品或凭据：$path" >&2
+      exit 1;;
+  esac
+  if [[ "$path" == *.go ]]; then
+    if ! diff=$(git show ":$path" | gofmt -d) || [[ -n "$diff" ]]; then
+      printf '%s\n%s\n' "Go 格式不符：$path（请格式化并重新暂存）" "$diff" >&2
+      exit 1
+    fi
+  fi
+done
