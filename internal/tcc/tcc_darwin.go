@@ -1,0 +1,259 @@
+//go:build darwin
+
+package tcc
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+)
+
+const (
+	defaultAppBundle         = "/Applications/QuickRun.app"
+	procPIDPathInfoMaxSize   = 4096
+	kCFStringEncodingUTF8    = 0x08000100
+	kSecCSDefaultFlags       = 0
+	kSecCSSigningInformation = 1 << 1
+)
+
+var (
+	initOnce sync.Once
+	initErr  error
+
+	responsibilityGetPID func(pid int32) int32
+	procPIDPath          func(pid int32, buf *byte, bufSize uint32) int32
+
+	cfDictionaryCreate  func(allocator, keys, values uintptr, numValues int, keyCB, valCB uintptr) uintptr
+	cfDictionaryGetVal  func(dict, key uintptr) uintptr
+	cfStringCreateUTF8  func(allocator uintptr, cstr *byte, encoding uint32) uintptr
+	cfStringGetCString  func(str uintptr, buf *byte, bufSize int, encoding uint32) bool
+	cfURLCreateFSPath   func(allocator, filePath uintptr, pathStyle int, isDir bool) uintptr
+	cfRelease           func(cf uintptr)
+
+	symCFBooleanTrue       uintptr
+	symCFDictKeyCallBacks  uintptr
+	symCFDictValCallBacks  uintptr
+
+	axIsProcessTrusted            func() bool
+	axIsProcessTrustedWithOptions func(options uintptr) bool
+	symAXTrustedCheckOptionPrompt uintptr
+
+	cgPreflightScreenCaptureAccess func() bool
+	cgRequestScreenCaptureAccess   func() bool
+
+	secStaticCodeCreateWithPath   func(path uintptr, flags uint32, staticCode *uintptr) int32
+	secCodeCopySigningInformation func(code uintptr, flags uint32, info *uintptr) int32
+	symSecCodeInfoIdentifier      uintptr
+	symSecCodeInfoTeamIdentifier  uintptr
+)
+
+func loadFrameworks() error {
+	initOnce.Do(func() {
+		libSys, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			initErr = fmt.Errorf("dlopen libSystem: %w", err)
+			return
+		}
+		purego.RegisterLibFunc(&responsibilityGetPID, libSys, "responsibility_get_pid_responsible_for_pid")
+		purego.RegisterLibFunc(&procPIDPath, libSys, "proc_pidpath")
+
+		cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			initErr = fmt.Errorf("dlopen CoreFoundation: %w", err)
+			return
+		}
+		purego.RegisterLibFunc(&cfDictionaryCreate, cf, "CFDictionaryCreate")
+		purego.RegisterLibFunc(&cfDictionaryGetVal, cf, "CFDictionaryGetValue")
+		purego.RegisterLibFunc(&cfStringCreateUTF8, cf, "CFStringCreateWithCString")
+		purego.RegisterLibFunc(&cfStringGetCString, cf, "CFStringGetCString")
+		purego.RegisterLibFunc(&cfURLCreateFSPath, cf, "CFURLCreateWithFileSystemPath")
+		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
+
+		if symCFBooleanTrue, err = purego.Dlsym(cf, "kCFBooleanTrue"); err != nil {
+			initErr = err
+			return
+		}
+		if symCFDictKeyCallBacks, err = purego.Dlsym(cf, "kCFTypeDictionaryKeyCallBacks"); err != nil {
+			initErr = err
+			return
+		}
+		if symCFDictValCallBacks, err = purego.Dlsym(cf, "kCFTypeDictionaryValueCallBacks"); err != nil {
+			initErr = err
+			return
+		}
+
+		appSvc, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			initErr = fmt.Errorf("dlopen ApplicationServices: %w", err)
+			return
+		}
+		purego.RegisterLibFunc(&axIsProcessTrusted, appSvc, "AXIsProcessTrusted")
+		purego.RegisterLibFunc(&axIsProcessTrustedWithOptions, appSvc, "AXIsProcessTrustedWithOptions")
+		if symAXTrustedCheckOptionPrompt, err = purego.Dlsym(appSvc, "kAXTrustedCheckOptionPrompt"); err != nil {
+			initErr = err
+			return
+		}
+
+		cg, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			initErr = fmt.Errorf("dlopen CoreGraphics: %w", err)
+			return
+		}
+		purego.RegisterLibFunc(&cgPreflightScreenCaptureAccess, cg, "CGPreflightScreenCaptureAccess")
+		purego.RegisterLibFunc(&cgRequestScreenCaptureAccess, cg, "CGRequestScreenCaptureAccess")
+
+		sec, err := purego.Dlopen("/System/Library/Frameworks/Security.framework/Security", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err == nil {
+			purego.RegisterLibFunc(&secStaticCodeCreateWithPath, sec, "SecStaticCodeCreateWithPath")
+			purego.RegisterLibFunc(&secCodeCopySigningInformation, sec, "SecCodeCopySigningInformation")
+			symSecCodeInfoIdentifier, _ = purego.Dlsym(sec, "kSecCodeInfoIdentifier")
+			symSecCodeInfoTeamIdentifier, _ = purego.Dlsym(sec, "kSecCodeInfoTeamIdentifier")
+		}
+	})
+	return initErr
+}
+
+func derefPtr(sym uintptr) uintptr {
+	if sym == 0 {
+		return 0
+	}
+	return *(*uintptr)(unsafe.Pointer(sym))
+}
+
+func pidExecutablePath(pid int32) string {
+	buf := make([]byte, procPIDPathInfoMaxSize)
+	n := procPIDPath(pid, &buf[0], uint32(len(buf)))
+	runtime.KeepAlive(buf)
+	if n <= 0 {
+		return ""
+	}
+	if idx := bytes.IndexByte(buf[:n], 0); idx >= 0 {
+		n = int32(idx)
+	}
+	return string(buf[:n])
+}
+
+func cfStringToGo(cfStr uintptr) string {
+	if cfStr == 0 {
+		return ""
+	}
+	var buf [512]byte
+	if !cfStringGetCString(cfStr, &buf[0], len(buf), kCFStringEncodingUTF8) {
+		return ""
+	}
+	idx := bytes.IndexByte(buf[:], 0)
+	if idx < 0 {
+		idx = len(buf)
+	}
+	return string(buf[:idx])
+}
+
+func inspectBundleSignature(bundlePath string) (identifier, teamID string) {
+	if secStaticCodeCreateWithPath == nil || secCodeCopySigningInformation == nil {
+		return "", ""
+	}
+	cpath := append([]byte(bundlePath), 0)
+	cfPath := cfStringCreateUTF8(0, &cpath[0], kCFStringEncodingUTF8)
+	runtime.KeepAlive(cpath)
+	if cfPath == 0 {
+		return "", ""
+	}
+	defer cfRelease(cfPath)
+
+	cfURL := cfURLCreateFSPath(0, cfPath, 0, true)
+	if cfURL == 0 {
+		return "", ""
+	}
+	defer cfRelease(cfURL)
+
+	var staticCode uintptr
+	if rc := secStaticCodeCreateWithPath(cfURL, kSecCSDefaultFlags, &staticCode); rc != 0 || staticCode == 0 {
+		return "", ""
+	}
+	defer cfRelease(staticCode)
+
+	var info uintptr
+	if rc := secCodeCopySigningInformation(staticCode, kSecCSSigningInformation, &info); rc != 0 || info == 0 {
+		return "", ""
+	}
+	defer cfRelease(info)
+
+	if k := derefPtr(symSecCodeInfoIdentifier); k != 0 {
+		identifier = cfStringToGo(cfDictionaryGetVal(info, k))
+	}
+	if k := derefPtr(symSecCodeInfoTeamIdentifier); k != 0 {
+		teamID = cfStringToGo(cfDictionaryGetVal(info, k))
+	}
+	return identifier, teamID
+}
+
+func requestAccessibilityPrompt() bool {
+	promptKey := derefPtr(symAXTrustedCheckOptionPrompt)
+	cfTrue := derefPtr(symCFBooleanTrue)
+	if promptKey == 0 || cfTrue == 0 {
+		return axIsProcessTrusted()
+	}
+	keys := [1]uintptr{promptKey}
+	vals := [1]uintptr{cfTrue}
+	opts := cfDictionaryCreate(
+		0,
+		uintptr(unsafe.Pointer(&keys[0])),
+		uintptr(unsafe.Pointer(&vals[0])),
+		1,
+		symCFDictKeyCallBacks,
+		symCFDictValCallBacks,
+	)
+	runtime.KeepAlive(&keys)
+	runtime.KeepAlive(&vals)
+	if opts == 0 {
+		return axIsProcessTrusted()
+	}
+	defer cfRelease(opts)
+	return axIsProcessTrustedWithOptions(opts)
+}
+
+// Inspect checks macOS TCC Accessibility and Screen Capture permissions directly
+// in-process via purego without CGO or external scripting runtimes.
+func Inspect(request bool) (Status, error) {
+	if err := loadFrameworks(); err != nil {
+		return Status{}, err
+	}
+	pid := int32(os.Getpid())
+	rpid := responsibilityGetPID(pid)
+	if rpid <= 0 {
+		rpid = pid
+	}
+
+	var axOK, screenOK bool
+	if request {
+		axOK = requestAccessibilityPrompt()
+		screenOK = cgPreflightScreenCaptureAccess()
+		if !screenOK {
+			screenOK = cgRequestScreenCaptureAccess()
+		}
+	} else {
+		axOK = axIsProcessTrusted()
+		screenOK = cgPreflightScreenCaptureAccess()
+	}
+
+	st := Status{
+		Supported:             true,
+		Platform:              runtime.GOOS,
+		PID:                   int(pid),
+		ResponsiblePID:        int(rpid),
+		ResponsibleExecutable: pidExecutablePath(rpid),
+		Accessibility:         axOK,
+		ScreenCapture:         screenOK,
+		Requested:             request,
+	}
+	if _, err := os.Stat(defaultAppBundle); err == nil {
+		st.AppBundle = defaultAppBundle
+		st.SigningIdentifier, st.TeamIdentifier = inspectBundleSignature(defaultAppBundle)
+	}
+	return st, nil
+}
