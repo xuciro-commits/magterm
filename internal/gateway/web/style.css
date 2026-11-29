@@ -1186,3 +1186,27 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 .cap-detail{padding:0 12px 12px 12px;display:flex;flex-direction:column;gap:8px}
 .cap-empty{padding:24px;text-align:center;color:var(--muted)}
 #capabilities .cap-section[hidden]{display:none}
+
+/* Three primary destinations; progressive disclosure preserves real routes. */
+.nav-branch { margin-bottom: 2px; }
+.nav-root-row { display:flex; align-items:center; gap:2px; }
+.nav-root-row > .nav { flex:1; min-width:0; }
+.nav-disclosure { flex:0 0 22px; width:22px; height:28px; display:grid; place-items:center; color:var(--muted); border-radius:6px; }
+.nav-disclosure:hover { background:var(--pill); color:var(--fg); }
+.nav-disclosure svg { width:12px; height:12px; transition:transform .15s; }
+.nav-disclosure[aria-expanded=true] svg { transform:rotate(90deg); }
+.nav-children { margin-left:15px; padding-left:8px; border-left:1px solid var(--line); }
+.nav-child { height:28px; font-size:12px; gap:6px; }
+.nav-parent-active { color:var(--fg); font-weight:600; }
+.nav-section { margin-top:10px; }
+.nav-section summary,.nav-subgroup summary { display:flex; align-items:center; justify-content:space-between; padding:6px 8px; cursor:pointer; color:var(--muted); font-size:12px; list-style:none; border-radius:6px; }
+.nav-section summary::-webkit-details-marker,.nav-subgroup summary::-webkit-details-marker{display:none}
+.nav-section summary::after,.nav-subgroup summary::after { content:""; width:6px;height:6px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:rotate(-45deg);margin-right:5px; }
+.nav-section[open]>summary::after,.nav-subgroup[open]>summary::after { transform:rotate(45deg); }
+.nav-section summary:hover,.nav-subgroup summary:hover{background:var(--pill);color:var(--fg)}
+.nav-subgroup .nav-child{padding-left:16px}
+.side-settings{margin:0}
+.side-settings[open]{padding-bottom:4px}
+.side-settings .nav {margin-top:2px}
+#capabilities .profiles-bar{justify-content:flex-end}
+#capabilities .ag-install-plugins{margin:8px 0}

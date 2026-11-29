@@ -31,6 +31,22 @@ try {
   const page=await browser.newPage({viewport:{width:1360,height:880}});page.setDefaultTimeout(8000);
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
   await page.goto(base);await page.locator("#token").fill(admin);await page.locator("#login-form button").click();
+  // Primary destinations remain visible while secondary menus start collapsed.
+  await page.locator('.nav[data-panel="clients"]').waitFor();
+  assert.equal(await page.locator("#nav-terminal").isHidden(),true);
+  assert.equal(await page.locator("#nav-library").isHidden(),true);
+  assert.equal(await page.locator("#nav-observation").getAttribute("open"),null);
+  assert.equal(await page.locator("#agent-fold-btn").getAttribute("aria-expanded"),"false");
+  await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
+  assert.equal(await page.locator("#terminal-nodes").isVisible(),true);
+  assert.equal(await page.locator("#terminal-directories").isHidden(),true);
+  await page.locator('.nav[data-view="directories"]').click();
+  assert.equal(await page.locator("#terminal-directories").isVisible(),true);
+  assert.equal(await page.locator("#terminal-nodes").isHidden(),true);
+  assert.equal(await page.locator("#crumb-title").textContent(),"目录与权限");
+  await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
+  assert.equal(await page.locator("#nav-terminal").isHidden(),true);
+  await page.locator("#nav-observation summary").click();
   await page.locator('.nav[data-panel="routing"]').click();
   await page.locator("#routing .rt-live").getByText("实时").waitFor();
   const request=call("/api/v1/tools/exec",token,{workspace:"route-demo",command:"sleep 2; printf route-smoke",wait_ms:4000});
@@ -46,7 +62,7 @@ try {
   await page.locator('.nav[data-panel="clients"]').click();
   assert.equal(await page.locator("#routing").isHidden(),true);
   // Actual resource-library controls, backed by the same authenticated store.
-  await page.locator('.nav[data-panel="capabilities"]').click();
+  await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
   await page.getByRole("switch",{name:"Cua Driver local 能力绑定",exact:true}).waitFor();
   assert.equal(await page.locator("#cap-advanced").getAttribute("open"),null);
   await page.getByRole("tab",{name:"开发工具",exact:true}).click();
@@ -56,7 +72,7 @@ try {
   await page.locator("#cap-search").fill("Git");
   assert.equal(await page.locator("#cap-list .cap-item").count(),2);
   await page.locator("#cap-search").fill("");
-  await page.getByRole("tab",{name:"按 Agent",exact:true}).click();
+  await page.getByRole("tab",{name:"按智能体",exact:true}).click();
   const grant=page.getByRole("switch",{name:"route-agent Cua Driver 代理授权",exact:true});
   await grant.click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="route-agent Cua Driver 代理授权"]')?.getAttribute("aria-checked")==="true");
@@ -70,7 +86,9 @@ try {
   await page.getByRole("button",{name:"分配给 Agent",exact:true}).click();
   assert.equal(await page.locator("#cap-agent-pane").isVisible(),true);
   assert.equal(errors.length,0,errors.join("\n"));
-  await page.getByRole("tab",{name:"Skills",exact:true}).click();
+  await page.locator('.nav[data-view="skills"]').click();
+  assert.equal(await page.locator("#crumb-title").textContent(),"Skills");
+  assert.equal(await page.locator('.nav[data-view="skills"]').getAttribute("aria-current"),"page");
   await page.getByRole("switch",{name:"computer-use 启用",exact:true}).waitFor();
   await page.locator("#skill-list").getByRole("button",{name:"详情 ›",exact:true}).click();
   await page.getByRole("switch",{name:"computer-use 分配给 route-agent",exact:true}).click();
@@ -88,6 +106,7 @@ try {
   await page.locator("#skill-import-confirm").click();
   await page.getByRole("switch",{name:"test-skill 启用",exact:true}).waitFor();
   assert.equal(await page.getByRole("switch",{name:"test-skill 启用",exact:true}).getAttribute("aria-checked"),"false");
+  console.log("PASS: collapsed navigation, secondary directories and resource routes");
   console.log("PASS: directory picker, review, import and default-off behavior");
   console.log("PASS: Skills tab, per-agent assignment and enable toggle reflected in actual agent discovery");
   console.log("PASS: library tabs, search, binding switches, per-agent assignment, compatibility report, detail actions, no page errors");

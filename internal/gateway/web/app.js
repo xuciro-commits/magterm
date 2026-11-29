@@ -10,7 +10,7 @@ let connectionAbort = null, connectionSeen = 0, tunnelStale = true, localStale =
 let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
-let expandedAgents = new Set(), agentFoldOpen = true;
+let expandedAgents = new Set(), agentFoldOpen = false;
 const geminiSetupFeedback = new Map();
 
 const sessionKey = "magterm.console.session";
@@ -188,17 +188,45 @@ async function api(path, method = "GET", body) {
 }
 
 /* ==================== NAVIGATION & BREADCRUMB ==================== */
-function panel(name) {
-  if (["clients", "gateway", "desktop", "capabilities"].includes(name) && !me?.admin) name = "overview";
-  for (const el of document.querySelectorAll(".panel")) el.hidden = el.id !== name;
-  for (const el of document.querySelectorAll(".nav")) {
-    const on = el.dataset.panel === name;
-    el.classList.toggle("selected", on);
-    if (on) {
-      $("crumb-group").textContent = el.dataset.group || "使用";
-      $("crumb-title").textContent = el.dataset.crumb || el.textContent.trim();
+let currentPanel = "", currentView = "";
+function setNavDisclosure(button, open) {
+  button.setAttribute("aria-expanded", String(open));
+  const child = $(button.getAttribute("aria-controls"));
+  if (child) child.hidden = !open;
+}
+for (const b of document.querySelectorAll(".nav-disclosure")) b.onclick = () => setNavDisclosure(b,b.getAttribute("aria-expanded")!=="true");
+function syncNavigation() {
+  const navs = [...document.querySelectorAll(".nav[data-panel]")];
+  const matching = navs.filter(el=>el.dataset.panel===currentPanel);
+  const exact = matching.find(el=>currentView && el.dataset.view===currentView);
+  const selectedNav=exact || matching.find(el=>!el.dataset.view);
+  for(const el of navs){
+    const on=el===selectedNav;
+    el.classList.toggle("selected",on);
+    el.classList.toggle("nav-parent-active",!on&&el.dataset.navRoot==="true"&&el.dataset.panel===currentPanel);
+    if(on)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");
+  }
+  if(!selectedNav)return;
+  $("crumb-group").textContent=selectedNav.dataset.group||"使用";
+  $("crumb-title").textContent=selectedNav.dataset.crumb||selectedNav.textContent.trim();
+  // A direct link, shortcut or plugin route opens only the selected item's ancestors.
+  for(let el=selectedNav.parentElement;el;el=el.parentElement){
+    if(el.tagName==="DETAILS")el.open=true;
+    if(el.classList.contains("nav-children")&&el.id){
+      const toggle=document.querySelector('.nav-disclosure[aria-controls="'+el.id+'"]');
+      if(toggle)setNavDisclosure(toggle,true);
     }
   }
+}
+function panel(name, view="") {
+  if (["clients", "gateway", "desktop", "capabilities"].includes(name) && !me?.admin) {name="overview";view="";}
+  currentPanel=name;
+  currentView=name==="workspaces"?(view==="directories"?"directories":""):name==="capabilities"?(view||"mcp"):"";
+  for (const el of document.querySelectorAll(".panel")) el.hidden = el.id !== name;
+  $("terminal-nodes").hidden=currentView==="directories"&&name==="workspaces";
+  $("terminal-directories").hidden=!(name==="workspaces"&&currentView==="directories");
+  if(name==="capabilities")selectLibraryTab(currentView);
+  syncNavigation();
   clearError();
   if (name === "workspaces" || name === "gateway") refreshFleet(true).catch(() => {});
   if (name === "clients") renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
@@ -207,8 +235,13 @@ function panel(name) {
   if (name === "playground") renderPlaygroundCatalog();
   window.magterm?.navigate(name);
 }
-
-for (const el of document.querySelectorAll(".nav")) el.onclick = () => panel(el.dataset.panel);
+for (const el of document.querySelectorAll(".nav[data-panel]")) el.onclick = () => {
+  panel(el.dataset.panel,el.dataset.view||"");
+  if(el.dataset.navRoot==="true"){
+    const b=el.parentElement.querySelector(".nav-disclosure");
+    if(b)setNavDisclosure(b,true);
+  }
+};
 $("daemon-pill").onclick = () => panel(me?.admin ? "gateway" : "overview");
 $("goto-desktop-strip").onclick = () => panel("desktop");
 
@@ -622,7 +655,9 @@ function renderNodesMatrix() {
     const useBtn = node("button", isCur ? "当前节点" : "切换节点", isCur ? "primary" : "secondary");
     useBtn.type = "button";
     useBtn.onclick = () => switchActiveNode(n.name);
-    row.append(useBtn);
+    const dirs=node("button","目录","ag-link");dirs.type="button";
+    dirs.onclick=async()=>{await switchActiveNode(n.name);panel("workspaces","directories")};
+    row.append(dirs,useBtn);
 
     listEl.append(row);
   }
@@ -832,6 +867,7 @@ function renderWorkspaces() {
 }
 
 function startEditWorkspace(w) {
+  panel("workspaces","directories");
   $("ws-editor-box").hidden = false;
   $("ws-editing-name").value = w.name;
   $("ws-form-title").textContent = "编辑工作区：" + w.name;
@@ -855,7 +891,7 @@ function resetWorkspaceEditor() {
 
 $("ws-cancel-edit").onclick = resetWorkspaceEditor;
 $("focus-add-ws").onclick = () => {
-  panel("workspaces");
+  panel("workspaces","directories");
   resetWorkspaceEditor();
   $("ws-editor-box").hidden = false;
   $("ws-name").focus();
@@ -1181,7 +1217,7 @@ $("agent-fold-btn").onclick = () => {
 
 function updateFoldLabel(unwiredCount) {
   const n = unwiredCount ?? $("agents-unwired").children.length;
-  $("agent-fold-label").textContent = agentFoldOpen ? "收起" : ("未设置 (" + n + ")");
+  $("agent-fold-label").textContent = agentFoldOpen ? "收起" : ("添加智能体 (" + n + ")");
 }
 
 function renderGrantNodeCheckboxes(container, selectedNodes = ["local"]) {
@@ -2108,18 +2144,11 @@ function buildCmdKItems(q) {
       }
     }] : [];
   }
-  const items = [
-    { label: "使用 / Agent", meta: "接入与三权开关", run: () => panel("clients") },
-    { label: "使用 / 会话", meta: "实时 PTY 终端", run: () => panel("jobs") },
-    { label: "使用 / 命令台", meta: "执行原生命令", run: () => panel("overview") },
-    { label: "基础设施 / 节点与目录", meta: "SSH 节点与目录", run: () => panel("workspaces") },
-    { label: "基础设施 / 网关", meta: "Tailscale 与 Aperture", run: () => panel("gateway") },
-    { label: "使用 / 资源库", meta: "资源 · Agent · 兼容性", run: () => panel("capabilities") },
-    { label: "观测与扩展 / 桌面驱动", meta: "Cua Driver 与 TCC", run: () => panel("desktop") },
-    { label: "观测与扩展 / 原语验证", meta: "5 项 MCP 原语", run: () => panel("playground") },
-    { label: "新建持久 PTY 交互终端", meta: "@" + activeNode, run: () => startNewSession("pty") }
-  ];
-  for (const p of window.magterm?.pages() || []) items.push({label: "观测与扩展 / "+p.title, meta:"插件", run:()=>panel(p.key)});
+  const items = [...document.querySelectorAll(".nav[data-panel]")].filter(el=>!el.hidden && (me?.admin||!el.closest(".admin-only"))).map(el=>({
+    label:(el.dataset.group||"使用")+" / "+(el.dataset.crumb||el.textContent.trim()),
+    meta:el.dataset.panel==="workspaces"?"机器与目录":el.dataset.panel==="capabilities"?"资源":"",run:()=>panel(el.dataset.panel,el.dataset.view||"")
+  }));
+  items.push({label:"新建终端",meta:"@"+activeNode,run:()=>startNewSession("pty")});
   for (const n of fleetNodes) {
     items.push({ label: "切换节点至: " + (n.label || n.name), meta: n.ssh_target || n.url || "local", run: () => switchActiveNode(n.name) });
   }
@@ -2188,7 +2217,7 @@ const previousSession = savedToken();
 if (previousSession) loginWith(previousSession, true);
 
 // Capability registry: one server-owned catalog, no client-side invented probes.
-let capData=null, capCompat=null, capEpoch=0, libTab="all";
+let capData=null, capCompat=null, capEpoch=0, libTab="mcp";
 const capExpanded=new Set();
 const capKinds=[["image","图片"],["audio","音频"],["resource","资源"],["resource_link","文件链接"],["json","结构化数据"],["schema","工具说明"],["computer_use","桌面操作"]];
 const capOps=["list_windows","get_window_state","click","type_text","press_key","set_value","invoke_menu","check_permissions","get_guide"];
@@ -2210,6 +2239,7 @@ async function refreshCapabilities(){
 }
 function selectLibraryTab(tab){
  libTab=tab;
+ if(currentPanel==="capabilities"){currentView=tab;syncNavigation()}
  for(const b of document.querySelectorAll("[data-lib-tab]"))b.setAttribute("aria-selected",String(b.dataset.libTab===tab));
  $("cap-library-pane").hidden=!["all","mcp","cli"].includes(tab);
  $("cap-agent-pane").hidden=tab!=="agents";

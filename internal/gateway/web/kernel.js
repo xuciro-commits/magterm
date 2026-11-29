@@ -44,8 +44,8 @@
     if (!/^[a-z][a-z0-9-]*$/.test(part.key) || part.key !== m.page || pages.has(part.key) || document.getElementById(part.key)) throw Error("重复或无效插件页面");
     const main = el("section", "panel"); main.id = part.key; main.hidden = true; main.innerHTML = part.html || "";
     document.querySelector('template[data-slot="page"]').before(main);
-    const nav = el("button", "nav admin-only", part.title || m.name); nav.type = "button";
-    nav.dataset.panel = part.key; nav.dataset.group = "观测与扩展"; nav.dataset.crumb = part.title || m.name;
+    const nav = el("button", "nav nav-child admin-only", part.title || m.name); nav.type = "button";
+    nav.dataset.panel = part.key; nav.dataset.group = "运行观测"; nav.dataset.crumb = part.title || m.name;
     if (part.icon) { const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 20 20"); icon.setAttribute("class", "nav-ic"); icon.innerHTML = part.icon; nav.prepend(icon); }
     nav.onclick = () => navigate(part.key); document.querySelector('template[data-slot="nav"]').before(nav);
     const p = { main, nav, part, disposers: [], broken: false }; pages.set(part.key,p);

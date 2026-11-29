@@ -59,51 +59,50 @@
 
       <nav class="side-scroll" aria-label="主导航">
         <span class="nav-gl">使用</span>
-        <button type="button" data-panel="clients" data-group="使用" data-crumb="Agent" class="nav selected admin-only">
+        <button type="button" data-panel="clients" data-group="使用" data-crumb="智能体" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>Agent</span>
+          <span>智能体</span>
           <span class="nav-count" id="badge-clients">0</span>
         </button>
-        <button type="button" data-panel="jobs" data-group="使用" data-crumb="会话" class="nav">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>会话</span>
-          <span class="nav-count" id="badge-jobs">0</span>
-        </button>
-        <button type="button" data-panel="overview" data-group="使用" data-crumb="命令台" class="nav">
+        <div class="nav-branch"><div class="nav-root-row"><button type="button" data-panel="workspaces" data-group="终端" data-crumb="终端" data-nav-root="true" class="nav">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M6 6.5h.01M6 13.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span>终端</span>
+          <span class="nav-count" id="badge-infra">1</span>
+        </button><button type="button" class="nav-disclosure" aria-label="展开终端" aria-expanded="false" aria-controls="nav-terminal"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-terminal" hidden><button type="button" data-panel="workspaces" data-group="终端" data-crumb="目录与权限" data-view="directories" class="nav nav-child"><span>目录与权限</span></button><button type="button" data-panel="overview" data-group="终端" data-crumb="命令台" class="nav nav-child">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>命令台</span>
-        </button>
-
-        <button type="button" data-panel="capabilities" data-group="使用" data-crumb="资源库" class="nav admin-only">
+        </button><button type="button" data-panel="jobs" data-group="终端" data-crumb="任务与会话" class="nav nav-child">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>任务与会话</span>
+          <span class="nav-count" id="badge-jobs">0</span>
+        </button></div></div>
+        <div class="nav-branch admin-only"><div class="nav-root-row"><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="资源库" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3 17 7v6l-7 4-7-4V7zM3 7l7 4 7-4M10 11v6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
           <span>资源库</span><span class="nav-count" id="badge-capabilities"></span>
-        </button>
-
-        <span class="nav-gl">基础设施</span>
-        <button type="button" data-panel="workspaces" data-group="基础设施" data-crumb="节点与目录" class="nav">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M6 6.5h.01M6 13.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          <span>节点与目录</span>
-          <span class="nav-count" id="badge-infra">1</span>
-        </button>
-        <button type="button" data-panel="gateway" data-group="基础设施" data-crumb="网关" class="nav admin-only">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>网关</span>
-        </button>
-
-        <span class="nav-gl">观测与扩展</span>
-        <template data-slot="nav"></template>
-        <button type="button" data-panel="desktop" data-group="观测与扩展" data-crumb="桌面驱动" class="nav admin-only">
+        </button><button type="button" class="nav-disclosure" aria-label="展开资源库" aria-expanded="false" aria-controls="nav-library"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-library" hidden><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="Skills" data-view="skills" class="nav nav-child admin-only"><span>Skills</span></button><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><details class="nav-subgroup"><summary>管理与诊断</summary><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button><button type="button" data-panel="desktop" data-group="资源库" data-crumb="桌面驱动" class="nav nav-child admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>桌面驱动</span>
-        </button>
-        <button type="button" data-panel="playground" data-group="观测与扩展" data-crumb="原语验证" class="nav">
+        </button></details></div></div>
+        <details class="nav-section" id="nav-observation">
+          <summary>运行观测</summary>
+          <div class="nav-children">
+            <template data-slot="nav"></template>
+            <button type="button" data-panel="playground" data-group="运行观测" data-crumb="原语验证" class="nav nav-child">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
           <span>原语验证</span>
           <span class="nav-count">5</span>
         </button>
+          </div>
+        </details>
       </nav>
 
       <div class="side-foot">
+        <details class="nav-section side-settings admin-only" id="nav-settings">
+          <summary>设置</summary>
+          <button type="button" data-panel="gateway" data-group="设置" data-crumb="网关" class="nav admin-only">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>网关</span>
+        </button>
         <div class="side-web admin-only" id="web-console-control" hidden>
           <button type="button" class="side-foot-btn" id="web-console-toggle" role="switch" aria-checked="false" title="独立浏览器入口，不影响 MCP 网关">
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c4 4 4 10 0 14M10 3c-4 4-4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>
@@ -115,6 +114,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
           <span>同步环境变量</span>
         </button>
+        </details>
         <button type="button" class="side-gw" id="daemon-pill" title="点击查看网关与受限远程入口">
           <i aria-hidden="true"></i>
           <span id="daemon-label">网关 127.0.0.1:18780</span>
@@ -135,7 +135,7 @@
       <div class="crumb" id="crumb">
         <span id="crumb-group">使用</span>
         <i>/</i>
-        <b id="crumb-title">Agent</b>
+        <b id="crumb-title">智能体</b>
       </div>
 
       <div class="top-actions" id="top-omnibox-wrap">
@@ -172,20 +172,17 @@
 
       <!-- ==================== VIEW 1: AGENT (MAGPIE BENCHMARK VIEW) ==================== -->
       <section id="clients" class="panel">
-        <div class="ag-lead">
-          <span>打开「<b>接入</b>」后，Magterm 的 5 个纯净终端原语将直接提供给对应 Agent；也可在右侧直接切换默认工作区目录。</span>
-        </div>
 
         <div class="list" id="agents-list">
           <div id="agents-wired"></div>
           <div class="agent-bar">
-            <button type="button" class="agent-more" id="agent-fold-btn" aria-expanded="true">
-              <span id="agent-fold-label">收起</span>
+            <button type="button" class="agent-more" id="agent-fold-btn" aria-expanded="false">
+              <span id="agent-fold-label">添加智能体</span>
               <span class="chev"><svg viewBox="0 0 12 12" width="11" height="11" fill="none"><path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
             </button>
             <button type="button" class="agent-manage" id="add-client">☰ 自定义接入</button>
           </div>
-          <div class="agent-fold open" id="agent-fold-wrap">
+          <div class="agent-fold" id="agent-fold-wrap">
             <div class="agent-fold-inner">
               <div class="agent-fold-cap">未设置</div>
               <div id="agents-unwired"></div>
@@ -199,7 +196,7 @@
         <div id="edit-client-card" class="editor-card" hidden>
           <div class="card-head">
             <div>
-              <h2>编辑 Agent 权限边界</h2>
+              <h2>编辑智能体</h2>
               <p id="edit-client-id"></p>
             </div>
             <button type="button" id="edit-client-cancel" class="quiet">收起</button>
@@ -211,14 +208,14 @@
                 <input id="edit-client-label" maxlength="100" required>
               </div>
               <div>
-                <label for="edit-client-workspace">绑定工作区目录</label>
+                <label for="edit-client-workspace">默认目录</label>
                 <select id="edit-client-workspace" class="std-select" required></select>
               </div>
             </div>
             <div class="grant-box">
-              <label class="check"><input type="checkbox" id="edit-grant-pty"> <span>允许 PTY 伪终端与持久化交互会话</span></label>
+              <label class="check"><input type="checkbox" id="edit-grant-pty"> <span>允许交互式终端</span></label>
               <label class="check"><input type="checkbox" id="edit-grant-ingress"> <span>允许通过远程受限入口 (<code>:18781/mcp</code> Funnel / Aperture) 调用</span></label>
-              <div class="ag-ver">允许调度的计算节点：</div>
+              <div class="ag-ver">允许访问的终端：</div>
               <div id="edit-grant-nodes" class="chip-row"></div>
             </div>
             <div class="client-actions">
@@ -270,7 +267,7 @@
                 <input id="client-name" required placeholder="gemini-local" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}">
               </div>
               <div>
-                <label for="client-workspace">绑定工作区目录</label>
+                <label for="client-workspace">默认目录</label>
                 <select id="client-workspace" class="std-select" required></select>
               </div>
             </div>
@@ -312,19 +309,6 @@
           </div>
         </div>
 
-        <!-- Bottom Extension Callout (Magpie-style plugin strip) -->
-        <button type="button" class="ag-install-plugins" id="goto-desktop-strip">
-          <svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <b>桌面无焦点操控驱动</b>
-          <span class="ag-install-pnames" id="cua-strip-summary">Cua Driver · 支持后台 AX 控件树、单窗口截图与悬浮 AI 光标，与终端权限物理隔离</span>
-          <span class="ag-ver">›</span>
-        </button>
-
-        <div class="profiles-bar">
-          <span id="agents-foot-summary">三权分立隔离 · PTY 交互、跨节点路由与远程入口 (:18781) 均按 Agent 独立控制</span>
-          <span id="footer-ver" class="ag-ver">v0.8.0</span>
-        </div>
-
         <table hidden><tbody id="client-rows"></tbody></table>
         <p id="clients-empty" hidden></p>
       </section>
@@ -332,10 +316,10 @@
       <!-- ==================== VIEW 2: SESSIONS & LIVE TERMINAL ==================== -->
       <section id="jobs" class="panel" hidden>
         <div class="ag-lead">
-          <span>持久 PTY 会话完整保留 <code>cd</code> / <code>export</code> 状态并在守护进程重启后存活；点击任意行展开实时流式终端。</span>
+          <span>任务与会话</span>
           <div class="ag-lead-acts">
-            <button type="button" class="secondary" id="new-pipe-session">＋ Pipe 会话</button>
-            <button type="button" class="primary" id="new-pty-session">＋ 新建 PTY 终端</button>
+            <button type="button" class="secondary" id="new-pipe-session">＋ 流式会话</button>
+            <button type="button" class="primary" id="new-pty-session">＋ 新建终端</button>
           </div>
         </div>
 
@@ -395,9 +379,9 @@
       <!-- ==================== VIEW 3: COMMAND CONSOLE & OVERVIEW ==================== -->
       <section id="overview" class="panel" hidden>
         <div class="ag-lead">
-          <span>在当前节点直接执行原生登录环境命令（支持 <kbd>⌘Enter</kbd>），或查看运行态摘要。</span>
+          <span>命令台</span>
           <div class="ag-lead-acts">
-            <button type="button" class="primary" id="quick-new-pty">＋ 开启持久 PTY 终端</button>
+            <button type="button" class="primary" id="quick-new-pty">＋ 新建终端</button>
           </div>
         </div>
 
@@ -491,11 +475,12 @@
 
       <!-- ==================== VIEW 4: COMPUTE NODES & WORKSPACES ==================== -->
       <section id="workspaces" class="panel" hidden>
+        <div id="terminal-nodes">
         <div class="ag-lead">
-          <span>免装远端服务：只要能免密 SSH，通过 OpenSSH <code>ControlMaster</code> 复用即可直接挂载任意 Mac 或 Linux 节点（约 30ms）。</span>
+          <span>已连接的终端</span>
           <div class="ag-lead-acts admin-only">
-            <button type="button" class="secondary" id="refresh-nodes-btn">↻ 探测延迟</button>
-            <button type="button" class="primary" id="open-add-node">＋ 挂载远端节点</button>
+            <button type="button" class="secondary" id="refresh-nodes-btn">刷新连接</button>
+            <button type="button" class="primary" id="open-add-node">＋ 添加终端</button>
           </div>
         </div>
 
@@ -567,9 +552,10 @@
         </div>
 
         <div class="list" id="node-cards"></div>
-
-        <div class="ag-lead" style="margin-top:18px">
-          <span>工作区目录边界（当前节点：<b id="ws-layer-node">local</b>）· 右侧开关控制是否授予该目录完整原生 Shell / PTY 权限。</span>
+        </div>
+        <div id="terminal-directories" hidden>
+        <div class="ag-lead">
+          <span>目录与权限 · <b id="ws-layer-node">local</b></span>
           <div class="ag-lead-acts admin-only">
             <button type="button" class="secondary" id="focus-add-ws">＋ 添加目录</button>
           </div>
@@ -607,12 +593,13 @@
             <button class="primary" type="submit" id="ws-submit-btn">保存工作区</button>
           </form>
         </div>
+        </div>
       </section>
 
       <!-- ==================== VIEW 5: GATEWAY & TAILSCALE ==================== -->
       <section id="gateway" class="panel" hidden>
         <div class="ag-lead">
-          <span>管理面严格锁定回环地址 <code>127.0.0.1:18780</code>；远程 Tailscale / Aperture 流量仅通过独立受限入口 <code id="ts-scoped-port">:18781/mcp</code> 接入。</span>
+          <span>远程接入 · <code id="ts-scoped-port">:18781/mcp</code></span>
           <span class="tag" id="ts-state-badge">检测中…</span>
         </div>
 
@@ -649,23 +636,33 @@
       <section id="capabilities" class="panel" hidden>
         <div class="lib-head">
           <div class="cap-tabs" role="tablist" aria-label="资源库分类">
-            <button type="button" role="tab" aria-selected="true" data-lib-tab="all">全部资源</button>
-            <button type="button" role="tab" aria-selected="false" data-lib-tab="mcp">MCP 服务器</button>
+            <button type="button" role="tab" aria-selected="true" data-lib-tab="mcp">MCP 服务器</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="skills">Skills</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="cli">开发工具</button>
-            <button type="button" role="tab" aria-selected="false" data-lib-tab="agents">按 Agent</button>
+            <button type="button" role="tab" aria-selected="false" data-lib-tab="agents">按智能体</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="compat">兼容性</button>
           </div>
           <div class="cap-controls lib-headacts"><button class="secondary" id="cap-refresh" type="button">刷新</button></div>
         </div>
         <div class="cap-section" id="cap-library-pane">
-          <div class="lib-intro">选择一台机器，把它已有的工具加入资源库，让 Agent 知道怎么使用。</div>
           <div class="cap-controls lib-filters"><input type="search" id="cap-search" placeholder="搜索资源" aria-label="搜索资源"><select id="cap-node" aria-label="能力节点"></select><label><input type="checkbox" id="cap-enabled-only"> 只看已启用</label></div>
           <div id="cap-list" class="list cap-list"></div>
-          <div class="cap-hint">加入资源库不会安装软件。关闭资源不撤销 Agent 原有的终端权限。</div>
+        <button type="button" class="ag-install-plugins" id="goto-desktop-strip">
+          <svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <b>桌面驱动</b>
+          <span class="ag-install-pnames" id="cua-strip-summary">Cua Driver · 后台桌面操作</span>
+          <span class="ag-ver">›</span>
+        </button>
+
+        <div class="profiles-bar">
+          <span id="agents-foot-summary"></span>
+          <span id="footer-ver" class="ag-ver">v0.8.3</span>
+        </div>
+
+
+          <div class="cap-hint">关闭资源不撤销已有终端权限。</div>
         </div>
         <div class="cap-section" id="cap-skills-pane" hidden>
-          <div class="lib-intro">把工作方法保存到网关，需要时由 Agent 读取；分配技能不会授予新的执行权限。</div>
           <div class="cap-controls lib-filters">
             <input type="search" id="skill-search" placeholder="搜索技能" aria-label="搜索技能">
             <button type="button" class="primary" id="skill-add">＋ 导入技能文件夹</button>
@@ -677,10 +674,9 @@
             <div class="cap-controls"><button type="button" class="primary" id="skill-import-confirm">导入（默认关闭）</button><button type="button" class="secondary" id="skill-import-cancel">取消</button></div>
           </div>
           <div id="skill-list" class="list cap-list"></div>
-          <div class="cap-hint">支持标准 SKILL.md 及附件。导入后请先检查内容，再启用并分配给 Agent。部分客户端需要重新连接才能发现技能。</div>
+          <div class="cap-hint">导入后先检查内容，再启用。技能不授予执行权限。</div>
         </div>
         <div class="cap-section" id="cap-agent-pane" hidden>
-          <div class="lib-intro">为每个 Agent 单独开启桌面操作。关闭后，资源仍留在库中。</div>
           <div class="card-head"><div><h2>桌面操作 · 本机</h2><p>后台操作，不抢占鼠标。仅授权可信 Agent。</p></div><button type="button" class="secondary" id="cap-test">检查是否可用</button></div>
           <div id="cap-grants" class="list cap-list"></div>
           <div class="cap-hint">仅适用于已经允许访问本机及完整终端的 Agent。关闭这里不撤销其原有终端权限。</div>
@@ -695,7 +691,6 @@
           <pre id="cap-test-output" class="pg-pre" hidden></pre>
         </details>
         <div class="cap-section" id="cap-compat-pane" hidden>
-          <div class="lib-intro">哪些功能真的能被 Agent 使用？以真实验收为准，不根据连接状态猜测。</div>
           <div class="card-head"><div><h2>客户端兼容性</h2><p>图片、文件与桌面操作的实际验收记录</p></div><button type="button" class="secondary" id="cap-copy-test">复制验收提示</button></div>
           <div id="cap-compat" class="cap-table-wrap"></div>
           <form id="cap-report" class="cap-report">
@@ -709,7 +704,7 @@
       </section>
       <section id="desktop" class="panel" hidden>
         <div class="ag-lead">
-          <span>原生桌面无焦点操控（<b>Cua Driver</b>）与本机进程 TCC 权限归属彼此独立，不污染纯终端执行内核。</span>
+          <span>Cua Driver · 本机桌面操作</span>
           <div class="ag-lead-acts">
             <button type="button" class="secondary" id="refresh-desktop-btn">↻ 刷新权限状态</button>
           </div>
@@ -721,7 +716,7 @@
       <!-- ==================== VIEW 7: 5 PURE PRIMITIVES INSPECTOR ==================== -->
       <section id="playground" class="panel" hidden>
         <div class="ag-lead">
-          <span>直接检视网关生成的 MCP 响应（文本、图片及结构化数据）；客户端模型是否收到须独立验收。</span>
+          <span>网关响应测试（不代表客户端实际接收）</span>
         </div>
 
         <div class="playground-split">
