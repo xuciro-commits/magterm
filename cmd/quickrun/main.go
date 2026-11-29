@@ -34,7 +34,7 @@ func main() {
 	}
 }
 func usage() {
-	fmt.Print(`QuickRun — local execution gateway
+	fmt.Print(`QuickRun — 本地执行网关
 
   quickrun serve [--addr 127.0.0.1:18780]
   quickrun install | uninstall | status | token | dashboard
@@ -47,9 +47,9 @@ func usage() {
   quickrun jobs | logs JOB [OFFSET] | wait JOB | stop JOB
   quickrun mcp
 
-QUICKRUN_HOME overrides ~/.quickrun. QUICKRUN_URL is loopback HTTP only.
-QUICKRUN_TOKEN is a scoped client token, required by mcp.
-Shell mode and program allowlists are trusted-host execution, NOT a sandbox.
+QUICKRUN_HOME 可覆盖 ~/.quickrun。QUICKRUN_URL 仅允许本机 HTTP 地址。
+MCP 接入需要通过 QUICKRUN_TOKEN 提供专用客户端令牌。
+Shell 模式与程序允许列表仅用于可信本机执行，并非操作系统沙箱。
 `)
 }
 func printJSON(v any) error {
@@ -64,11 +64,11 @@ func parseBase() (string, error) {
 	}
 	u, e := url.Parse(base)
 	if e != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", errors.New("QUICKRUN_URL must be a loopback HTTP origin")
+		return "", errors.New("QUICKRUN_URL 必须为本机 HTTP 地址")
 	}
 	ip := net.ParseIP(u.Hostname())
 	if ip == nil || !ip.IsLoopback() {
-		return "", errors.New("QUICKRUN_URL must use a loopback IP")
+		return "", errors.New("QUICKRUN_URL 必须使用本机回环 IP")
 	}
 	return strings.TrimRight(base, "/"), nil
 }
@@ -79,7 +79,7 @@ func localRemote(mcpMode bool) (gateway.Remote, error) {
 	}
 	token := os.Getenv("QUICKRUN_TOKEN")
 	if token == "" && mcpMode {
-		return gateway.Remote{}, errors.New("set QUICKRUN_TOKEN to a dedicated workspace client token; no implicit admin access")
+		return gateway.Remote{}, errors.New("请通过 QUICKRUN_TOKEN 设置专用客户端令牌，不允许隐式使用管理员权限")
 	}
 	if token == "" {
 		b, e := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token"))
@@ -106,7 +106,7 @@ func run(args []string) error {
 			return e
 		}
 		if *home == "" || f.NArg() != 1 {
-			return errors.New("invalid worker invocation")
+			return errors.New("任务监督进程参数无效")
 		}
 		s, e := engine.Open(*home)
 		if e != nil {
@@ -116,7 +116,7 @@ func run(args []string) error {
 		return s.Worker(f.Arg(0))
 	case "serve":
 		f := flag.NewFlagSet("serve", flag.ContinueOnError)
-		addr := f.String("addr", defaultAddr, "loopback listen address")
+		addr := f.String("addr", defaultAddr, "本机监听地址")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -211,8 +211,8 @@ func run(args []string) error {
 			return errors.New("workspace add NAME /path [--shell] [--programs list]")
 		}
 		f := flag.NewFlagSet("workspace", flag.ContinueOnError)
-		shell := f.Bool("shell", false, "allow trusted host shell")
-		progs := f.String("programs", "", "allowed executable names")
+		shell := f.Bool("shell", false, "允许可信本机 Shell 执行")
+		progs := f.String("programs", "", "允许执行的程序名称")
 		if e = f.Parse(args[4:]); e != nil {
 			return e
 		}
@@ -273,7 +273,7 @@ func run(args []string) error {
 		return call("stop", gateway.JobArgs{Job: args[1]})
 	default:
 		usage()
-		return errors.New("unknown command")
+		return errors.New("未知命令")
 	}
 }
 
@@ -284,7 +284,7 @@ func serve(addr string) error {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLoopback() {
-		return errors.New("serve only binds a loopback IP")
+		return errors.New("服务仅允许监听本机回环 IP")
 	}
 	listener, e := net.Listen("tcp", addr)
 	if e != nil {
@@ -302,7 +302,7 @@ func serve(addr string) error {
 	}
 	defer lock.Close()
 	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		return errors.New("another daemon owns this data directory")
+		return errors.New("另一个服务实例已占用此数据目录")
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	token, e := store.AdminToken()
@@ -330,7 +330,7 @@ func serve(addr string) error {
 		defer cancel()
 		_ = srv.Shutdown(c)
 	}()
-	fmt.Fprintln(os.Stderr, "QuickRun", engine.Version, "listening at http://"+listener.Addr().String())
+	fmt.Fprintln(os.Stderr, "QuickRun", engine.Version, "正在监听 http://"+listener.Addr().String())
 	e = srv.Serve(listener)
 	if errors.Is(e, http.ErrServerClosed) {
 		return nil

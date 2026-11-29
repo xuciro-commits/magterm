@@ -78,7 +78,7 @@ func Local(s *engine.Store, p engine.Principal) Dispatch {
 			}
 			return s.Cancel(p, v.Job)
 		default:
-			return nil, errors.New("unknown tool")
+			return nil, errors.New("未知工具")
 		}
 	}
 }
@@ -109,13 +109,13 @@ func add[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly boo
 
 func NewMCP(d Dispatch) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "quickrun", Version: engine.Version}, nil)
-	add[RunArgs](s, d, "run", "Execute in an authorized workspace. Wait at most 25 seconds and return job ID, state and tail output. If still active, use wait/logs. Provide argv or an explicitly enabled trusted shell command.", false)
-	add[RunArgs](s, d, "start", "Start a durable execution job. It survives client disconnects and daemon restarts while its supervisor lives. Provide argv or command; timeout defaults to 600s (max 7200).", false)
-	add[LogsArgs](s, d, "logs", "Read log tail or a byte-offset chunk (max 64 KiB) and current job state.", true)
-	add[WaitArgs](s, d, "wait", "Wait up to 25 seconds for a job; returns current state even if still active.", true)
-	add[JobArgs](s, d, "stop", "Request cancellation of this job's managed process group.", false)
-	add[Empty](s, d, "jobs", "List recent and active jobs in authorized workspaces.", true)
-	add[Empty](s, d, "workspaces", "List authorized workspaces and execution policy.", true)
+	add[RunArgs](s, d, "run", "在已授权工作区执行命令，最多等待 25 秒并返回任务 ID、状态和尾部日志。若仍运行，请使用 wait/logs。提供 argv 或明确启用的可信 Shell 命令。", false)
+	add[RunArgs](s, d, "start", "启动持久化执行任务。监督进程存续期间，客户端断开或服务重启不影响任务。提供 argv 或 command；默认超时 600 秒，最大 7200 秒。", false)
+	add[LogsArgs](s, d, "logs", "读取尾部日志或指定字节偏移的日志片段（最大 64 KiB），同时返回任务状态。", true)
+	add[WaitArgs](s, d, "wait", "最多等待任务 25 秒，即使任务仍在运行也返回当前状态。", true)
+	add[JobArgs](s, d, "stop", "请求取消此任务管理的进程组。", false)
+	add[Empty](s, d, "jobs", "列出已授权工作区的近期任务和运行中任务。", true)
+	add[Empty](s, d, "workspaces", "列出已授权工作区及执行策略。", true)
 	return s
 }
 

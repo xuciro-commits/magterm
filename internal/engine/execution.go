@@ -27,26 +27,26 @@ func cleanEnv() []string {
 
 func resolve(w Workspace, s Spec) (Spec, error) {
 	if (s.Command == "") == (len(s.Argv) == 0) {
-		return s, errors.New("provide exactly one of command or argv")
+		return s, errors.New("请在 Shell 命令与程序参数之间选择一种")
 	}
 	size := len(s.Command)
 	for _, arg := range s.Argv {
 		size += len(arg)
 	}
 	if size > 8192 || len(s.Argv) > 256 {
-		return s, errors.New("command too large")
+		return s, errors.New("命令长度超过限制")
 	}
 	if s.Command != "" && !w.Shell {
-		return s, errors.New("shell execution is disabled for this workspace; use approved argv")
+		return s, errors.New("此工作区未启用 Shell 执行，请使用已授权程序及参数")
 	}
 	if len(s.Argv) > 0 && !slices.Contains(w.Programs, s.Argv[0]) {
-		return s, errors.New("executable is not in workspace allowlist")
+		return s, errors.New("此程序不在工作区允许列表中")
 	}
 	if s.TimeoutS == 0 {
 		s.TimeoutS = 600
 	}
 	if s.TimeoutS < 1 || s.TimeoutS > 7200 {
-		return s, errors.New("timeout_s must be 1–7200")
+		return s, errors.New("超时须为 1–7200 秒")
 	}
 	target := s.Cwd
 	if target == "" {
@@ -61,11 +61,11 @@ func resolve(w Workspace, s Spec) (Spec, error) {
 	}
 	rel, err := filepath.Rel(w.Root, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return s, errors.New("working directory is outside workspace")
+		return s, errors.New("工作目录超出授权工作区范围")
 	}
 	info, err := os.Stat(real)
 	if err != nil || !info.IsDir() {
-		return s, errors.New("working directory does not exist")
+		return s, errors.New("工作目录不存在")
 	}
 	s.Cwd = real
 	return s, nil
@@ -134,7 +134,7 @@ func (s *Store) Start(p Principal, spec Spec) (Job, error) {
 		}
 	}
 	if err != nil {
-		_ = s.finish(id, "failed", nil, "could not launch supervisor: "+err.Error(), false)
+		_ = s.finish(id, "failed", nil, "无法启动任务监督进程："+err.Error(), false)
 		return Job{}, err
 	}
 	return s.Job(p, id)
@@ -177,7 +177,7 @@ func executable(name string) (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("executable %q not found in configured PATH", name)
+	return "", fmt.Errorf("在配置的 PATH 中未找到程序 %q", name)
 }
 
 func (s *Store) Worker(id string) error {
@@ -186,11 +186,11 @@ func (s *Store) Worker(id string) error {
 		return err
 	}
 	if j.State != "starting" {
-		return errors.New("job is not starting")
+		return errors.New("任务不处于启动状态")
 	}
 	// A revoked client must not get a new process, even if its request was queued.
 	if j.CancelRequested {
-		return s.finish(id, "cancelled", nil, "cancelled before execution", false)
+		return s.finish(id, "cancelled", nil, "执行前已取消", false)
 	}
 	result, err := s.DB.Exec("UPDATE jobs SET state='running',updated=? WHERE id=? AND state='starting' AND cancel_requested=0", time.Now().UnixMilli(), id)
 	if err != nil {
@@ -198,7 +198,7 @@ func (s *Store) Worker(id string) error {
 	}
 	n, _ := result.RowsAffected()
 	if n != 1 {
-		return s.finish(id, "cancelled", nil, "cancelled before execution", false)
+		return s.finish(id, "cancelled", nil, "执行前已取消", false)
 	}
 	f, err := os.OpenFile(s.LogPath(id), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -243,21 +243,21 @@ waitLoop:
 			break waitLoop
 		case <-timer.C:
 			state = "timed_out"
-			detail = "execution deadline exceeded"
+			detail = "执行超时"
 			runErr = terminate(cmd.Process.Pid, done)
 			break waitLoop
 		case <-tick.C:
 			current, e := s.Job(Admin, id)
 			if e != nil || current.CancelRequested || current.State != "running" {
 				state = "cancelled"
-				detail = "cancel requested or supervisor state unavailable"
+				detail = "任务已请求取消或监督进程状态不可用"
 				runErr = terminate(cmd.Process.Pid, done)
 				break waitLoop
 			}
 			if time.Since(heartbeat) >= time.Second {
 				if _, e = s.DB.Exec("UPDATE jobs SET updated=? WHERE id=? AND state='running'", time.Now().UnixMilli(), id); e != nil {
 					state = "failed"
-					detail = "heartbeat failed"
+					detail = "任务心跳更新失败"
 					runErr = terminate(cmd.Process.Pid, done)
 					break waitLoop
 				}

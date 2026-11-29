@@ -61,7 +61,7 @@ func install() error {
 		return e
 	}
 	if _, e = os.Stat(p); e == nil {
-		return errors.New("service already installed; uninstall first")
+		return errors.New("服务已安装，请先卸载")
 	}
 	raw := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

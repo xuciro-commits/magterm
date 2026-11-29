@@ -51,7 +51,7 @@ func decode(w http.ResponseWriter, r *http.Request, out any) error {
 	}
 	var extra any
 	if err := d.Decode(&extra); err != io.EOF {
-		return errors.New("expected one JSON object")
+		return errors.New("请求必须包含一个 JSON 对象")
 	}
 	return nil
 }
@@ -74,7 +74,7 @@ func (s Server) auth(next func(http.ResponseWriter, *http.Request, engine.Princi
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.principal(r)
 		if err != nil {
-			write(w, 401, map[string]string{"error": "authentication required"})
+			write(w, 401, map[string]string{"error": "请先登录或提供有效令牌"})
 			return
 		}
 		next(w, r, p)
@@ -183,15 +183,15 @@ func (s Server) Handler() http.Handler {
 			host = r.Host
 		}
 		if host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]" {
-			http.Error(w, "invalid local host", 403)
+			http.Error(w, "无效的本机地址", 403)
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
-			http.Error(w, "cross-origin request rejected", 403)
+			http.Error(w, "已拒绝跨源请求", 403)
 			return
 		}
 		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			http.Error(w, "cross-site request rejected", 403)
+			http.Error(w, "已拒绝跨站请求", 403)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -218,7 +218,7 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := r.HTTP.Do(req)
 	if e != nil {
-		return nil, fmt.Errorf("daemon unavailable: %w", e)
+		return nil, fmt.Errorf("服务不可用：%w", e)
 	}
 	defer resp.Body.Close()
 	raw, e := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

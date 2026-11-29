@@ -22,9 +22,9 @@ const Version = "0.1.0"
 const MaxActive = 8
 const MaxLogBytes = 16 << 20
 
-var ErrNotFound = errors.New("not found")
-var ErrDenied = errors.New("not authorized")
-var ErrCapacity = errors.New("all execution slots are occupied")
+var ErrNotFound = errors.New("未找到")
+var ErrDenied = errors.New("未授权")
+var ErrCapacity = errors.New("执行并发已达上限")
 var validName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 var validJob = regexp.MustCompile("^[a-f0-9]{32}$")
 
@@ -171,11 +171,11 @@ func (s *Store) AdminToken() (string, error) {
 	}
 	st, err := os.Stat(p)
 	if err != nil || st.Mode().Perm()&0077 != 0 {
-		return "", errors.New("admin.token must be private (0600)")
+		return "", errors.New("管理员令牌文件权限必须为 0600")
 	}
 	t := strings.TrimSpace(string(data))
 	if len(t) != 64 {
-		return "", errors.New("invalid admin token")
+		return "", errors.New("管理员令牌无效")
 	}
 	return t, nil
 }
@@ -205,10 +205,10 @@ func (s *Store) AddWorkspace(p Principal, w Workspace) (Workspace, error) {
 		return w, ErrDenied
 	}
 	if !validName.MatchString(w.Name) {
-		return w, errors.New("workspace name must be 1–64 letters, digits, hyphens or underscores")
+		return w, errors.New("工作区名称须为 1–64 个英文字母、数字、连字符或下划线")
 	}
 	if !filepath.IsAbs(w.Root) {
-		return w, errors.New("workspace root must be absolute")
+		return w, errors.New("工作区根目录必须为绝对路径")
 	}
 	root, err := filepath.EvalSymlinks(w.Root)
 	if err != nil {
@@ -216,15 +216,15 @@ func (s *Store) AddWorkspace(p Principal, w Workspace) (Workspace, error) {
 	}
 	st, err := os.Stat(root)
 	if err != nil || !st.IsDir() {
-		return w, errors.New("workspace root must be a directory")
+		return w, errors.New("工作区根路径必须是目录")
 	}
 	if root == string(filepath.Separator) {
-		return w, errors.New("filesystem root is not an allowed workspace")
+		return w, errors.New("不能将整个文件系统根目录设为工作区")
 	}
 	w.Root = root
 	for _, prog := range w.Programs {
 		if prog == "" || filepath.Base(prog) != prog || strings.ContainsAny(prog, "/\\ \t\n") {
-			return w, errors.New("program names must be bare executable names")
+			return w, errors.New("程序名称不能包含路径或空白字符")
 		}
 	}
 	raw, _ := json.Marshal(w.Programs)
@@ -288,7 +288,7 @@ func (s *Store) NewClient(p Principal, name, workspace string) (string, error) {
 		return "", ErrDenied
 	}
 	if !validName.MatchString(name) || name == "local-admin" {
-		return "", errors.New("invalid or reserved client name")
+		return "", errors.New("客户端名称无效或已保留")
 	}
 	if _, err := s.Workspace(p, workspace); err != nil {
 		return "", err
@@ -464,7 +464,7 @@ func (s *Store) Log(p Principal, id string, offset int64, tail bool) (LogChunk, 
 		offset = max(0, size-65536)
 	}
 	if offset < 0 || offset > size {
-		return LogChunk{}, fmt.Errorf("invalid log offset (size %d)", size)
+		return LogChunk{}, fmt.Errorf("日志偏移量无效（大小 %d 字节）", size)
 	}
 	buf := make([]byte, min(65536, size-offset))
 	n, err := f.ReadAt(buf, offset)
