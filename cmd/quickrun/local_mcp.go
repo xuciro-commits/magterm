@@ -6,6 +6,11 @@ import (
 	"errors"
 	"flag"
 	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -46,17 +51,59 @@ func namedMCP(args []string) error {
 	if e = json.Unmarshal(raw, &me); e != nil || me.Admin || me.Name != *name {
 		return errors.New("本地客户端授权不匹配")
 	}
-	seen := func(ctx context.Context) {
-		c, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		_, _ = remote.Request(c, http.MethodPost, "/api/v1/integrations/local/seen", nil)
+
+	id, e := engine.Random(16)
+	if e != nil {
+		return e
 	}
+	body, _ := json.Marshal(map[string]string{"id": id})
+	life, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	activated := make(chan struct{})
+	done := make(chan struct{})
+	var once sync.Once
+	activate := func() { once.Do(func() { close(activated) }) }
+	send := func(ctx context.Context, action string) {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _ = remote.Request(c, http.MethodPost, "/api/v1/integrations/local/sessions/"+action, strings.NewReader(string(body)))
+	}
+	go func() {
+		defer close(done)
+		select {
+		case <-life.Done():
+			return
+		case <-activated:
+		}
+		// Network failures do not block MCP. The lease expires independently and
+		// resumes on a successful heartbeat when the daemon returns.
+		send(life, "heartbeat")
+		ticker := time.NewTicker(engine.LocalHeartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-life.Done():
+				return
+			case <-ticker.C:
+				send(life, "heartbeat")
+			}
+		}
+	}()
+	defer func() {
+		stop()
+		<-done
+		select {
+		case <-activated:
+			send(context.Background(), "close")
+		default:
+		}
+	}()
 	srv := gateway.NewMCPWithOptions(func(ctx context.Context, name string, raw json.RawMessage) (any, error) {
 		v, e := remote.Dispatch(ctx, name, raw)
 		if e == nil {
-			seen(ctx)
+			activate()
 		}
 		return v, e
-	}, &mcp.ServerOptions{InitializedHandler: func(ctx context.Context, _ *mcp.InitializedRequest) { seen(ctx) }})
-	return srv.Run(context.Background(), &mcp.StdioTransport{})
+	}, &mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }})
+	return srv.Run(life, &mcp.StdioTransport{})
 }

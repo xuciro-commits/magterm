@@ -140,10 +140,13 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS client_metadata(name TEXT PRIMARY KEY REFERENCES clients(name), label TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS local_clients(name TEXT PRIMARY KEY REFERENCES clients(name), provider TEXT NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS local_sessions(name TEXT NOT NULL REFERENCES local_clients(name) ON DELETE CASCADE, id TEXT NOT NULL, last_seen INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name,id));
+ CREATE INDEX IF NOT EXISTS local_sessions_name_seen ON local_sessions(name,last_seen);
  CREATE TABLE IF NOT EXISTS tunnels(name TEXT PRIMARY KEY REFERENCES clients(name), tunnel_id TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), actor TEXT NOT NULL, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER, error TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, cancel_requested INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS jobs_workspace_created ON jobs(workspace, created DESC);
  CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
+ CREATE INDEX IF NOT EXISTS jobs_actor_state ON jobs(actor,state);
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);`)
 	if err != nil {
 		db.Close()
@@ -351,6 +354,9 @@ func (s *Store) Revoke(p Principal, name string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	if _, err = tx.Exec("DELETE FROM local_sessions WHERE name=?", name); err != nil {
+		return err
+	}
 	if _, err = tx.Exec("UPDATE jobs SET cancel_requested=1 WHERE actor=? AND state IN ('starting','running')", name); err != nil {
 		return err
 	}
@@ -446,7 +452,10 @@ func (s *Store) Sweep() error {
 	// Never signal a saved PID: it might belong to a different process after restart.
 	now := time.Now().UnixMilli()
 	_, err := s.DB.Exec("UPDATE jobs SET state='lost',error='Supervisor heartbeat expired; process outcome unknown',updated=? WHERE state IN ('starting','running') AND updated<?", now, now-30000)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.pruneLocalSessions(now)
 }
 func (s *Store) LogPath(id string) string { return filepath.Join(s.Dir, "logs", id+".log") }
 func (s *Store) Log(p Principal, id string, offset int64, tail bool) (LogChunk, error) {

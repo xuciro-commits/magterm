@@ -48,6 +48,24 @@ func (s Server) localView(r *http.Request, v engine.LocalClient) LocalView {
 }
 func (s Server) registerLocalClients(mux *http.ServeMux) {
 	s.registerGeminiSetup(mux)
+	for _, action := range []string{"heartbeat", "close"} {
+		mux.HandleFunc("POST /api/v1/integrations/local/sessions/"+action, s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+			var req struct {
+				ID string `json:"id"`
+			}
+			if e := decode(w, r, &req); e != nil {
+				fail(w, e)
+				return
+			}
+			var e error
+			if action == "heartbeat" {
+				e = s.Store.LocalHeartbeat(p, req.ID)
+			} else {
+				e = s.Store.LocalDisconnect(p, req.ID)
+			}
+			respond(w, map[string]bool{"ok": e == nil}, e)
+		}))
+	}
 	mux.HandleFunc("GET /api/v1/integrations/local", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		vs, e := s.Store.LocalClients(p)
 		if e != nil {

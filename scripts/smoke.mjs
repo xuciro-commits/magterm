@@ -68,7 +68,7 @@ try{
 
  // Real named local MCP connection: emulate the desktop app launching exactly the generated argv.
  const profile=await ok("/api/v1/integrations/local",{method:"POST",body:{name:"gemini-fixture",workspace:"alpha",provider:"gemini"}});
- assert.equal(profile.last_seen,0);
+ assert.equal(profile.last_seen,0);assert.equal(profile.state,"awaiting");
  assert.equal(profile.provider,"gemini");assert.equal(profile.executable,bin);
  assert.ok(!JSON.stringify(profile).includes("qr_"));
  assert.equal((await request("/api/v1/integrations/local",{method:"POST",token:client,body:{name:"unauthorized",workspace:"alpha",provider:"gemini"}})).status,403);
@@ -86,7 +86,9 @@ try{
  assert.equal(JSON.parse(response.result.content[0].text).log,"gemini-local-ok");
  const denied=await localRPC(14,"tools/call",{name:"run",arguments:{workspace:"beta",argv:["printf","denied"]}});
  assert.ok(denied.error||denied.result?.isError,"cross workspace must fail");
- const profiles=await ok("/api/v1/integrations/local");assert.ok(profiles.find(x=>x.name==="gemini-fixture").last_seen>0);
+ const localStatus=async(name,state)=>{for(let i=0;i<40;i++){const c=(await ok("/api/v1/integrations/local")).find(x=>x.name===name);if(c?.state===state)return c;await sleep(50)}throw Error("local session state timeout: "+name+" "+state)};
+ const connected=await localStatus("gemini-fixture","connected");assert.equal(connected.session_count,1);assert.ok(connected.last_seen>0);
+ const busy=await localRPC(140,"tools/call",{name:"start",arguments:{argv:["sleep","2"]}});const busyJob=JSON.parse(busy.result.content[0].text);assert.equal((await localStatus("gemini-fixture","running")).active_jobs,1);await wait(busyJob.id);await localStatus("gemini-fixture","connected");
  assert.equal((await request("/api/v1/clients/gemini-fixture",{method:"PATCH",token:client,body:{label:"bad",workspace:"beta"}})).status,403);
  await ok("/api/v1/clients/gemini-fixture",{method:"PATCH",body:{label:"Gemini 测试",workspace:"beta"}});
  const moved=await localRPC(151,"tools/call",{name:"run",arguments:{argv:["printf","moved-ok"]}});assert.equal(JSON.parse(moved.result.content[0].text).log,"moved-ok");
@@ -94,13 +96,30 @@ try{
  assert.equal((await ok("/api/v1/clients")).find(x=>x.name==="gemini-fixture").label,"Gemini 测试");
  await ok("/api/v1/clients/gemini-fixture/revoke",{method:"POST"});
  const revoked=await localRPC(15,"tools/call",{name:"jobs",arguments:{}});assert.ok(revoked.error||revoked.result?.isError);
- const after=await ok("/api/v1/integrations/local");assert.equal(after.find(x=>x.name==="gemini-fixture").command,"");await ok("/api/v1/clients/gemini-fixture",{method:"DELETE"});
+ const after=await ok("/api/v1/integrations/local");assert.equal(after.find(x=>x.name==="gemini-fixture").command,"");assert.equal(after.find(x=>x.name==="gemini-fixture").state,"revoked");assert.equal(after.find(x=>x.name==="gemini-fixture").session_count,0);await ok("/api/v1/clients/gemini-fixture",{method:"DELETE"});
  assert.ok(!(await ok("/api/v1/clients")).some(x=>x.name==="gemini-fixture"));
  assert.ok(!(await ok("/api/v1/integrations/local")).some(x=>x.name==="gemini-fixture"));
  assert.equal((await request("/api/v1/integrations/local",{method:"POST",body:{name:"gemini-fixture",workspace:"alpha",provider:"gemini"}})).status,400);
  console.log("PASS edit scope, stable adapter identity, delete and retired identity protection");
  console.log("PASS real named stdio MCP: generated argv, handshake, execution, activity, cross-workspace refusal and revocation");
  }finally{local.stdin.end();local.kill("SIGTERM")}
+
+ // A second real adapter tests a normal EOF and lease recovery after daemon restart.
+ const lp=await ok("/api/v1/integrations/local",{method:"POST",body:{name:"lease-fixture",workspace:"alpha",provider:"claude"}});
+ const lease=spawn(lp.executable,lp.args,{env:{HOME:root,PATH:"/usr/bin:/bin"},stdio:["pipe","pipe","pipe"]});
+ adapter=lease;lease.stderr.on("data",x=>process.stderr.write(x));const lr=createInterface({input:lease.stdout});
+ try{
+ const initialized=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error("lease init timeout")),5000);lr.on("line",l=>{let v=JSON.parse(l);if(v.id===21){clearTimeout(timer);resolve(v)}})});
+ lease.stdin.write(JSON.stringify({jsonrpc:"2.0",id:21,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"lease-smoke",version:"1"}}})+"\n");
+ assert.ok((await initialized).result);
+ lease.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+ async function leaseStatus(state){for(let i=0;i<50;i++){const c=(await ok("/api/v1/integrations/local")).find(x=>x.name==="lease-fixture");if(c?.state===state)return c;await sleep(50)}throw Error("lease state "+state)}
+ const first=await leaseStatus("connected");assert.equal(first.session_count,1);
+ await stopDaemon();await startDaemon();await sleep(5200);
+ const renewed=await leaseStatus("connected");assert.ok(renewed.last_seen>first.last_seen);
+ lease.stdin.end();const disconnected=await leaseStatus("disconnected");assert.equal(disconnected.session_count,0);
+ console.log("PASS real local session registration, active job, heartbeat after daemon restart and EOF disconnect");
+ }finally{if(lease.exitCode===null)lease.kill("SIGTERM")}
 
  const cancelled=await start({workspace:"beta",command:"sleep 30 & wait"});await sleep(400);await ok("/api/v1/jobs/"+cancelled.id+"/stop",{method:"POST"});assert.equal((await wait(cancelled.id)).state,"cancelled");
  const timed=await start({workspace:"alpha",argv:["sleep","15"],timeout_s:1});assert.equal((await wait(timed.id)).state,"timed_out");
