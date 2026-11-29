@@ -73,3 +73,33 @@ TLS、远程身份、细粒度审批、PTY、资源隔离、安全端口及浏�
 - `make build`：构建纯 Go 二进制。
 - `node scripts/smoke.mjs`：隔离环境真实执行、CLI/MCP/API、日志、越权拒绝、撤销、取消和服务重启。
 - 可将 QUICKRUN_PLAYWRIGHT 指向已安装 @playwright/test 的 package.json，附加真实 Chrome 界面验收。
+
+## ChatGPT 安全 MCP 隧道（v0.2）
+
+在 Web 控制台选择「客户端与授权 → 添加客户端 → ChatGPT」。
+先在 OpenAI 平台创建专用隧道并关联目标 ChatGPT 工作空间，
+再创建有 Tunnels Read + Use 权限的运行时 API Key。
+填写名称、QuickRun 工作区、隧道 ID、运行时 Key，确认执行授权并创建。
+
+- 隧道管理：https://platform.openai.com/settings/organization/tunnels
+- 运行时密钥：https://platform.openai.com/settings/organization/api-keys
+- 官方说明：https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
+
+macOS 版本使用已安装的官方 tunnel-client（`brew install openai/tools/tunnel-client`）。
+每个连接由独立的 launchd 服务管理，使用专有目录、随机本地健康端口及独立 MCP 客户端授权。
+启动时清除其他隧道环境配置，运行时 Key 与本地 MCP 令牌存于权限为 0600 的本机文件，
+不出现在命令行参数、API 返回或任务日志中。管理员应保护此目录及本机用户身份。
+停止只停止隧道；撤销会取消客户端活跃任务并撤销其本地执行权限、清理连接密钥。
+QuickRun 重启时按持久化启用状态恢复连接；不修改其他工具的隧道配置。
+
+仅当官方健康检查、就绪检查、成功控制面轮询均通过，才显示「隧道已就绪」。
+首次仍须在 ChatGPT 插件中添加自定义 MCP 服务器、选择隧道、确认风险并创建插件。
+隧道在线不代表 ChatGPT 插件已创建；私有隧道不用于公开插件分发。
+本版本未实现 mTLS、企业代理参数、远程隧道 CRUD 或自动创建 ChatGPT 插件。
+
+新增验收：
+- `go test ./...`：连接授权、密钥隔离、停止、重启、更新密钥、撤销。
+- `QUICKRUN_TEST_NATIVE=1 go test ./internal/tunnel -run TestNativeLaunchdLifecycle -count=1`：
+  真实 macOS 服务启停，模拟隧道客户端，不连接公网。
+- `node scripts/tunnel-smoke.mjs`：实际官方 tunnel-client 与本机模拟控制面（故意拒绝），验证配置及健康状态，不发送真实密钥。
+- 原 Chrome 测试覆盖 ChatGPT 类型向导及模拟连接状态，不宣称真实云端已接通。

@@ -91,6 +91,8 @@ try{
   await page.locator("#workspace-form button").click();
   await page.locator("#workspace-cards").getByText("web-test",{exact:true}).waitFor();
   await page.getByRole("button",{name:"客户端与授权",exact:true}).click();
+  await page.locator("#add-client").click();
+  await page.locator("[data-provider=generic]").click();
   await page.locator("#client-name").fill("web-client");
   await page.locator("#client-workspace").selectOption("web-test");
   await page.locator("#client-form button").click();
@@ -103,6 +105,39 @@ try{
   await page.locator("#output").getByText("web-ui-ok",{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
   console.log("PASS real Chrome Web UI: login, workspace creation, client token, execution and logs");
+
+  // UI-only provider simulation: no production credentials or cloud calls.
+  await page.getByRole("button",{name:"客户端与授权",exact:true}).click();
+  let synthetic=null,submitted=false;
+  await page.route("**/api/v1/integrations/chatgpt",async route=>{
+   if(route.request().method()==="POST"){
+    const body=route.request().postDataJSON();assert.equal(body.workspace,"web-test");assert.equal(body.tunnel_id,"tunnel_test_0123456789abcdef0123456789abcdef");assert.equal(body.runtime_key,"fixture-local-key-not-real");
+    synthetic={name:body.name,workspace:body.workspace,tunnel_id:body.tunnel_id,enabled:true,revoked:false,state:"connecting",healthy:true,ready:false,message:"等待控制面"};
+    submitted=true;await route.fulfill({json:synthetic});
+   }else await route.fulfill({json:{available:true,tunnels:synthetic?[synthetic]:[]}});
+  });
+  await page.route("**/api/v1/clients",async route=>{const res=await route.fetch();const list=await res.json();if(synthetic)list.push({name:synthetic.name,workspace:synthetic.workspace,revoked:false});await route.fulfill({json:list})});
+  await page.locator("#add-client").click();
+  await page.locator("[data-provider=chatgpt]").click();
+  await page.locator("#client-name").fill("chatgpt-ui");
+  await page.locator("#client-workspace").selectOption("web-test");
+  await page.locator("#tunnel-id").fill("tunnel_test_0123456789abcdef0123456789abcdef");
+  await page.locator("#runtime-key").fill("fixture-local-key-not-real");
+  await page.locator("#tunnel-consent").check();
+  await page.locator("#client-submit").click();
+  await page.locator("#client-detail").getByText("chatgpt-ui",{exact:true}).waitFor();
+  assert.ok(submitted);assert.equal(await page.locator("#runtime-key").inputValue(),"");
+  synthetic={...synthetic,state:"ready",ready:true,message:"隧道已就绪"};
+  await page.locator("#client-detail").getByText("隧道已就绪",{exact:true}).first().waitFor();
+  await page.locator("#client-detail").getByRole("link",{name:/打开 ChatGPT 插件设置/}).waitFor();
+  await page.locator("#client-detail").getByRole("button",{name:"更新运行时密钥"}).click();
+  await page.locator("#rotate-key").fill("fixture-new-local-key");
+  await page.waitForTimeout(1700);
+  assert.equal(await page.locator("#rotate-key").inputValue(),"fixture-new-local-key");
+  await page.locator("#rotate-cancel").click();
+  assert.deepEqual(errors,[]);
+  console.log("PASS ChatGPT provider UI with simulated cloud lifecycle; no real cloud key used");
+
  } finally {await browser.close()}
 }
  console.log("ALL SMOKE CHECKS PASSED");

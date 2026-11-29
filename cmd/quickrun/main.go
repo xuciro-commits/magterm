@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"quickrun/internal/engine"
 	"quickrun/internal/gateway"
+	"quickrun/internal/tunnel"
 )
 
 const defaultAddr = "127.0.0.1:18780"
@@ -78,6 +79,18 @@ func localRemote(mcpMode bool) (gateway.Remote, error) {
 		return gateway.Remote{}, e
 	}
 	token := os.Getenv("QUICKRUN_TOKEN")
+	if mcpMode && os.Getenv("QUICKRUN_TOKEN_FILE") != "" {
+		p := os.Getenv("QUICKRUN_TOKEN_FILE")
+		st, e := os.Stat(p)
+		if e != nil || st.Mode().Perm()&0077 != 0 {
+			return gateway.Remote{}, errors.New("客户端令牌文件缺失或权限不安全")
+		}
+		b, e := os.ReadFile(p)
+		if e != nil {
+			return gateway.Remote{}, e
+		}
+		token = strings.TrimSpace(string(b))
+	}
 	if token == "" && mcpMode {
 		return gateway.Remote{}, errors.New("请通过 QUICKRUN_TOKEN 设置专用客户端令牌，不允许隐式使用管理员权限")
 	}
@@ -309,9 +322,11 @@ func serve(addr string) error {
 	if e != nil {
 		return e
 	}
-	srv := &http.Server{Handler: gateway.Server{Store: store, AdminToken: token}.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+	integrations := tunnel.New(store, "http://"+listener.Addr().String())
+	srv := &http.Server{Handler: gateway.Server{Store: store, AdminToken: token, Tunnels: integrations}.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	go integrations.Reconcile()
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()

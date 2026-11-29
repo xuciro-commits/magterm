@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"quickrun/internal/engine"
+	"quickrun/internal/tunnel"
 )
 
 //go:embed web/*
@@ -24,6 +25,7 @@ var assets embed.FS
 type Server struct {
 	Store      *engine.Store
 	AdminToken string
+	Tunnels    *tunnel.Manager
 }
 
 func write(w http.ResponseWriter, code int, value any) {
@@ -124,9 +126,15 @@ func (s Server) Handler() http.Handler {
 		respond(w, map[string]string{"token": t}, e)
 	}))
 	mux.HandleFunc("DELETE /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		e := s.Store.Revoke(p, r.PathValue("name"))
+		var e error
+		if s.Tunnels != nil {
+			e = s.Tunnels.Revoke(p, r.PathValue("name"))
+		} else {
+			e = s.Store.Revoke(p, r.PathValue("name"))
+		}
 		respond(w, map[string]bool{"revoked": e == nil}, e)
 	}))
+	s.registerTunnels(mux)
 	mux.HandleFunc("GET /api/v1/jobs", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		v, e := s.Store.Jobs(p)
 		respond(w, v, e)
