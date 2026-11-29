@@ -87,15 +87,24 @@ try{
  const denied=await localRPC(14,"tools/call",{name:"run",arguments:{workspace:"beta",argv:["printf","denied"]}});
  assert.ok(denied.error||denied.result?.isError,"cross workspace must fail");
  const profiles=await ok("/api/v1/integrations/local");assert.ok(profiles.find(x=>x.name==="gemini-fixture").last_seen>0);
- await ok("/api/v1/clients/gemini-fixture",{method:"DELETE"});
+ assert.equal((await request("/api/v1/clients/gemini-fixture",{method:"PATCH",token:client,body:{label:"bad",workspace:"beta"}})).status,403);
+ await ok("/api/v1/clients/gemini-fixture",{method:"PATCH",body:{label:"Gemini 测试",workspace:"beta"}});
+ const moved=await localRPC(151,"tools/call",{name:"run",arguments:{argv:["printf","moved-ok"]}});assert.equal(JSON.parse(moved.result.content[0].text).log,"moved-ok");
+ const oldScope=await localRPC(152,"tools/call",{name:"run",arguments:{workspace:"alpha",argv:["printf","denied"]}});assert.ok(oldScope.error||oldScope.result?.isError);
+ assert.equal((await ok("/api/v1/clients")).find(x=>x.name==="gemini-fixture").label,"Gemini 测试");
+ await ok("/api/v1/clients/gemini-fixture/revoke",{method:"POST"});
  const revoked=await localRPC(15,"tools/call",{name:"jobs",arguments:{}});assert.ok(revoked.error||revoked.result?.isError);
- const after=await ok("/api/v1/integrations/local");assert.equal(after.find(x=>x.name==="gemini-fixture").command,"");
+ const after=await ok("/api/v1/integrations/local");assert.equal(after.find(x=>x.name==="gemini-fixture").command,"");await ok("/api/v1/clients/gemini-fixture",{method:"DELETE"});
+ assert.ok(!(await ok("/api/v1/clients")).some(x=>x.name==="gemini-fixture"));
+ assert.ok(!(await ok("/api/v1/integrations/local")).some(x=>x.name==="gemini-fixture"));
+ assert.equal((await request("/api/v1/integrations/local",{method:"POST",body:{name:"gemini-fixture",workspace:"alpha",provider:"gemini"}})).status,400);
+ console.log("PASS edit scope, stable adapter identity, delete and retired identity protection");
  console.log("PASS real named stdio MCP: generated argv, handshake, execution, activity, cross-workspace refusal and revocation");
  }finally{local.stdin.end();local.kill("SIGTERM")}
 
  const cancelled=await start({workspace:"beta",command:"sleep 30 & wait"});await sleep(400);await ok("/api/v1/jobs/"+cancelled.id+"/stop",{method:"POST"});assert.equal((await wait(cancelled.id)).state,"cancelled");
  const timed=await start({workspace:"alpha",argv:["sleep","15"],timeout_s:1});assert.equal((await wait(timed.id)).state,"timed_out");
- const rev=await start({workspace:"alpha",argv:["sleep","20"]},client);await ok("/api/v1/clients/test-client",{method:"DELETE"});assert.equal((await request("/api/v1/jobs",{token:client})).status,401);assert.equal((await wait(rev.id)).state,"cancelled");
+ const rev=await start({workspace:"alpha",argv:["sleep","20"]},client);await ok("/api/v1/clients/test-client/revoke",{method:"POST"});assert.equal((await request("/api/v1/jobs",{token:client})).status,401);assert.equal((await wait(rev.id)).state,"cancelled");
  console.log("PASS cancellation, deadline and token revocation");
  assert.match(await (await fetch(base+"/")).text(),/QuickRun/);
  assert.match(await (await fetch(base+"/app.js")).text(),/loadLog/);
@@ -107,7 +116,7 @@ try{
  const browser=await chromium.launch({executablePath:"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",headless:true});
  try{
   const page=await browser.newPage({viewport:{width:1440,height:900}});
-  const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  page.setDefaultTimeout(5000); const errors=[];page.on("pageerror",e=>{errors.push(e.message);console.error("PAGE ERROR",e.message)});
   await page.goto(base);
   await page.locator("#token").fill(admin);
   await page.locator("#login-form button").click();
@@ -145,6 +154,16 @@ try{
   assert.ok(cmd.includes("gemini-web")&&cmd.includes("--client")&&!cmd.includes("qr_"));
   await page.locator("#client-detail").getByText("等待客户端接入",{exact:true}).waitFor();
   console.log("PASS real Chrome Gemini local profile: generated command and truthful pending status");
+  const geminiRow=page.locator("#client-rows tr").filter({hasText:"gemini-web"});
+  await geminiRow.getByRole("button",{name:"编辑",exact:true}).click();
+  await page.locator("#edit-client-label").fill("Gemini 网页测试");
+  await page.locator("#edit-client-form button.primary").click();
+  await geminiRow.getByText("Gemini 网页测试",{exact:true}).waitFor();
+  page.once("dialog",d=>d.accept());
+  await geminiRow.getByRole("button",{name:"删除",exact:true}).click();
+  await geminiRow.waitFor({state:"detached"});
+  console.log("PASS real Chrome client edit/delete");
+
 
 
   // UI-only provider simulation: no production credentials or cloud calls.

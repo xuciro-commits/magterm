@@ -129,3 +129,18 @@ Gemini Mac App 的「自定义关联应用 → 本地 MCP」填写名称、说�
 当前 Gemini App 启动 MCP 子进程的行为已在本机进程树确认。
 隔离 smoke 测试使用真实命令启动新适配器，验证 MCP 握手、执行、状态、越权拒绝及撤销；
 Chrome 测试验证 Gemini 添加入口与生成命令。各客户端自身的首次授权仍需用户完成。
+
+## 客户端编辑与删除（v0.4）
+
+客户端支持编辑显示名称和授权工作区；内部 ID、平台类型和接入命令不变。
+切换工作区会取消该身份的活跃任务，后续调用使用新的权限。
+ChatGPT 运行时密钥通过连接详情更新，隧道 ID 仍是该连接的固定身份。
+撤销授权保留列表记录；删除先撤销、停止关联隧道，再移除列表及连接配置。
+保留历史任务、审计与已退役内部 ID，防止旧配置误连到新身份；可用新的 ID 和相同显示名称重新添加。
+删除仅影响 QuickRun，不会自动修改 Gemini、ChatGPT 或其他应用的插件配置。
+
+CLI: `quickrun client edit ID "显示名称" WORKSPACE`、
+`quickrun client revoke ID`、`quickrun client delete ID`。
+HTTP: PATCH /api/v1/clients/{name} 编辑；
+POST /api/v1/clients/{name}/revoke 撤销；
+DELETE /api/v1/clients/{name} 删除（v0.3 的 DELETE 仅撤销，现已拆分语义）。

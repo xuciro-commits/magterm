@@ -122,7 +122,7 @@ func TestChatGPTIntegrationLifecycle(t *testing.T) {
 	if !d.running {
 		t.Fatal("not restarted")
 	}
-	call("DELETE", "/api/v1/clients/"+req.Name, admin, nil, 200)
+	call("POST", "/api/v1/clients/"+req.Name+"/revoke", admin, nil, 200)
 	if d.running {
 		t.Fatal("revoked transport still running")
 	}
@@ -135,4 +135,11 @@ func TestChatGPTIntegrationLifecycle(t *testing.T) {
 		}
 	}
 	call("POST", path+"/"+req.Name+"/start", admin, nil, 400)
+	call("DELETE", "/api/v1/clients/"+req.Name, admin, nil, 200)
+	if _, e = s.Tunnel(engine.Admin, req.Name); e == nil {
+		t.Fatal("deleted tunnel still present")
+	}
+	if list, e := s.Clients(engine.Admin); e != nil || len(list) != 1 {
+		t.Fatal("deleted client still listed", list, e)
+	}
 }

@@ -126,7 +126,7 @@ func (s Server) Handler() http.Handler {
 		t, e := s.Store.NewClient(p, v.Name, v.Workspace)
 		respond(w, map[string]string{"token": t}, e)
 	}))
-	mux.HandleFunc("DELETE /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+	mux.HandleFunc("POST /api/v1/clients/{name}/revoke", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var e error
 		if s.Tunnels != nil {
 			e = s.Tunnels.Revoke(p, r.PathValue("name"))
@@ -134,6 +134,36 @@ func (s Server) Handler() http.Handler {
 			e = s.Store.Revoke(p, r.PathValue("name"))
 		}
 		respond(w, map[string]bool{"revoked": e == nil}, e)
+	}))
+	mux.HandleFunc("PATCH /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var v struct {
+			Label     string `json:"label"`
+			Workspace string `json:"workspace"`
+		}
+		if e := decode(w, r, &v); e != nil {
+			fail(w, e)
+			return
+		}
+		var e error
+		if s.Tunnels != nil {
+			e = s.Tunnels.Edit(p, r.PathValue("name"), v.Label, v.Workspace)
+		} else {
+			e = s.Store.EditClient(p, r.PathValue("name"), v.Label, v.Workspace)
+		}
+		respond(w, map[string]bool{"updated": e == nil}, e)
+	}))
+	mux.HandleFunc("DELETE /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		name := r.PathValue("name")
+		var e error
+		if s.Tunnels != nil {
+			e = s.Tunnels.Delete(p, name)
+		} else {
+			e = s.Store.Revoke(p, name)
+			if e == nil {
+				e = s.Store.ArchiveClient(p, name)
+			}
+		}
+		respond(w, map[string]bool{"deleted": e == nil}, e)
 	}))
 	s.registerTunnels(mux)
 	s.registerLocalClients(mux)

@@ -18,7 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const Version = "0.3.0"
+const Version = "0.4.0"
 const MaxActive = 8
 const MaxLogBytes = 16 << 20
 
@@ -44,6 +44,7 @@ type Principal struct {
 func (p Principal) Allows(workspace string) bool { return p.Admin || p.Workspace == workspace }
 
 type Client struct {
+	Label     string `json:"label"`
 	Name      string `json:"name"`
 	Workspace string `json:"workspace"`
 	Created   int64  `json:"created"`
@@ -137,6 +138,7 @@ func Open(dir string) (*Store, error) {
 	s := &Store{DB: db, Dir: dir}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL, shell INTEGER NOT NULL, programs TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS client_metadata(name TEXT PRIMARY KEY REFERENCES clients(name), label TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS local_clients(name TEXT PRIMARY KEY REFERENCES clients(name), provider TEXT NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS tunnels(name TEXT PRIMARY KEY REFERENCES clients(name), tunnel_id TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), actor TEXT NOT NULL, spec TEXT NOT NULL, state TEXT NOT NULL, exit_code INTEGER, error TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, cancel_requested INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0);
@@ -317,7 +319,7 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 	if !p.Admin {
 		return nil, ErrDenied
 	}
-	rows, err := s.DB.Query("SELECT name,workspace,created,revoked FROM clients ORDER BY name")
+	rows, err := s.DB.Query("SELECT c.name,c.workspace,c.created,c.revoked,COALESCE(m.label,c.name) FROM clients c LEFT JOIN client_metadata m ON m.name=c.name WHERE COALESCE(m.deleted,0)=0 ORDER BY c.name")
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +327,7 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 	out := []Client{}
 	for rows.Next() {
 		var c Client
-		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked); err != nil {
+		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked, &c.Label); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

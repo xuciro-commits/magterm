@@ -41,7 +41,7 @@ func usage() {
   quickrun install | uninstall | status | token | dashboard
   quickrun workspace add NAME /absolute/path [--shell] [--programs git,go,make]
   quickrun workspace list
-  quickrun client add NAME WORKSPACE | list | revoke NAME
+  quickrun client add NAME WORKSPACE | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
   quickrun exec WORKSPACE -- PROGRAM [ARGS...]
   quickrun start WORKSPACE -- PROGRAM [ARGS...]
   quickrun shell WORKSPACE "COMMAND"
@@ -247,10 +247,16 @@ func run(args []string) error {
 		if len(args) == 4 && args[1] == "add" {
 			return request("POST", "/api/v1/clients", map[string]string{"name": args[2], "workspace": args[3]})
 		}
-		if len(args) == 3 && args[1] == "revoke" {
+		if len(args) == 3 && args[1] == "delete" {
 			return request("DELETE", "/api/v1/clients/"+url.PathEscape(args[2]), nil)
 		}
-		return errors.New("client add NAME WORKSPACE | list | revoke NAME")
+		if len(args) == 5 && args[1] == "edit" {
+			return request("PATCH", "/api/v1/clients/"+url.PathEscape(args[2]), map[string]string{"label": args[3], "workspace": args[4]})
+		}
+		if len(args) == 3 && args[1] == "revoke" {
+			return request("POST", "/api/v1/clients/"+url.PathEscape(args[2])+"/revoke", nil)
+		}
+		return errors.New("client add NAME WORKSPACE | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME")
 	case "exec", "start":
 		if len(args) < 4 || args[2] != "--" {
 			return errors.New("exec/start WORKSPACE -- PROGRAM [ARGS...]")

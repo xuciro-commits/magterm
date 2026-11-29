@@ -144,6 +144,9 @@ func (m *Manager) Rotate(p engine.Principal, name, key string) (View, error) {
 func (m *Manager) Revoke(p engine.Principal, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.revokeLocked(p, name)
+}
+func (m *Manager) revokeLocked(p engine.Principal, name string) error {
 	t, e := m.Store.Tunnel(p, name)
 	if errors.Is(e, engine.ErrNotFound) {
 		return m.Store.Revoke(p, name)
@@ -167,6 +170,22 @@ func (m *Manager) Revoke(p engine.Principal, name string) error {
 		}
 	}
 	return nil
+}
+func (m *Manager) Delete(p engine.Principal, name string) error {
+	if !p.Admin {
+		return engine.ErrDenied
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.revokeLocked(p, name); e != nil {
+		return e
+	}
+	return m.Store.ArchiveClient(p, name)
+}
+func (m *Manager) Edit(p engine.Principal, name, label, workspace string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Store.EditClient(p, name, label, workspace)
 }
 func (m *Manager) Reconcile() {
 	m.mu.Lock()
