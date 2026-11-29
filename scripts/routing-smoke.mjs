@@ -45,6 +45,32 @@ try {
   assert.equal(errors.length,0,errors.join("\n"));
   await page.locator('.nav[data-panel="clients"]').click();
   assert.equal(await page.locator("#routing").isHidden(),true);
+  // Actual resource-library controls, backed by the same authenticated store.
+  await page.locator('.nav[data-panel="capabilities"]').click();
+  await page.getByRole("switch",{name:"Cua Driver local 能力绑定",exact:true}).waitFor();
+  assert.equal(await page.locator("#cap-advanced").getAttribute("open"),null);
+  await page.getByRole("tab",{name:"开发工具",exact:true}).click();
+  const gitSwitch=page.getByRole("switch",{name:"Git local 能力绑定",exact:true});
+  await gitSwitch.click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="Git local 能力绑定"]')?.getAttribute("aria-checked")==="true");
+  await page.locator("#cap-search").fill("Git");
+  assert.equal(await page.locator("#cap-list .cap-item").count(),2);
+  await page.locator("#cap-search").fill("");
+  await page.getByRole("tab",{name:"按 Agent",exact:true}).click();
+  const grant=page.getByRole("switch",{name:"route-agent Cua Driver 代理授权",exact:true});
+  await grant.click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="route-agent Cua Driver 代理授权"]')?.getAttribute("aria-checked")==="true");
+  await page.getByRole("tab",{name:"兼容性",exact:true}).click();
+  await page.locator("#cap-report-state").selectOption("unsupported");
+  await page.locator("#cap-report-note").fill("synthetic UI test; not a real model claim");
+  await page.locator("#cap-report-save").click();
+  await page.locator("#cap-compat").getByText("未透传 / 不支持",{exact:true}).waitFor();
+  await page.getByRole("tab",{name:"MCP 服务器",exact:true}).click();
+  await page.locator("#cap-list").getByRole("button",{name:"详情 ›",exact:true}).click();
+  await page.getByRole("button",{name:"分配给 Agent",exact:true}).click();
+  assert.equal(await page.locator("#cap-agent-pane").isVisible(),true);
+  assert.equal(errors.length,0,errors.join("\n"));
+  console.log("PASS: library tabs, search, binding switches, per-agent assignment, compatibility report, detail actions, no page errors");
   console.log("PASS: real agent invocation, selected local terminal, outward bird, waiting packet, returned bird, route ledger, navigation, no page errors");
 } finally {
   if(browser) await browser.close();

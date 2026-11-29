@@ -18,6 +18,12 @@ MCP 仅暴露 **5 项传输与会话原语**，不定义任何文件、进程或
 | `jobs` | `jobs -l` | 列出活跃持久会话与后台进程状态 |
 | `nodes` | 节点路由与复用池 | 列出当前客户端获准访问的计算节点、连接状态机（`ready`/`reconnecting`/`offline`）与 `ControlMaster` 复用延迟 |
 
+## 资源库（v0.8.2）
+
+在「资源库」中选择机器、启用已知资源、检查程序版本，并为已有完整终端权限的 Agent 单独开启本机桌面操作。不开启不会新增执行权；也不会限制已有完整 Shell。
+
+五个原语保持不变：`nodes(action=discover)` 查找能力，`nodes(action=describe,node=local,capability=cua-driver,operation=get_window_state)` 查看操作说明；`exec(capability=cua-driver,operation=list_windows,arguments={})` 通过独立授权的原生代理调用。未经代理授权，可在既有 Shell 权限范围内使用 CLI。默认后台操作，不抢占真实鼠标。客户端兼容性记录不等于自动探测模型视觉能力。
+
 ## 标准 MCP 多类型结果（v0.8.1）
 
 五项原语保持不变。非 PTY 的 `exec` 可显式指定 `encoding`：

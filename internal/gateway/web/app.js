@@ -189,7 +189,7 @@ async function api(path, method = "GET", body) {
 
 /* ==================== NAVIGATION & BREADCRUMB ==================== */
 function panel(name) {
-  if (["clients", "gateway", "desktop"].includes(name) && !me?.admin) name = "overview";
+  if (["clients", "gateway", "desktop", "capabilities"].includes(name) && !me?.admin) name = "overview";
   for (const el of document.querySelectorAll(".panel")) el.hidden = el.id !== name;
   for (const el of document.querySelectorAll(".nav")) {
     const on = el.dataset.panel === name;
@@ -203,6 +203,7 @@ function panel(name) {
   if (name === "workspaces" || name === "gateway") refreshFleet(true).catch(() => {});
   if (name === "clients") renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
   if (name === "desktop") refreshDesktop().catch(() => {});
+  if (name === "capabilities") refreshCapabilities().catch(showError);
   if (name === "playground") renderPlaygroundCatalog();
   window.magterm?.navigate(name);
 }
@@ -1386,6 +1387,11 @@ function buildAgentInlineExpansion(c, t, local) {
     });
   }
 
+  if(!c.revoked) addKV("资源库",v=>{
+    const b=node("button","管理此 Agent 的桌面操作","secondary");b.type="button";
+    b.onclick=()=>{panel("capabilities");selectLibraryTab("agents")};
+    v.append(b);
+  });
   if (local && !c.revoked) {
     addKV("手动备用（第二条路）", v => {
       const line = node("div", undefined, "ag-vl");
@@ -2108,6 +2114,7 @@ function buildCmdKItems(q) {
     { label: "使用 / 命令台", meta: "执行原生命令", run: () => panel("overview") },
     { label: "基础设施 / 节点与目录", meta: "SSH 节点与目录", run: () => panel("workspaces") },
     { label: "基础设施 / 网关", meta: "Tailscale 与 Aperture", run: () => panel("gateway") },
+    { label: "使用 / 资源库", meta: "资源 · Agent · 兼容性", run: () => panel("capabilities") },
     { label: "观测与扩展 / 桌面驱动", meta: "Cua Driver 与 TCC", run: () => panel("desktop") },
     { label: "观测与扩展 / 原语验证", meta: "5 项 MCP 原语", run: () => panel("playground") },
     { label: "新建持久 PTY 交互终端", meta: "@" + activeNode, run: () => startNewSession("pty") }
@@ -2179,3 +2186,120 @@ setInterval(() => {
 
 const previousSession = savedToken();
 if (previousSession) loginWith(previousSession, true);
+
+// Capability registry: one server-owned catalog, no client-side invented probes.
+let capData=null, capCompat=null, capEpoch=0, libTab="all";
+const capExpanded=new Set();
+const capKinds=[["image","图片"],["audio","音频"],["resource","资源"],["resource_link","文件链接"],["json","结构化数据"],["schema","工具说明"],["computer_use","桌面操作"]];
+const capOps=["list_windows","get_window_state","click","type_text","press_key","set_value","invoke_menu","check_permissions","get_guide"];
+function capButton(label,fn){const b=node("button",label,"secondary");b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){showError(e)}finally{b.disabled=false}};return b}
+function capFillSelect(el,items){const prior=el.value;el.replaceChildren();for(const [id,label] of items){const o=node("option",label);o.value=id;el.append(o)}if(items.some(([id])=>id===prior))el.value=prior}
+async function refreshCapabilities(){
+ if(!me?.admin)return;
+ const epoch=++capEpoch, t=token;
+ const [d,c]=await Promise.all([api("/capabilities"),api("/capabilities/compatibility")]);
+ if(epoch!==capEpoch||token!==t||!me?.admin)return;
+ capData=d;capCompat=c;
+ capFillSelect($("cap-node"),d.nodes.map(x=>[x,x==="local"?"本机 (local)":x]));
+ capFillSelect($("cap-op"),capOps.map(x=>[x,x]));
+ capFillSelect($("cap-report-actor"),d.clients.filter(x=>!x.revoked).map(x=>[x.name,x.label||x.name]));
+ $("cap-report-save").disabled=!$("cap-report-actor").value;
+ $("badge-capabilities").textContent=d.bindings.filter(b=>b.enabled).length;
+ $("cap-guide").textContent=d.instructions;
+ renderCapabilityBindings();renderCapabilityGrants();renderCapabilityCompatibility();
+}
+function selectLibraryTab(tab){
+ libTab=tab;
+ for(const b of document.querySelectorAll("[data-lib-tab]"))b.setAttribute("aria-selected",String(b.dataset.libTab===tab));
+ $("cap-library-pane").hidden=!["all","mcp","cli"].includes(tab);
+ $("cap-agent-pane").hidden=tab!=="agents";
+ $("cap-compat-pane").hidden=tab!=="compat";
+ $("cap-advanced").hidden=tab==="compat";
+ if(capData)renderCapabilityBindings();
+}
+function renderCapabilityBindings(){
+ if(!capData)return;
+ const target=$("cap-node").value, box=$("cap-list");box.replaceChildren();
+ const q=$("cap-search").value.trim().toLowerCase();
+ const items=capData.catalog.filter(d=>(libTab==="all"||d.kind===libTab)&&(!q||(d.name+" "+d.description+" "+d.id).toLowerCase().includes(q))).map(d=>({d,b:capData.bindings.find(x=>x.id===d.id&&x.node===target)})).filter(({b})=>!$("cap-enabled-only").checked||b?.enabled);
+ for(const {d,b} of items.sort((a,b)=>Number(!!b.b?.enabled)-Number(!!a.b?.enabled))){
+  const group=node("div",undefined,"cap-item"), row=node("div",undefined,"cap-row"), who=node("div",undefined,"cap-who");
+  const head=node("div",undefined,"cap-title");
+  head.append(node("strong",d.name),node("span",d.kind==="mcp"?"终端 · MCP":"终端 · 程序","tag"));
+  const labels={unknown:"尚未检查",ready:"已检查",missing:"未安装",unavailable:"暂不可用",stale:"需要重新检查"};
+  who.append(head,node("div",d.description,"cap-muted"),node("div",b?.enabled?((labels[b.state]||b.state)+(b.version?" · "+b.version:"")):"未启用","cap-muted"));
+  const key=target+"/"+d.id;
+  const tools=node("div",undefined,"cap-controls");
+  const details=capButton(capExpanded.has(key)?"收起":"详情 ›",async()=>{if(capExpanded.has(key))capExpanded.delete(key);else capExpanded.add(key);renderCapabilityBindings()});
+  const sw=node("button",undefined,"lib-switch"+(b?.enabled?" on":""));sw.type="button";sw.setAttribute("role","switch");sw.setAttribute("aria-label",d.name+" "+target+" 能力绑定");sw.setAttribute("aria-checked",String(!!b?.enabled));sw.append(node("i"));
+  sw.onclick=async()=>{sw.disabled=true;try{await api("/capabilities/binding","PUT",{id:d.id,node:target,enabled:!b?.enabled});await refreshCapabilities()}catch(e){showError(e);sw.disabled=false}};
+  tools.append(details,sw);row.append(who,tools);group.append(row);
+  if(capExpanded.has(key)){
+   const sub=node("div",undefined,"cap-detail"), actions=node("div",undefined,"cap-controls");
+   sub.append(node("div","所在机器："+target,"cap-muted"));
+   if(b?.checked_at)sub.append(node("div","上次检查："+new Date(b.checked_at).toLocaleString(),"cap-muted"));
+   const probe=capButton("检查是否可用",async()=>{await api("/capabilities/probe","POST",{id:d.id,node:target});await refreshCapabilities()});probe.disabled=!b?.enabled;
+   actions.append(probe);
+   if(d.id==="cua-driver"&&target==="local")actions.append(capButton("分配给 Agent",async()=>selectLibraryTab("agents")));
+   actions.append(capButton("使用指南",async()=>{ $("cap-advanced").open=true;$("cap-schema-output").hidden=false;$("cap-schema-output").textContent=d.guide;$("cap-advanced").scrollIntoView({block:"nearest"})}));
+   sub.append(actions);group.append(sub);
+  }
+  box.append(group);
+ }
+ if(!items.length)box.append(node("div","没有符合条件的资源","cap-empty"));
+}
+for(const b of document.querySelectorAll("[data-lib-tab]"))b.onclick=()=>selectLibraryTab(b.dataset.libTab);
+$("cap-search").oninput=renderCapabilityBindings;
+$("cap-enabled-only").onchange=renderCapabilityBindings;
+function renderCapabilityGrants(){
+ const box=$("cap-grants");box.replaceChildren();
+ const bound=capData.bindings.some(x=>x.id==="cua-driver"&&x.node==="local"&&x.enabled);
+ for(const c of capData.clients.filter(x=>!x.revoked)){
+  const row=node("div",undefined,"cap-row"), who=node("div",undefined,"cap-who");
+  const allowed=(c.grants?.allowed_nodes||["local"]).some(x=>x==="local"||x==="*");
+  who.append(node("strong",c.label||c.name),node("div","工作区 "+c.workspace+" · "+(capData.eligible?.[c.name]?"已允许本机终端":allowed?"未允许完整终端":"尚未允许访问本机"),"cap-muted"));
+  const on=!!capData.grants[c.name],sw=node("button",undefined,"lib-switch"+(on?" on":""));sw.type="button";sw.setAttribute("role","switch");sw.setAttribute("aria-label",c.name+" Cua Driver 代理授权");sw.setAttribute("aria-checked",String(on));sw.disabled=!bound||(!capData.eligible?.[c.name]&&!on);sw.append(node("i"));
+  sw.onclick=async()=>{sw.disabled=true;try{await api("/capabilities/grant","PUT",{actor:c.name,enabled:!on});await refreshCapabilities()}catch(e){showError(e);sw.disabled=false}};
+  const preset=agentPresets.find(a=>a.defaultId===c.name);
+  row.append(brandIcon(preset?.icon||"",{mono:!!preset?.mono,tile:!!preset?.tile}),who,sw);box.append(row);
+ }
+ if(!box.childNodes.length)box.append(node("div","暂无已接入 Agent","cap-muted"));
+ $("cap-test").disabled=!bound;
+}
+function renderCapabilityCompatibility(){
+ const box=$("cap-compat");box.replaceChildren();
+ if(!capData||!capCompat)return;
+ const table=node("table",undefined,"cap-matrix"),head=node("thead"),tr=node("tr");
+ tr.append(node("th","Agent"));for(const [,label] of capKinds)tr.append(node("th",label));head.append(tr);table.append(head);
+ const body=node("tbody");for(const c of capData.clients.filter(x=>!x.revoked)){
+  const r=node("tr");r.append(node("th",c.label||c.name));
+  const observed=observations[c.name]||capCompat.observations[c.name]||{};
+  for(const [kind] of capKinds){
+   const td=node("td"),report=capCompat.reports.find(x=>x.actor===c.name&&x.kind===kind),prepared=observed.payloads?.[kind];
+   const stale=report&&report.version!==capCompat.version;
+   const state=stale?"历史验收":({verified:"已验证",unsupported:"未透传 / 不支持",unknown:"待验收"}[report?.state]||"待验收");
+   const marker=node("span",state,"cap-state "+(!stale&&report?.state==="verified"?"good":!stale&&report?.state==="unsupported"?"bad":""));
+   if(report)marker.title=report.note+" · "+report.version+" · "+new Date(report.at).toLocaleString();
+   td.append(marker);
+   if(prepared?.count)td.append(node("small","网关生成 "+prepared.count+" 次","cap-muted"));
+   else if(kind==="schema"&&observed.tools_listed_at)td.append(node("small","已观测 tools/list","cap-muted"));
+   r.append(td);
+  }body.append(r);
+ }table.append(body);box.append(table);
+}
+$("cap-node").onchange=()=>{renderCapabilityBindings();$("cap-schema-output").hidden=true};
+$("cap-refresh").onclick=()=>refreshCapabilities().catch(showError);
+$("cap-copy-guide").onclick=async()=>{try{await navigator.clipboard.writeText(capData?.instructions||"");toast("已复制能力指南")}catch(e){showError(e)}};
+$("cap-schema").onclick=async()=>{try{
+ const r=await api("/tools/nodes","POST",{action:"describe",node:"local",capability:"cua-driver",operation:$("cap-op").value});
+ $("cap-schema-output").hidden=false;$("cap-schema-output").textContent=r.text;
+}catch(e){showError(e)}};
+$("cap-test").onclick=async()=>{const b=$("cap-test"),status=$("cap-test-status");b.disabled=true;status.hidden=false;status.textContent="正在检查…";try{
+ const r=await api("/tools/exec","POST",{node:"local",capability:"cua-driver",operation:"list_windows",arguments:{on_screen_only:true}});
+ status.textContent=r.is_error?"暂不可用，详情见高级诊断":"检查通过 · 可以后台读取窗口";
+ $("cap-test-output").hidden=false;$("cap-test-output").textContent=r.text||"无文本结果";
+}catch(e){status.textContent="暂不可用，详情见高级诊断";$("cap-test-output").hidden=false;$("cap-test-output").textContent=e.message||String(e)}finally{b.disabled=false}};
+$("cap-playground").onclick=()=>{panel("playground");selectPgTool("nodes");$("pg-args").value=JSON.stringify({action:"describe",node:"local",capability:"cua-driver",operation:$("cap-op").value},null,2)};
+$("cap-copy-test").onclick=async()=>{try{await navigator.clipboard.writeText("请使用 Magterm MCP：nodes(action=discover)，nodes(action=describe,node=local,capability=cua-driver,operation=get_window_state)，验证真实 Schema。经用户授权后执行 Cua Driver AX/background 操作，不切换前台，不绕过审批。检查标准 ImageContent 是否真的进入模型上下文；若只收到文本或 AX 树，明确记录未透传，不伪造图片识别。");toast("已复制真实客户端验收提示")}catch(e){showError(e)}};
+$("cap-report").onsubmit=async e=>{e.preventDefault();const b=$("cap-report-save");b.disabled=true;try{await api("/capabilities/compatibility","PUT",{actor:$("cap-report-actor").value,kind:$("cap-report-kind").value,state:$("cap-report-state").value,note:$("cap-report-note").value});$("cap-report-note").value="";await refreshCapabilities();toast("已保存客户端实测记录")}catch(e){showError(e)}finally{b.disabled=!$("cap-report-actor").value}};
+document.addEventListener("magterm:connection-snapshot",()=>{if(me?.admin&&!$("capabilities").hidden&&capData&&capCompat)renderCapabilityCompatibility()});

@@ -1,6 +1,6 @@
 # Magterm — Universal Agent Execution Gateway
 
-Status: product direction and implementation roadmap. Existing execution primitives remain compatible. This document does not claim the capability registry or MCP Skills extension is already implemented.
+Status: product direction and implementation roadmap. Existing execution primitives remain compatible. v0.8.2 implements the initial node capability library and local Cua Driver MCP proxy. The generic downstream server registry and Skills extension remain planned.
 
 ## Product boundary
 
@@ -33,7 +33,7 @@ MCP is the capability protocol, not the model's context itself. Skills are instr
 
 Terminal-specific MCP stdio can be spawned through an authorized local or SSH transport with stdout reserved for protocol frames and stderr for diagnostics. HTTP MCP is routed to a configured authenticated endpoint. Do not flatten MCP requests into shell text or flatten typed results to stdout. Keep protocol sessions, cancellation, tool errors, resources and notifications intact. Restrict client/server capabilities to the intersection of supported, approved features; never silently claim unsupported sampling or elicitation.
 
-## Capability model (planned)
+## Capability model (initial registry implemented)
 
 One catalog with separate ownership and binding. A capability descriptor has stable ID, kind (cli/mcp/skill), display name, description, source origin, version/revision, owner, schema/manifest references. A binding has capability ID, node or endpoint, adapter, availability/last probe, credential reference (not secret), and explicit grant. A skill can reference multiple capabilities; dependency and version checks must not install or execute scripts without authorization.
 
@@ -51,7 +51,7 @@ Do not scan arbitrary agent configs, tokens, home directories or expose discover
 | Agents | local stdio clients, remote tunnel, client grants | consistent identity, connectivity and capabilities |
 | Terminals | local/SSH nodes, status, workspaces | symmetric node contract, OS/runtime inventory, capability bindings |
 | Sessions | exec/PTY/jobs/io, stream recovery | history, live streams, cancellation and provenance |
-| Capabilities | special-case Cua status, no generic registry | approved CLI/MCP/Skill catalog, typed route and lifecycle |
+| Capabilities | built-in CLI catalog, node bindings, explicit local Cua MCP grants, compatibility evidence | approved CLI/MCP/Skill catalog, typed route and lifecycle |
 | Desktop | native macOS shell being implemented | default native window, tray, real status, independent service lifetime |
 | Web | existing loopback control plane | retain feature parity and browser fallback |
 | Security | workspace/program/PTY/node/ingress grants | per-capability authorization for brokered calls, audit and explicit credential boundaries |
@@ -71,3 +71,12 @@ Preserve the five original MCP execution primitives. Add discovery and descripto
 - P4 Fleet and desktop UX: real Agent→Gateway→Terminal graph, node and capability availability, live activity, minimal idle resource usage.
 
 Do not restart or replace the active daemon during a live remote editing session without a verified recovery path. Keep desktop presentation isolated from transport and security.
+
+
+## v0.8.2 resource library
+
+The UI uses Magpie's Library interaction pattern (local reference revision 700f412, libHead, serverRow, openByAgent): category tabs, concise resource rows, node selection, enable switches, per-Agent assignment and expandable details. The underlying contract is Magterm's own execution protocol, not Magpie's file/config distribution. User-facing labels express resource availability rather than protocol internals; schemas and instructions are in an advanced disclosure.
+
+Discovery is available via nodes() and nodes(action=discover/describe), plus MCP server Instructions and tool descriptions. Built-in descriptors are trusted code; bindings, explicit Cua grants and administrator-confirmed compatibility reports are persisted in SQLite. Local Cua uses a bounded per-actor stdio lease (90-second idle timeout), a background-only operation subset, typed MCP forwarding, audit and revalidation of node/workspace/actor grants. Arbitrary CLI access remains governed by existing Shell policy; this is not an OS sandbox. CLI discovery is filtered by full Shell and node grant; no blanket auto-grant of native proxy.
+
+Prepared payload counters are volatile, separate from actual client verification. The prior v0.8.1 ChatGPT image test succeeded; the Gemini Mac client returned only text to its model despite the stdio wire containing ImageContent. This is a client compatibility observation, not proof of a permanent limitation. No server-side inference of model receipt. The current library supports built-in CLI entries and the local Cua adapter, not arbitrary custom MCP servers, HTTP downstream proxy, remote stdio proxy, or Skills distribution.

@@ -15,10 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"magterm/internal/capability"
 	_ "modernc.org/sqlite"
 )
 
-const Version = "0.8.1"
+const Version = "0.8.2"
 const MaxActive = 16
 const MaxLogBytes = 128 << 20
 const InternalSSHWorkspace = "__ssh__"
@@ -170,14 +171,15 @@ type Job struct {
 func (j Job) Active() bool { return j.State == "starting" || j.State == "running" }
 
 type Store struct {
-	Routes  RouteTrace
-	MCP     MCPObservations
-	DB      *sql.DB
-	Dir     string
-	SSH     *SSHPool
-	Mux     *SSHControlPool
-	Broker  *StreamBroker
-	ownsMux bool
+	Routes            RouteTrace
+	MCP               MCPObservations
+	CapabilityRuntime capability.Runtime
+	DB                *sql.DB
+	Dir               string
+	SSH               *SSHPool
+	Mux               *SSHControlPool
+	Broker            *StreamBroker
+	ownsMux           bool
 }
 
 func DefaultDir() string {
@@ -263,6 +265,12 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS idempotency_keys(actor TEXT NOT NULL, request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, created INTEGER NOT NULL, PRIMARY KEY(actor, request_id));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, url TEXT NOT NULL, ssh_target TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 22, remote_port INTEGER NOT NULL DEFAULT 18780, tags TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS capability_bindings(capability TEXT NOT NULL,node TEXT NOT NULL,enabled INTEGER NOT NULL,state TEXT NOT NULL,version TEXT NOT NULL,checked_at INTEGER NOT NULL,PRIMARY KEY(capability,node));
+ CREATE TABLE IF NOT EXISTS capability_grants(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,capability TEXT NOT NULL,node TEXT NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(actor,capability,node));
+ CREATE TABLE IF NOT EXISTS compatibility_reports(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,kind TEXT NOT NULL,state TEXT NOT NULL,note TEXT NOT NULL,at INTEGER NOT NULL,version TEXT NOT NULL,PRIMARY KEY(actor,kind));
+ CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;
+ CREATE TRIGGER IF NOT EXISTS capability_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM capability_grants WHERE actor=NEW.name; END;
+ INSERT OR IGNORE INTO capability_bindings VALUES('cua-driver','local',1,'unknown','',0);
  DROP TABLE IF EXISTS snippets;`)
 	if err != nil {
 		db.Close()
@@ -315,6 +323,7 @@ func OpenWorker(dir string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.CapabilityRuntime.Close()
 	if s.SSH != nil {
 		s.SSH.CloseAll()
 	}

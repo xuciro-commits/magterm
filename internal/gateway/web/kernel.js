@@ -10,7 +10,7 @@
       const b = el("button", cls, label); b.type = "button"; b.onclick = onClick; return b;
     },
     toggle(on, label, onChange) {
-      const b = el("button", "qr-switch" + (on ? " on" : ""));
+      const b = el("button", "lib-switch" + (on ? " on" : ""));
       b.type = "button"; b.setAttribute("role", "switch"); b.setAttribute("aria-checked", String(on)); b.setAttribute("aria-label", label); b.append(el("i"));
       b.onclick = () => { on = !on; b.classList.toggle("on", on); b.setAttribute("aria-checked", String(on)); onChange(on); };
       return b;

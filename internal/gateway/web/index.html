@@ -17,7 +17,7 @@
       <div class="login-head">
         <span class="bird-mark" aria-hidden="true"></span>
         <span>magterm</span>
-        <span class="ag-ver" id="version-badge">v0.8.1</span>
+        <span class="ag-ver" id="version-badge">v0.8.2</span>
       </div>
       <p class="login-desc">输入本机管理员令牌进入控制台（执行 <code>magterm dashboard</code> 可免粘贴直达）。</p>
       <div class="token-tools">
@@ -72,6 +72,11 @@
         <button type="button" data-panel="overview" data-group="使用" data-crumb="命令台" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>命令台</span>
+        </button>
+
+        <button type="button" data-panel="capabilities" data-group="使用" data-crumb="资源库" class="nav admin-only">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3 17 7v6l-7 4-7-4V7zM3 7l7 4 7-4M10 11v6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span>资源库</span><span class="nav-count" id="badge-capabilities"></span>
         </button>
 
         <span class="nav-gl">基础设施</span>
@@ -641,6 +646,51 @@
 
       <template data-slot="page"></template>
       <!-- ==================== VIEW 6: CUA DRIVER & MACOS TCC ==================== -->
+      <section id="capabilities" class="panel" hidden>
+        <div class="lib-head">
+          <div class="cap-tabs" role="tablist" aria-label="资源库分类">
+            <button type="button" role="tab" aria-selected="true" data-lib-tab="all">全部资源</button>
+            <button type="button" role="tab" aria-selected="false" data-lib-tab="mcp">MCP 服务器</button>
+            <button type="button" role="tab" aria-selected="false" data-lib-tab="cli">开发工具</button>
+            <button type="button" role="tab" aria-selected="false" data-lib-tab="agents">按 Agent</button>
+            <button type="button" role="tab" aria-selected="false" data-lib-tab="compat">兼容性</button>
+          </div>
+          <div class="cap-controls lib-headacts"><button class="secondary" id="cap-refresh" type="button">刷新</button></div>
+        </div>
+        <div class="cap-section" id="cap-library-pane">
+          <div class="lib-intro">选择一台机器，把它已有的工具加入资源库，让 Agent 知道怎么使用。</div>
+          <div class="cap-controls lib-filters"><input type="search" id="cap-search" placeholder="搜索资源" aria-label="搜索资源"><select id="cap-node" aria-label="能力节点"></select><label><input type="checkbox" id="cap-enabled-only"> 只看已启用</label></div>
+          <div id="cap-list" class="list cap-list"></div>
+          <div class="cap-hint">加入资源库不会安装软件。关闭资源不撤销 Agent 原有的终端权限。</div>
+        </div>
+        <div class="cap-section" id="cap-agent-pane" hidden>
+          <div class="lib-intro">为每个 Agent 单独开启桌面操作。关闭后，资源仍留在库中。</div>
+          <div class="card-head"><div><h2>桌面操作 · 本机</h2><p>后台操作，不抢占鼠标。仅授权可信 Agent。</p></div><button type="button" class="secondary" id="cap-test">检查是否可用</button></div>
+          <div id="cap-grants" class="list cap-list"></div>
+          <div class="cap-hint">仅适用于已经允许访问本机及完整终端的 Agent。关闭这里不撤销其原有终端权限。</div>
+          <p id="cap-test-status" class="cap-hint" role="status" hidden></p>
+        </div>
+        <details class="cap-section cap-advanced" id="cap-advanced">
+          <summary>高级 · 使用指南与开发者诊断</summary>
+          <div class="card-head"><div><h2>使用指南</h2><p>供 Agent 与开发者排查接入问题</p></div><button type="button" class="secondary" id="cap-copy-guide">复制指南</button></div>
+          <div id="cap-guide" class="cap-guide"></div>
+          <div class="cap-controls"><label for="cap-op">Cua Driver 操作</label><select id="cap-op" aria-label="操作 Schema"></select><button type="button" class="secondary" id="cap-schema">查看参数 Schema</button><button type="button" class="secondary" id="cap-playground">在原语验证中打开</button></div>
+          <pre id="cap-schema-output" class="pg-pre" hidden></pre>
+          <pre id="cap-test-output" class="pg-pre" hidden></pre>
+        </details>
+        <div class="cap-section" id="cap-compat-pane" hidden>
+          <div class="lib-intro">哪些功能真的能被 Agent 使用？以真实验收为准，不根据连接状态猜测。</div>
+          <div class="card-head"><div><h2>客户端兼容性</h2><p>图片、文件与桌面操作的实际验收记录</p></div><button type="button" class="secondary" id="cap-copy-test">复制验收提示</button></div>
+          <div id="cap-compat" class="cap-table-wrap"></div>
+          <form id="cap-report" class="cap-report">
+            <label>Agent<select id="cap-report-actor" required></select></label>
+            <label>能力<select id="cap-report-kind"><option value="image">图片</option><option value="audio">音频</option><option value="resource">内嵌资源</option><option value="resource_link">资源链接</option><option value="json">结构化数据</option><option value="schema">工具说明</option><option value="computer_use">桌面操作</option></select></label>
+            <label>客户端实测<select id="cap-report-state"><option value="unknown">待验收</option><option value="verified">已验证</option><option value="unsupported">未透传 / 不支持</option></select></label>
+            <label class="cap-report-note">证据说明<input id="cap-report-note" maxlength="1024" placeholder="客户端、模型、测试现象"></label>
+            <button class="primary" type="submit" id="cap-report-save">保存验收</button>
+          </form>
+        </div>
+      </section>
       <section id="desktop" class="panel" hidden>
         <div class="ag-lead">
           <span>原生桌面无焦点操控（<b>Cua Driver</b>）与本机进程 TCC 权限归属彼此独立，不污染纯终端执行内核。</span>

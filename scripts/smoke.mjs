@@ -141,7 +141,7 @@ try {
 
   // 2. Pure 5-Primitive MCP Surface & Non-Interactive Exec (stdout/stderr separation, exit code, login env)
   const init = await mcpRPC({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }, shellLocalOnlyTok);
-  assert.equal(init.result?.serverInfo?.version, "0.8.1");
+  assert.equal(init.result?.serverInfo?.version, "0.8.2");
   const list = await mcpRPC({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, shellLocalOnlyTok);
   const toolNames = list.result.tools.map(x => x.name).sort();
   assert.deepEqual(toolNames, ["exec", "io", "jobs", "nodes", "session"], "MCP must expose ONLY the 5 pure primitives");
@@ -250,7 +250,7 @@ try {
   assert.equal((await fetch(scopedBase + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" }, body: "{}" })).status, 403);
   assert.equal((await fetch(scopedBase + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + shellLocalOnlyTok, "Content-Type": "application/json" }, body: "{}" })).status, 403);
   const scopedInit = await mcpRPC({ jsonrpc: "2.0", id: 20, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aperture", version: "1" } } }, fleetIngressTok, scopedBase + "/mcp");
-  assert.equal(scopedInit.result?.serverInfo?.version, "0.8.1");
+  assert.equal(scopedInit.result?.serverInfo?.version, "0.8.2");
 
   // Shell-enabled client WITHOUT mini-edge grant must be refused cross-node routing
   const deniedCrossNode = await request("/api/v1/tools/exec", { method: "POST", token: shellLocalOnlyTok, body: { node: "mini-edge", workspace: "beta", command: "pwd" } });

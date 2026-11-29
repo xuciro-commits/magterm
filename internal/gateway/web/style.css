@@ -1141,3 +1141,48 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 .side-web [aria-checked="true"] .web-switch::after {transform:translateX(12px);background:white}
 .side-web a {font-size:11px;color:var(--muted);padding:2px 8px 4px 32px;text-decoration:none}
 .side-web a:hover {color:var(--fg)}
+
+/* Capability registry, same quiet-surface tokens as the native console. */
+.cap-section{margin:12px 0;padding:14px}
+.cap-list{margin:10px 0;overflow:hidden}
+.cap-row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:11px 12px;border-bottom:1px solid var(--line)}
+.cap-row:last-child{border-bottom:0}
+.cap-who{min-width:0;flex:1;overflow-wrap:anywhere}
+.cap-title,.cap-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cap-controls{flex:none}
+.cap-muted,.cap-hint{color:var(--muted);font-size:12px;line-height:1.5}
+.cap-hint{padding:4px 0}
+.cap-guide{font:12px/1.6 var(--code);white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 0;color:var(--fg-2)}
+.cap-table-wrap{overflow:auto;margin:10px 0}
+.cap-matrix{width:100%;border-collapse:collapse;font-size:12px;text-align:left;white-space:nowrap}
+.cap-matrix th,.cap-matrix td{padding:9px;border-bottom:1px solid var(--line)}
+.cap-matrix td small{display:block;font-size:10px}
+.cap-state{color:var(--muted)}
+.cap-state.good{color:var(--green)}
+.cap-state.bad{color:var(--amber)}
+.cap-report{display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+.cap-report label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--fg-2)}
+.cap-report-note{flex:1;min-width:180px}
+.cap-section .pg-pre{max-height:330px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:700px){.cap-row{align-items:flex-start;flex-direction:column}.cap-report-note{flex-basis:100%}}
+/* Magpie Library's sticky tabs and quiet inset rows, adapted to Magterm's
+   own node/agent semantics (MIT attribution in docs/THIRD_PARTY_MAGPIE.txt). */
+#capabilities .lib-head{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;background:var(--bg)}
+.lib-headacts{margin-left:auto}
+.cap-tabs{display:flex;align-items:center;gap:2px;flex-wrap:wrap;padding:3px;background:var(--seg-track);border-radius:8px}
+.cap-tabs button{border:0;background:transparent;color:var(--muted);padding:5px 10px;border-radius:6px;font:inherit;font-size:12px;cursor:pointer}
+.cap-tabs button[aria-selected=true]{background:var(--seg-thumb);box-shadow:var(--seg-edge);color:var(--fg)}
+#capabilities .lib-intro{margin:8px 2px 12px;color:var(--muted);font-size:12px;line-height:1.5}
+#capabilities .cap-section{padding:0;margin:12px 0}
+#capabilities .cap-advanced{border-top:1px solid var(--line);padding:12px 2px}
+.cap-advanced summary{cursor:pointer;color:var(--muted);font-size:12px}
+.cap-advanced[open] summary{margin-bottom:14px}
+.lib-filters{margin-bottom:10px}
+.lib-filters input[type=search]{flex:1;min-width:140px}
+.lib-filters label{color:var(--muted);font-size:12px}
+.cap-item{border-bottom:1px solid var(--line)}
+.cap-item:last-child{border-bottom:0}
+.cap-item .cap-row{border-bottom:0}
+.cap-detail{padding:0 12px 12px 12px;display:flex;flex-direction:column;gap:8px}
+.cap-empty{padding:24px;text-align:center;color:var(--muted)}
+#capabilities .cap-section[hidden]{display:none}
