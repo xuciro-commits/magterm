@@ -2,50 +2,149 @@
 const $ = id => document.getElementById(id);
 
 let token = "", me = null, activeNode = "local";
-let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null, sshHosts = [];
-let selected = "", offset = 0, loading = false, polling = false, autoScroll = true, sseAbort = null;
+let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null, sshHosts = [], desktopInfo = null;
+let clientsCache = [], tunnels = [], locals = [];
+let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
+let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
+let expandedAgents = new Set(), agentFoldOpen = true;
+const geminiSetupFeedback = new Map();
+
 const sessionKey = "quickrun.console.session";
 const themeKey = "quickrun.console.theme";
+const sideWidthKey = "quickrun.console.sidew";
 
-/* ==================== THEME & TOASTS ==================== */
+const localGuides = {
+  gemini: ["Gemini", "Mac App 本地 MCP 直连", "/icons/gemini-color.svg", false],
+  claude: ["Claude Desktop", "本地 stdio · claude_desktop_config.json", "/icons/claude-color.svg", false],
+  codex: ["Codex", "CLI 与桌面端 · ~/.codex/config.toml", "/icons/codex-color.svg", true],
+  cursor: ["Cursor", "编辑器 MCP · ~/.cursor/mcp.json", "/icons/cursor.svg", false, true],
+  vscode: ["VS Code", "Copilot Agent 本地 stdio", "/icons/vscode.svg", false]
+};
+const isLocal = p => Object.prototype.hasOwnProperty.call(localGuides, p);
+
+const agentPresets = [
+  { key: "codex", provider: "codex", defaultId: "codex", title: "Codex", ver: "CLI / App · 本地 stdio", icon: "/icons/codex-color.svg", tile: true, hint: "未接入 · 打开右侧开关一键生成 ~/.codex/config.toml 配置" },
+  { key: "claude-code", provider: "claude", defaultId: "claude-code", title: "Claude Code", ver: "CLI · 本地 stdio", icon: "/icons/claudecode-color.svg", tile: true, hint: "未接入 · 打开右侧开关一键生成 claude mcp add 命令" },
+  { key: "claude", provider: "claude", defaultId: "claude-desktop", title: "Claude Desktop", ver: "Desktop · 本地 stdio", icon: "/icons/claude-color.svg", hint: "未接入 · 打开右侧开关生成桌面端零密钥 MCP 配置" },
+  { key: "gemini", provider: "gemini", defaultId: "gemini", title: "Gemini", ver: "Mac App / CLI · 本地 stdio", icon: "/icons/gemini-color.svg", hint: "未接入 · 打开右侧开关一键接入本机 Gemini" },
+  { key: "antigravity", provider: "cursor", defaultId: "antigravity", title: "Antigravity", ver: "IDE / agy CLI · 本地 stdio", icon: "/icons/antigravity-color.svg", hint: "未接入 · 打开右侧开关生成 agy mcp 接入命令" },
+  { key: "cursor", provider: "cursor", defaultId: "cursor", title: "Cursor", ver: "IDE · 本地 stdio", icon: "/icons/cursor.svg", mono: true, hint: "未接入 · 打开右侧开关生成 .cursor/mcp.json 配置" },
+  { key: "vscode", provider: "vscode", defaultId: "vscode", title: "VS Code", ver: "IDE · 本地 stdio", icon: "/icons/vscode.svg", hint: "未接入 · 打开右侧开关接入 VS Code Agent" },
+  { key: "opencode", provider: "claude", defaultId: "opencode", title: "OpenCode", ver: "CLI · 本地 stdio", icon: "/icons/opencode.svg", mono: true, hint: "未接入 · 打开右侧开关生成本地 stdio 命令" },
+  { key: "zed", provider: "claude", defaultId: "zed", title: "Zed", ver: "Editor · 本地 stdio", icon: "/icons/zed.svg", mono: true, hint: "未接入 · 打开右侧开关生成 Zed Context Server 配置" },
+  { key: "chatgpt", provider: "chatgpt", defaultId: "chatgpt", title: "ChatGPT", ver: "Web / App · OpenAI 安全隧道", icon: "/icons/openai.svg", mono: true, hint: "未接入 · 需填写 OpenAI 官方隧道 ID 与运行时密钥" },
+  { key: "aperture", provider: "generic", defaultId: "aperture-gateway", title: "Tailscale Aperture / 远程网关", ver: ":18781/mcp · Bearer Token", icon: "", hint: "未接入 · 签发允许通过 :18781 受限远程口调用的独立令牌" }
+];
+
+/* ==================== THEME, SIDEBAR & TOASTS ==================== */
 function applyTheme(t) {
-  document.documentElement.dataset.theme = t === "light" ? "light" : "dark";
-  try { localStorage.setItem(themeKey, document.documentElement.dataset.theme); } catch {}
+  if (t === "light" || t === "dark") {
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem(themeKey, t); } catch {}
+  }
 }
 try {
   const savedTheme = localStorage.getItem(themeKey);
   if (savedTheme) applyTheme(savedTheme);
+  const savedW = Number(localStorage.getItem(sideWidthKey));
+  if (savedW >= 176 && savedW <= 320) $("console").style.setProperty("--side-w", savedW + "px");
 } catch {}
+
 $("theme-toggle").onclick = () => {
-  applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+  const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  applyTheme(cur === "light" ? "dark" : "light");
 };
+
+function toggleSidebar() {
+  const c = $("console");
+  const collapsed = c.classList.toggle("side-collapsed");
+  $("side-toggle-top").hidden = !collapsed;
+}
+$("side-toggle").onclick = toggleSidebar;
+$("side-toggle-top").onclick = toggleSidebar;
+
+$("side-edge").addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const move = ev => {
+    const w = Math.max(176, Math.min(320, Math.round(ev.clientX)));
+    $("console").style.setProperty("--side-w", w + "px");
+    try { localStorage.setItem(sideWidthKey, String(w)); } catch {}
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+});
 
 function toast(msg) {
   const stack = $("toast-stack");
   if (!stack) return;
+  while (stack.children.length >= 2) stack.firstChild.remove();
   const el = node("div", msg, "toast");
   stack.append(el);
-  setTimeout(() => el.remove(), 2800);
+  setTimeout(() => el.remove(), 2600);
 }
 
-function savedToken() { try { return sessionStorage.getItem(sessionKey) || ""; } catch { return ""; } }
+function savedToken() {
+  try {
+    if (location.hash.startsWith("#token=")) {
+      const h = decodeURIComponent(location.hash.slice(7)).trim();
+      history.replaceState(null, "", location.pathname + location.search);
+      if (h) return h;
+    }
+    return sessionStorage.getItem(sessionKey) || localStorage.getItem(sessionKey) || "";
+  } catch { return ""; }
+}
 function rememberToken(value) {
   try {
-    if (value) sessionStorage.setItem(sessionKey, value);
-    else sessionStorage.removeItem(sessionKey);
+    if (value) {
+      sessionStorage.setItem(sessionKey, value);
+      localStorage.setItem(sessionKey, value);
+    } else {
+      sessionStorage.removeItem(sessionKey);
+      localStorage.removeItem(sessionKey);
+    }
   } catch {}
+}
+
+function node(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text !== undefined) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function makeSwitch(isOn, label, onToggle) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "lib-switch" + (isOn ? " on" : "");
+  btn.setAttribute("role", "switch");
+  btn.setAttribute("aria-checked", isOn ? "true" : "false");
+  if (label) btn.setAttribute("aria-label", label);
+  btn.append(document.createElement("i"));
+  if (onToggle) btn.onclick = onToggle;
+  return btn;
+}
+function brandIcon(src, { tile = false, mono = false, fallbackSvg = "" } = {}) {
+  const wrap = node("span", undefined, "ic" + (tile ? " tile" : ""));
+  if (src) {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    if (mono) img.className = "mono";
+    wrap.append(img);
+  } else {
+    wrap.innerHTML = fallbackSvg || '<svg viewBox="0 0 20 20" fill="none"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+  return wrap;
 }
 
 const active = j => ["starting", "running"].includes(j.state);
 const stateLabel = s => ({
-  starting: "启动中",
-  running: "运行中",
-  succeeded: "成功",
-  failed: "非零退出",
-  cancelled: "已终止",
-  timed_out: "已超时",
-  lost: "已失联"
+  starting: "启动中", running: "运行中", succeeded: "已完成",
+  failed: "非零退出", cancelled: "已终止", timed_out: "已超时", lost: "已失联"
 }[s] || s);
 
 function formatDuration(ms) {
@@ -55,12 +154,6 @@ function formatDuration(ms) {
   return Math.floor(ms / 60000) + "m" + Math.round((ms % 60000) / 1000) + "s";
 }
 
-function node(tag, text, cls) {
-  const n = document.createElement(tag);
-  if (text !== undefined) n.textContent = text;
-  if (cls) n.className = cls;
-  return n;
-}
 function showError(e) { $("error").textContent = e.message || String(e); $("error").hidden = false; }
 function clearError() { $("error").hidden = true; }
 
@@ -91,34 +184,42 @@ async function api(path, method = "GET", body) {
   return v;
 }
 
-/* ==================== NAVIGATION, NODE SWITCHING & AUTH ==================== */
+/* ==================== NAVIGATION & BREADCRUMB ==================== */
 function panel(name) {
-  if (name === "clients" && !me?.admin) return;
+  if (["clients", "gateway", "desktop"].includes(name) && !me?.admin) name = "overview";
   for (const el of document.querySelectorAll(".panel")) el.hidden = el.id !== name;
-  for (const el of document.querySelectorAll(".nav")) el.classList.toggle("selected", el.dataset.panel === name);
+  for (const el of document.querySelectorAll(".nav")) {
+    const on = el.dataset.panel === name;
+    el.classList.toggle("selected", on);
+    if (on) {
+      $("crumb-group").textContent = el.dataset.group || "使用";
+      $("crumb-title").textContent = el.dataset.crumb || el.textContent.trim();
+    }
+  }
   clearError();
-  if (name === "workspaces") refreshFleet(true).catch(() => {});
+  if (name === "workspaces" || name === "gateway") refreshFleet(true).catch(() => {});
   if (name === "clients") renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
+  if (name === "desktop") refreshDesktop().catch(() => {});
   if (name === "playground") renderPlaygroundCatalog();
 }
+
+for (const el of document.querySelectorAll(".nav")) el.onclick = () => panel(el.dataset.panel);
+$("daemon-pill").onclick = () => panel(me?.admin ? "gateway" : "overview");
+$("goto-desktop-strip").onclick = () => panel("desktop");
 
 function syncActiveNodeChrome() {
   const isRemote = activeNode !== "local";
   const info = fleetNodes.find(n => n.name === activeNode);
-  const switcher = $("active-node-select").closest(".node-switcher");
-  if (switcher) switcher.classList.toggle("is-remote", isRemote);
   $("active-node-dot").className = "node-dot " + (!info || info.online ? (isRemote ? "remote" : "online") : "offline");
-
   $("daemon-pill").classList.toggle("is-remote", isRemote);
   $("daemon-label").textContent = isRemote
-    ? ("远端节点: " + (info?.label || activeNode))
-    : ("主控在线 :" + (location.port || "18780"));
-  $("slot-title").textContent = isRemote ? ("节点 " + activeNode + " 槽位") : "并发进程槽位";
+    ? ("远端 " + (info?.ssh_target || info?.url || activeNode))
+    : ("网关 " + (location.host || "127.0.0.1:18780"));
   $("ws-layer-node").textContent = activeNode;
   $("remote-context-bar").hidden = !isRemote;
   if (isRemote) {
-    $("remote-banner-title").textContent = "正在操控远端节点：" + (info?.label || activeNode);
-    $("remote-banner-sub").textContent = (info?.url || "") + (info?.latency_ms ? " · 延迟 " + info.latency_ms + "ms" : "") + " · 原生命令与 PTY 终端语义与本机完全一致";
+    $("remote-banner-title").textContent = "当前操控远端节点：" + (info?.label || activeNode);
+    $("remote-banner-sub").textContent = (info?.ssh_target || info?.url || "") + (info?.latency_ms ? " · " + info.latency_ms + "ms" : "");
   }
 }
 
@@ -143,6 +244,7 @@ async function switchActiveNode(nextNode) {
 $("active-node-select").onchange = e => switchActiveNode(e.target.value);
 $("switch-back-local").onclick = () => switchActiveNode("local");
 
+/* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
   rememberToken("");
   closeEditClient();
@@ -150,27 +252,14 @@ function logout() {
   resetWorkspaceEditor();
   resetNodeEditor();
   detailName = "";
-  tunnels = [];
-  locals = [];
-  clientsCache = [];
-  fleetNodes = [];
+  expandedAgents.clear();
+  tunnels = []; locals = []; clientsCache = []; fleetNodes = [];
   activeNode = "local";
-  $("runtime-key").value = "";
-  $("client-editor").hidden = true;
-  $("client-detail").hidden = true;
-  $("node-editor-card").hidden = true;
-  token = "";
-  me = null;
+  token = ""; me = null;
   stopJobSSE();
-  selected = "";
-  offset = 0;
-  $("issued-token").value = "";
-  $("issued").hidden = true;
-  $("output").textContent = "";
+  selected = ""; offset = 0;
   $("console").hidden = true;
-  $("top-omnibox-wrap").hidden = true;
   $("login").hidden = false;
-  $("logout").hidden = true;
   $("identity").textContent = "";
   $("token").value = "";
 }
@@ -196,7 +285,7 @@ async function loginWith(value, restoring = false) {
   const form = $("login-form"), button = form.querySelector("button");
   button.disabled = true;
   $("token").disabled = true;
-  $("login-error").textContent = restoring ? "正在恢复登录会话…" : "";
+  $("login-error").textContent = restoring ? "正在恢复会话…" : "";
   token = value;
   try {
     me = await api("/me");
@@ -204,35 +293,33 @@ async function loginWith(value, restoring = false) {
     $("token").value = "";
     $("login").hidden = true;
     $("console").hidden = false;
-    $("top-omnibox-wrap").hidden = false;
-    $("logout").hidden = false;
     $("identity").textContent = me.admin ? "本机管理员" : me.name;
     if (me.version) {
-      $("version-badge").textContent = "KERNEL v" + me.version;
+      $("version-badge").textContent = "v" + me.version;
       $("footer-ver").textContent = "v" + me.version;
     }
-    const shBase = (me.shell || "/bin/zsh").split("/").pop();
-    $("stat-shell").textContent = shBase;
+    $("stat-shell").textContent = (me.shell || "/bin/zsh").split("/").pop();
     const scopedPort = me.scoped_mcp_port || 18781;
     $("admin-listen-url").textContent = location.host;
     $("scoped-mcp-url").textContent = "127.0.0.1:" + scopedPort + "/mcp";
     $("ts-scoped-port").textContent = ":" + scopedPort + "/mcp";
-    $("stat-ingress-sub").textContent = (me.allow_remote ? "已开内网监听" : "管理口仅回环") + " · 受限口 :" + scopedPort;
+    $("stat-ingress-sub").textContent = (me.allow_remote ? "已开内网监听" : "管理口仅本机回环") + " · 受限口 :" + scopedPort;
     for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.admin;
     syncActiveNodeChrome();
-    panel("overview");
+    panel(me.admin ? "clients" : "overview");
   } catch (err) {
     if (!restoring || err.status === 401 || err.status === 403) logout();
     else { token = ""; me = null; }
-    $("login-error").textContent = restoring && err.status !== 401 && err.status !== 403
-      ? "暂时无法恢复登录，请重试或刷新页面。"
-      : err.message;
+    $("login-error").textContent = err.message;
     return;
   } finally {
     button.disabled = false;
     $("token").disabled = false;
   }
-  try { await refresh(true); } catch (err) { showError(err); }
+  try {
+    await refresh(true);
+    if (me?.admin) refreshDesktop().catch(() => {});
+  } catch (err) { showError(err); }
 }
 
 $("login-form").onsubmit = e => {
@@ -241,17 +328,16 @@ $("login-form").onsubmit = e => {
   if (value) loginWith(value);
 };
 
-for (const el of document.querySelectorAll(".nav")) el.onclick = () => panel(el.dataset.panel);
 $("goto-all-jobs").onclick = () => panel("jobs");
 $("stat-session-card").onclick = () => panel("jobs");
 $("stat-client-card").onclick = () => { if (me?.admin) panel("clients"); };
 $("stat-node-card").onclick = () => panel("workspaces");
-$("stat-ingress-card").onclick = () => panel("workspaces");
-$("refresh").onclick = () => refresh(true).then(() => toast("已同步最新状态")).catch(showError);
+$("stat-ingress-card").onclick = () => { if (me?.admin) panel("gateway"); };
+$("refresh").onclick = () => refresh(true).then(() => toast("状态已刷新")).catch(showError);
 $("refresh-env-btn").onclick = async () => {
   try {
     const r = await api("/env/refresh", "POST");
-    toast("已重新加载用户登录环境 (" + r.vars + " 项变量)");
+    toast("已同步登录环境 (" + r.vars + " 项变量)");
   } catch (e) { showError(e); }
 };
 $("copy-scoped-endpoint").onclick = async () => {
@@ -261,70 +347,48 @@ $("copy-scoped-endpoint").onclick = async () => {
   } catch {}
 };
 
-/* ==================== COMMAND PARSER & WORKSPACE POLICY ==================== */
+/* ==================== COMMAND PARSER & WORKSPACES ==================== */
 function tokenizeArgv(input) {
   const out = [];
-  let cur = "", quote = "", escaped = false;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (escaped) { cur += ch; escaped = false; continue; }
-    if (ch === "\\" && quote !== "'") { escaped = true; continue; }
-    if (quote) {
-      if (ch === quote) quote = "";
-      else cur += ch;
-      continue;
-    }
+  let cur = "", quote = "", esc = false;
+  for (const ch of input.trim()) {
+    if (esc) { cur += ch; esc = false; continue; }
+    if (ch === "\\" && quote !== "'") { esc = true; continue; }
+    if (quote) { if (ch === quote) quote = ""; else cur += ch; continue; }
     if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (/\s/.test(ch)) {
-      if (cur.length) { out.push(cur); cur = ""; }
-      continue;
-    }
+    if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ""; } continue; }
     cur += ch;
   }
-  if (cur.length) out.push(cur);
+  if (quote) throw new Error("参数引号未闭合");
+  if (cur) out.push(cur);
   return out;
 }
 
 function parseCommandInput(raw, uiMode) {
   const trimmed = raw.trim();
-  if (!trimmed) throw new Error("请输入原生命令。");
-  if (trimmed.startsWith("[")) {
-    const parsed = JSON.parse(trimmed);
-    if (!Array.isArray(parsed) || !parsed.length || parsed.some(x => typeof x !== "string")) {
-      throw new Error("请输入由字符串组成的非空 JSON 数组。");
-    }
-    return { argv: parsed, mode: uiMode === "pty" ? "pty" : uiMode === "stream" ? "stream" : "exec" };
-  }
-  if (uiMode === "argv") {
-    const argv = tokenizeArgv(trimmed);
-    if (!argv.length) throw new Error("无法分词命令参数。");
-    return { argv, mode: "exec" };
-  }
-  return {
-    command: raw,
-    mode: uiMode === "pty" ? "pty" : uiMode === "stream" ? "stream" : "exec"
-  };
+  if (!trimmed) throw new Error("请输入命令");
+  if (uiMode === "argv") return { mode: "exec", argv: tokenizeArgv(trimmed) };
+  if (uiMode === "pty") return { mode: "pty", command: trimmed };
+  if (uiMode === "stream") return { mode: "stream", command: trimmed };
+  return { mode: "exec", command: trimmed };
 }
 
 function fillSelect(el, allowAllLabel) {
   if (!el) return;
-  const prev = el.value;
+  const current = el.value;
   el.replaceChildren();
   if (allowAllLabel) {
     const allOpt = node("option", allowAllLabel);
     allOpt.value = "";
     el.append(allOpt);
-  } else if (!workspaces.length) {
-    const o = node("option", "暂无工作区");
-    o.value = "";
-    el.append(o);
   }
   for (const w of workspaces) {
-    const o = node("option", w.name);
+    const o = node("option", w.name + " · " + w.root);
     o.value = w.name;
     el.append(o);
   }
-  if ([...el.options].some(o => o.value === prev)) el.value = prev;
+  if (workspaces.some(w => w.name === current)) el.value = current;
+  else if (!allowAllLabel && workspaces[0]) el.value = workspaces[0].name;
 }
 
 function currentWorkspace() {
@@ -334,33 +398,25 @@ function currentWorkspace() {
 function policy() {
   const w = currentWorkspace();
   const modeSel = $("mode");
-  for (const opt of modeSel.options) {
-    if (opt.value !== "argv") opt.disabled = !w?.shell;
-  }
-  const syncKey = activeNode + ":" + (w?.name || "");
-  if (w?.shell && modeSel.dataset.wsSynced !== syncKey) {
-    modeSel.value = "shell";
-    modeSel.dataset.wsSynced = syncKey;
-  } else if (!w?.shell) {
-    modeSel.value = "argv";
-    modeSel.dataset.wsSynced = syncKey;
-  }
-  $("launcher-mode-pill").textContent = (activeNode !== "local" ? activeNode + " · " : "") + (w?.shell ? "⚡ 原生登录环境" : "受限白名单");
-  $("policy").replaceChildren();
   if (!w) {
-    $("policy").textContent = "请先在「目录与节点」添加至少一个工作区目录。";
-  } else {
-    $("policy").append(node("span", "[" + activeNode + "] 根目录：" + w.root + " · " + (w.shell ? "已开启完整 Shell / PTY" : "白名单程序：" + ((w.programs || []).join(", ") || "未配置"))));
-    if (!w.shell && me?.admin) {
-      const up = node("span", " · 一键开启完整 Shell →", "text-action");
-      up.onclick = () => enableWorkspaceShell(w);
-      $("policy").append(up);
-    }
+    $("policy").textContent = "请先在「节点与目录」中添加工作区目录。";
+    return;
   }
-  document.querySelector("#execute-form button").disabled = !w;
+  for (const opt of modeSel.options) {
+    if (opt.value !== "argv") opt.disabled = !w.shell;
+  }
+  if (!w.shell) {
+    modeSel.value = "argv";
+    $("launcher-mode-pill").textContent = "白名单程序";
+    $("policy").textContent = "当前目录仅开放白名单程序：" + ((w.programs || []).join(", ") || "无");
+  } else {
+    const labels = { shell: "Exec", pty: "PTY", stream: "Stream", argv: "Argv" };
+    $("launcher-mode-pill").textContent = labels[modeSel.value] || "Exec";
+    $("policy").textContent = "目录根路径：" + w.root + " · 自动继承登录 Shell 环境";
+  }
 }
-
-$("workspace").onchange = () => { $("mode").dataset.wsSynced = ""; policy(); renderCircuit(); };
+$("workspace").onchange = policy;
+$("mode").onchange = policy;
 $("command").addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
     e.preventDefault();
@@ -368,58 +424,65 @@ $("command").addEventListener("keydown", e => {
   }
 });
 
-/* ==================== FLEET NODES, TAILSCALE & WORKSPACES ==================== */
+/* ==================== FLEET NODES, SSH DISCOVERY & TAILSCALE ==================== */
 function populateNodeSelects() {
-  const list = fleetNodes.length ? fleetNodes : [{ name: "local", label: "本机 (local)", online: true, is_local: true }];
-  const topSel = $("active-node-select");
-  topSel.replaceChildren();
+  const sel = $("active-node-select");
+  const prev = activeNode;
+  sel.replaceChildren();
+  const list = fleetNodes.length ? fleetNodes : [{ name: "local", label: "本机 (local)", is_local: true, online: true }];
   for (const n of list) {
-    const o = node("option", (n.is_local ? "🖥 " : (n.online ? "🟢 " : "🔴 ")) + (n.label || n.name));
-    o.value = n.name;
-    topSel.append(o);
+    const tag = n.is_local ? "本机 (local)" : ((n.label || n.name) + (n.online ? " · " + n.latency_ms + "ms" : " · 离线"));
+    const opt = node("option", tag);
+    opt.value = n.name;
+    sel.append(opt);
   }
-  if ([...topSel.options].some(o => o.value === activeNode)) topSel.value = activeNode;
-  else { activeNode = "local"; topSel.value = "local"; }
+  sel.value = list.some(n => n.name === prev) ? prev : "local";
+  activeNode = sel.value;
+  syncActiveNodeChrome();
 
   const onlineCount = list.filter(n => n.online).length;
-  $("stat-nodes").textContent = onlineCount + " / " + list.length;
-  const remOnline = list.filter(n => !n.is_local && n.online);
-  $("stat-nodes-sub").textContent = remOnline.length
-    ? ("本机 0ms · 远端 " + remOnline.map(n => n.name + " " + n.latency_ms + "ms").join(", "))
-    : "本机直连 0ms · 点击挂载远端设备";
   $("badge-infra").textContent = list.length;
-  syncActiveNodeChrome();
+  $("stat-nodes").textContent = onlineCount + " / " + list.length;
+  const remotes = list.filter(n => !n.is_local && n.online);
+  $("stat-nodes-sub").textContent = remotes.length
+    ? ("本机 + " + remotes.map(r => r.name + "(" + r.latency_ms + "ms)").join(", "))
+    : "本机直连 · 可免装服务挂载远端 SSH";
 }
 
 function renderTailscaleCard() {
-  if (!tsInfo || !me?.admin) return;
+  if (!tsInfo) return;
   const badge = $("ts-state-badge");
-  const st = tsInfo.backend_state || "NotInstalled";
-  badge.textContent = st === "Running"
-    ? ("Tailnet 在线" + (tsInfo.self_dns_name ? " · " + tsInfo.self_dns_name : ""))
-    : st === "NotInstalled" ? "未装 Tailscale CLI · 受限入口已就绪" : ("Tailscale: " + st);
-  badge.className = "tag push-right " + (st === "Running" ? "active" : "running");
-  $("ts-scoped-port").textContent = ":" + tsInfo.scoped_mcp_port + "/mcp";
-  $("ts-funnel-cmd").textContent = tsInfo.funnel_command;
-  $("ts-aperture-pre").textContent = tsInfo.aperture_snippet || "";
+  const port = tsInfo.scoped_mcp_port || me?.scoped_mcp_port || 18781;
+  $("ts-funnel-cmd").textContent = tsInfo.funnel_command || ("tailscale funnel --bg http://127.0.0.1:" + port);
+  $("ts-aperture-pre").textContent = JSON.stringify(tsInfo.aperture_config || {}, null, 2);
+
+  if (!tsInfo.installed) {
+    badge.textContent = "未安装 Tailscale";
+    badge.className = "tag";
+  } else if (tsInfo.backend_state === "Running") {
+    badge.textContent = "Tailnet 在线 · " + (tsInfo.self_dns || tsInfo.self_ips?.[0] || "");
+    badge.className = "tag active";
+  } else {
+    badge.textContent = tsInfo.backend_state || "未连接";
+    badge.className = "tag";
+  }
 
   const peersWrap = $("ts-peers-wrap"), peersList = $("ts-peers-list");
   peersList.replaceChildren();
   const peers = tsInfo.peers || [];
-  peersWrap.hidden = !peers.length;
+  peersWrap.hidden = peers.length === 0;
   for (const p of peers) {
-    const ip = (p.tailscale_ips || [])[0] || p.dns_name;
-    const chip = node("span", (p.online ? "🟢 " : "⚪ ") + p.hostname + " (" + p.os + " · " + ip + ")", "chip-btn");
+    const ip = p.ips?.[0] || p.dns_name || p.host_name;
+    const chip = node("button", (p.online ? "● " : "○ ") + (p.host_name || ip) + " (" + ip + ")", "chip-btn");
+    chip.type = "button";
     chip.onclick = () => {
+      panel("workspaces");
       resetNodeEditor();
       $("node-editor-card").hidden = false;
       selectNodeMode("reliable_ssh");
-      const safeName = p.hostname.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 48);
-      $("node-name").value = safeName;
-      $("node-label").value = p.hostname + " (" + p.os + ")";
-      $("node-ssh-target").value = sshHosts.find(h => h.alias === p.hostname) ? p.hostname : ip;
-      $("node-tags").value = ["tailnet", p.os].filter(Boolean).join(", ");
-      $("node-submit-btn").focus();
+      $("node-name").value = (p.host_name || "remote").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+      $("node-label").value = p.host_name || ip;
+      $("node-ssh-target").value = p.dns_name || ip;
     };
     peersList.append(chip);
   }
@@ -429,87 +492,64 @@ function renderSSHHostCandidates() {
   const wrap = $("ssh-hosts-wrap"), box = $("ssh-hosts-list");
   if (!wrap || !box) return;
   box.replaceChildren();
-  const registered = new Set(fleetNodes.map(n => n.name));
-  if (!sshHosts.length) { wrap.hidden = true; return; }
-  wrap.hidden = false;
-  for (const h of sshHosts) {
-    const safeId = h.alias.toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/^[^a-z0-9]+/, "n").slice(0, 48) || "ssh-host";
-    const target = h.source === "ssh_config" ? h.alias : (h.user ? h.user + "@" + h.hostname : h.hostname);
-    const labelTxt = (registered.has(safeId) ? "✓ " : "⚡ ") + h.alias + (h.hostname && h.hostname !== h.alias ? " (" + (h.user ? h.user + "@" : "") + h.hostname + ")" : "");
-    const chip = node("span", labelTxt, "chip-btn");
+  const existingTargets = new Set(fleetNodes.map(n => n.ssh_target || n.name));
+  const candidates = (sshHosts || []).filter(h => !existingTargets.has(h.alias) && !existingTargets.has(h.target));
+  wrap.hidden = candidates.length === 0;
+  for (const h of candidates) {
+    const label = h.alias + (h.hostname && h.hostname !== h.alias ? " (" + (h.user ? h.user + "@" : "") + h.hostname + ")" : "");
+    const chip = node("button", "+ " + label, "chip-btn");
+    chip.type = "button";
     chip.onclick = () => {
-      resetNodeEditor();
-      $("node-editor-card").hidden = false;
       selectNodeMode("reliable_ssh");
-      $("node-name").value = safeId;
-      $("node-label").value = h.alias + (h.os ? " (" + h.os + ")" : " 远程主机");
-      $("node-ssh-target").value = target;
+      $("node-name").value = h.alias.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 48);
+      $("node-label").value = h.alias + (h.source === "tailscale" ? " (Tailscale)" : "");
+      $("node-ssh-target").value = h.alias;
       $("node-ssh-port").value = h.port || 0;
-      $("node-default-cwd").value = "~";
-      $("node-tags").value = [h.source === "tailscale" ? "tailnet" : "ssh", h.os || ""].filter(Boolean).join(", ");
-      $("node-submit-btn").focus();
     };
     box.append(chip);
   }
 }
 
 const connStateText = s => ({
-  ready: "复用就绪",
-  connecting: "握手中",
-  reconnecting: "自动重连中",
-  offline: "离线待命",
-  idle: "空闲"
+  ready: "复用就绪", connecting: "握手中", reconnecting: "自动重连中", offline: "离线", idle: "待命"
 }[s] || s);
 
 function renderNodesMatrix() {
-  const grid = $("node-cards");
-  if (!grid) return;
-  grid.replaceChildren();
+  const listEl = $("node-cards");
+  if (!listEl) return;
+  listEl.replaceChildren();
   const list = fleetNodes.length ? fleetNodes : [{
     name: "local", label: "本机 (local)", mode: "local", url: location.origin,
     is_local: true, online: true, state: "online", conn_state: "ready", latency_ms: 0, runtime: runtimeInfo, workspaces
   }];
+
   for (const n of list) {
     const isCur = n.name === activeNode;
-    const card = node("article", undefined, "ws-card" + (isCur ? (n.is_local ? " active-target" : " remote-target") : ""));
-    const top = node("div", undefined, "ws-top");
-    const tWrap = node("div");
-    tWrap.append(
-      node("h3", (n.label || n.name) + (n.is_local ? " · 本机主控" : "")),
-      node("div", n.name + " · " + (n.url || n.ssh_target || ""), "ws-root-path")
+    const row = node("div", undefined, "row conn");
+    const iconSvg = n.is_local
+      ? '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7 16.5h6M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+      : '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="6.5" r=".9" fill="currentColor"/><circle cx="6" cy="13.5" r=".9" fill="currentColor"/></svg>';
+    row.append(brandIcon("", { fallbackSvg: iconSvg }));
+
+    const who = node("div", undefined, "who");
+    const tLine = node("div", undefined, "title-line");
+    tLine.append(
+      node("span", n.label || n.name, "name"),
+      node("span", n.is_local ? "local · 本机内核" : (n.name + " · " + (n.ssh_target || n.url || "")), "ag-ver")
     );
-    const tagCls = n.online ? "active" : n.state === "auth_error" ? "failed" : "running";
-    const statusBadge = n.online
-      ? ((n.is_local ? "本机 " : connStateText(n.conn_state || "ready") + " · ") + n.latency_ms + "ms")
-      : (connStateText(n.conn_state || "offline") + (n.message ? " · " + n.message : ""));
-    top.append(tWrap, node("span", statusBadge, "tag " + tagCls));
-    card.append(top);
-
-    const pills = node("div", undefined, "stack-row");
-    const mLabel = n.mode === "reliable_ssh" ? "⚡ Reliable SSH · 断网续跑"
-      : n.mode === "ssh" ? "⚡ Native SSH · 免装直连"
-      : n.mode === "tailscale" ? "Tailscale 网关"
-      : n.mode === "direct" ? "HTTP 网关"
-      : "Local";
-    pills.append(node("span", mLabel, "tool-pill"));
-    if (n.runtime) {
-      pills.append(
-        node("span", n.runtime.os + "/" + n.runtime.arch + " · " + n.runtime.cpus + " 核", "tool-pill"),
-        node("span", (n.runtime.shell || "sh").split("/").pop(), "tool-pill"),
-        node("span", n.runtime.version === "native-ssh" ? "ControlMaster 复用" : ("v" + n.runtime.version), "tool-pill")
-      );
-    }
-    for (const w of n.workspaces || []) pills.append(node("span", "📁 " + (w.root || w.name), "tool-pill"));
-    card.append(pills);
-
-    const foot = node("div", undefined, "ws-footer");
-    const useBtn = node("button", isCur ? "✓ 当前观测节点" : "切换至此节点", isCur ? "primary small-btn" : "secondary small-btn");
-    useBtn.type = "button";
-    useBtn.onclick = () => switchActiveNode(n.name);
-    foot.append(useBtn);
+    const st = node("div", undefined, "ag-st " + (n.online ? "on" : n.state === "auth_error" ? "bad" : "wait"));
+    st.append(node("i", undefined, "ag-dot"));
+    const modeDesc = n.mode === "reliable_ssh" ? "Reliable SSH 断网续跑"
+      : n.mode === "ssh" ? "Native SSH 免装直连"
+      : n.mode === "tailscale" ? "远端 QuickRun 网关"
+      : "本机直连";
+    const rtDesc = n.runtime ? (" · " + n.runtime.os + "/" + n.runtime.arch + (n.runtime.cpus ? " " + n.runtime.cpus + "核" : "")) : "";
+    st.append(node("span", (n.online ? (connStateText(n.conn_state || "ready") + " " + n.latency_ms + "ms · ") : "离线 · ") + modeDesc + rtDesc, "ag-st-t"));
+    who.append(tLine, st);
+    row.append(who);
 
     if (!n.is_local) {
-      const pingBtn = node("button", "探测延迟", "quiet small-btn");
+      const pingBtn = node("button", "探测", "ag-link");
       pingBtn.type = "button";
       pingBtn.onclick = async () => {
         try {
@@ -518,13 +558,15 @@ function renderNodesMatrix() {
           await refreshFleet(false);
         } catch (e) { showError(e); }
       };
-      foot.append(pingBtn);
+      row.append(pingBtn);
+
       if (me?.admin) {
-        const editBtn = node("button", "编辑", "quiet small-btn");
+        const editBtn = node("button", "编辑", "ag-link");
         editBtn.type = "button";
         editBtn.onclick = () => startEditNode(n);
-        const delBtn = node("button", "移除", "danger small-btn");
+        const delBtn = node("button", "移除", "ag-link");
         delBtn.type = "button";
+        delBtn.style.color = "var(--red)";
         delBtn.onclick = async () => {
           if (!confirm("确定移除节点「" + n.name + "」吗？")) return;
           try {
@@ -534,11 +576,16 @@ function renderNodesMatrix() {
             toast("已移除节点：" + n.name);
           } catch (e) { showError(e); }
         };
-        foot.append(editBtn, delBtn);
+        row.append(editBtn, delBtn);
       }
     }
-    card.append(foot);
-    grid.append(card);
+
+    const useBtn = node("button", isCur ? "当前节点" : "切换节点", isCur ? "primary" : "secondary");
+    useBtn.type = "button";
+    useBtn.onclick = () => switchActiveNode(n.name);
+    row.append(useBtn);
+
+    listEl.append(row);
   }
 }
 
@@ -555,7 +602,6 @@ async function refreshFleet(withTailscale = false) {
   populateNodeSelects();
   renderSSHHostCandidates();
   renderNodesMatrix();
-  renderCircuit();
 }
 
 function selectNodeMode(m) {
@@ -574,13 +620,12 @@ function selectNodeMode(m) {
 
 function resetNodeEditor() {
   $("node-editing-id").value = "";
-  $("node-editor-title").textContent = "一键挂载远端计算机节点";
+  $("node-editor-title").textContent = "挂载远端计算节点";
   $("node-name").disabled = false;
   $("node-form").reset();
   $("node-default-cwd").value = "~";
   $("node-ssh-port").value = "0";
-  $("node-token").placeholder = "粘贴远端 QuickRun 节点的令牌";
-  $("node-submit-btn").textContent = "探测 SSH 复用延迟并挂载节点";
+  $("node-submit-btn").textContent = "探测并挂载节点";
   selectNodeMode("reliable_ssh");
 }
 
@@ -603,7 +648,6 @@ function startEditNode(n) {
     $("node-url").value = n.url || "";
   }
   $("node-token").required = false;
-  $("node-token").placeholder = "留空保持原令牌不变";
   $("node-submit-btn").textContent = "保存节点修改";
 }
 
@@ -617,13 +661,20 @@ $("open-add-node").onclick = () => {
 $("cancel-node-edit").onclick = () => { resetNodeEditor(); $("node-editor-card").hidden = true; };
 $("refresh-nodes-btn").onclick = () => refreshFleet(true).then(() => toast("已完成节点探测")).catch(showError);
 for (const b of document.querySelectorAll("#node-mode-tabs .seg")) b.onclick = () => selectNodeMode(b.dataset.nmode);
-$("copy-remote-boot").onclick = async () => { try { await navigator.clipboard.writeText($("remote-boot-hint").textContent); toast("已复制远端启动命令"); } catch {} };
-$("copy-funnel-cmd").onclick = async () => { try { await navigator.clipboard.writeText(tsInfo?.funnel_command || $("ts-funnel-cmd").textContent); toast("已复制 Funnel 命令"); } catch {} };
-$("copy-serve-cmd").onclick = async () => {
-  const cmd = tsInfo?.serve_command || $("ts-funnel-cmd").textContent.replace("funnel", "serve");
-  try { await navigator.clipboard.writeText(cmd); toast("已复制 Serve 命令"); } catch {}
+
+$("copy-remote-boot").onclick = async () => {
+  try { await navigator.clipboard.writeText($("remote-boot-hint").textContent); toast("已复制远端启动命令"); } catch {}
 };
-$("copy-aperture-btn").onclick = async () => { try { await navigator.clipboard.writeText($("ts-aperture-pre").textContent); toast("已复制 Aperture 配置"); } catch {} };
+$("copy-serve-cmd").onclick = async () => {
+  const port = tsInfo?.scoped_mcp_port || me?.scoped_mcp_port || 18781;
+  try { await navigator.clipboard.writeText(tsInfo?.serve_command || ("tailscale serve --bg http://127.0.0.1:" + port)); toast("已复制 Serve 命令"); } catch {}
+};
+$("copy-funnel-cmd").onclick = async () => {
+  try { await navigator.clipboard.writeText($("ts-funnel-cmd").textContent); toast("已复制 Funnel 命令"); } catch {}
+};
+$("copy-aperture-btn").onclick = async () => {
+  try { await navigator.clipboard.writeText($("ts-aperture-pre").textContent); toast("已复制 Aperture 配置"); } catch {}
+};
 
 $("node-form").onsubmit = async e => {
   e.preventDefault();
@@ -641,7 +692,7 @@ $("node-form").onsubmit = async e => {
   if (isNativeSSH) {
     payload.ssh_target = $("node-ssh-target").value.trim();
     payload.ssh_port = Number($("node-ssh-port").value) || 0;
-    payload.default_cwd = ($("node-default-cwd").value || "~").trim();
+    payload.default_cwd = $("node-default-cwd").value.trim() || "~";
   } else {
     payload.url = $("node-url").value.trim();
     payload.token = $("node-token").value.trim();
@@ -653,101 +704,32 @@ $("node-form").onsubmit = async e => {
     resetNodeEditor();
     $("node-editor-card").hidden = true;
     await refreshFleet(false);
-    toast((editing ? "已更新节点 " : "已挂载节点 ") + v.name + " (" + (v.message || v.state) + ")");
+    toast(v.online ? ("节点已就绪：" + v.name + " (" + v.latency_ms + "ms)") : ("已保存节点：" + v.name));
   } catch (err) { showError(err); } finally { btn.disabled = false; }
 };
 
-/* Workspaces */
-let clientsCache = [];
-
-function renderCircuit() {
-  const cBox = $("circuit-clients"), nBox = $("circuit-nodes"), wBox = $("circuit-workspaces");
-  cBox.replaceChildren();
-  nBox.replaceChildren();
-  wBox.replaceChildren();
-
-  if (!me?.admin) {
-    const n = node("div", undefined, "circuit-node selected");
-    n.append(node("i", undefined, "online"), node("span", me?.name || "当前客户端"), node("small", me?.workspace || ""));
-    cBox.append(n);
-  } else if (!clientsCache.filter(c => !c.revoked).length) {
-    const addBtn = node("div", "＋ 分步添加首个 AI 客户端", "circuit-node");
-    addBtn.onclick = () => { panel("clients"); $("add-client").click(); };
-    cBox.append(addBtn);
-  } else {
-    for (const c of clientsCache) {
-      if (c.revoked) continue;
-      const t = tunnels.find(x => x.name === c.name);
-      const l = locals.find(x => x.name === c.name);
-      const isOnline = (t && t.state === "ready") || (l && ["connected", "running"].includes(l.state));
-      const isBusy = l && l.state === "running";
-      const g = c.grants || { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false };
-      const summary = [
-        g.allow_pty ? "PTY" : "NoPTY",
-        (g.allowed_nodes || ["local"]).join(","),
-        g.allow_remote_ingress ? ":18781✓" : "仅本机"
-      ].join("·");
-      const item = node("div", undefined, "circuit-node");
-      item.append(
-        node("i", undefined, isBusy ? "busy" : isOnline ? "online" : ""),
-        node("span", c.label || c.name),
-        node("small", summary)
-      );
-      item.onclick = () => { detailName = c.name; panel("clients"); renderTunnelDetail(); };
-      cBox.append(item);
-    }
-  }
-
-  const nodesList = fleetNodes.length ? fleetNodes : [{ name: "local", online: true, is_local: true }];
-  for (const fn of nodesList) {
-    const chip = node("div", undefined, "circuit-node" + (!fn.is_local ? " is-remote" : "") + (fn.name === activeNode ? " selected" : ""));
-    chip.append(
-      node("i", undefined, fn.online ? (fn.is_local ? "online" : "busy") : "offline"),
-      node("span", fn.is_local ? "本机 (local)" : fn.name),
-      node("small", fn.is_local ? "0ms" : (fn.online ? fn.latency_ms + "ms" : "离线"))
-    );
-    chip.onclick = () => switchActiveNode(fn.name);
-    nBox.append(chip);
-  }
-
-  const curWs = $("workspace").value;
-  if (!workspaces.length) {
-    const addWs = node("div", "＋ 添加工作区目录", "circuit-node");
-    addWs.onclick = () => panel("workspaces");
-    wBox.append(addWs);
-  } else {
-    for (const w of workspaces) {
-      const item = node("div", undefined, "circuit-node" + (w.name === curWs ? " selected" : ""));
-      item.append(
-        node("i", undefined, w.shell ? "online" : ""),
-        node("span", w.name),
-        node("small", w.shell ? "完整 Shell" : "白名单")
-      );
-      item.onclick = () => { $("workspace").value = w.name; $("workspace").onchange(); };
-      wBox.append(item);
-    }
-  }
-}
-
-async function enableWorkspaceShell(w) {
+/* ==================== WORKSPACE ROWS (MAGPIE STYLE) ==================== */
+async function toggleWorkspaceShell(w) {
   try {
     await api(nodePath("/workspaces/" + encodeURIComponent(w.name)), "PATCH", {
-      name: w.name, root: w.root, shell: true, programs: w.programs || []
+      root: w.root,
+      shell: !w.shell,
+      programs: w.programs || []
     });
-    toast("已为目录「" + w.name + "」开启完整原生 Shell 权限");
+    toast((!w.shell ? "已开启完整原生 Shell：" : "已切换为白名单模式：") + w.name);
     await refresh(true);
   } catch (e) { showError(e); }
 }
 
 async function startNewSession(mode = "pty", wsName = "") {
+  clearError();
   const targetWs = wsName || $("workspace").value || workspaces.find(w => w.shell)?.name || workspaces[0]?.name;
-  if (!targetWs) { showError(new Error("请先添加开启了完整 Shell 的工作区目录")); return; }
+  if (!targetWs) { showError(new Error("没有可用的工作区目录")); return; }
   try {
-    const ch = await api(nodePath("/sessions"), "POST", { workspace: targetWs, mode });
-    toast("已开启持久 " + (mode === "pty" ? "PTY 交互终端" : "Pipe 会话"));
+    const res = await api(nodePath("/sessions"), "POST", { workspace: targetWs, mode: mode === "pty" ? "pty" : "stream", cols: 120, rows: 36 });
+    toast("已开启持久 " + (mode === "pty" ? "PTY 终端" : "Pipe 会话") + " @" + activeNode);
     await refresh();
-    await openJob(ch.job.id);
-    $("term-stdin-input").focus();
+    await openJob((res.job || res.session || res).id);
   } catch (e) { showError(e); }
 }
 
@@ -764,54 +746,38 @@ function renderWorkspaces() {
   fillSelect($("job-ws-filter"), "全部目录");
   policy();
 
-  const grid = $("workspace-cards");
-  grid.replaceChildren();
+  const listEl = $("workspace-cards");
+  listEl.replaceChildren();
   for (const w of workspaces) {
-    const card = node("article", undefined, "ws-card");
-    const top = node("div", undefined, "ws-top");
-    const titleWrap = node("div");
-    titleWrap.append(
-      node("h3", w.name + (activeNode !== "local" ? " @ " + activeNode : "")),
-      node("div", w.root, "ws-root-path")
+    const row = node("div", undefined, "row conn");
+    row.append(brandIcon("", {
+      fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h3.2l1.6 1.8h6.2A1.5 1.5 0 0 1 17 7.3v7.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+    }));
+    const who = node("div", undefined, "who");
+    const tLine = node("div", undefined, "title-line");
+    tLine.append(node("span", w.name, "name"), node("span", w.root, "ag-ver"));
+    const st = node("div", undefined, "ag-st " + (w.shell ? "on" : "wait"));
+    st.append(
+      node("i", undefined, "ag-dot"),
+      node("span", w.shell ? "已授予完整登录 Shell 与 PTY 权限" : ("仅白名单程序: " + ((w.programs || []).join(", ") || "无")), "ag-st-t")
     );
-    top.append(titleWrap, node("span", w.shell ? "⚡ 完整 Shell / PTY" : "仅白名单程序", "tag " + (w.shell ? "active" : "running")));
-    card.append(top);
+    who.append(tLine, st);
+    row.append(who);
 
-    if (!w.shell && (w.programs || []).length) {
-      const row = node("div", undefined, "stack-row");
-      for (const p of w.programs) row.append(node("span", p, "tool-pill"));
-      card.append(row);
-    }
-
-    const foot = node("div", undefined, "ws-footer");
     if (w.shell) {
-      const ptyBtn = node("button", "开启 PTY 终端", "primary small-btn");
+      const ptyBtn = node("button", "开启终端", "secondary");
       ptyBtn.type = "button";
       ptyBtn.onclick = () => startNewSession("pty", w.name);
-      foot.append(ptyBtn);
+      row.append(ptyBtn);
     }
-    const runBtn = node("button", "去执行命令 ↗", "secondary small-btn");
-    runBtn.type = "button";
-    runBtn.onclick = () => {
-      $("workspace").value = w.name;
-      $("workspace").onchange();
-      panel("overview");
-      $("command").focus();
-    };
-    foot.append(runBtn);
 
     if (me?.admin) {
-      if (!w.shell) {
-        const shBtn = node("button", "开启完整 Shell", "secondary small-btn");
-        shBtn.type = "button";
-        shBtn.onclick = () => enableWorkspaceShell(w);
-        foot.append(shBtn);
-      }
-      const editBtn = node("button", "编辑", "quiet small-btn");
+      const editBtn = node("button", "编辑", "ag-link");
       editBtn.type = "button";
       editBtn.onclick = () => startEditWorkspace(w);
-      const delBtn = node("button", "移除", "danger small-btn");
+      const delBtn = node("button", "移除", "ag-link");
       delBtn.type = "button";
+      delBtn.style.color = "var(--red)";
       delBtn.onclick = async () => {
         if (!confirm("确定移除工作区「" + w.name + "」吗？")) return;
         try {
@@ -820,15 +786,14 @@ function renderWorkspaces() {
           await refresh(true);
         } catch (e) { showError(e); }
       };
-      foot.append(editBtn, delBtn);
+      row.append(editBtn, delBtn, makeSwitch(!!w.shell, "完整 Shell 权限", () => toggleWorkspaceShell(w)));
     }
-    card.append(foot);
-    grid.append(card);
+    listEl.append(row);
   }
-  renderCircuit();
 }
 
 function startEditWorkspace(w) {
+  $("ws-editor-box").hidden = false;
   $("ws-editing-name").value = w.name;
   $("ws-form-title").textContent = "编辑工作区：" + w.name;
   $("ws-name").value = w.name;
@@ -836,9 +801,7 @@ function startEditWorkspace(w) {
   $("ws-root").value = w.root;
   $("ws-programs").value = (w.programs || []).join(", ");
   $("ws-shell").checked = !!w.shell;
-  $("ws-submit-btn").textContent = "保存工作区修改";
-  $("ws-cancel-edit").hidden = false;
-  $("ws-editor-box").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  $("ws-submit-btn").textContent = "保存修改";
 }
 
 function resetWorkspaceEditor() {
@@ -847,12 +810,18 @@ function resetWorkspaceEditor() {
   $("ws-name").disabled = false;
   $("workspace-form").reset();
   $("ws-shell").checked = true;
-  $("ws-submit-btn").textContent = "保存工作区配置";
-  $("ws-cancel-edit").hidden = true;
+  $("ws-submit-btn").textContent = "保存工作区";
+  $("ws-editor-box").hidden = true;
 }
 
 $("ws-cancel-edit").onclick = resetWorkspaceEditor;
-$("focus-add-ws").onclick = () => { panel("workspaces"); resetWorkspaceEditor(); $("ws-name").focus(); };
+$("focus-add-ws").onclick = () => {
+  panel("workspaces");
+  resetWorkspaceEditor();
+  $("ws-editor-box").hidden = false;
+  $("ws-name").focus();
+};
+
 $("workspace-form").onsubmit = async e => {
   e.preventDefault();
   clearError();
@@ -876,47 +845,35 @@ $("workspace-form").onsubmit = async e => {
   } catch (err) { showError(err); }
 };
 
-/* ==================== LIVE TERMINAL, STREAM SEPARATION & SIGNALS ==================== */
+/* ==================== LIVE TERMINAL & SESSIONS ==================== */
 function commandLabel(j) {
   if (j.persistent) return "持久会话 (" + (j.mode || "pty").toUpperCase() + ") · " + (j.spec.command || "shell");
   return j.spec.command || j.spec.argv?.join(" ") || "";
-}
-
-function updateSlotMeter(activeCount) {
-  $("slot-label").textContent = activeCount + " / 16";
-  const leds = $("slot-leds").querySelectorAll("i");
-  const litLeds = Math.min(8, Math.ceil(activeCount / 2));
-  leds.forEach((el, idx) => el.classList.toggle("lit", idx < litLeds));
 }
 
 function renderJobs() {
   const activeJobs = jobs.filter(active);
   const activeSessions = activeJobs.filter(j => j.persistent);
   $("stat-active").textContent = activeJobs.length;
-  $("stat-active-sub").textContent = activeSessions.length + " 个持久会话 · " + (activeJobs.length - activeSessions.length) + " 个后台命令 (共 16 槽位)";
+  $("slot-label").textContent = activeJobs.length + " / 16";
+  $("stat-active-sub").textContent = activeSessions.length + " 个持久会话 · " + (activeJobs.length - activeSessions.length) + " 个运行中任务";
   $("badge-jobs").textContent = activeJobs.length || jobs.length;
-  updateSlotMeter(activeJobs.length);
 
   const feed = $("recent-feed");
   feed.replaceChildren();
-  if (!jobs.length) {
-    feed.append(node("p", "暂无会话或执行记录。点击右上角「开启持久 PTY 终端」或在左侧执行原生命令。", "empty"));
-  } else {
-    for (const j of jobs.slice(0, 6)) {
-      const item = node("div", undefined, "feed-item");
-      const main = node("div", undefined, "feed-main");
-      const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
-      main.append(
-        node("div", commandLabel(j), "feed-cmd"),
-        node("div", (j.cwd || j.spec.workspace) + (j.pid ? " · PID " + j.pid : "") + (dur ? " · " + dur : ""), "feed-sub")
-      );
-      const right = node("div", undefined, "feed-right");
-      const stText = active(j) && j.persistent ? "会话在线" : stateLabel(j.state) + (j.signal ? " (" + j.signal + ")" : "");
-      right.append(node("span", stText, "tag " + j.state));
-      item.append(main, right);
-      item.onclick = () => openJob(j.id);
-      feed.append(item);
-    }
+  for (const j of jobs.slice(0, 5)) {
+    const r = node("div", undefined, "row");
+    r.style.cursor = "pointer";
+    const who = node("div", undefined, "who");
+    const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
+    who.append(
+      node("span", commandLabel(j), "name"),
+      node("div", (j.cwd || j.spec.workspace) + (j.pid ? " · PID " + j.pid : "") + (dur ? " · " + dur : ""), "ag-ver")
+    );
+    const stText = active(j) && j.persistent ? "会话在线" : stateLabel(j.state);
+    r.append(who, node("span", stText, "tag " + j.state));
+    r.onclick = () => openJob(j.id);
+    feed.append(r);
   }
 
   const q = $("job-search").value.trim().toLowerCase();
@@ -930,34 +887,42 @@ function renderJobs() {
     return commandLabel(j).toLowerCase().includes(q) || j.id.includes(q) || String(j.pid || "").includes(q) || (j.cwd || "").toLowerCase().includes(q);
   });
 
-  $("job-rows").replaceChildren();
+  const jobList = $("job-list");
+  jobList.replaceChildren();
   $("jobs-empty").hidden = filtered.length > 0;
   for (const j of filtered) {
-    const tr = node("tr", undefined, j.id === selected ? "active-row" : "");
-    tr.dataset.job = j.id;
-    const cmdCell = node("td", commandLabel(j));
-    cmdCell.title = commandLabel(j);
-    const modeCell = node("td");
-    modeCell.append(
-      node("strong", (j.persistent ? "SESSION·" : "") + (j.mode || "exec").toUpperCase()),
-      node("div", j.cwd || j.spec.workspace, "hint")
+    const row = node("div", undefined, "row conn");
+    row.style.cursor = "pointer";
+    if (j.id === selected) row.style.background = "var(--card-2)";
+    row.append(brandIcon("", {
+      fallbackSvg: j.persistent
+        ? '<svg viewBox="0 0 20 20" fill="none"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        : '<svg viewBox="0 0 20 20" fill="none"><path d="M6 5l9 5-9 5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+    }));
+    const who = node("div", undefined, "who");
+    const tLine = node("div", undefined, "title-line");
+    tLine.append(
+      node("span", commandLabel(j), "name"),
+      node("span", (j.persistent ? "SESSION·" : "") + (j.mode || "exec").toUpperCase(), "ag-ver")
     );
-    const stateCell = node("td");
-    let badgeText = active(j) && j.persistent ? "在线交互" : stateLabel(j.state);
-    if (!active(j) && j.exit_code !== undefined) badgeText += " (exit=" + j.exit_code + ")";
-    if (j.signal) badgeText += " [" + j.signal + "]";
-    stateCell.append(node("span", badgeText, "tag " + j.state));
-
     const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
-    const actTd = node("td", undefined, "client-actions");
-    const openBtn = node("button", active(j) ? "接入终端" : "查看输出", active(j) ? "primary small-btn" : "secondary small-btn");
+    const stCls = active(j) || j.state === "succeeded" ? "on" : j.state === "cancelled" ? "wait" : "bad";
+    const st = node("div", undefined, "ag-st " + stCls);
+    st.append(node("i", undefined, "ag-dot"));
+    let stMsg = active(j) && j.persistent ? "在线交互" : stateLabel(j.state);
+    if (!active(j) && j.exit_code !== undefined) stMsg += " (exit=" + j.exit_code + ")";
+    if (j.signal) stMsg += " [" + j.signal + "]";
+    stMsg += " · " + (j.cwd || j.spec.workspace) + (dur ? " · " + dur : "");
+    st.append(node("span", stMsg, "ag-st-t"));
+    who.append(tLine, st);
+    row.append(who);
+
+    const openBtn = node("button", active(j) ? "接入终端" : "查看输出", active(j) ? "primary" : "secondary");
     openBtn.type = "button";
     openBtn.onclick = e => { e.stopPropagation(); openJob(j.id); };
-    actTd.append(openBtn);
-
-    tr.append(cmdCell, modeCell, stateCell, node("td", dur), actTd);
-    tr.onclick = () => openJob(j.id);
-    $("job-rows").append(tr);
+    row.append(openBtn);
+    row.onclick = () => openJob(j.id);
+    jobList.append(row);
   }
 }
 
@@ -997,61 +962,43 @@ $("execute-form").onsubmit = async e => {
     $("exec-stdin").value = "";
     await refresh();
     await openJob(j.id);
-  } catch (err) {
-    showError(err);
-  } finally {
-    policy();
-  }
+  } catch (err) { showError(err); } finally { b.disabled = false; policy(); }
 };
 
 function stopJobSSE() {
-  if (sseAbort) {
-    sseAbort.abort();
-    sseAbort = null;
-  }
+  if (sseAbort) { sseAbort.abort(); sseAbort = null; }
 }
 
 function applyStreamChunk(v) {
   const j = v.job;
-  offset = v.next_cursor ?? v.offset ?? offset;
-  const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
-  $("detail-title").textContent = commandLabel(j);
-  const metaParts = [
-    j.node && j.node !== "local" ? "[" + j.node + "]" : (activeNode !== "local" ? "[" + activeNode + "]" : "local"),
-    (j.mode || "exec").toUpperCase(),
-    j.pid ? "PID " + j.pid : "",
-    j.cwd || j.spec.workspace,
-    stateLabel(j.state),
-    j.exit_code !== undefined ? "exit=" + j.exit_code : "",
-    j.last_exit !== undefined ? "last_exit=" + j.last_exit : "",
-    j.signal ? "signal=" + j.signal : "",
-    dur
-  ].filter(Boolean);
+  const nodeBadge = activeNode !== "local" ? ("@" + activeNode + " · ") : "";
+  $("detail-title").textContent = nodeBadge + commandLabel(j);
+  const metaParts = ["id=" + j.id.slice(0, 12), "mode=" + (j.mode || "exec")];
+  if (j.pid) metaParts.push("pid=" + j.pid);
+  if (j.cwd) metaParts.push("cwd=" + j.cwd);
+  if (j.exit_code !== undefined && !active(j)) metaParts.push("exit=" + j.exit_code);
   $("detail-meta").textContent = metaParts.join(" · ");
 
   const isRunning = active(j);
+  const acceptsStdin = isRunning && (j.persistent || j.mode === "pty" || j.mode === "stream" || j.stdin_open);
   $("term-signal-bar").hidden = !isRunning;
-  const canWriteStdin = isRunning && (j.persistent || j.mode === "pty" || j.mode === "stream");
-  $("term-input-form").hidden = !canWriteStdin;
-  if (canWriteStdin) {
-    const shortCwd = (j.cwd || "").split("/").slice(-2).join("/") || "~";
-    $("term-prompt-cwd").textContent = shortCwd + " $";
-  }
-  $("resize-pty-btn").hidden = j.mode !== "pty";
-  if (j.mode === "pty") {
-    $("resize-pty-btn").textContent = "窗口 " + (j.cols || 120) + "×" + (j.rows || 36);
-  }
+  $("resize-pty-btn").hidden = !(isRunning && j.mode === "pty");
+  if (j.cols && j.rows) $("resize-pty-btn").textContent = j.cols + "×" + j.rows;
+  $("term-input-form").hidden = !acceptsStdin;
+  $("term-prompt-cwd").textContent = j.mode === "pty" ? ((j.cwd || "~").split("/").pop() + " %") : "stdin>";
 
-  const chunkText = activeStreamFilter === "stdout" ? (v.stdout || "") : activeStreamFilter === "stderr" ? (v.stderr || "") : (v.text || "");
-  if (chunkText) {
-    $("output").textContent = ($("output").textContent + chunkText).slice(-350000);
+  if (v.reset) $("output").textContent = "";
+  const chunk = activeStreamFilter === "stdout" ? (v.stdout || "")
+    : activeStreamFilter === "stderr" ? (v.stderr || "")
+    : (v.text || "");
+  if (chunk) {
+    $("output").textContent += chunk;
     if (autoScroll) $("output").scrollTop = $("output").scrollHeight;
   }
-  $("log-note").textContent = [
-    j.error || "",
-    "SSE 实时流游标 " + offset + " B",
-    j.truncated ? "日志已达 128 MiB 上限" : ""
-  ].filter(Boolean).join(" · ");
+  offset = v.next_cursor ?? v.offset ?? offset;
+  $("log-note").textContent = j.truncated
+    ? "较早日志已按容量上限截断。"
+    : ("SSE 实时流游标 " + offset + " B · 视图: " + activeStreamFilter);
 }
 
 async function startJobSSE(id) {
@@ -1089,7 +1036,7 @@ async function startJobSSE(id) {
         }
       }
     }
-  } catch (e) {
+  } catch {
     if (!ctrl.signal.aborted) await loadLog().catch(() => {});
   } finally {
     if (sseAbort === ctrl) sseAbort = null;
@@ -1098,50 +1045,83 @@ async function startJobSSE(id) {
 
 async function openJob(id) {
   stopJobSSE();
+  panel("jobs");
   selected = id;
   offset = 0;
   $("output").textContent = "";
-  $("log-note").textContent = "";
   $("detail").hidden = false;
-  panel("jobs");
   renderJobs();
-  await loadLog().catch(showError);
-  const j = jobs.find(x => x.id === id);
-  if (!j || active(j)) startJobSSE(id);
+  await loadLog();
+  const cur = jobs.find(j => j.id === id);
+  if (!cur || active(cur)) startJobSSE(id);
+  if (!$("term-input-form").hidden) $("term-stdin-input").focus();
 }
 
 async function loadLog() {
-  if (!selected || polling || !me) return;
-  polling = true;
-  const id = selected;
+  if (!selected || loading) return;
+  loading = true;
   try {
-    const v = await api(nodePath("/jobs/" + id + "/logs?offset=" + offset + "&stream=" + activeStreamFilter));
-    if (id !== selected) return;
+    const base = "/jobs/" + encodeURIComponent(selected) + "/logs?offset=" + offset + "&stream=" + activeStreamFilter;
+    const v = await api(nodePath(base));
     applyStreamChunk(v);
-  } finally {
-    polling = false;
-  }
+  } finally { loading = false; }
 }
 
 for (const b of document.querySelectorAll("#stream-filter-tabs .seg")) {
-  b.onclick = async () => {
+  b.onclick = () => {
     activeStreamFilter = b.dataset.stream;
     for (const x of document.querySelectorAll("#stream-filter-tabs .seg")) x.classList.toggle("active", x === b);
     stopJobSSE();
     offset = 0;
     $("output").textContent = "";
-    await loadLog().catch(showError);
-    if (selected) startJobSSE(selected);
+    loadLog().then(() => { if (selected) startJobSSE(selected); }).catch(showError);
   };
 }
-
+$("copy-output").onclick = async () => {
+  try { await navigator.clipboard.writeText($("output").textContent); toast("已复制终端输出"); } catch {}
+};
+$("toggle-autoscroll").onclick = () => {
+  autoScroll = !autoScroll;
+  $("toggle-autoscroll").classList.toggle("active", autoScroll);
+};
+for (const btn of document.querySelectorAll("#term-signal-bar [data-sig]")) {
+  btn.onclick = async () => {
+    if (!selected) return;
+    const sig = btn.dataset.sig;
+    try {
+      await api(nodePath("/jobs/" + encodeURIComponent(selected) + "/io"), "POST", sig === "EOF" ? { eof: true } : { signal: sig });
+      toast("已发送 " + sig);
+      setTimeout(() => { loadLog().catch(() => {}); refresh().catch(() => {}); }, 180);
+    } catch (e) { showError(e); }
+  };
+}
+$("resize-pty-btn").onclick = async () => {
+  if (!selected) return;
+  const val = prompt("输入伪终端列×行（例如 140x40）：", "140x40");
+  if (!val) return;
+  const m = val.trim().match(/^(\d+)\s*[xX×,]\s*(\d+)$/);
+  if (!m) { showError(new Error("格式示例：140x40")); return; }
+  try {
+    await api(nodePath("/jobs/" + encodeURIComponent(selected) + "/io"), "POST", { cols: Number(m[1]), rows: Number(m[2]) });
+    toast("已调整窗口尺寸：" + m[1] + "×" + m[2]);
+    await loadLog();
+  } catch (e) { showError(e); }
+};
+$("stop-job").onclick = async () => {
+  if (!selected) return;
+  try {
+    await api(nodePath("/jobs/" + encodeURIComponent(selected) + "/stop"), "POST");
+    await refresh();
+    await loadLog();
+  } catch (err) { showError(err); }
+};
 $("term-input-form").onsubmit = async e => {
   e.preventDefault();
   if (!selected) return;
   const raw = $("term-stdin-input").value;
   $("term-stdin-input").value = "";
   try {
-    await api(nodePath("/jobs/" + selected + "/io"), "POST", {
+    await api(nodePath("/jobs/" + encodeURIComponent(selected) + "/io"), "POST", {
       stdin: raw + "\n",
       cursor: offset,
       stream: activeStreamFilter,
@@ -1152,91 +1132,18 @@ $("term-input-form").onsubmit = async e => {
   } catch (err) { showError(err); }
 };
 
-for (const btn of document.querySelectorAll("#term-signal-bar [data-sig]")) {
-  btn.onclick = async () => {
-    if (!selected) return;
-    try {
-      await api(nodePath("/jobs/" + selected + "/io"), "POST", {
-        signal: btn.dataset.sig,
-        cursor: offset,
-        wait_ms: 150
-      });
-      toast("已发送信号：" + btn.dataset.sig);
-      await loadLog();
-      await refresh();
-    } catch (e) { showError(e); }
-  };
+/* ==================== MAGPIE BENCHMARK AGENT VIEW ==================== */
+$("agent-fold-btn").onclick = () => {
+  agentFoldOpen = !agentFoldOpen;
+  $("agent-fold-btn").setAttribute("aria-expanded", agentFoldOpen ? "true" : "false");
+  $("agent-fold-wrap").classList.toggle("open", agentFoldOpen);
+  updateFoldLabel();
+};
+
+function updateFoldLabel(unwiredCount) {
+  const n = unwiredCount ?? $("agents-unwired").children.length;
+  $("agent-fold-label").textContent = agentFoldOpen ? "收起" : ("未设置 (" + n + ")");
 }
-
-$("resize-pty-btn").onclick = async () => {
-  const j = jobs.find(x => x.id === selected);
-  if (!j) return;
-  const cur = (j.cols || 120) + "x" + (j.rows || 36);
-  const input = prompt("输入新的伪终端尺寸 (列x行，触发 SIGWINCH)：", cur === "120x36" ? "160x48" : "120x36");
-  if (!input) return;
-  const m = input.trim().match(/^(\d+)\s*[xX×,]\s*(\d+)$/);
-  if (!m) { showError(new Error("格式示例：160x48")); return; }
-  try {
-    await api(nodePath("/jobs/" + selected + "/io"), "POST", { cols: Number(m[1]), rows: Number(m[2]) });
-    toast("已调整 PTY 窗口尺寸为 " + m[1] + "×" + m[2]);
-    await loadLog();
-  } catch (e) { showError(e); }
-};
-
-$("stop-job").onclick = async () => {
-  try {
-    await api(nodePath("/jobs/" + selected + "/stop"), "POST");
-    toast("已发送终止请求");
-    await loadLog();
-    await refresh();
-  } catch (e) { showError(e); }
-};
-$("copy-output").onclick = async () => {
-  try { await navigator.clipboard.writeText($("output").textContent); toast("已复制终端输出"); } catch {}
-};
-$("toggle-autoscroll").onclick = () => {
-  autoScroll = !autoScroll;
-  $("toggle-autoscroll").classList.toggle("active", autoScroll);
-};
-
-async function refresh(forceMeta = false) {
-  if (!me || loading) return;
-  loading = true;
-  try {
-    const [wsList, jobList] = await Promise.all([
-      api(nodePath("/workspaces")),
-      api(nodePath("/jobs"))
-    ]);
-    workspaces = wsList;
-    jobs = jobList;
-    renderWorkspaces();
-    renderJobs();
-    const now = Date.now();
-    if (forceMeta || now - lastMetaFetch > 6000) {
-      lastMetaFetch = now;
-      api(nodePath("/runtime")).then(rt => {
-        runtimeInfo = rt;
-        $("host-mini-meta").textContent = (rt.os || "") + "/" + (rt.arch || "") + " · " + (rt.hostname || activeNode);
-      }).catch(() => {});
-      refreshFleet(forceMeta).catch(() => {});
-    }
-    if (me.admin) await refreshClients();
-  } finally {
-    loading = false;
-  }
-}
-
-/* ==================== CLIENTS & INDEPENDENT THREE-PILLAR GRANTS ==================== */
-const localGuides = {
-  gemini: ["Gemini", "在 Gemini Mac App 中进入自定义关联应用 → 本地 MCP，粘贴下方零密钥启动命令即可。"],
-  claude: ["Claude Desktop", "将下方 mcpServers 条目合并至 claude_desktop_config.json 并重载。"],
-  codex: ["Codex", "在 Codex MCP 设置中添加命令，或将下方 TOML 追加到 ~/.codex/config.toml。"],
-  cursor: ["Cursor", "在 Cursor MCP 设置中添加本地 MCP，或合并到 ~/.cursor/mcp.json。"],
-  vscode: ["VS Code", "在 VS Code 添加 MCP 服务器入口选择 Command (stdio)，粘贴启动命令。"]
-};
-let locals = [];
-const geminiSetupFeedback = new Map();
-const isLocal = p => Object.hasOwn(localGuides, p);
 
 function renderGrantNodeCheckboxes(container, selectedNodes = ["local"]) {
   if (!container) return;
@@ -1265,21 +1172,11 @@ function collectCheckedNodes(container) {
 
 function localState(c) {
   return ({
-    revoked: "已撤销", connected: "在线", running: "执行中",
-    disconnected: "已断开", error: "连接超时", awaiting: "等待客户端接入"
-  })[c.state] || "未知";
+    revoked: "已撤销", connected: "已接入 · 实时在线", running: "已接入 · 执行中",
+    disconnected: "已配置 · 离线待命", error: "连接异常", awaiting: "已生成配置 · 等待客户端启动"
+  })[c.state] || "已配置";
 }
-function localTag(c) {
-  return ["connected", "running"].includes(c.state) ? "active" : c.state === "error" ? "failed" : c.state === "awaiting" ? "running" : "";
-}
-function copyControl(text, label) {
-  const b = node("button", label, "secondary");
-  b.type = "button";
-  b.onclick = async () => {
-    try { await navigator.clipboard.writeText(text); b.textContent = "已复制"; toast("已复制到剪贴板"); } catch (e) { showError(e); }
-  };
-  return b;
-}
+
 function configFor(c) {
   const n = "quickrun-" + c.name, v = { command: c.executable, args: c.args };
   if (c.provider === "codex") return "[mcp_servers." + JSON.stringify(n) + "]\ncommand = " + JSON.stringify(v.command) + "\nargs = " + JSON.stringify(v.args);
@@ -1287,65 +1184,395 @@ function configFor(c) {
   return "";
 }
 
+function copyControl(text, label = "复制") {
+  const b = node("button", label, "secondary");
+  b.type = "button";
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = "已复制"; toast("已复制到剪贴板"); } catch (e) { showError(e); }
+  };
+  return b;
+}
+
+const tunnelState = s => ({
+  ready: "已接入 · MCP 隧道就绪", awaiting: "隧道在线 · 等待发现", discovery_failed: "工具发现异常",
+  starting: "隧道启动中", connecting: "隧道连接中", stopped: "已暂停", revoked: "已撤销", error: "隧道异常"
+}[s] || s);
+
+function detectIconForClient(c, t, local) {
+  if (t) return { src: "/icons/openai.svg", mono: true };
+  if (local) {
+    if (c.name.includes("claude-code")) return { src: "/icons/claudecode-color.svg", tile: true };
+    if (c.name.includes("antigravity")) return { src: "/icons/antigravity-color.svg" };
+    if (c.name.includes("opencode")) return { src: "/icons/opencode.svg", mono: true };
+    if (c.name.includes("zed")) return { src: "/icons/zed.svg", mono: true };
+    const g = localGuides[local.provider];
+    if (g) return { src: g[2], tile: !!g[3], mono: !!g[4] };
+  }
+  return { src: "" };
+}
+
+async function patchClientGrants(c, nextPatch) {
+  const g = c.grants || { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false };
+  await api("/clients/" + encodeURIComponent(c.name), "PATCH", {
+    label: nextPatch.label ?? (c.label || c.name),
+    workspace: nextPatch.workspace ?? c.workspace,
+    grants: {
+      allow_pty: nextPatch.allow_pty ?? !!g.allow_pty,
+      allow_remote_ingress: nextPatch.allow_remote_ingress ?? !!g.allow_remote_ingress,
+      allowed_nodes: nextPatch.allowed_nodes ?? (g.allowed_nodes || ["local"])
+    }
+  });
+  await refreshClients();
+}
+
+function buildAgentInlineExpansion(c, t, local) {
+  const exp = node("div", undefined, "ag-exp");
+  const grid = node("div", undefined, "ag-settings");
+  const g = c.grants || { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false };
+
+  const addKV = (label, contentBuilder) => {
+    const kv = node("div", undefined, "ag-kv");
+    const v = node("div", undefined, "ag-v");
+    contentBuilder(v);
+    kv.append(node("div", label, "ag-k"), v);
+    grid.append(kv);
+  };
+
+  addKV("三权独立边界", v => {
+    const line = node("div", undefined, "ag-vl");
+    const ptyWrap = node("label", undefined, "check-chip");
+    const ptyCb = document.createElement("input");
+    ptyCb.type = "checkbox";
+    ptyCb.checked = !!g.allow_pty;
+    ptyCb.onchange = () => patchClientGrants(c, { allow_pty: ptyCb.checked }).then(() => toast("已更新 PTY 权限")).catch(showError);
+    ptyWrap.append(ptyCb, node("span", "允许持久 PTY 终端"));
+
+    const ingWrap = node("label", undefined, "check-chip");
+    const ingCb = document.createElement("input");
+    ingCb.type = "checkbox";
+    ingCb.checked = !!g.allow_remote_ingress;
+    ingCb.onchange = () => patchClientGrants(c, { allow_remote_ingress: ingCb.checked }).then(() => toast("已更新 :18781 远程口权限")).catch(showError);
+    ingWrap.append(ingCb, node("span", "允许 :18781 远程入口"));
+
+    line.append(ptyWrap, ingWrap);
+    v.append(line);
+
+    const nodeLine = node("div", undefined, "ag-vl");
+    const curNodes = new Set(g.allowed_nodes || ["local"]);
+    const allNodeNames = ["local", ...fleetNodes.filter(n => !n.is_local).map(n => n.name)];
+    for (const nn of allNodeNames) {
+      const chip = node("label", undefined, "check-chip");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = curNodes.has(nn) || curNodes.has("*");
+      cb.onchange = () => {
+        const next = new Set(curNodes);
+        next.delete("*");
+        if (cb.checked) next.add(nn); else next.delete(nn);
+        const arr = [...next];
+        patchClientGrants(c, { allowed_nodes: arr.length ? arr : ["local"] }).then(() => toast("已更新允许调度的节点")).catch(showError);
+      };
+      chip.append(cb, node("span", "节点: " + nn));
+      nodeLine.append(chip);
+    }
+    v.append(nodeLine);
+  });
+
+  if (local && !c.revoked) {
+    addKV("本地启动命令", v => {
+      const line = node("div", undefined, "ag-vl");
+      line.append(node("code", local.command, "ag-code"), copyControl(local.command, "复制命令"));
+      if (local.provider === "gemini") {
+        const launch = node("button", "复制并打开 Gemini", "primary");
+        launch.type = "button";
+        launch.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(local.command);
+            await api("/integrations/local/" + encodeURIComponent(local.name) + "/open-gemini", "POST");
+            toast("已复制命令并唤起 Gemini.app");
+          } catch (e) { showError(e); }
+        };
+        line.append(launch);
+      }
+      v.append(line);
+      const cfg = configFor(local);
+      if (cfg) {
+        v.append(node("pre", cfg, "ag-code"), node("div", undefined, "ag-vl"));
+        v.lastChild.append(copyControl(cfg, "复制配置片段"));
+      }
+    });
+  }
+
+  if (t) {
+    addKV("OpenAI 隧道", v => {
+      const line = node("div", undefined, "ag-vl");
+      line.append(node("code", t.tunnel_id, "ag-code"), copyControl(t.tunnel_id, "复制隧道 ID"));
+      if (!t.revoked) {
+        const rot = node("button", "更换 API Key", "secondary");
+        rot.type = "button";
+        rot.onclick = () => {
+          rotateName = t.name;
+          $("rotate-name").textContent = t.name;
+          $("rotate-key").value = "";
+          $("rotate-card").hidden = false;
+          $("rotate-key").focus();
+        };
+        line.append(rot);
+      }
+      v.append(line);
+    });
+  }
+
+  addKV("管理", v => {
+    const line = node("div", undefined, "ag-vl");
+    const editBtn = node("button", "重命名 / 高级编辑", "secondary");
+    editBtn.type = "button";
+    editBtn.onclick = () => openEditClientModal(c);
+    line.append(editBtn);
+
+    if (!c.revoked) {
+      const revBtn = node("button", "撤销令牌", "danger");
+      revBtn.type = "button";
+      revBtn.onclick = async () => {
+        if (!confirm("确定撤销「" + c.name + "」并终止其活跃任务吗？")) return;
+        try { await api("/clients/" + encodeURIComponent(c.name) + "/revoke", "POST"); await refreshClients(); } catch (e) { showError(e); }
+      };
+      line.append(revBtn);
+    }
+
+    const delBtn = node("button", "移除", "danger");
+    delBtn.type = "button";
+    delBtn.onclick = async () => {
+      if (!confirm("确定删除客户端「" + c.name + "」吗？")) return;
+      try {
+        await api("/clients/" + encodeURIComponent(c.name), "DELETE");
+        expandedAgents.delete(c.name);
+        if (detailName === c.name) { detailName = ""; renderTunnelDetail(); }
+        await refreshClients();
+      } catch (e) { showError(e); }
+    };
+    line.append(delBtn);
+    v.append(line);
+  });
+
+  exp.append(grid);
+  return exp;
+}
+
+function openEditClientModal(c) {
+  const g = c.grants || { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false };
+  editClientID = c.name;
+  $("edit-client-id").textContent = "标识 ID：" + c.name;
+  $("edit-client-label").value = c.label || c.name;
+  const localWs = fleetNodes.find(n => n.is_local)?.workspaces || workspaces;
+  const sel = $("edit-client-workspace");
+  sel.replaceChildren();
+  for (const w of localWs) { const o = node("option", w.name); o.value = w.name; sel.append(o); }
+  sel.value = c.workspace;
+  $("edit-grant-pty").checked = !!g.allow_pty;
+  $("edit-grant-ingress").checked = !!g.allow_remote_ingress;
+  renderGrantNodeCheckboxes($("edit-grant-nodes"), g.allowed_nodes || ["local"]);
+  $("edit-client-card").hidden = false;
+  $("edit-client-label").focus();
+}
+
+function buildWorkspaceSelectPill(selectedWs, onChange) {
+  const wrap = node("div", undefined, "field ag-start");
+  const ic = document.createElement("span");
+  ic.style.cssText = "display:inline-flex;color:var(--muted);flex:none";
+  ic.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none"><path d="M2.2 4.4A1.2 1.2 0 0 1 3.4 3.2h2.6l1.3 1.5h5.3a1.2 1.2 0 0 1 1.2 1.2v5.7a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+  const localWs = fleetNodes.find(n => n.is_local)?.workspaces || workspaces;
+  const sel = document.createElement("select");
+  for (const w of localWs) {
+    const o = node("option", w.name);
+    o.value = w.name;
+    sel.append(o);
+  }
+  if (selectedWs && localWs.some(w => w.name === selectedWs)) sel.value = selectedWs;
+  if (onChange) sel.onchange = () => onChange(sel.value);
+  wrap.append(ic, sel);
+  return { wrap, sel };
+}
+
+function renderClients(clients) {
+  const wiredBox = $("agents-wired");
+  const unwiredBox = $("agents-unwired");
+  wiredBox.replaceChildren();
+  unwiredBox.replaceChildren();
+  $("client-rows").replaceChildren();
+  $("clients-empty").hidden = clients.length > 0;
+
+  const activePresetKeys = new Set();
+
+  for (const c of clients) {
+    const t = tunnels.find(x => x.name === c.name);
+    const local = locals.find(x => x.name === c.name);
+    const g = c.grants || { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false };
+
+    if (t) activePresetKeys.add("chatgpt");
+    else if (local) {
+      for (const pr of agentPresets) {
+        if (c.name === pr.defaultId || c.name.startsWith(pr.key)) activePresetKeys.add(pr.key);
+      }
+    }
+
+    const row = node("div", undefined, "row agent conn");
+    const icMeta = detectIconForClient(c, t, local);
+    row.append(brandIcon(icMeta.src, icMeta));
+
+    const who = node("div", undefined, "who");
+    const tLine = node("div", undefined, "title-line");
+    const kindText = t ? "OpenAI 安全隧道" : local ? (localGuides[local.provider]?.[0] + " · 本地 stdio") : "Bearer 令牌";
+    tLine.append(node("span", c.label || c.name, "name"), node("span", c.name + " · " + kindText, "ag-ver"));
+
+    const isOnline = !c.revoked && ((t && t.state === "ready") || (local && ["connected", "running"].includes(local.state)) || (!t && !local));
+    const isErr = c.revoked || (t && ["error", "discovery_failed"].includes(t.state)) || (local && local.state === "error");
+    const st = node("div", undefined, "ag-st " + (isErr ? "bad" : isOnline ? "on" : "wait"));
+    st.append(node("i", undefined, "ag-dot"));
+    const statusStr = c.revoked ? "已撤销" : t ? tunnelState(t.state) : local ? localState(local) : "已签发令牌";
+    st.append(
+      node("span", statusStr, "ag-st-t"),
+      node("span", g.allow_pty ? "PTY ✓" : "无 PTY", "ag-acc"),
+      node("span", "节点: " + (g.allowed_nodes || ["local"]).join(","), "ag-acc"),
+      node("span", g.allow_remote_ingress ? ":18781 已开" : "仅本机口", "ag-acc")
+    );
+    who.append(tLine, st);
+    row.append(who);
+
+    const isExp = expandedAgents.has(c.name);
+    const detBtn = node("button", isExp ? "收起 ▴" : "详情 ›", "ag-link" + (isExp ? " open" : ""));
+    detBtn.type = "button";
+    detBtn.onclick = () => {
+      if (expandedAgents.has(c.name)) expandedAgents.delete(c.name);
+      else expandedAgents.add(c.name);
+      renderClients(clientsCache);
+    };
+    row.append(detBtn);
+
+    const { wrap: wsPill } = buildWorkspaceSelectPill(c.workspace, nextWs => {
+      patchClientGrants(c, { workspace: nextWs }).then(() => toast(c.name + " 已切换至目录 " + nextWs)).catch(showError);
+    });
+    row.append(wsPill);
+
+    const swOn = !c.revoked && (!t || t.enabled);
+    const sw = makeSwitch(swOn, "启用或停用 " + c.name, async () => {
+      if (t && !c.revoked) {
+        const act = t.enabled ? "stop" : "start";
+        try {
+          await api("/integrations/chatgpt/" + encodeURIComponent(c.name) + "/" + act, "POST");
+          await refreshClients();
+        } catch (e) { showError(e); }
+      } else if (!c.revoked) {
+        if (!confirm("关闭开关将撤销「" + c.name + "」的当前接入，确定继续吗？")) return;
+        try {
+          await api("/clients/" + encodeURIComponent(c.name), "DELETE");
+          expandedAgents.delete(c.name);
+          await refreshClients();
+        } catch (e) { showError(e); }
+      }
+    });
+    row.append(sw);
+
+    if (isExp) row.append(buildAgentInlineExpansion(c, t, local));
+    wiredBox.append(row);
+
+    /* Keep hidden #client-rows mirror for programmatic compatibility */
+    const tr = node("tr");
+    tr.append(
+      node("td", c.label || c.name),
+      node("td", g.allow_pty ? "PTY ✓" : "无 PTY"),
+      node("td", g.allow_remote_ingress ? ":18781 已开" : "仅本机口")
+    );
+    const editMirror = node("button", "编辑", "secondary");
+    editMirror.type = "button";
+    editMirror.onclick = () => openEditClientModal(c);
+    const tdAct = node("td");
+    tdAct.append(editMirror);
+    tr.append(tdAct);
+    $("client-rows").append(tr);
+  }
+
+  /* Render Unconfigured Preset Agents in Magpie's Folded Section */
+  let unwiredCount = 0;
+  for (const pr of agentPresets) {
+    if (activePresetKeys.has(pr.key)) continue;
+    unwiredCount++;
+    const row = node("div", undefined, "row agent conn unplugged");
+    row.append(brandIcon(pr.icon, { tile: pr.tile, mono: pr.mono }));
+
+    const who = node("div", undefined, "who");
+    const tLine = node("div", undefined, "title-line");
+    tLine.append(node("span", pr.title, "name"), node("span", pr.ver, "ag-ver"));
+    const st = node("div", undefined, "ag-st");
+    st.append(node("i", undefined, "ag-dot"), node("span", pr.hint, "ag-st-t"));
+    who.append(tLine, st);
+    row.append(who);
+
+    const { wrap: wsPill, sel: wsSel } = buildWorkspaceSelectPill(workspaces[0]?.name);
+    row.append(wsPill);
+
+    const sw = makeSwitch(false, "接入 " + pr.title, async () => {
+      const chosenWs = wsSel.value || workspaces[0]?.name;
+      if (!chosenWs) { showError(new Error("请先创建一个工作区目录")); return; }
+      if (pr.provider === "chatgpt" || pr.provider === "generic") {
+        $("client-editor").hidden = false;
+        $("client-form").reset();
+        $("new-grant-pty").checked = true;
+        renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
+        selectProvider(pr.provider);
+        $("client-name").value = pr.defaultId;
+        $("client-workspace").value = chosenWs;
+        $("client-editor").scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return;
+      }
+      try {
+        const allNodes = ["local", ...fleetNodes.filter(n => !n.is_local).map(n => n.name)];
+        const v = await api("/integrations/local", "POST", {
+          name: pr.defaultId,
+          provider: pr.provider,
+          workspace: chosenWs,
+          grants: { allow_pty: true, allow_remote_ingress: false, allowed_nodes: allNodes }
+        });
+        expandedAgents.add(v.name);
+        toast("已启用 " + pr.title + " · 展开查看接入命令");
+        await refreshClients();
+      } catch (e) { showError(e); }
+    });
+    row.append(sw);
+    unwiredBox.append(row);
+  }
+
+  updateFoldLabel(unwiredCount);
+}
+
 function renderLocalDetail(c, el) {
-  const head = node("div", undefined, "card-head compact"), title = node("div");
-  title.append(node("h2", c.name), node("p", localGuides[c.provider][0] + " · 本地 stdio MCP"));
+  const head = node("div", undefined, "card-head"), title = node("div");
+  title.append(node("h2", c.name), node("p", (localGuides[c.provider]?.[0] || c.provider) + " · 本地 stdio MCP"));
   const close = node("button", "关闭", "quiet");
   close.type = "button";
   close.onclick = () => { detailName = ""; renderTunnelDetail(); };
   head.append(title, close);
-  el.append(
-    head,
-    node("span", localState(c), "tag " + localTag(c)),
-    node("p", c.status_message || ""),
-    node("p", "在线会话：" + (c.session_count || 0) + " · 活跃任务：" + (c.active_jobs || 0)),
-    node("p", c.last_seen ? "最近心跳：" + new Date(c.last_seen).toLocaleString("zh-CN") : "尚未收到此客户端的 MCP 握手或调用。")
-  );
-  if (c.revoked) return;
-  el.append(node("p", localGuides[c.provider][1]));
-  if (c.provider === "gemini") {
-    const block = node("div", undefined, "connection");
-    block.append(node("label", "快捷接入"));
-    const actRow = node("div", undefined, "client-actions");
-    const launch = node("button", "复制命令并打开 Gemini", "primary");
-    launch.type = "button";
-    const check = node("button", "检查本地配置", "secondary");
-    check.type = "button";
-    const msg = node("p", geminiSetupFeedback.get(c.name) || "一键复制命令并唤起 Gemini Mac App。", "hint");
-    const report = t => { geminiSetupFeedback.set(c.name, t); msg.textContent = t; };
-    launch.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(c.command);
-        await api("/integrations/local/" + encodeURIComponent(c.name) + "/open-gemini", "POST");
-        report("命令已复制，Gemini 已打开；在本地 MCP 中粘贴并点击 Next。");
-      } catch (e) { report(e.message || String(e)); }
-    };
-    check.onclick = async () => {
-      try {
-        const v = await api("/integrations/local/" + encodeURIComponent(c.name) + "/gemini-config");
-        report(v.message + (v.count ? " 匹配记录：" + v.count : ""));
-      } catch (e) { report(e.message || String(e)); }
-    };
-    actRow.append(launch, check);
-    block.append(actRow, msg);
-    el.append(block);
-  }
+  el.append(head);
   const row = node("div", undefined, "connection");
-  row.append(node("label", "启动命令"), node("code", c.command), copyControl(c.command, "复制完整命令"));
+  row.append(node("code", c.command, "ag-code"), copyControl(c.command, "复制完整命令"));
   el.append(row);
-  const cfg = configFor(c);
-  if (cfg) {
-    const block = node("div", undefined, "connection");
-    block.append(node("label", "配置片段"), node("pre", cfg), copyControl(cfg, "复制配置"));
-    el.append(block);
-  }
 }
 
-let provider = "chatgpt", tunnelAvailable = false, tunnels = [], detailName = "", rotateName = "", clientSubmitting = false;
-const tunnelState = s => ({
-  ready: "MCP 已发现", awaiting: "隧道在线 · 等待发现", discovery_failed: "工具发现异常",
-  starting: "启动中", connecting: "连接中", stopped: "已停止", revoked: "已撤销", error: "异常"
-}[s] || s);
+function renderTunnelDetail() {
+  const t = tunnels.find(x => x.name === detailName), c = $("client-detail");
+  c.replaceChildren();
+  const local = locals.find(x => x.name === detailName);
+  c.hidden = !t && !local;
+  if (local) { renderLocalDetail(local, c); return; }
+  if (!t) return;
+  const head = node("div", undefined, "card-head"), title = node("div");
+  title.append(node("h2", t.name), node("p", "ChatGPT · OpenAI 安全隧道"));
+  const close = node("button", "关闭", "quiet");
+  close.type = "button";
+  close.onclick = () => { closeRotate(); detailName = ""; renderTunnelDetail(); };
+  head.append(title, close);
+  c.append(head, node("span", tunnelState(t.state), "tag active"));
+}
 
 function selectProvider(value) {
   provider = value;
@@ -1362,7 +1589,6 @@ function selectProvider(value) {
   else if (local) $("new-grant-ingress").checked = false;
   $("client-submit").textContent = chat ? "创建并启动隧道" : local ? "生成接入配置" : "签发客户端令牌";
   $("client-submit").disabled = chat && !tunnelAvailable;
-  $("client-name").placeholder = chat ? "chatgpt-personal" : local ? value + "-local" : "tailscale-mcp";
   $("issued").hidden = true;
 }
 
@@ -1387,86 +1613,18 @@ function closeRotate() { rotateName = ""; $("rotate-key").value = ""; $("rotate-
 $("rotate-cancel").onclick = closeRotate;
 $("rotate-form").onsubmit = async e => {
   e.preventDefault();
-  const b = e.target.querySelector("button");
-  b.disabled = true;
   try {
     const v = await api("/integrations/chatgpt/" + encodeURIComponent(rotateName) + "/rotate", "POST", { runtime_key: $("rotate-key").value.trim() });
     closeRotate();
     await refreshClients();
     if (v.state === "error") showError(new Error(v.message));
-  } catch (err) { showError(err); } finally { b.disabled = false; }
+  } catch (err) { showError(err); }
 };
 
-function renderTunnelDetail() {
-  const t = tunnels.find(x => x.name === detailName), c = $("client-detail");
-  c.replaceChildren();
-  const local = locals.find(x => x.name === detailName);
-  c.hidden = !t && !local;
-  if (local) { renderLocalDetail(local, c); return; }
-  if (!t) return;
-  const head = node("div", undefined, "card-head compact"), title = node("div");
-  title.append(node("h2", t.name), node("p", "ChatGPT · OpenAI 安全 MCP 隧道"));
-  const close = node("button", "关闭", "quiet");
-  close.type = "button";
-  close.onclick = () => { closeRotate(); detailName = ""; renderTunnelDetail(); };
-  head.append(title, close);
-  c.append(head, node("span", tunnelState(t.state), "tag " + (t.state === "ready" ? "active" : ["error", "discovery_failed"].includes(t.state) ? "failed" : "running")), node("p", t.message || ""));
-  const row = node("div", undefined, "connection"), id = node("code", t.tunnel_id), copy = node("button", "复制隧道 ID", "secondary");
-  copy.type = "button";
-  copy.onclick = async () => { try { await navigator.clipboard.writeText(t.tunnel_id); copy.textContent = "已复制"; } catch (e) { showError(e); } };
-  row.append(node("label", "隧道 ID"), id, copy);
-  c.append(row);
-  if (!t.revoked) {
-    const rotate = node("button", "更新运行时密钥", "secondary");
-    rotate.type = "button";
-    rotate.onclick = () => {
-      rotateName = t.name;
-      $("rotate-name").textContent = t.name;
-      $("rotate-key").value = "";
-      $("rotate-card").hidden = false;
-      $("rotate-key").focus();
-    };
-    c.append(rotate);
-  }
-  const link = node("a", "打开 ChatGPT 插件设置 ↗", "secondary link-button");
-  link.href = "https://chatgpt.com/#settings/Connectors";
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  c.append(link);
-}
-
-async function refreshClients() {
-  const [cr, tr, lr] = await Promise.allSettled([api("/clients"), api("/integrations/chatgpt"), api("/integrations/local")]);
-  if (cr.status !== "fulfilled") throw cr.reason;
-  clientsCache = cr.value;
-  if (lr.status === "fulfilled") locals = lr.value;
-  if (tr.status === "fulfilled") { tunnels = tr.value.tunnels; tunnelAvailable = tr.value.available; }
-  $("tunnel-availability").textContent = tunnelAvailable
-    ? "已检测到官方 tunnel-client，可自动启动托管服务。"
-    : "未检测到 tunnel-client。请安装：brew install openai/tools/tunnel-client";
-  $("client-submit").disabled = clientSubmitting || (provider === "chatgpt" && !tunnelAvailable);
-
-  const activeClients = clientsCache.filter(c => !c.revoked);
-  const onlineSessions = locals.filter(l => ["connected", "running"].includes(l.state)).length + tunnels.filter(t => t.state === "ready").length;
-  $("badge-clients").textContent = activeClients.length;
-  $("stat-clients").textContent = onlineSessions + " / " + activeClients.length;
-  $("stat-clients-sub").textContent = onlineSessions ? (onlineSessions + " 个客户端实时在线") : (activeClients.length + " 个已授权客户端待命");
-
-  renderClients(clientsCache);
-  renderTunnelDetail();
-  renderCircuit();
-  if (tr.status === "rejected" || lr.status === "rejected") {
-    throw new Error("部分连接状态读取失败，已保留客户端列表，请重试。");
-  }
-}
-
-let editClientID = "";
 function closeEditClient() { editClientID = ""; $("edit-client-card").hidden = true; }
 $("edit-client-cancel").onclick = closeEditClient;
 $("edit-client-form").onsubmit = async e => {
   e.preventDefault();
-  const b = e.target.querySelector("button");
-  b.disabled = true;
   clearError();
   try {
     await api("/clients/" + encodeURIComponent(editClientID), "PATCH", {
@@ -1479,110 +1637,10 @@ $("edit-client-form").onsubmit = async e => {
       }
     });
     closeEditClient();
-    toast("已更新客户端及独立权限开关");
+    toast("已保存权限修改");
     await refreshClients();
-  } catch (err) { showError(err); } finally { b.disabled = false; }
+  } catch (err) { showError(err); }
 };
-
-function renderClients(clients) {
-  $("client-rows").replaceChildren();
-  $("clients-empty").hidden = clients.length > 0;
-  for (const c of clients) {
-    const t = tunnels.find(x => x.name === c.name), local = locals.find(x => x.name === c.name), tr = node("tr");
-    const nameCell = node("td");
-    nameCell.append(node("strong", c.label || c.name));
-    if (c.label && c.label !== c.name) nameCell.append(node("div", c.name, "hint"));
-    tr.append(nameCell, node("td", t ? "ChatGPT" : local ? localGuides[local.provider][0] : "远程/通用令牌"), node("td", c.workspace));
-
-    const g = c.grants || { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false };
-    const grantsTd = node("td");
-    const gWrap = node("div", undefined, "grant-badges");
-    gWrap.append(
-      node("span", g.allow_pty ? "PTY ✓" : "无 PTY", "grant-pill " + (g.allow_pty ? "on" : "")),
-      node("span", "节点: " + (g.allowed_nodes || ["local"]).join(","), "grant-pill " + ((g.allowed_nodes || []).some(n => n !== "local") ? "blue" : "")),
-      node("span", g.allow_remote_ingress ? ":18781 已开" : "仅本机口", "grant-pill " + (g.allow_remote_ingress ? "warn" : ""))
-    );
-    grantsTd.append(gWrap);
-    tr.append(grantsTd);
-
-    const state = node("td");
-    const stateText = t ? tunnelState(t.state) : local ? localState(local) : c.revoked ? "已撤销" : "已授权";
-    const tagCls = c.revoked ? "" : t ? (t.state === "ready" ? "active" : ["error", "discovery_failed"].includes(t.state) ? "failed" : "running") : local ? localTag(local) : "active";
-    state.append(node("span", stateText, "tag " + tagCls));
-    tr.append(state);
-
-    const td = node("td", undefined, "client-actions");
-    if (!c.revoked) {
-      const b = node("button", "编辑", "secondary");
-      b.type = "button";
-      b.onclick = () => {
-        editClientID = c.name;
-        $("edit-client-id").textContent = "内部 ID：" + c.name;
-        $("edit-client-label").value = c.label || c.name;
-        const localWs = fleetNodes.find(n => n.is_local)?.workspaces || workspaces;
-        const sel = $("edit-client-workspace");
-        sel.replaceChildren();
-        for (const w of localWs) { const o = node("option", w.name); o.value = w.name; sel.append(o); }
-        sel.value = c.workspace;
-        $("edit-grant-pty").checked = !!g.allow_pty;
-        $("edit-grant-ingress").checked = !!g.allow_remote_ingress;
-        renderGrantNodeCheckboxes($("edit-grant-nodes"), g.allowed_nodes || ["local"]);
-        $("edit-client-card").hidden = false;
-        $("edit-client-label").focus();
-      };
-      td.append(b);
-    }
-    if (local) {
-      const detail = node("button", "接入配置", "secondary");
-      detail.type = "button";
-      detail.onclick = () => { detailName = c.name; renderTunnelDetail(); };
-      td.append(detail);
-    }
-    if (t) {
-      const detail = node("button", "连接详情", "secondary");
-      detail.type = "button";
-      detail.onclick = () => { detailName = c.name; renderTunnelDetail(); };
-      td.append(detail);
-      if (!c.revoked) {
-        const action = t.enabled ? "stop" : "start";
-        const b = node("button", action === "stop" ? "停止" : "启动", "secondary");
-        b.type = "button";
-        b.onclick = async () => {
-          b.disabled = true;
-          try {
-            const v = await api("/integrations/chatgpt/" + encodeURIComponent(c.name) + "/" + action, "POST");
-            if (v.state === "error") throw new Error(v.message);
-            await refreshClients();
-          } catch (e) { showError(e); } finally { b.disabled = false; }
-        };
-        td.append(b);
-      }
-    }
-    if (!c.revoked) {
-      const b = node("button", "撤销", "danger");
-      b.type = "button";
-      b.onclick = async () => {
-        if (!confirm("确定撤销此客户端授权并终止其活跃任务吗？")) return;
-        try { await api("/clients/" + encodeURIComponent(c.name) + "/revoke", "POST"); await refreshClients(); } catch (e) { showError(e); }
-      };
-      td.append(b);
-    }
-    const del = node("button", "删除", "danger");
-    del.type = "button";
-    del.onclick = async () => {
-      if (!confirm("确定删除此客户端吗？")) return;
-      try {
-        await api("/clients/" + encodeURIComponent(c.name), "DELETE");
-        if (detailName === c.name) { detailName = ""; closeRotate(); }
-        if (editClientID === c.name) closeEditClient();
-        await refreshClients();
-      } catch (e) { showError(e); }
-    };
-    td.append(del);
-    tr.append(td);
-    $("client-rows").append(tr);
-  }
-}
 
 $("client-form").onsubmit = async e => {
   e.preventDefault();
@@ -1605,6 +1663,7 @@ $("client-form").onsubmit = async e => {
       $("client-form").reset();
       $("client-editor").hidden = true;
       detailName = v.name;
+      expandedAgents.add(v.name);
       await refreshClients();
       if (v.state === "error") showError(new Error(v.message));
     } else if (isLocal(provider)) {
@@ -1613,6 +1672,7 @@ $("client-form").onsubmit = async e => {
       $("client-form").reset();
       $("client-editor").hidden = true;
       detailName = v.name;
+      expandedAgents.add(v.name);
       await refreshClients();
     } else {
       const v = await api("/clients", "POST", payload);
@@ -1621,30 +1681,156 @@ $("client-form").onsubmit = async e => {
       $("client-name").value = "";
       await refreshClients();
     }
-  } catch (err) {
-    showError(err);
-  } finally {
+  } catch (err) { showError(err); } finally {
     clientSubmitting = false;
     b.disabled = provider === "chatgpt" && !tunnelAvailable;
   }
 };
 
 $("copy-token").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($("issued-token").value);
-    $("copy-token").textContent = "已复制";
-    toast("已复制客户端令牌");
-  } catch { $("issued-token").select(); }
+  try { await navigator.clipboard.writeText($("issued-token").value); toast("已复制令牌"); } catch {}
 };
+
+async function refreshClients() {
+  const [cr, tr, lr] = await Promise.allSettled([api("/clients"), api("/integrations/chatgpt"), api("/integrations/local")]);
+  if (cr.status !== "fulfilled") throw cr.reason;
+  clientsCache = cr.value;
+  if (lr.status === "fulfilled") locals = lr.value;
+  if (tr.status === "fulfilled") { tunnels = tr.value.tunnels; tunnelAvailable = tr.value.available; }
+  $("tunnel-availability").textContent = tunnelAvailable
+    ? "已检测到官方 tunnel-client，可自动托管启动。"
+    : "未检测到 tunnel-client（brew install openai/tools/tunnel-client）。";
+  $("client-submit").disabled = clientSubmitting || (provider === "chatgpt" && !tunnelAvailable);
+
+  const activeClients = clientsCache.filter(c => !c.revoked);
+  const onlineSessions = locals.filter(l => ["connected", "running"].includes(l.state)).length + tunnels.filter(t => t.state === "ready").length;
+  $("badge-clients").textContent = activeClients.length;
+  $("stat-clients").textContent = onlineSessions + " / " + activeClients.length;
+  $("stat-clients-sub").textContent = onlineSessions ? (onlineSessions + " 个 Agent 实时在线") : (activeClients.length + " 个已配置 Agent");
+
+  renderClients(clientsCache);
+  renderTunnelDetail();
+}
+
+/* ==================== DESKTOP DRIVER (CUA DRIVER + MACOS TCC) ==================== */
+async function refreshDesktop() {
+  if (!me?.admin) return;
+  desktopInfo = await api("/desktop");
+  const box = $("desktop-list");
+  box.replaceChildren();
+
+  const cua = desktopInfo.cua_driver || {};
+  const tcc = desktopInfo.quickrun_tcc || {};
+
+  if (cua.installed) {
+    $("cua-strip-summary").textContent = (cua.version || "Cua Driver") + " 已安装 · 辅助功能: " + (cua.accessibility ? "已开" : "待开启") + " · 屏幕录制: " + (cua.screen_recording ? "已开" : "待开启");
+  }
+
+  /* Row 1: Cua Driver */
+  const r1 = node("div", undefined, "row conn");
+  r1.append(brandIcon("", {
+    fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="8.2" r="2" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+  }));
+  const w1 = node("div", undefined, "who");
+  const tl1 = node("div", undefined, "title-line");
+  tl1.append(node("span", "Cua Driver", "name"), node("span", (cua.version || "未安装") + (cua.app_bundle ? " · " + cua.app_bundle : ""), "ag-ver"));
+  const cuaReady = cua.installed && cua.accessibility && cua.screen_recording;
+  const st1 = node("div", undefined, "ag-st " + (cuaReady ? "on" : cua.installed ? "wait" : ""));
+  st1.append(
+    node("i", undefined, "ag-dot"),
+    node("span", !cua.installed ? "尚未安装 Cua Driver" : cuaReady ? "已就绪 · 支持后台无焦点 AX 操控与单窗口抓图" : "已安装纯 MIT 核心驱动 · 请开启 CuaDriver.app 权限开关", "ag-st-t"),
+    node("span", "辅助功能: " + (cua.accessibility ? "✓" : "未开"), "ag-acc"),
+    node("span", "屏幕录制: " + (cua.screen_recording ? "✓" : "未开"), "ag-acc")
+  );
+  w1.append(tl1, st1);
+  r1.append(w1);
+
+  if (cua.installed) {
+    if (cua.mcp_command) r1.append(copyControl(cua.mcp_command, "复制 MCP 命令"));
+    const grantBtn = node("button", cuaReady ? "重新校验权限" : "开启 Cua 授权向导", cuaReady ? "secondary" : "primary");
+    grantBtn.type = "button";
+    grantBtn.onclick = async () => {
+      try {
+        await api("/desktop/grant", "POST", { target: "cua" });
+        toast("已唤起 CuaDriver.app 授权窗口，请在系统设置中打开开关");
+      } catch (e) { showError(e); }
+    };
+    r1.append(grantBtn);
+  }
+  box.append(r1);
+
+  /* Row 2: QuickRun.app Native Bundle & purego TCC */
+  const r2 = node("div", undefined, "row conn");
+  r2.append(brandIcon("", {
+    fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5 15.5 4.5v4.5c0 3.4-2.3 6.1-5.5 7.4-3.2-1.3-5.5-4-5.5-7.4V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+  }));
+  const w2 = node("div", undefined, "who");
+  const tl2 = node("div", undefined, "title-line");
+  tl2.append(
+    node("span", "QuickRun.app 原生宿主签名", "name"),
+    node("span", (tcc.signing_identifier || "dev.quickrun.app") + (tcc.team_identifier ? " · Team " + tcc.team_identifier : "") + " · purego 零外部依赖", "ag-ver")
+  );
+  const st2 = node("div", undefined, "ag-st " + (tcc.accessibility ? "on" : ""));
+  st2.append(
+    node("i", undefined, "ag-dot"),
+    node("span", "责任进程 PID " + (tcc.responsible_pid || "-") + " · " + (tcc.responsible_executable || ""), "ag-st-t"),
+    node("span", "辅助功能: " + (tcc.accessibility ? "✓" : "可选"), "ag-acc"),
+    node("span", "屏幕录制: " + (tcc.screen_capture ? "✓" : "可选"), "ag-acc")
+  );
+  w2.append(tl2, st2);
+  r2.append(w2);
+
+  const qrGrantBtn = node("button", "请求本机权限", "secondary");
+  qrGrantBtn.type = "button";
+  qrGrantBtn.onclick = async () => {
+    try {
+      await api("/desktop/grant", "POST", { target: "quickrun" });
+      toast("已触发 QuickRun.app 系统权限请求");
+      setTimeout(() => refreshDesktop().catch(() => {}), 1000);
+    } catch (e) { showError(e); }
+  };
+  r2.append(qrGrantBtn);
+  box.append(r2);
+}
+
+$("refresh-desktop-btn").onclick = () => refreshDesktop().then(() => toast("已刷新桌面驱动状态")).catch(showError);
+
+/* ==================== MAIN REFRESH LOOP ==================== */
+async function refresh(forceMeta = false) {
+  const now = Date.now();
+  const needMeta = forceMeta || (now - lastMetaFetch > 8000);
+  const tasks = [api(nodePath("/workspaces")), api(nodePath("/jobs"))];
+  if (needMeta) {
+    tasks.push(api(nodePath("/runtime")));
+    tasks.push(api("/nodes"));
+  }
+  const res = await Promise.allSettled(tasks);
+  if (res[0].status !== "fulfilled") throw res[0].reason;
+  if (res[1].status !== "fulfilled") throw res[1].reason;
+  workspaces = res[0].value;
+  jobs = res[1].value;
+  if (needMeta) {
+    if (res[2]?.status === "fulfilled") runtimeInfo = res[2].value;
+    if (res[3]?.status === "fulfilled") {
+      fleetNodes = res[3].value;
+      populateNodeSelects();
+      renderNodesMatrix();
+    }
+    lastMetaFetch = now;
+  }
+  renderWorkspaces();
+  renderJobs();
+  if (me?.admin && needMeta) await refreshClients();
+}
 
 /* ==================== 5 PURE PRIMITIVES WIRE INSPECTOR ==================== */
 const withNodeArg = obj => (activeNode !== "local" ? { node: activeNode, ...obj } : obj);
 const mcpCatalog = [
-  { name: "exec", desc: "单次原生执行：继承登录环境，分离 stdout/stderr，支持 stdin 与 Base64 无损二进制", sample: ws => withNodeArg({ workspace: ws, command: "uname -srm && pwd && git status -sb" }) },
-  { name: "session", desc: "持久化交互会话：open / exec / resize / list / close，完整保留 cd、export、PTY 与作业控制", sample: ws => withNodeArg({ action: "open", workspace: ws, pty: true }) },
-  { name: "io", desc: "原始流与信号控制：写入 stdin/Base64、关闭 EOF、发送 SIGINT/SIGTSTP/SIGCONT 及偏移读取", sample: () => withNodeArg({ id: jobs[0]?.id || "00000000000000000000000000000000", cursor: 0 }) },
-  { name: "jobs", desc: "查看活跃持久会话与后台进程状态列表", sample: () => withNodeArg({ state: "all" }) },
-  { name: "nodes", desc: "查看当前令牌显式获准访问的计算节点状态与延迟", sample: () => ({}) }
+  { name: "exec", desc: "单次原生执行：继承登录环境，分离 stdout/stderr", sample: ws => withNodeArg({ workspace: ws, command: "uname -srm && pwd" }) },
+  { name: "session", desc: "持久交互会话：open / exec / resize / list / close", sample: ws => withNodeArg({ action: "open", workspace: ws, pty: true }) },
+  { name: "io", desc: "原始流与信号：stdin、EOF 与 SIGINT/SIGTSTP", sample: () => withNodeArg({ id: jobs[0]?.id || "00000000000000000000000000000000", cursor: 0 }) },
+  { name: "jobs", desc: "活跃持久会话与后台任务查询", sample: () => withNodeArg({ state: "all" }) },
+  { name: "nodes", desc: "当前令牌获准访问的计算节点状态", sample: () => ({}) }
 ];
 let pgSelectedTool = "exec";
 
@@ -1675,7 +1861,7 @@ function renderPlaygroundCatalog() {
 
 $("pg-reset-sample").onclick = () => selectPgTool(pgSelectedTool);
 $("pg-copy-res").onclick = async () => {
-  try { await navigator.clipboard.writeText($("pg-output").textContent); toast("已复制纯文本返回"); } catch {}
+  try { await navigator.clipboard.writeText($("pg-output").textContent); toast("已复制输出"); } catch {}
 };
 $("pg-args").addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); $("pg-form").requestSubmit(); }
@@ -1697,15 +1883,12 @@ $("pg-form").onsubmit = async e => {
     const ms = Math.round(performance.now() - t0);
     $("pg-latency").textContent = ms + " ms · ERROR";
     $("pg-output").textContent = "Error: " + (err.message || String(err));
-  } finally {
-    btn.disabled = false;
-  }
+  } finally { btn.disabled = false; }
 };
 
-/* ==================== ⌘K QUICK COMMAND PALETTE ==================== */
+/* ==================== ⌘K COMMAND PALETTE ==================== */
 let cmdkItems = [], cmdkIdx = 0;
 function openCmdK() {
-  if (!me) return;
   $("cmdk-backdrop").hidden = false;
   $("cmdk-input").value = "";
   renderCmdKResults();
@@ -1714,47 +1897,38 @@ function openCmdK() {
 function closeCmdK() { $("cmdk-backdrop").hidden = true; }
 
 function buildCmdKItems(q) {
-  const items = [];
-  if (q.startsWith(">")) {
-    const rawCmd = q.slice(1).trim();
-    const w = currentWorkspace() || workspaces[0];
-    if (rawCmd && w) {
-      items.push({
-        label: "⚡ 在 [" + activeNode + "] 执行：" + rawCmd,
-        meta: w.name,
-        run: async () => {
-          const parsed = parseCommandInput(rawCmd, w.shell ? "shell" : "argv");
-          const j = await api(nodePath("/jobs"), "POST", { workspace: w.name, cwd: ".", timeout_s: 600, ...parsed });
-          await refresh();
-          await openJob(j.id);
-        }
-      });
-    }
+  const raw = q.trim();
+  if (raw.startsWith(">")) {
+    const cmd = raw.slice(1).trim();
+    return cmd ? [{
+      label: "执行原生命令: " + cmd,
+      meta: activeNode + ":" + ($("workspace").value || workspaces[0]?.name || ""),
+      run: async () => {
+        $("command").value = cmd;
+        $("mode").value = "shell";
+        $("execute-form").requestSubmit();
+      }
+    }] : [];
   }
-  items.push({ label: "＋ 开启持久 PTY 交互终端", meta: activeNode, run: () => startNewSession("pty") });
-  items.push({ label: "＋ 开启持久 Pipe 会话", meta: activeNode, run: () => startNewSession("stream") });
-  for (const fn of fleetNodes) {
-    if (fn.name !== activeNode) {
-      items.push({ label: "⇄ 切换计算节点：" + (fn.label || fn.name), meta: fn.name, run: () => switchActiveNode(fn.name) });
-    }
-  }
-  const navs = [
-    ["overview", "前往：状态总览", "Overview"],
-    ["jobs", "前往：实时终端与进程管理", "PTY / Stream"],
-    ["workspaces", "前往：目录边界、计算节点与网络入口", "3 Layers"],
-    ["playground", "前往：AI 视角 5 项纯净原语验证", "5 Tools"]
+  const items = [
+    { label: "使用 / Agent", meta: "接入与三权开关", run: () => panel("clients") },
+    { label: "使用 / 会话", meta: "实时 PTY 终端", run: () => panel("jobs") },
+    { label: "使用 / 命令台", meta: "执行原生命令", run: () => panel("overview") },
+    { label: "基础设施 / 节点与目录", meta: "SSH 节点与目录", run: () => panel("workspaces") },
+    { label: "基础设施 / 网关", meta: "Tailscale 与 Aperture", run: () => panel("gateway") },
+    { label: "观测与扩展 / 桌面驱动", meta: "Cua Driver 与 TCC", run: () => panel("desktop") },
+    { label: "观测与扩展 / 原语验证", meta: "5 项 MCP 原语", run: () => panel("playground") },
+    { label: "新建持久 PTY 交互终端", meta: "@" + activeNode, run: () => startNewSession("pty") }
   ];
-  if (me?.admin) navs.push(["clients", "前往：客户端与独立三权授权", "Grants"]);
-  for (const [id, label, meta] of navs) items.push({ label, meta, run: () => panel(id) });
-
-  const lower = q.toLowerCase();
-  return lower && !q.startsWith(">")
-    ? items.filter(it => it.label.toLowerCase().includes(lower) || (it.meta || "").toLowerCase().includes(lower))
-    : items;
+  for (const n of fleetNodes) {
+    items.push({ label: "切换节点至: " + (n.label || n.name), meta: n.ssh_target || n.url || "local", run: () => switchActiveNode(n.name) });
+  }
+  const ql = raw.toLowerCase();
+  return ql ? items.filter(i => i.label.toLowerCase().includes(ql) || (i.meta || "").toLowerCase().includes(ql)) : items;
 }
 
 function renderCmdKResults() {
-  cmdkItems = buildCmdKItems($("cmdk-input").value.trim()).slice(0, 18);
+  cmdkItems = buildCmdKItems($("cmdk-input").value);
   cmdkIdx = 0;
   const box = $("cmdk-results");
   box.replaceChildren();
@@ -1795,10 +1969,10 @@ document.addEventListener("keydown", e => {
 
 setInterval(() => {
   if (me) {
-    refresh().catch(showError);
-    if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(showError);
+    refresh().catch(() => {});
+    if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(() => {});
   }
-}, 1500);
+}, 2000);
 
 const previousSession = savedToken();
 if (previousSession) loginWith(previousSession, true);

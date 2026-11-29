@@ -1,0 +1,131 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+
+	"quickrun/internal/engine"
+	"quickrun/internal/tcc"
+)
+
+type cuaDriverStatus struct {
+	Installed       bool   `json:"installed"`
+	Binary          string `json:"binary,omitempty"`
+	AppBundle       string `json:"app_bundle,omitempty"`
+	Version         string `json:"version,omitempty"`
+	Accessibility   bool   `json:"accessibility"`
+	ScreenRecording bool   `json:"screen_recording"`
+	MCPCommand      string `json:"mcp_command,omitempty"`
+	CLIExample      string `json:"cli_example,omitempty"`
+}
+
+type desktopStatusResponse struct {
+	QuickRunTCC tcc.Status      `json:"quickrun_tcc"`
+	CuaDriver   cuaDriverStatus `json:"cua_driver"`
+}
+
+func resolveCuaBinary() string {
+	for _, p := range []string{
+		"/opt/homebrew/bin/cua-driver",
+		"/usr/local/bin/cua-driver",
+		"/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
+	} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("cua-driver"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func probeCuaDriver(ctx context.Context) cuaDriverStatus {
+	bin := resolveCuaBinary()
+	if bin == "" {
+		return cuaDriverStatus{Installed: false}
+	}
+	st := cuaDriverStatus{
+		Installed:  true,
+		Binary:     bin,
+		MCPCommand: bin + " mcp",
+		CLIExample: "cua-driver list_windows '{\"on_screen_only\":true}'",
+	}
+	if _, err := os.Stat("/Applications/CuaDriver.app"); err == nil {
+		st.AppBundle = "/Applications/CuaDriver.app"
+	}
+
+	vctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if out, err := exec.CommandContext(vctx, bin, "--version").Output(); err == nil {
+		st.Version = strings.TrimSpace(string(out))
+	}
+
+	pctx, pcancel := context.WithTimeout(ctx, 2000*time.Millisecond)
+	defer pcancel()
+	out, _ := exec.CommandContext(pctx, bin, "permissions", "status").CombinedOutput()
+	for _, line := range strings.Split(string(out), "\n") {
+		lower := strings.ToLower(line)
+		granted := strings.Contains(lower, "on") && !strings.Contains(lower, "off") && !strings.Contains(line, "❌")
+		if strings.Contains(lower, "accessibility") {
+			st.Accessibility = granted || strings.Contains(line, "✅")
+		}
+		if strings.Contains(lower, "screen recording") {
+			st.ScreenRecording = granted || strings.Contains(line, "✅")
+		}
+	}
+	return st
+}
+
+func (s Server) registerDesktop(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/desktop", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		tccSt, _ := tcc.Inspect(false)
+		write(w, 200, desktopStatusResponse{
+			QuickRunTCC: tccSt,
+			CuaDriver:   probeCuaDriver(r.Context()),
+		})
+	}))
+
+	mux.HandleFunc("POST /api/v1/desktop/grant", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var req struct {
+			Target string `json:"target"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Target == "quickrun" {
+			st, err := tcc.Inspect(true)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			write(w, 200, map[string]any{"ok": true, "target": "quickrun", "quickrun_tcc": st})
+			return
+		}
+		bin := resolveCuaBinary()
+		if bin == "" {
+			write(w, 404, map[string]any{"error": "尚未安装 Cua Driver"})
+			return
+		}
+		cmd := exec.Command(bin, "permissions", "grant")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			fail(w, err)
+			return
+		}
+		go func() { _ = cmd.Wait() }()
+		write(w, 200, map[string]any{"ok": true, "target": "cua", "message": "已唤起 CuaDriver.app 原生授权向导"})
+	}))
+}

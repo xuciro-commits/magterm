@@ -160,6 +160,11 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
+		if b, err := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token")); err == nil {
+			if tok := strings.TrimSpace(string(b)); tok != "" {
+				u += "/#token=" + tok
+			}
+		}
 		return exec.Command("open", u).Run()
 	case "status":
 		u, e := parseBase()

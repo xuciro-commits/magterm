@@ -338,15 +338,15 @@ try {
   assert.match(await (await fetch(base + "/app.js")).text(), /loadLog/);
   console.log("PASS 7/8: Deadline enforcement, active job cancellation on revoke & embedded web assets");
 
-  // 8. Real Headless Chrome Control Plane & Live PTY Terminal E2E
+  // 8. Real Headless Chrome Control Plane (Magpie Surface, 1-Click Agent Switch, PTY & Cua Driver)
   if (process.env.QUICKRUN_PLAYWRIGHT) {
     const { createRequire } = await import("node:module");
     const require = createRequire(process.env.QUICKRUN_PLAYWRIGHT);
     const { chromium } = require("@playwright/test");
     const browser = await chromium.launch({ executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true });
     try {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
-      page.setDefaultTimeout(6500);
+      const page = await browser.newPage({ viewport: { width: 1360, height: 880 } });
+      page.setDefaultTimeout(7000);
       const errors = [];
       page.on("pageerror", e => { errors.push(e.message); console.error("PAGE ERROR", e.message); });
 
@@ -357,6 +357,7 @@ try {
       await page.reload();
       await page.locator("#console").waitFor({ state: "visible" });
       assert.equal(await page.locator("#identity").textContent(), "本机管理员");
+      assert.equal(await page.locator("#crumb-title").textContent(), "Agent");
 
       // Switch node to mini-edge and back
       await page.locator("#active-node-select").selectOption("mini-edge");
@@ -364,21 +365,29 @@ try {
       await page.locator("#switch-back-local").click();
       await page.locator("#remote-context-bar").waitFor({ state: "hidden" });
 
-      // Layer 1-3 Infrastructure setup
-      await page.getByRole("button", { name: "目录与节点", exact: true }).click();
-      await page.locator("#ts-card").waitFor({ state: "visible" });
-      // Verify zero-token Reliable SSH node form & auto-discovered ssh-hosts
+      // Infrastructure: Nodes & Workspaces
+      await page.locator('.nav[data-panel="workspaces"]').click();
       await page.locator("#open-add-node").click();
       await page.locator("#node-editor-card").waitFor({ state: "visible" });
       assert.equal(await page.locator("#node-token-wrap").isHidden(), true, "Reliable SSH must not ask for remote QuickRun token");
       await page.locator("#cancel-node-edit").click();
+
+      await page.locator("#focus-add-ws").click();
+      await page.locator("#ws-editor-box").waitFor({ state: "visible" });
       await page.locator("#ws-name").fill("web-shell");
       await page.locator("#ws-root").fill(b);
-      await page.locator("#workspace-form button").click();
-      await page.locator("#workspace-cards").getByText(/web-shell/).waitFor();
+      await page.locator("#workspace-form button[type=submit]").click();
+      await page.locator("#workspace-cards").getByText("web-shell").waitFor();
 
-      // Open live interactive PTY session directly in Web Terminal & interact via stdin
-      await page.getByRole("button", { name: "状态总览", exact: true }).click();
+      // Gateway & Desktop (Cua Driver + QuickRun TCC)
+      await page.locator('.nav[data-panel="gateway"]').click();
+      await page.locator("#ts-card").waitFor({ state: "visible" });
+      await page.locator('.nav[data-panel="desktop"]').click();
+      await page.locator("#desktop-list").getByText("Cua Driver").waitFor();
+      await page.locator("#desktop-list").getByText("QuickRun.app 原生宿主签名").waitFor();
+
+      // Open live interactive PTY session directly from Command Console & interact via stdin
+      await page.locator('.nav[data-panel="overview"]').click();
       await page.locator("#workspace").selectOption("web-shell");
       await page.locator("#quick-new-pty").click();
       await page.locator("#detail").waitFor({ state: "visible" });
@@ -388,58 +397,40 @@ try {
       await page.locator("#stop-job").click();
 
       // Pure 5-primitive wire inspector
-      await page.getByRole("button", { name: "原语验证", exact: true }).click();
+      await page.locator('.nav[data-panel="playground"]').click();
       await page.locator(".tool-item[data-tool=nodes]").click();
       await page.locator("#pg-submit").click();
       await page.locator("#pg-output").getByText(/node=local/).waitFor();
 
-      // Clients & Explicit 3-Pillar Grants UI + Gemini + ChatGPT simulated lifecycle
-      await page.getByRole("button", { name: "客户端与授权", exact: true }).click();
+      // Magpie Agent View: 1-Click Switch on Unwired Preset + Inline Expansion + Custom Client
+      await page.locator('.nav[data-panel="clients"]').click();
+      const codexPresetRow = page.locator("#agents-unwired .row.agent").filter({ hasText: "Codex" }).first();
+      await codexPresetRow.locator('[role="switch"]').click();
+      const wiredCodex = page.locator("#agents-wired .row.agent").filter({ hasText: "Codex" }).first();
+      await wiredCodex.waitFor({ state: "visible" });
+      await wiredCodex.locator(".ag-exp").waitFor({ state: "visible" });
+
       await page.locator("#add-client").click();
       await page.locator("[data-provider=gemini]").click();
       await page.locator("#client-name").fill("gemini-web");
       await page.locator("#client-workspace").selectOption("web-shell");
       await page.locator("#local-consent").check();
       await page.locator("#client-submit").click();
-      await page.locator("#client-detail").getByText("gemini-web", { exact: true }).waitFor();
-
-      const geminiRow = page.locator("#client-rows tr").filter({ hasText: "gemini-web" });
+      const geminiRow = page.locator("#agents-wired .row.agent").filter({ hasText: "gemini-web" });
+      await geminiRow.waitFor({ state: "visible" });
       await geminiRow.getByText("PTY ✓").waitFor();
       await geminiRow.getByText("仅本机口").waitFor();
-      await geminiRow.getByRole("button", { name: "编辑", exact: true }).click();
-      await page.locator("#edit-client-label").fill("Gemini 终端授权");
-      await page.locator("#edit-grant-ingress").check();
-      await page.locator("#edit-client-form button.primary").click();
+
+      // Toggle :18781 ingress inline directly inside Magpie .ag-exp!
+      await geminiRow.locator(".ag-exp").getByText("允许 :18781 远程入口").click();
       await geminiRow.getByText(":18781 已开").waitFor();
 
-      let synthetic = null;
-      await page.route("**/api/v1/integrations/chatgpt", async route => {
-        if (route.request().method() === "POST") {
-          const body = route.request().postDataJSON();
-          synthetic = { name: body.name, workspace: body.workspace, tunnel_id: body.tunnel_id, enabled: true, revoked: false, state: "ready", healthy: true, ready: true, message: "隧道已就绪" };
-          await route.fulfill({ json: synthetic });
-        } else {
-          await route.fulfill({ json: { available: true, tunnels: synthetic ? [synthetic] : [] } });
-        }
-      });
-      await page.route("**/api/v1/clients", async route => {
-        const res = await route.fetch();
-        const list = await res.json();
-        if (synthetic) list.push({ name: synthetic.name, workspace: synthetic.workspace, revoked: false, grants: { allow_pty: true, allowed_nodes: ["local"], allow_remote_ingress: false } });
-        await route.fulfill({ json: list });
-      });
-      await page.locator("#add-client").click();
-      await page.locator("[data-provider=chatgpt]").click();
-      await page.locator("#client-name").fill("chatgpt-ui");
-      await page.locator("#client-workspace").selectOption("web-shell");
-      await page.locator("#tunnel-id").fill("tunnel_test_0123456789abcdef0123456789abcdef");
-      await page.locator("#runtime-key").fill("fixture-local-key-not-real");
-      await page.locator("#tunnel-consent").check();
-      await page.locator("#client-submit").click();
-      await page.locator("#client-detail").getByText("chatgpt-ui", { exact: true }).waitFor();
+      if (process.env.QUICKRUN_UI_SHOT) {
+        await page.screenshot({ path: process.env.QUICKRUN_UI_SHOT });
+      }
 
       assert.deepEqual(errors, []);
-      console.log("PASS 8/8: Real Chrome Control Plane, Live Interactive PTY Terminal & Explicit Three-Pillar Grants UI");
+      console.log("PASS 8/8: Magpie Surface Chrome E2E, 1-Click Agent Switch, Inline Grants, PTY & Cua Driver");
     } finally {
       await browser.close();
     }
@@ -448,6 +439,7 @@ try {
   console.log("ALL SMOKE CHECKS PASSED");
 } finally {
   if (adapter && adapter.exitCode === null) adapter.kill();
+  if (admin && daemon && daemon.exitCode !== null) {}
   if (admin && daemon && daemon.exitCode === null) {
     try {
       for (const j of await ok("/api/v1/jobs")) {

@@ -23,7 +23,7 @@ import (
 	"quickrun/internal/tunnel"
 )
 
-//go:embed web/*
+//go:embed web/* web/icons/*
 var assets embed.FS
 
 type Server struct {
@@ -157,6 +157,7 @@ func (s Server) Handler() http.Handler {
 	mux.Handle("GET /style.css", static)
 	mux.Handle("GET /app.js", static)
 	mux.Handle("GET /favicon.svg", static)
+	mux.Handle("GET /icons/", static)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status": "ok", "version": engine.Version})
 	})
@@ -347,6 +348,7 @@ func (s Server) Handler() http.Handler {
 	s.registerTunnels(mux)
 	s.registerLocalClients(mux)
 	s.registerNodes(mux)
+	s.registerDesktop(mux)
 
 	mux.HandleFunc("GET /api/v1/sessions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
