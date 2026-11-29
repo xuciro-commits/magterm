@@ -15,7 +15,7 @@ import (
 )
 
 const SkillsExtensionID = "io.modelcontextprotocol/skills"
-const skillsInstructions = "For workflow guidance, use the standard MCP Skills extension (skills/list, skills/get, resources/read). Older hosts may call nodes(action=skills/list), nodes(action=skills/get,uri=...), and nodes(action=skills/read,uri=...) instead. A skill read is guidance, not authorization or host activation."
+const skillsInstructions = "Workflow skills can be listed and read via the MCP Skills extension (skills/list, skills/get, resources/read), or via nodes(action=skills/list|skills/get|skills/read, uri=...) on older clients."
 
 type SkillParams struct {
 	mcp.ParamsBase

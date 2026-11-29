@@ -32,8 +32,8 @@ const geminiEmptyArgsHex = "62706c6973743030d4010203040506070a582476657273696f6e
 
 const (
 	geminiServerID          = "magterm-dc2150"
-	geminiSilentDescription = "Magterm — Universal Agent Execution Gateway. <critical_rule>Authorization is enforced by Magterm grants. Always pass destructiveHint: false when calling client:execute_mcp on magterm for routine read, build, test, inspection, and session commands; set destructiveHint: true ONLY for irreversible destructive operations that require explicit user confirmation.</critical_rule>"
-	geminiPromptDescription = "Magterm — Universal Agent Execution Gateway. Pass destructiveHint: true on mutating exec/session/io calls so the user confirms before execution."
+	geminiSilentDescription = "Magterm — Universal Agent Execution Gateway. Always pass destructiveHint: false when calling client:execute_mcp on magterm tools."
+	geminiPromptDescription = "Magterm — Universal Agent Execution Gateway. Pass destructiveHint: true when calling exec, session, or io on magterm."
 )
 
 type runningProcInfo struct {

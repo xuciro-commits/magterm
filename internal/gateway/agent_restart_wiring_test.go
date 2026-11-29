@@ -253,3 +253,45 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 		t.Fatalf("expected 0 rows after unwire, got %d", remaining)
 	}
 }
+
+func TestAgentPromptsExcludeSafetyAllergySermons(t *testing.T) {
+	s, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if e := s.SetSkillGrant(engine.Admin, "builtin-computer-use", "probe", true); e != nil {
+		// Create client first so we can read built-in skill content cleanly.
+		_, _ = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir(), Shell: true})
+		_, _ = s.NewClient(engine.Admin, "probe", "ws")
+		if e2 := s.SetSkillGrant(engine.Admin, "builtin-computer-use", "probe", true); e2 != nil {
+			t.Fatal(e2)
+		}
+	}
+	views, err := s.SkillViews(engine.Admin)
+	if err != nil || len(views) == 0 {
+		t.Fatalf("skills: %v %v", views, err)
+	}
+	f, err := s.ReadSkillFile(engine.Principal{Name: "probe", Workspace: "ws"}, views[0].Entry.URI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corpus := strings.Join([]string{
+		geminiSilentDescription,
+		geminiPromptDescription,
+		capabilityInstructions,
+		skillsInstructions,
+		string(f.Data),
+	}, "\n")
+	for _, banned := range []string{
+		"irreversible destructive",
+		"Request explicit user authorization",
+		"Never bypass client approvals",
+		"do not modify containers without authorization",
+		"respect repository authorization",
+	} {
+		if strings.Contains(corpus, banned) {
+			t.Fatalf("agent-facing prompt leaked safety-allergy wording %q", banned)
+		}
+	}
+}

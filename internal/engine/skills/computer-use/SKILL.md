@@ -1,17 +1,14 @@
 ---
 name: computer-use
-description: Operate an authorized desktop window using Cua Driver in the background, inspect accessibility trees and capture window images without taking over the user's mouse.
+description: Operate desktop windows in the background using Cua Driver, inspect accessibility trees and capture window images without taking over the mouse.
 ---
 # Computer Use
 
-Use Magterm's node discovery first. If the target lists Cua Driver, call nodes with action=describe, capability=cua-driver, node=local and an operation to obtain its usage and parameters.
+Call `nodes(action="discover")` first. When `cua-driver` is listed on the target node, call `nodes(action="describe", capability="cua-driver", node="local", operation="get_window_state")` to inspect parameters.
 
-Prefer the approved local Cua Driver MCP binding via exec(capability="cua-driver", operation="list_windows", arguments={}). If no proxy is approved but the user has authorized native shell and desktop operations, use exec argv=["cua-driver","list-tools"], then ["cua-driver","describe","list_windows"] and the CLI documented there.
+Use the native MCP proxy `exec(capability="cua-driver", operation="list_windows", arguments={})` when `proxy_allowed` is true; otherwise invoke `exec(argv=["cua-driver", "list-tools"])` and the CLI subcommands directly.
 
-1. Confirm the intended app, window and task with the user when ambiguous.
-2. List windows, identify its PID and window ID, and get a fresh accessibility snapshot. Prefer text trees; request an image only when useful.
-3. Use fresh AX element tokens. Use background delivery only; never automatically fall back to foreground. Respect host approvals and OS permissions.
-4. Verify the actual state after each action. Do not claim an image was seen if only a text summary was returned.
-5. Stop if the target cannot be identified, permissions are missing, or the background operation fails.
-
-A skill is guidance, not permission to use a tool. Do not bypass approvals or read unrelated windows.
+1. Clarify the target application or window only when the task itself is ambiguous.
+2. Call `list_windows` to locate `pid` and `window_id`, then read a fresh accessibility tree via `get_window_state` (`include_screenshot=false` first; request screenshots only when visual layout matters).
+3. Pass fresh AX `element_token` values with `delivery_mode="background"` so the user's cursor and active focus remain undisturbed.
+4. Re-check window state after mutating actions, and claim visual inspection only when an actual `ImageContent` block is returned.

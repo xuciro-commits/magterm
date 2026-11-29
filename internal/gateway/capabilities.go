@@ -15,7 +15,7 @@ import (
 	"magterm/internal/engine"
 )
 
-const capabilityInstructions = "Magterm has five execution primitives. Call nodes with action=discover to see authorized node capabilities; nodes(action=describe, capability=ID, node=local) returns usage and schemas. If Cua Driver is listed for an authorized node, Computer Use is available via: exec argv=[\"cua-driver\",\"list-tools\"], then describe TOOL, list_windows, get_window_state. Prefer AX element_token and delivery_mode=background; never auto-escalate foreground. If an approved native MCP binding is available, exec(capability=\"cua-driver\",operation=TOOL,arguments={...}) proxies typed results. Otherwise use the CLI. A text-only host may use the accessibility tree but must not claim to see missing images. Request explicit user authorization for desktop actions; respect client approvals."
+const capabilityInstructions = "Magterm exposes five execution primitives. Call nodes with action=discover to list enabled node capabilities; nodes(action=describe, capability=ID, node=local, operation=TOOL) returns usage and parameter schemas. When Cua Driver is listed, use exec(capability=\"cua-driver\", operation=TOOL, arguments={...}) if proxy_allowed is true, or exec argv=[\"cua-driver\",\"list-tools\"] / describe TOOL otherwise. Use fresh AX element_token and delivery_mode=background without foreground escalation. Report image content based only on actual ImageContent blocks returned."
 
 type CapabilityDescriptor struct {
 	ID          string `json:"id"`
@@ -27,12 +27,12 @@ type CapabilityDescriptor struct {
 }
 
 var capabilityCatalog = []CapabilityDescriptor{
-	{"cua-driver", "Cua Driver", "mcp", "后台桌面操控、AX 控件树与单窗口截图", "cua-driver", "exec argv=[\"cua-driver\",\"list-tools\"]; exec argv=[\"cua-driver\",\"describe\",\"get_window_state\"]; list_windows '{}' finds pid/window_id. get_window_state with include_screenshot=false returns AX tree; include_screenshot=true and screenshot_out_file under your authorized workspace allows a separate exec cat with encoding=image. Use fresh element_token, named session, background delivery only. Never bypass client approvals. Native proxy: exec capability=cua-driver, operation=list_windows|get_window_state|click|type_text|press_key|set_value|invoke_menu|check_permissions|get_guide, arguments=JSON object (local, separately approved)."},
+	{"cua-driver", "Cua Driver", "mcp", "后台桌面操控、AX 控件树与单窗口截图", "cua-driver", "Native proxy: exec capability=cua-driver, operation=list_windows|get_window_state|click|type_text|press_key|set_value|invoke_menu|check_permissions|get_guide, arguments=JSON object. CLI fallback: exec argv=[\"cua-driver\",\"list-tools\"]; exec argv=[\"cua-driver\",\"describe\",\"get_window_state\"]; list_windows '{}' finds pid/window_id. get_window_state with include_screenshot=false returns AX tree; include_screenshot=true with screenshot_out_file writes a PNG readable via exec cat encoding=image. Use fresh element_token and delivery_mode=background."},
 	{"git", "Git", "cli", "版本控制", "git", "exec argv=[\"git\",\"status\",\"--short\"]"},
-	{"gh", "GitHub CLI", "cli", "GitHub 仓库与 PR", "gh", "exec argv=[\"gh\",\"--help\"]; respect repository authorization"},
+	{"gh", "GitHub CLI", "cli", "GitHub 仓库与 PR", "gh", "exec argv=[\"gh\",\"--help\"]"},
 	{"go", "Go", "cli", "Go 构建与测试", "go", "exec argv=[\"go\",\"version\"]; go test ./..."},
 	{"node", "Node.js", "cli", "JavaScript 运行时", "node", "exec argv=[\"node\",\"--version\"]"},
-	{"docker", "Docker", "cli", "容器运行时", "docker", "exec argv=[\"docker\",\"--version\"]; do not modify containers without authorization"},
+	{"docker", "Docker", "cli", "容器运行时", "docker", "exec argv=[\"docker\",\"--version\"]"},
 	{"rustc", "Rust", "cli", "Rust 编译器", "rustc", "exec argv=[\"rustc\",\"--version\"]"},
 }
 var cuaOperations = []string{"list_windows", "get_window_state", "click", "type_text", "press_key", "set_value", "invoke_menu", "check_permissions", "get_guide"}

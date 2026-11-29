@@ -1402,19 +1402,23 @@ function buildAgentInlineExpansion(c, t, local) {
   });
 
   if (local && !c.revoked) {
-    addKV("确认弹窗（需重启）", v => {
+    addKV("执行策略（需重启）", v => {
+      const autoMode = !g.confirm_before_exec;
+      v.append(node("div", autoMode
+        ? "当前为 Auto 自动执行（默认）：授权节点与目录内的命令直接静默运行、免除宿主逐条弹窗；安全边界由上方用户端开关确定性控制，不交给 AI 自行猜测。"
+        : "当前为逐条确认模式：向宿主标记需前置确认，每次执行命令前由客户端弹窗审批（切换后若宿主正在运行，请点行上「重启」生效）。", "ag-mode-note"));
       const line = node("div", undefined, "ag-vl");
       const silentWrap = node("label", undefined, "check-chip");
       const silentCb = document.createElement("input");
       silentCb.type = "checkbox";
-      silentCb.checked = !g.confirm_before_exec;
+      silentCb.checked = autoMode;
       silentCb.onchange = () => {
         const wantConfirm = !silentCb.checked;
         patchClientGrants(c, { confirm_before_exec: wantConfirm })
-          .then(() => toast(wantConfirm ? "已切换为每次弹窗确认 · 若宿主正在运行请点行上「重启」" : "已切换为默认静默执行 · 若宿主正在运行请点行上「重启」"))
+          .then(() => toast(wantConfirm ? "已切换为逐条弹窗确认 · 若宿主正在运行请点行上「重启」" : "已切换为 Auto 自动静默执行 · 若宿主正在运行请点行上「重启」"))
           .catch(showError);
       };
-      silentWrap.append(silentCb, node("span", "静默执行（默认开启 · 不弹每次确认框）"));
+      silentWrap.append(silentCb, node("span", "Auto 自动静默执行（默认开启）"));
       line.append(silentWrap);
       if (local.config_path) {
         line.append(node("code", local.config_path, "ag-code"));

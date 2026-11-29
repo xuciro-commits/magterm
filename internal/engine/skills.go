@@ -180,10 +180,37 @@ func (s *Store) saveSkill(id string, in SkillImport, builtin bool) error {
 func (s *Store) ensureBuiltinSkill() error {
 	var exists int
 	e := s.DB.QueryRow("SELECT count(*) FROM skill_entries WHERE id='builtin-computer-use'").Scan(&exists)
-	if e != nil || exists > 0 {
+	if e != nil {
 		return e
 	}
-	return s.saveSkill("builtin-computer-use", SkillImport{Folder: "computer-use", Files: map[string][]byte{"SKILL.md": computerUseSkill}}, true)
+	if exists == 0 {
+		return s.saveSkill("builtin-computer-use", SkillImport{Folder: "computer-use", Files: map[string][]byte{"SKILL.md": computerUseSkill}}, true)
+	}
+	entry, files, e := buildSkill("builtin-computer-use", SkillImport{Folder: "computer-use", Files: map[string][]byte{"SKILL.md": computerUseSkill}})
+	if e != nil {
+		return e
+	}
+	raw, e := json.Marshal(entry)
+	if e != nil {
+		return e
+	}
+	tx, e := s.DB.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.Exec("UPDATE skill_entries SET uri=?, manifest=? WHERE id='builtin-computer-use' AND builtin=1", entry.URI, string(raw)); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("DELETE FROM skill_files WHERE skill_id='builtin-computer-use'"); e != nil {
+		return e
+	}
+	for _, f := range files {
+		if _, e = tx.Exec("INSERT INTO skill_files(skill_id,uri,mime,data) VALUES('builtin-computer-use',?,?,?)", f.URI, f.MIMEType, f.Data); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
 }
 func (s *Store) ImportSkill(p Principal, in SkillImport) (string, error) {
 	if !p.Admin {
