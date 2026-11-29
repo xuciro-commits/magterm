@@ -19,7 +19,7 @@ const localGuides = {
   claude: ["Claude Desktop", "本地 stdio · claude_desktop_config.json", "/icons/claude-color.svg", false],
   codex: ["Codex", "CLI 与桌面端 · ~/.codex/config.toml", "/icons/codex-color.svg", true],
   cursor: ["Cursor", "编辑器 MCP · ~/.cursor/mcp.json", "/icons/cursor.svg", false, true],
-  vscode: ["VS Code", "Copilot Agent 本地 stdio", "/icons/vscode.svg", false]
+  vscode: ["VS Code", "Copilot Agent 本地 stdio", "/icons/vscode.svg", false, true]
 };
 const isLocal = p => Object.prototype.hasOwnProperty.call(localGuides, p);
 
@@ -30,7 +30,7 @@ const agentPresets = [
   { key: "gemini", provider: "gemini", defaultId: "gemini", title: "Gemini", ver: "Mac App / CLI · 本地 stdio", icon: "/icons/gemini-color.svg", hint: "未接入 · 打开右侧开关一键接入本机 Gemini" },
   { key: "antigravity", provider: "cursor", defaultId: "antigravity", title: "Antigravity", ver: "IDE / agy CLI · 本地 stdio", icon: "/icons/antigravity-color.svg", hint: "未接入 · 打开右侧开关生成 agy mcp 接入命令" },
   { key: "cursor", provider: "cursor", defaultId: "cursor", title: "Cursor", ver: "IDE · 本地 stdio", icon: "/icons/cursor.svg", mono: true, hint: "未接入 · 打开右侧开关生成 .cursor/mcp.json 配置" },
-  { key: "vscode", provider: "vscode", defaultId: "vscode", title: "VS Code", ver: "IDE · 本地 stdio", icon: "/icons/vscode.svg", hint: "未接入 · 打开右侧开关接入 VS Code Agent" },
+  { key: "vscode", provider: "vscode", defaultId: "vscode", title: "VS Code", ver: "IDE · 本地 stdio", icon: "/icons/vscode.svg", mono: true, hint: "未接入 · 打开右侧开关接入 VS Code Agent" },
   { key: "opencode", provider: "claude", defaultId: "opencode", title: "OpenCode", ver: "CLI · 本地 stdio", icon: "/icons/opencode.svg", mono: true, hint: "未接入 · 打开右侧开关生成本地 stdio 命令" },
   { key: "zed", provider: "claude", defaultId: "zed", title: "Zed", ver: "Editor · 本地 stdio", icon: "/icons/zed.svg", mono: true, hint: "未接入 · 打开右侧开关生成 Zed Context Server 配置" },
   { key: "chatgpt", provider: "chatgpt", defaultId: "chatgpt", title: "ChatGPT", ver: "Web / App · OpenAI 安全隧道", icon: "/icons/openai.svg", mono: true, hint: "未接入 · 需填写 OpenAI 官方隧道 ID 与运行时密钥" },
