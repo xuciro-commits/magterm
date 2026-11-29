@@ -1,0 +1,27 @@
+name: 问题反馈 (Bug Report)
+description: 报告连接异常、终端执行问题、客户端适配故障或界面错误
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 请简要说明发生了什么，以及你期望的正常行为。
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境与版本
+      description: 操作系统（macOS / Linux 版本）、Magterm 版本（magterm --version）及连接的智能体宿主（Claude / Gemini / ChatGPT / Cursor / Codex）
+      placeholder: "macOS 15.2 arm64 · Magterm 0.8.4 · Claude Desktop"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤与日志摘要
+      description: 请附上最小复现步骤或去敏后的错误输出（注意勿粘贴个人 Token）。
+    validations:
+      required: true

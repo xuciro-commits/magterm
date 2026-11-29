@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run static checks
+        run: |
+          CGO_ENABLED=0 go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" ./...
+          go vet ./...
+          test -z "$(gofmt -l cmd internal plugins)"
+          find internal/gateway/web plugins -name '*.js' -type f -exec sh -c 'for f do node --check "$f" || exit 1; done' sh {} +
+      - name: Run unit tests
+        run: go test -count=1 ./internal/...

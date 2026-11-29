@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and upload (e.g. v0.8.4)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package & Publish Release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Package macOS App & Multi-Platform Binaries
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          mkdir -p dist
+          MAGTERM_APP_PATH="$PWD/dist/Magterm.app" ./scripts/package-macos-app.sh
+          ditto -c -k --sequesterRsrc --keepParent dist/Magterm.app dist/Magterm-macos-arm64.zip
+          rm -rf dist/Magterm.app
+
+          for target in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64"; do
+            set -- $target
+            os="$1"
+            arch="$2"
+            stage="dist/magterm-${os}-${arch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o "$stage/magterm" ./cmd/magterm
+            cp LICENSE README.md "$stage/"
+            tar -C dist -czf "dist/magterm-${os}-${arch}.tar.gz" "magterm-${os}-${arch}"
+            rm -rf "$stage"
+          done
+
+          (cd dist && shasum -a 256 *.zip *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt --title "Magterm $TAG" --generate-notes
+          fi

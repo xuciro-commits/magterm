@@ -377,7 +377,7 @@ try {
       await page.reload();
       await page.locator("#console").waitFor({ state: "visible" });
       assert.equal(await page.locator("#identity").textContent(), "本机管理员");
-      assert.equal(await page.locator("#crumb-title").textContent(), "Agent");
+      assert.equal(await page.locator("#crumb-title").textContent(), "智能体");
 
       // Switch node to mini-edge and back
       await page.locator("#active-node-select").selectOption("mini-edge");
@@ -385,13 +385,14 @@ try {
       await page.locator("#switch-back-local").click();
       await page.locator("#remote-context-bar").waitFor({ state: "hidden" });
 
-      // Infrastructure: Nodes & Workspaces
-      await page.locator('.nav[data-panel="workspaces"]').click();
+      // Terminals: Nodes & Collapsed Directory Scope
+      await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
       await page.locator("#open-add-node").click();
       await page.locator("#node-editor-card").waitFor({ state: "visible" });
       assert.equal(await page.locator("#node-token-wrap").isHidden(), true, "Reliable SSH must not ask for remote Magterm token");
       await page.locator("#cancel-node-edit").click();
 
+      await page.locator('.nav[data-view="directories"]').click();
       await page.locator("#focus-add-ws").click();
       await page.locator("#ws-editor-box").waitFor({ state: "visible" });
       await page.locator("#ws-name").fill("web-shell");
@@ -399,9 +400,11 @@ try {
       await page.locator("#workspace-form button[type=submit]").click();
       await page.locator("#workspace-cards").getByText("web-shell").waitFor();
 
-      // Gateway & Desktop (Cua Driver + Magterm TCC)
-      await page.locator('.nav[data-panel="gateway"]').click();
+      // Gateway status entry & Resource Library -> Management -> Desktop Driver
+      await page.locator("#daemon-pill").click();
       await page.locator("#ts-card").waitFor({ state: "visible" });
+      await page.locator('.nav-disclosure[aria-controls="nav-library"]').click();
+      await page.locator("#nav-library .nav-subgroup summary").click();
       await page.locator('.nav[data-panel="desktop"]').click();
       await page.locator("#desktop-list").getByText("Cua Driver").waitFor();
       await page.locator("#desktop-list").getByText("Magterm.app 原生宿主签名").waitFor();
@@ -416,19 +419,25 @@ try {
       await page.locator("#output").getByText(/WEB_PTY_LIVE_OK/).waitFor();
       await page.locator("#stop-job").click();
 
-      // Pure 5-primitive wire inspector
+      // Observation -> Pure 5-primitive wire inspector
+      await page.locator("#nav-observation summary").click();
       await page.locator('.nav[data-panel="playground"]').click();
       await page.locator(".tool-item[data-tool=nodes]").click();
       await page.locator("#pg-submit").click();
       await page.locator("#pg-output").getByText(/node=local/).waitFor();
 
-      // Magpie Agent View: 1-Click Switch on Unwired Preset + Inline Expansion + Custom Client
+      // Magpie Agent View: 1-Click Switch on Unwired Preset + Inline Expansion + Dynamic Auto Mode Note + Custom Client
       await page.locator('.nav[data-panel="clients"]').click();
+      await page.locator("#agent-fold-btn").click();
       const codexPresetRow = page.locator("#agents-unwired .row.agent").filter({ hasText: "Codex" }).first();
       await codexPresetRow.locator('[role="switch"]').click();
       const wiredCodex = page.locator("#agents-wired .row.agent").filter({ hasText: "Codex" }).first();
       await wiredCodex.waitFor({ state: "visible" });
+      if (!(await wiredCodex.locator(".ag-exp").isVisible())) {
+        await wiredCodex.getByRole("button", { name: /详情/ }).click();
+      }
       await wiredCodex.locator(".ag-exp").waitFor({ state: "visible" });
+      await wiredCodex.locator(".ag-exp").getByText(/当前为 Auto 自动执行/).waitFor();
 
       await page.locator("#add-client").click();
       await page.locator("[data-provider=gemini]").click();

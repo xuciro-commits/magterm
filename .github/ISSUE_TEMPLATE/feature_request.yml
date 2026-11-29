@@ -1,0 +1,19 @@
+name: 功能建议 (Feature Request)
+description: 提出新客户端适配、MCP / Skills 资源体验优化或终端调度建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 真实使用场景
+      description: 你在什么日常工作流中遇到了不便？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 你希望 Magterm 如何解决这一问题？
+    validations:
+      required: true
