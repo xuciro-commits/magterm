@@ -274,6 +274,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 			}
+			if strings.HasPrefix(v.Action, "mcp/") {
+				return mcpLibraryDispatch(ctx, s, p, v)
+			}
 			if strings.HasPrefix(v.Action, "skills/") {
 				return skillDispatch(ctx, s, p, v)
 			}
@@ -331,6 +334,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if v.Capability != "" || v.Operation != "" || v.Arguments != nil {
 				if traceID != 0 {
 					s.Routes.Route(traceID)
+				}
+				if strings.HasPrefix(v.Capability, "mcp-") {
+					return invokeLibraryMCP(ctx, s, p, node, v)
 				}
 				return invokeCapability(ctx, s, p, node, v)
 			}
@@ -816,7 +822,7 @@ func NewMCPForClient(d Dispatch, opts *mcp.ServerOptions, confirmBeforeExec bool
 		opts = &mcp.ServerOptions{}
 	}
 	copyOpts := *opts
-	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + capabilityInstructions + "\n" + skillsInstructions)
+	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + capabilityInstructions + "\n" + skillsInstructions + "\n" + mcpLibraryInstructions)
 	if copyOpts.Capabilities == nil {
 		copyOpts.Capabilities = &mcp.ServerCapabilities{}
 	} else {
@@ -835,7 +841,7 @@ func NewMCPForClient(d Dispatch, opts *mcp.ServerOptions, confirmBeforeExec bool
 	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。", false, confirmBeforeExec)
 	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr；encoding=image/audio/resource/resource_link/json 可读取已完成非 PTY exec 的完整 stdout（最多 4 MiB）(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false, confirmBeforeExec)
 	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true, confirmBeforeExec)
-	addPrimitive[NodesArgs](s, d, "nodes", "列出获准访问的计算节点。action=discover: 能力目录；action=describe,node=local,capability=cua-driver,operation=get_window_state: 用法及 Schema。Computer Use 通过 exec 调用 Cua Driver，优先 AX/background。Skills: action=skills/list 查找分配的技能；skills/get 和 skills/read 带 uri 读取。", true, confirmBeforeExec)
+	addPrimitive[NodesArgs](s, d, "nodes", "列出获准访问的计算节点。action=discover: 能力目录；action=describe,node=local,capability=cua-driver,operation=get_window_state: 用法及 Schema。Computer Use 通过 exec 调用 Cua Driver，优先 AX/background。MCP: action=mcp/list, mcp/tools, mcp/describe; exec with capability ID and operation. Skills: action=skills/list 查找分配的技能；skills/get 和 skills/read 带 uri 读取。", true, confirmBeforeExec)
 	addSkillsExtension(s, d)
 	return s
 }

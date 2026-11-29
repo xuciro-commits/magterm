@@ -267,6 +267,7 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS capability_bindings(capability TEXT NOT NULL,node TEXT NOT NULL,enabled INTEGER NOT NULL,state TEXT NOT NULL,version TEXT NOT NULL,checked_at INTEGER NOT NULL,PRIMARY KEY(capability,node));
  CREATE TABLE IF NOT EXISTS capability_grants(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,capability TEXT NOT NULL,node TEXT NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(actor,capability,node));
+ CREATE TABLE IF NOT EXISTS mcp_servers(id TEXT PRIMARY KEY,name TEXT NOT NULL,command TEXT NOT NULL,args TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS compatibility_reports(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,kind TEXT NOT NULL,state TEXT NOT NULL,note TEXT NOT NULL,at INTEGER NOT NULL,version TEXT NOT NULL,PRIMARY KEY(actor,kind));
  CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS capability_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM capability_grants WHERE actor=NEW.name; END;

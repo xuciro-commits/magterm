@@ -29,6 +29,15 @@ const idleTTL = 90 * time.Second
 // WithSession serializes operations per authenticated owner. A stable lease
 // keeps downstream window snapshot tokens usable across calls.
 func (r *Runtime) WithSession(ctx context.Context, key, bin string, fn func(*mcp.ClientSession) error) error {
+	return r.WithTransport(ctx, key, func() mcp.Transport {
+		return &mcp.CommandTransport{Command: exec.Command(bin, "mcp"), TerminateDuration: time.Second}
+	}, nil, fn)
+}
+
+// Shared transport-agnostic lease. Authorize after waiting, before opening
+// a process or performing a call; never replay a failed invocation.
+func (r *Runtime) WithTransport(ctx context.Context, key string, transport func() mcp.Transport, authorize func() error, fn func(*mcp.ClientSession) error) error {
+
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -72,14 +81,26 @@ func (r *Runtime) WithSession(ctx context.Context, key, bin string, fn func(*mcp
 		epoch := l.epoch
 		l.timer = time.AfterFunc(idleTTL, func() { r.expire(key, l, epoch) })
 	}()
+	if authorize != nil {
+		if e := authorize(); e != nil {
+			return e
+		}
+	}
 	if l.session == nil {
 		client := mcp.NewClient(&mcp.Implementation{Name: "magterm-capability", Version: "1"}, nil)
 		// Do not inherit a per-RPC cancellation context for the leased process.
-		c, e := client.Connect(ctx, &mcp.CommandTransport{Command: exec.Command(bin, "mcp"), TerminateDuration: time.Second}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
+		c, e := client.Connect(ctx, transport(), &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
 		if e != nil {
 			return e
 		}
 		l.session = c
+	}
+	if authorize != nil {
+		if e := authorize(); e != nil {
+			_ = l.session.Close()
+			l.session = nil
+			return e
+		}
 	}
 	if e := fn(l.session); e != nil {
 		_ = l.session.Close()
