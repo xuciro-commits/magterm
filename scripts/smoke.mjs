@@ -141,7 +141,7 @@ try {
 
   // 2. Pure 5-Primitive MCP Surface & Non-Interactive Exec (stdout/stderr separation, exit code, login env)
   const init = await mcpRPC({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }, shellLocalOnlyTok);
-  assert.equal(init.result?.serverInfo?.version, "0.7.0");
+  assert.equal(init.result?.serverInfo?.version, "0.8.0");
   const list = await mcpRPC({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, shellLocalOnlyTok);
   const toolNames = list.result.tools.map(x => x.name).sort();
   assert.deepEqual(toolNames, ["exec", "io", "jobs", "nodes", "session"], "MCP must expose ONLY the 5 pure primitives");
@@ -162,6 +162,18 @@ try {
   assert.equal(execNonZero.result.isError, true);
   assert.match(execNonZero.result.content[0].text, /^exit=9 elapsed=/);
   assert.ok(execNonZero.result.content[0].text.includes("[stderr]\nfail-detail"));
+  const idem1 = await mcpRPC({
+    jsonrpc: "2.0", id: 401, method: "tools/call",
+    params: { name: "exec", arguments: { workspace: "beta", request_id: "smoke-idem-key-1", command: "printf 'once\n' >> idem_count.txt && wc -l < idem_count.txt" } }
+  }, shellLocalOnlyTok);
+  const idem2 = await mcpRPC({
+    jsonrpc: "2.0", id: 402, method: "tools/call",
+    params: { name: "exec", arguments: { workspace: "beta", request_id: "smoke-idem-key-1", command: "printf 'once\n' >> idem_count.txt && wc -l < idem_count.txt" } }
+  }, shellLocalOnlyTok);
+  assert.ok(!idem1.result.content[0].text.includes("reused=true"));
+  assert.ok(idem2.result.content[0].text.includes("reused=true"), "duplicate request_id must return reused=true: " + idem2.result.content[0].text);
+  const idemCount = readFileSync(join(b, "idem_count.txt"), "utf8").trim().split("\n");
+  assert.equal(idemCount.length, 1, "idempotent command must execute only once");
   console.log("PASS 2/8: 5-primitive pure MCP surface & non-interactive Exec (separated stdout/stderr + exit codes + login env)");
 
   // 3. Raw Stream I/O (interactive stdin pipe, lossless binary NUL/0xff bytes, SIGINT/SIGTSTP/SIGCONT)
@@ -238,7 +250,7 @@ try {
   assert.equal((await fetch(scopedBase + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" }, body: "{}" })).status, 403);
   assert.equal((await fetch(scopedBase + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + shellLocalOnlyTok, "Content-Type": "application/json" }, body: "{}" })).status, 403);
   const scopedInit = await mcpRPC({ jsonrpc: "2.0", id: 20, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aperture", version: "1" } } }, fleetIngressTok, scopedBase + "/mcp");
-  assert.equal(scopedInit.result?.serverInfo?.version, "0.7.0");
+  assert.equal(scopedInit.result?.serverInfo?.version, "0.8.0");
 
   // Shell-enabled client WITHOUT mini-edge grant must be refused cross-node routing
   const deniedCrossNode = await request("/api/v1/tools/exec", { method: "POST", token: shellLocalOnlyTok, body: { node: "mini-edge", workspace: "beta", command: "pwd" } });
@@ -355,6 +367,11 @@ try {
       // Layer 1-3 Infrastructure setup
       await page.getByRole("button", { name: "目录与节点", exact: true }).click();
       await page.locator("#ts-card").waitFor({ state: "visible" });
+      // Verify zero-token Reliable SSH node form & auto-discovered ssh-hosts
+      await page.locator("#open-add-node").click();
+      await page.locator("#node-editor-card").waitFor({ state: "visible" });
+      assert.equal(await page.locator("#node-token-wrap").isHidden(), true, "Reliable SSH must not ask for remote QuickRun token");
+      await page.locator("#cancel-node-edit").click();
       await page.locator("#ws-name").fill("web-shell");
       await page.locator("#ws-root").fill(b);
       await page.locator("#workspace-form button").click();

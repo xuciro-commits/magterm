@@ -2,9 +2,9 @@
 const $ = id => document.getElementById(id);
 
 let token = "", me = null, activeNode = "local";
-let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null;
-let selected = "", offset = 0, loading = false, polling = false, autoScroll = true;
-let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "tailscale";
+let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null, sshHosts = [];
+let selected = "", offset = 0, loading = false, polling = false, autoScroll = true, sseAbort = null;
+let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 const sessionKey = "quickrun.console.session";
 const themeKey = "quickrun.console.theme";
 
@@ -127,6 +127,7 @@ async function switchActiveNode(nextNode) {
   if (target === activeNode) return;
   activeNode = target;
   $("active-node-select").value = activeNode;
+  stopJobSSE();
   selected = "";
   offset = 0;
   $("detail").hidden = true;
@@ -160,6 +161,7 @@ function logout() {
   $("node-editor-card").hidden = true;
   token = "";
   me = null;
+  stopJobSSE();
   selected = "";
   offset = 0;
   $("issued-token").value = "";
@@ -411,16 +413,53 @@ function renderTailscaleCard() {
     chip.onclick = () => {
       resetNodeEditor();
       $("node-editor-card").hidden = false;
-      selectNodeMode("tailscale");
-      $("node-name").value = p.hostname.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 48);
+      selectNodeMode("reliable_ssh");
+      const safeName = p.hostname.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 48);
+      $("node-name").value = safeName;
       $("node-label").value = p.hostname + " (" + p.os + ")";
-      $("node-url").value = "http://" + ip + ":18780";
+      $("node-ssh-target").value = sshHosts.find(h => h.alias === p.hostname) ? p.hostname : ip;
       $("node-tags").value = ["tailnet", p.os].filter(Boolean).join(", ");
-      $("node-token").focus();
+      $("node-submit-btn").focus();
     };
     peersList.append(chip);
   }
 }
+
+function renderSSHHostCandidates() {
+  const wrap = $("ssh-hosts-wrap"), box = $("ssh-hosts-list");
+  if (!wrap || !box) return;
+  box.replaceChildren();
+  const registered = new Set(fleetNodes.map(n => n.name));
+  if (!sshHosts.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  for (const h of sshHosts) {
+    const safeId = h.alias.toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/^[^a-z0-9]+/, "n").slice(0, 48) || "ssh-host";
+    const target = h.source === "ssh_config" ? h.alias : (h.user ? h.user + "@" + h.hostname : h.hostname);
+    const labelTxt = (registered.has(safeId) ? "✓ " : "⚡ ") + h.alias + (h.hostname && h.hostname !== h.alias ? " (" + (h.user ? h.user + "@" : "") + h.hostname + ")" : "");
+    const chip = node("span", labelTxt, "chip-btn");
+    chip.onclick = () => {
+      resetNodeEditor();
+      $("node-editor-card").hidden = false;
+      selectNodeMode("reliable_ssh");
+      $("node-name").value = safeId;
+      $("node-label").value = h.alias + (h.os ? " (" + h.os + ")" : " 远程主机");
+      $("node-ssh-target").value = target;
+      $("node-ssh-port").value = h.port || 0;
+      $("node-default-cwd").value = "~";
+      $("node-tags").value = [h.source === "tailscale" ? "tailnet" : "ssh", h.os || ""].filter(Boolean).join(", ");
+      $("node-submit-btn").focus();
+    };
+    box.append(chip);
+  }
+}
+
+const connStateText = s => ({
+  ready: "复用就绪",
+  connecting: "握手中",
+  reconnecting: "自动重连中",
+  offline: "离线待命",
+  idle: "空闲"
+}[s] || s);
 
 function renderNodesMatrix() {
   const grid = $("node-cards");
@@ -428,7 +467,7 @@ function renderNodesMatrix() {
   grid.replaceChildren();
   const list = fleetNodes.length ? fleetNodes : [{
     name: "local", label: "本机 (local)", mode: "local", url: location.origin,
-    is_local: true, online: true, state: "online", latency_ms: 0, runtime: runtimeInfo, workspaces
+    is_local: true, online: true, state: "online", conn_state: "ready", latency_ms: 0, runtime: runtimeInfo, workspaces
   }];
   for (const n of list) {
     const isCur = n.name === activeNode;
@@ -440,20 +479,27 @@ function renderNodesMatrix() {
       node("div", n.name + " · " + (n.url || n.ssh_target || ""), "ws-root-path")
     );
     const tagCls = n.online ? "active" : n.state === "auth_error" ? "failed" : "running";
-    top.append(tWrap, node("span", n.online ? ("在线 " + n.latency_ms + "ms") : (n.message || "离线"), "tag " + tagCls));
+    const statusBadge = n.online
+      ? ((n.is_local ? "本机 " : connStateText(n.conn_state || "ready") + " · ") + n.latency_ms + "ms")
+      : (connStateText(n.conn_state || "offline") + (n.message ? " · " + n.message : ""));
+    top.append(tWrap, node("span", statusBadge, "tag " + tagCls));
     card.append(top);
 
     const pills = node("div", undefined, "stack-row");
-    const mLabel = n.mode === "ssh" ? "SSH 加密隧道" : n.mode === "tailscale" ? "Tailscale" : n.mode === "direct" ? "LAN 直连" : "Local";
+    const mLabel = n.mode === "reliable_ssh" ? "⚡ Reliable SSH · 断网续跑"
+      : n.mode === "ssh" ? "⚡ Native SSH · 免装直连"
+      : n.mode === "tailscale" ? "Tailscale 网关"
+      : n.mode === "direct" ? "HTTP 网关"
+      : "Local";
     pills.append(node("span", mLabel, "tool-pill"));
     if (n.runtime) {
       pills.append(
         node("span", n.runtime.os + "/" + n.runtime.arch + " · " + n.runtime.cpus + " 核", "tool-pill"),
         node("span", (n.runtime.shell || "sh").split("/").pop(), "tool-pill"),
-        node("span", "v" + n.runtime.version, "tool-pill")
+        node("span", n.runtime.version === "native-ssh" ? "ControlMaster 复用" : ("v" + n.runtime.version), "tool-pill")
       );
     }
-    for (const w of n.workspaces || []) pills.append(node("span", "📁 " + w.name, "tool-pill"));
+    for (const w of n.workspaces || []) pills.append(node("span", "📁 " + (w.root || w.name), "tool-pill"));
     card.append(pills);
 
     const foot = node("div", undefined, "ws-footer");
@@ -498,11 +544,16 @@ function renderNodesMatrix() {
 
 async function refreshFleet(withTailscale = false) {
   const tasks = [api("/nodes")];
-  if (withTailscale && me?.admin) tasks.push(api("/tailscale"));
-  const [nr, tr] = await Promise.allSettled(tasks);
+  if (withTailscale && me?.admin) {
+    tasks.push(api("/tailscale"));
+    tasks.push(api("/ssh-hosts"));
+  }
+  const [nr, tr, sr] = await Promise.allSettled(tasks);
   if (nr.status === "fulfilled") fleetNodes = nr.value;
   if (tr && tr.status === "fulfilled") { tsInfo = tr.value; renderTailscaleCard(); }
+  if (sr && sr.status === "fulfilled") { sshHosts = sr.value || []; }
   populateNodeSelects();
+  renderSSHHostCandidates();
   renderNodesMatrix();
   renderCircuit();
 }
@@ -510,25 +561,27 @@ async function refreshFleet(withTailscale = false) {
 function selectNodeMode(m) {
   nodeFormMode = m;
   for (const b of document.querySelectorAll("#node-mode-tabs .seg")) b.classList.toggle("active", b.dataset.nmode === m);
-  const isSSH = m === "ssh";
-  $("node-url-row").hidden = isSSH;
-  $("node-url").required = !isSSH;
-  $("node-ssh-row").hidden = !isSSH;
-  $("node-ssh-target").required = isSSH;
-  $("remote-boot-hint").textContent = isSSH
-    ? "quickrun serve --addr 127.0.0.1:18780 && quickrun token"
-    : "quickrun serve --addr 0.0.0.0:18780 --allow-remote && quickrun token";
+  const isNativeSSH = m === "reliable_ssh" || m === "ssh";
+  $("node-ssh-row").hidden = !isNativeSSH;
+  $("node-ssh-target").required = isNativeSSH;
+  $("node-url-row").hidden = isNativeSSH;
+  $("node-url").required = !isNativeSSH;
+  $("node-token-wrap").hidden = isNativeSSH;
+  $("remote-boot-bar").hidden = isNativeSSH;
+  const editing = Boolean($("node-editing-id").value);
+  $("node-token").required = !isNativeSSH && !editing;
 }
 
 function resetNodeEditor() {
   $("node-editing-id").value = "";
-  $("node-editor-title").textContent = "分步挂载远端 QuickRun 节点";
+  $("node-editor-title").textContent = "一键挂载远端计算机节点";
   $("node-name").disabled = false;
   $("node-form").reset();
-  $("node-token").required = true;
-  $("node-token").placeholder = "粘贴远端节点的令牌";
-  $("node-submit-btn").textContent = "测试连通性并保存节点";
-  selectNodeMode("tailscale");
+  $("node-default-cwd").value = "~";
+  $("node-ssh-port").value = "0";
+  $("node-token").placeholder = "粘贴远端 QuickRun 节点的令牌";
+  $("node-submit-btn").textContent = "探测 SSH 复用延迟并挂载节点";
+  selectNodeMode("reliable_ssh");
 }
 
 function startEditNode(n) {
@@ -540,11 +593,12 @@ function startEditNode(n) {
   $("node-name").disabled = true;
   $("node-label").value = n.label || n.name;
   $("node-tags").value = (n.tags || []).join(", ");
-  selectNodeMode(n.mode || "tailscale");
-  if (n.mode === "ssh") {
+  const modeVal = ["reliable_ssh", "ssh", "tailscale"].includes(n.mode) ? n.mode : "tailscale";
+  selectNodeMode(modeVal);
+  if (modeVal === "reliable_ssh" || modeVal === "ssh") {
     $("node-ssh-target").value = n.ssh_target || "";
-    $("node-ssh-port").value = n.ssh_port || 22;
-    $("node-remote-port").value = n.remote_port || 18780;
+    $("node-ssh-port").value = n.ssh_port || 0;
+    $("node-default-cwd").value = n.default_cwd || "~";
   } else {
     $("node-url").value = n.url || "";
   }
@@ -557,6 +611,7 @@ $("open-add-node").onclick = () => {
   panel("workspaces");
   resetNodeEditor();
   $("node-editor-card").hidden = false;
+  renderSSHHostCandidates();
   $("node-name").focus();
 };
 $("cancel-node-edit").onclick = () => { resetNodeEditor(); $("node-editor-card").hidden = true; };
@@ -576,19 +631,20 @@ $("node-form").onsubmit = async e => {
   const btn = $("node-submit-btn");
   btn.disabled = true;
   const editing = $("node-editing-id").value;
+  const isNativeSSH = nodeFormMode === "reliable_ssh" || nodeFormMode === "ssh";
   const payload = {
     name: (editing || $("node-name").value).trim(),
     label: $("node-label").value.trim(),
     mode: nodeFormMode,
-    tags: $("node-tags").value.split(",").map(x => x.trim()).filter(Boolean),
-    token: $("node-token").value.trim()
+    tags: $("node-tags").value.split(",").map(x => x.trim()).filter(Boolean)
   };
-  if (nodeFormMode === "ssh") {
+  if (isNativeSSH) {
     payload.ssh_target = $("node-ssh-target").value.trim();
-    payload.ssh_port = Number($("node-ssh-port").value) || 22;
-    payload.remote_port = Number($("node-remote-port").value) || 18780;
+    payload.ssh_port = Number($("node-ssh-port").value) || 0;
+    payload.default_cwd = ($("node-default-cwd").value || "~").trim();
   } else {
     payload.url = $("node-url").value.trim();
+    payload.token = $("node-token").value.trim();
   }
   try {
     const v = editing
@@ -948,7 +1004,100 @@ $("execute-form").onsubmit = async e => {
   }
 };
 
+function stopJobSSE() {
+  if (sseAbort) {
+    sseAbort.abort();
+    sseAbort = null;
+  }
+}
+
+function applyStreamChunk(v) {
+  const j = v.job;
+  offset = v.next_cursor ?? v.offset ?? offset;
+  const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
+  $("detail-title").textContent = commandLabel(j);
+  const metaParts = [
+    j.node && j.node !== "local" ? "[" + j.node + "]" : (activeNode !== "local" ? "[" + activeNode + "]" : "local"),
+    (j.mode || "exec").toUpperCase(),
+    j.pid ? "PID " + j.pid : "",
+    j.cwd || j.spec.workspace,
+    stateLabel(j.state),
+    j.exit_code !== undefined ? "exit=" + j.exit_code : "",
+    j.last_exit !== undefined ? "last_exit=" + j.last_exit : "",
+    j.signal ? "signal=" + j.signal : "",
+    dur
+  ].filter(Boolean);
+  $("detail-meta").textContent = metaParts.join(" · ");
+
+  const isRunning = active(j);
+  $("term-signal-bar").hidden = !isRunning;
+  const canWriteStdin = isRunning && (j.persistent || j.mode === "pty" || j.mode === "stream");
+  $("term-input-form").hidden = !canWriteStdin;
+  if (canWriteStdin) {
+    const shortCwd = (j.cwd || "").split("/").slice(-2).join("/") || "~";
+    $("term-prompt-cwd").textContent = shortCwd + " $";
+  }
+  $("resize-pty-btn").hidden = j.mode !== "pty";
+  if (j.mode === "pty") {
+    $("resize-pty-btn").textContent = "窗口 " + (j.cols || 120) + "×" + (j.rows || 36);
+  }
+
+  const chunkText = activeStreamFilter === "stdout" ? (v.stdout || "") : activeStreamFilter === "stderr" ? (v.stderr || "") : (v.text || "");
+  if (chunkText) {
+    $("output").textContent = ($("output").textContent + chunkText).slice(-350000);
+    if (autoScroll) $("output").scrollTop = $("output").scrollHeight;
+  }
+  $("log-note").textContent = [
+    j.error || "",
+    "SSE 实时流游标 " + offset + " B",
+    j.truncated ? "日志已达 128 MiB 上限" : ""
+  ].filter(Boolean).join(" · ");
+}
+
+async function startJobSSE(id) {
+  stopJobSSE();
+  const ctrl = new AbortController();
+  sseAbort = ctrl;
+  try {
+    const res = await fetch("/api/v1" + nodePath("/jobs/" + encodeURIComponent(id) + "/events?cursor=" + offset + "&stream=" + activeStreamFilter), {
+      headers: { Authorization: "Bearer " + token, Accept: "text/event-stream" },
+      signal: ctrl.signal
+    });
+    if (!res.ok || !res.body) {
+      if (sseAbort === ctrl) sseAbort = null;
+      await loadLog();
+      return;
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while (selected === id && !ctrl.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let sepIdx;
+      while ((sepIdx = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, sepIdx);
+        buf = buf.slice(sepIdx + 2);
+        for (const ln of block.split("\n")) {
+          if (ln.startsWith("data:")) {
+            try {
+              const payload = JSON.parse(ln.slice(5).trim());
+              if (selected === id) applyStreamChunk(payload);
+            } catch {}
+          }
+        }
+      }
+    }
+  } catch (e) {
+    if (!ctrl.signal.aborted) await loadLog().catch(() => {});
+  } finally {
+    if (sseAbort === ctrl) sseAbort = null;
+  }
+}
+
 async function openJob(id) {
+  stopJobSSE();
   selected = id;
   offset = 0;
   $("output").textContent = "";
@@ -957,6 +1106,8 @@ async function openJob(id) {
   panel("jobs");
   renderJobs();
   await loadLog().catch(showError);
+  const j = jobs.find(x => x.id === id);
+  if (!j || active(j)) startJobSSE(id);
 }
 
 async function loadLog() {
@@ -966,58 +1117,21 @@ async function loadLog() {
   try {
     const v = await api(nodePath("/jobs/" + id + "/logs?offset=" + offset + "&stream=" + activeStreamFilter));
     if (id !== selected) return;
-    const j = v.job;
-    offset = v.next_cursor ?? v.offset ?? offset;
-    const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
-    $("detail-title").textContent = commandLabel(j);
-    const metaParts = [
-      activeNode !== "local" ? "[" + activeNode + "]" : "local",
-      (j.mode || "exec").toUpperCase(),
-      j.pid ? "PID " + j.pid : "",
-      j.cwd || j.spec.workspace,
-      stateLabel(j.state),
-      j.exit_code !== undefined ? "exit=" + j.exit_code : "",
-      j.last_exit !== undefined ? "last_exit=" + j.last_exit : "",
-      j.signal ? "signal=" + j.signal : "",
-      dur
-    ].filter(Boolean);
-    $("detail-meta").textContent = metaParts.join(" · ");
-
-    const isRunning = active(j);
-    $("term-signal-bar").hidden = !isRunning;
-    const canWriteStdin = isRunning && (j.persistent || j.mode === "pty" || j.mode === "stream");
-    $("term-input-form").hidden = !canWriteStdin;
-    if (canWriteStdin) {
-      const shortCwd = (j.cwd || "").split("/").slice(-2).join("/") || "~";
-      $("term-prompt-cwd").textContent = shortCwd + " $";
-    }
-    $("resize-pty-btn").hidden = j.mode !== "pty";
-    if (j.mode === "pty") {
-      $("resize-pty-btn").textContent = "窗口 " + (j.cols || 120) + "×" + (j.rows || 36);
-    }
-
-    const chunkText = activeStreamFilter === "stdout" ? (v.stdout || "") : activeStreamFilter === "stderr" ? (v.stderr || "") : (v.text || "");
-    if (chunkText) {
-      $("output").textContent = ($("output").textContent + chunkText).slice(-350000);
-      if (autoScroll) $("output").scrollTop = $("output").scrollHeight;
-    }
-    $("log-note").textContent = [
-      j.error || "",
-      "流游标 " + offset + " B",
-      j.truncated ? "日志已达 32 MiB 上限" : ""
-    ].filter(Boolean).join(" · ");
+    applyStreamChunk(v);
   } finally {
     polling = false;
   }
 }
 
 for (const b of document.querySelectorAll("#stream-filter-tabs .seg")) {
-  b.onclick = () => {
+  b.onclick = async () => {
     activeStreamFilter = b.dataset.stream;
     for (const x of document.querySelectorAll("#stream-filter-tabs .seg")) x.classList.toggle("active", x === b);
+    stopJobSSE();
     offset = 0;
     $("output").textContent = "";
-    loadLog().catch(showError);
+    await loadLog().catch(showError);
+    if (selected) startJobSSE(selected);
   };
 }
 
@@ -1682,7 +1796,7 @@ document.addEventListener("keydown", e => {
 setInterval(() => {
   if (me) {
     refresh().catch(showError);
-    if (selected && !$("jobs").hidden) loadLog().catch(showError);
+    if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(showError);
   }
 }, 1500);
 

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -20,13 +21,53 @@ const (
 	frameHeaderLen = 5 // [1B stream][4B uint32 payload length]
 )
 
+// StreamBroker provides zero-polling event-driven pub/sub notifications
+// whenever new output frames, prompt markers (OSC 133), or job state transitions occur.
+type StreamBroker struct {
+	mu  sync.Mutex
+	chs map[string]chan struct{}
+}
+
+func NewStreamBroker() *StreamBroker {
+	return &StreamBroker{chs: make(map[string]chan struct{})}
+}
+
+func (b *StreamBroker) Subscribe(id string) <-chan struct{} {
+	if b == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ch, ok := b.chs[id]
+	if !ok {
+		ch = make(chan struct{})
+		b.chs[id] = ch
+	}
+	return ch
+}
+
+func (b *StreamBroker) Publish(id string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	ch, ok := b.chs[id]
+	if ok {
+		delete(b.chs, id)
+		close(ch)
+	}
+	b.mu.Unlock()
+}
+
 // framedWriter writes lossless raw byte frames with stream separation
-// (stdout vs stderr vs pty) while guaranteeing atomic frame boundaries up to MaxLogBytes.
+// (stdout vs stderr vs pty) while guaranteeing contiguous frame writes up to MaxLogBytes.
 type framedWriter struct {
 	mu        sync.Mutex
 	file      *os.File
-	size      int64
-	truncated bool
+	size      atomic.Int64
+	truncated atomic.Bool
 	notify    func()
 }
 
@@ -34,14 +75,40 @@ func newFramedWriter(f *os.File, notify func()) *framedWriter {
 	return &framedWriter{file: f, notify: notify}
 }
 
+func (w *framedWriter) Size() int64 {
+	return w.size.Load()
+}
+
+func (w *framedWriter) Truncated() bool {
+	return w.truncated.Load()
+}
+
+func writeAll(f *os.File, buf []byte) error {
+	written := 0
+	for written < len(buf) {
+		n, err := f.Write(buf[written:])
+		if n > 0 {
+			written += n
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+
 func (w *framedWriter) WriteStream(stream byte, p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
 	w.mu.Lock()
-	avail := MaxLogBytes - w.size - frameHeaderLen
+	curSize := w.size.Load()
+	avail := MaxLogBytes - curSize - frameHeaderLen
 	if avail <= 0 {
-		w.truncated = true
+		w.truncated.Store(true)
 		w.mu.Unlock()
 		if w.notify != nil {
 			w.notify()
@@ -51,38 +118,41 @@ func (w *framedWriter) WriteStream(stream byte, p []byte) (int, error) {
 	chunk := p
 	if int64(len(chunk)) > avail {
 		chunk = chunk[:avail]
-		w.truncated = true
+		w.truncated.Store(true)
 	}
-	// Split very large single writes into <= 1 MiB frames
+	const maxFrameChunk = 256 << 10
 	offset := 0
+	wroteAny := false
 	for offset < len(chunk) {
-		end := min(offset+(1<<20), len(chunk))
+		end := min(offset+maxFrameChunk, len(chunk))
 		part := chunk[offset:end]
-		if w.size+frameHeaderLen+int64(len(part)) > MaxLogBytes {
-			availPart := MaxLogBytes - w.size - frameHeaderLen
+		curSize = w.size.Load()
+		if curSize+frameHeaderLen+int64(len(part)) > MaxLogBytes {
+			availPart := MaxLogBytes - curSize - frameHeaderLen
 			if availPart <= 0 {
-				w.truncated = true
+				w.truncated.Store(true)
 				break
 			}
 			part = part[:availPart]
-			w.truncated = true
+			w.truncated.Store(true)
 		}
-		var hdr [frameHeaderLen]byte
-		hdr[0] = stream
-		binary.BigEndian.PutUint32(hdr[1:5], uint32(len(part)))
-		if _, err := w.file.Write(hdr[:]); err != nil {
+		frame := make([]byte, frameHeaderLen+len(part))
+		frame[0] = stream
+		binary.BigEndian.PutUint32(frame[1:5], uint32(len(part)))
+		copy(frame[frameHeaderLen:], part)
+		if err := writeAll(w.file, frame); err != nil {
 			w.mu.Unlock()
+			if wroteAny && w.notify != nil {
+				w.notify()
+			}
 			return len(p), err
 		}
-		if _, err := w.file.Write(part); err != nil {
-			w.mu.Unlock()
-			return len(p), err
-		}
-		w.size += frameHeaderLen + int64(len(part))
+		w.size.Add(int64(len(frame)))
+		wroteAny = true
 		offset += len(part)
 	}
 	w.mu.Unlock()
-	if w.notify != nil {
+	if wroteAny && w.notify != nil {
 		w.notify()
 	}
 	return len(p), nil
@@ -128,7 +198,6 @@ func (f *osc133Filter) Write(p []byte) (int, error) {
 			}
 			buf = buf[idx:]
 		}
-		// buf starts with 0x1b
 		if len(buf) < len(oscPrefix) {
 			if bytes.HasPrefix(oscPrefix, buf) {
 				f.pend = append([]byte(nil), buf...)
@@ -150,7 +219,6 @@ func (f *osc133Filter) Write(p []byte) (int, error) {
 		end := bytes.IndexByte(buf[len(oscPrefix):], 0x07)
 		if end < 0 {
 			if len(buf) > 4096 {
-				// Malformed/unterminated sequence; flush literal ESC
 				if _, err := f.dst.Write(buf[:1]); err != nil {
 					return origLen, err
 				}
@@ -202,7 +270,6 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 		maxPayload = 65536
 	}
 
-	// Scan valid frame offsets when tailing (cursor < 0)
 	if cursor < 0 {
 		type frameMeta struct {
 			off int64
@@ -215,8 +282,9 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 			if _, e := f.ReadAt(hdr[:], pos); e != nil {
 				break
 			}
+			stype := hdr[0]
 			plen := int(binary.BigEndian.Uint32(hdr[1:5]))
-			if plen < 0 || pos+frameHeaderLen+int64(plen) > total {
+			if stype < 1 || stype > 3 || plen < 0 || pos+frameHeaderLen+int64(plen) > total {
 				break
 			}
 			frames = append(frames, frameMeta{off: pos, len: plen})
@@ -245,14 +313,21 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 	var hdr [frameHeaderLen]byte
 	pos := cursor
 	collected := 0
+	committedTotal := total
 	for pos+frameHeaderLen <= total {
-		if _, e := f.ReadAt(hdr[:], pos); e != nil {
+		nHdr, e := f.ReadAt(hdr[:], pos)
+		if nHdr < frameHeaderLen || e != nil {
+			committedTotal = pos
 			break
 		}
 		stype := hdr[0]
 		plen := int(binary.BigEndian.Uint32(hdr[1:5]))
-		if stype < 1 || stype > 3 || plen < 0 || pos+frameHeaderLen+int64(plen) > total {
+		if stype < 1 || stype > 3 || plen < 0 || int64(plen) > MaxLogBytes {
 			return out, fmt.Errorf("日志流帧偏移 %d 无效（请从 cursor=0 或最新 next_cursor 读取）", pos)
+		}
+		if pos+frameHeaderLen+int64(plen) > total {
+			committedTotal = pos
+			break
 		}
 		if collected > 0 && collected+plen > maxPayload {
 			break
@@ -260,9 +335,7 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 		readLen := plen
 		partial := false
 		if collected == 0 && readLen > maxPayload {
-			// Single huge frame: read complete frame up to 4 MiB safety cap so cursor advances cleanly
 			if readLen <= 4<<20 {
-				// allow full frame
 			} else {
 				readLen = maxPayload
 				partial = true
@@ -295,6 +368,7 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 			break
 		}
 	}
-	out.More = out.NextCursor < total
+	out.TotalSize = committedTotal
+	out.More = out.NextCursor < committedTotal
 	return out, nil
 }

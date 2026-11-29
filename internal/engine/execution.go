@@ -18,8 +18,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -28,6 +30,67 @@ var Admin = Principal{
 	Name:   "local-admin",
 	Admin:  true,
 	Grants: ClientGrants{AllowPTY: true, AllowedNodes: []string{"*"}, AllowRemoteIngress: false},
+}
+
+type workerEventState struct {
+	fw       *framedWriter
+	cmdSeq   atomic.Int64
+	finished atomic.Bool
+	broker   *StreamBroker
+}
+
+func (ws *workerEventState) registerWaitHandler(mux *http.ServeMux, id string) {
+	mux.HandleFunc("GET /wait-event", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		cursor, errCur := strconv.ParseInt(q.Get("cursor"), 10, 64)
+		if errCur != nil {
+			cursor = -1
+		}
+		seq, errSeq := strconv.ParseInt(q.Get("seq"), 10, 64)
+		if errSeq != nil {
+			seq = -1
+		}
+		onlyDone := q.Get("only_done") == "1"
+
+		satisfied := func() bool {
+			if ws.finished.Load() {
+				return true
+			}
+			if onlyDone {
+				return false
+			}
+			if cursor >= 0 && ws.fw != nil && ws.fw.Size() > cursor {
+				return true
+			}
+			if seq >= 0 && ws.cmdSeq.Load() > seq {
+				return true
+			}
+			return false
+		}
+
+		for {
+			if satisfied() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"ok":true}`))
+				return
+			}
+			ch := ws.broker.Subscribe(id)
+			if satisfied() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"ok":true}`))
+				return
+			}
+			select {
+			case <-ch:
+				continue
+			case <-r.Context().Done():
+				w.WriteHeader(200)
+				return
+			}
+		}
+	})
 }
 
 func mergeEnv(base []string, extra map[string]string) []string {
@@ -66,7 +129,7 @@ func decodeInitialStdin(s Spec) ([]byte, error) {
 	return nil, nil
 }
 
-func resolve(p Principal, w Workspace, s Spec) (Spec, error) {
+func validateCommonSpec(p Principal, w Workspace, s Spec, isRemote bool) (Spec, error) {
 	if s.Persistent && s.Mode == "" {
 		s.Mode = "pty"
 	}
@@ -81,7 +144,11 @@ func resolve(p Principal, w Workspace, s Spec) (Spec, error) {
 			return s, errors.New("持久化会话需要该工作区开启完整 Shell 权限")
 		}
 		if s.Command == "" && len(s.Argv) == 0 {
-			s.Command = UserShell()
+			if isRemote {
+				s.Command = ""
+			} else {
+				s.Command = UserShell()
+			}
 		}
 	} else {
 		if (s.Command == "") == (len(s.Argv) == 0) {
@@ -139,7 +206,15 @@ func resolve(p Principal, w Workspace, s Spec) (Spec, error) {
 	}
 	s.Cols = min(max(s.Cols, 20), 500)
 	s.Rows = min(max(s.Rows, 5), 250)
+	return s, nil
+}
 
+func resolve(p Principal, w Workspace, s Spec) (Spec, error) {
+	var err error
+	s, err = validateCommonSpec(p, w, s, false)
+	if err != nil {
+		return s, err
+	}
 	target := s.Cwd
 	if target == "" {
 		target = "."
@@ -163,8 +238,25 @@ func resolve(p Principal, w Workspace, s Spec) (Spec, error) {
 	return s, nil
 }
 
-// controlSocketPath returns a short (< 64 bytes) private Unix domain socket path
-// to stay safely below macOS's 104-byte sockaddr_un.sun_path kernel limit.
+func resolveRemoteSSH(p Principal, w Workspace, n Node, s Spec) (Spec, error) {
+	var err error
+	s, err = validateCommonSpec(p, w, s, true)
+	if err != nil {
+		return s, err
+	}
+	if strings.ContainsRune(s.Cwd, 0) {
+		return s, errors.New("工作目录参数无效")
+	}
+	if strings.TrimSpace(s.Cwd) == "" {
+		if n.DefaultCwd != "" {
+			s.Cwd = n.DefaultCwd
+		} else {
+			s.Cwd = "~"
+		}
+	}
+	return s, nil
+}
+
 func (s *Store) controlSocketPath(id string) (string, error) {
 	sum := sha256.Sum256([]byte(s.Dir))
 	sockDir := fmt.Sprintf("/tmp/qr-%d-%s", os.Getuid(), hex.EncodeToString(sum[:4]))
@@ -179,26 +271,103 @@ func (s *Store) controlSocketPath(id string) (string, error) {
 	return filepath.Join(sockDir, shortID+".s"), nil
 }
 
+func normalizeRequestID(raw string) (string, error) {
+	reqID := strings.TrimSpace(raw)
+	if reqID == "" {
+		return "", nil
+	}
+	if len(reqID) > 128 {
+		return "", errors.New("request_id 长度不能超过 128 字符")
+	}
+	for _, r := range reqID {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("request_id 包含无效控制字符")
+		}
+	}
+	return reqID, nil
+}
+
 func (s *Store) Start(p Principal, spec Spec) (Job, error) {
-	if spec.Workspace == "" && !p.Admin {
-		spec.Workspace = p.Workspace
-	}
-	w, err := s.Workspace(p, spec.Workspace)
+	j, _, err := s.StartWithIdempotency(p, spec)
+	return j, err
+}
+
+func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) {
+	reqID, err := normalizeRequestID(spec.RequestID)
 	if err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
-	spec, err = resolve(p, w, spec)
-	if err != nil {
-		return Job{}, err
+	spec.RequestID = reqID
+
+	targetNode := strings.TrimSpace(spec.Node)
+	if targetNode == "" {
+		targetNode = "local"
 	}
+	spec.Node = targetNode
+	if !p.AllowsNode(targetNode) {
+		return Job{}, false, ErrDenied
+	}
+
+	if reqID != "" {
+		var existingID string
+		if qErr := s.DB.QueryRow("SELECT job_id FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID); qErr == nil && existingID != "" {
+			if existingJob, jErr := s.Job(p, existingID); jErr == nil {
+				return existingJob, true, nil
+			}
+		}
+	}
+
+	var dbWorkspace string
+	if targetNode == "local" {
+		if spec.Workspace == "" && !p.Admin {
+			spec.Workspace = p.Workspace
+		}
+		w, wErr := s.Workspace(p, spec.Workspace)
+		if wErr != nil {
+			return Job{}, false, wErr
+		}
+		spec, err = resolve(p, w, spec)
+		if err != nil {
+			return Job{}, false, err
+		}
+		dbWorkspace = spec.Workspace
+	} else {
+		n, nErr := s.Node(targetNode)
+		if nErr != nil {
+			return Job{}, false, nErr
+		}
+		if !n.IsNativeSSH() {
+			return Job{}, false, errors.New("该节点为网关代理模式，请通过网关通道调度")
+		}
+		var effectiveWs Workspace
+		if p.Admin {
+			effectiveWs = Workspace{Name: "remote", Root: n.DefaultCwd, Shell: true}
+			dbWorkspace = InternalSSHWorkspace
+			if spec.Workspace == "" || spec.Workspace == InternalSSHWorkspace {
+				spec.Workspace = "remote"
+			}
+		} else {
+			w, wErr := s.Workspace(p, p.Workspace)
+			if wErr != nil {
+				return Job{}, false, wErr
+			}
+			effectiveWs = w
+			dbWorkspace = w.Name
+			spec.Workspace = w.Name
+		}
+		spec, err = resolveRemoteSSH(p, effectiveWs, n, spec)
+		if err != nil {
+			return Job{}, false, err
+		}
+	}
+
 	if err = s.Sweep(); err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
 	id, err := Random(16)
 	if err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
-	// Strip potentially large inline stdin from persisted JSON metadata after copying to temp file if needed
 	initStdin, _ := decodeInitialStdin(spec)
 	specForDB := spec
 	specForDB.Stdin = ""
@@ -206,52 +375,77 @@ func (s *Store) Start(p Principal, spec Spec) (Job, error) {
 	if len(initStdin) > 0 {
 		stdinPath := filepath.Join(s.Dir, "run", id+".stdin")
 		if err = privateFile(stdinPath, initStdin); err != nil {
-			return Job{}, err
+			return Job{}, false, err
 		}
 	}
 
 	raw, err := json.Marshal(specForDB)
 	if err != nil {
-		return Job{}, err
+		_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+		return Job{}, false, err
 	}
 	now := time.Now().UnixMilli()
 	tx, err := s.DB.Begin()
 	if err != nil {
-		return Job{}, err
+		_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+		return Job{}, false, err
 	}
 	defer tx.Rollback()
+
+	if reqID != "" {
+		var existingID string
+		if qErr := tx.QueryRow("SELECT job_id FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID); qErr == nil && existingID != "" {
+			_ = tx.Rollback()
+			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+			if existingJob, jErr := s.Job(p, existingID); jErr == nil {
+				return existingJob, true, nil
+			}
+		}
+	}
+
 	if !p.Admin {
 		var count int
-		if err = tx.QueryRow("SELECT count(*) FROM clients WHERE name=? AND workspace=? AND revoked=0", p.Name, spec.Workspace).Scan(&count); err != nil {
-			return Job{}, err
+		if err = tx.QueryRow("SELECT count(*) FROM clients WHERE name=? AND workspace=? AND revoked=0", p.Name, dbWorkspace).Scan(&count); err != nil {
+			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+			return Job{}, false, err
 		}
 		if count != 1 {
-			return Job{}, ErrDenied
+			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+			return Job{}, false, ErrDenied
 		}
 	}
 	res, err := tx.Exec(
-		`INSERT INTO jobs(id,workspace,actor,spec,mode,persistent,cwd,cols,rows,state,created,updated)
-		 SELECT ?,?,?,?,?,?,?,?,?,'starting',?,?
+		`INSERT INTO jobs(id,node,request_id,workspace,actor,spec,mode,persistent,cwd,cols,rows,state,created,updated)
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,'starting',?,?
 		 WHERE (SELECT count(*) FROM jobs WHERE state IN ('starting','running'))<?`,
-		id, spec.Workspace, p.Name, string(raw), spec.Mode, spec.Persistent, spec.Cwd, int(spec.Cols), int(spec.Rows), now, now, MaxActive,
+		id, targetNode, reqID, dbWorkspace, p.Name, string(raw), spec.Mode, spec.Persistent, spec.Cwd, int(spec.Cols), int(spec.Rows), now, now, MaxActive,
 	)
 	if err != nil {
-		return Job{}, err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
 		_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
-		return Job{}, ErrCapacity
+		return Job{}, false, err
+	}
+	nRows, _ := res.RowsAffected()
+	if nRows == 0 {
+		_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+		return Job{}, false, ErrCapacity
+	}
+	if reqID != "" {
+		if _, err = tx.Exec("INSERT INTO idempotency_keys(actor,request_id,job_id,created) VALUES(?,?,?,?)", p.Name, reqID, id, now); err != nil {
+			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+			return Job{}, false, err
+		}
 	}
 	action := "job.start"
 	if spec.Persistent {
 		action = "session.open"
 	}
 	if _, err = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", now, p.Name, action, id); err != nil {
-		return Job{}, err
+		_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+		return Job{}, false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return Job{}, err
+		_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+		return Job{}, false, err
 	}
 
 	sockPath, _ := s.controlSocketPath(id)
@@ -268,12 +462,11 @@ func (s *Store) Start(p Principal, spec Spec) (Job, error) {
 			go func() { _ = cmd.Wait() }()
 		} else {
 			_ = s.finish(id, "failed", nil, "", "无法启动任务监督进程："+err.Error(), false)
-			return Job{}, err
+			return Job{}, false, err
 		}
 	}
 
-	// Wait briefly until control socket is ready or short command already completed
-	for range 30 {
+	for range 40 {
 		if sockPath != "" {
 			if _, stErr := os.Stat(sockPath); stErr == nil {
 				break
@@ -283,9 +476,10 @@ func (s *Store) Start(p Principal, spec Spec) (Job, error) {
 		if jErr == nil && cur.State != "starting" {
 			break
 		}
-		time.Sleep(12 * time.Millisecond)
+		time.Sleep(6 * time.Millisecond)
 	}
-	return s.Job(p, id)
+	finalJob, jErr := s.Job(p, id)
+	return finalJob, false, jErr
 }
 
 func (s *Store) finish(id, state string, code *int, sigName, detail string, truncated bool) error {
@@ -293,6 +487,9 @@ func (s *Store) finish(id, state string, code *int, sigName, detail string, trun
 		"UPDATE jobs SET state=?,exit_code=?,signal=?,error=?,truncated=?,updated=? WHERE id=? AND state IN ('starting','running')",
 		state, code, sigName, detail, truncated, time.Now().UnixMilli(), id,
 	)
+	if s.Broker != nil {
+		s.Broker.Publish(id)
+	}
 	return err
 }
 
@@ -420,7 +617,42 @@ func (s *Store) Worker(id string) error {
 	}
 	defer f.Close()
 
-	fw := newFramedWriter(f, nil)
+	broker := s.Broker
+	if broker == nil {
+		broker = NewStreamBroker()
+	}
+	ws := &workerEventState{broker: broker}
+	fw := newFramedWriter(f, func() {
+		broker.Publish(id)
+	})
+	ws.fw = fw
+
+	sockPath, sockErr := s.controlSocketPath(id)
+	var sockLn net.Listener
+	if sockErr == nil {
+		_ = os.Remove(sockPath)
+		sockLn, sockErr = net.Listen("unix", sockPath)
+		if sockErr == nil {
+			_ = os.Chmod(sockPath, 0600)
+			defer func() {
+				_ = sockLn.Close()
+				_ = os.Remove(sockPath)
+			}()
+		}
+	}
+	defer func() {
+		ws.finished.Store(true)
+		broker.Publish(id)
+	}()
+
+	if j.Node != "" && j.Node != "local" {
+		n, nErr := s.Node(j.Node)
+		if nErr != nil {
+			return s.finish(id, "failed", nil, "", "未找到目标计算节点："+j.Node, false)
+		}
+		return s.workerSSH(id, j, n, initStdin, f, fw, sockLn, ws)
+	}
+
 	envBase := mergeEnv(LoginEnv(), j.Spec.Env)
 
 	var (
@@ -451,6 +683,8 @@ func (s *Store) Worker(id string) error {
 		} else {
 			_, _ = s.DB.Exec("UPDATE jobs SET last_exit=?,cmd_seq=cmd_seq+1,updated=? WHERE id=?", exitCode, now, id)
 		}
+		ws.cmdSeq.Add(1)
+		broker.Publish(id)
 	}
 
 	if j.Mode == "pty" {
@@ -486,7 +720,6 @@ func (s *Store) Worker(id string) error {
 		cmd.Stderr = ptySlave
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	} else {
-		// "exec" or "stream" mode: separate stdout & stderr pipes
 		if j.Persistent {
 			cmd = exec.Command(UserShell(), "-l")
 		} else if j.Spec.Command != "" {
@@ -518,22 +751,8 @@ func (s *Store) Worker(id string) error {
 		}
 	}
 
-	// Bind Unix control socket BEFORE starting child so callers never miss early writes/signals
-	sockPath, sockErr := s.controlSocketPath(id)
-	var sockLn net.Listener
 	var stdinMu sync.Mutex
 	stdinClosed := false
-	if sockErr == nil {
-		_ = os.Remove(sockPath)
-		sockLn, sockErr = net.Listen("unix", sockPath)
-		if sockErr == nil {
-			_ = os.Chmod(sockPath, 0600)
-			defer func() {
-				_ = sockLn.Close()
-				_ = os.Remove(sockPath)
-			}()
-		}
-	}
 
 	if err = cmd.Start(); err != nil {
 		if ptySlave != nil {
@@ -559,9 +778,9 @@ func (s *Store) Worker(id string) error {
 		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
 	}
 
-	// Serve live stdin / signal / resize over private Unix control socket
 	if sockLn != nil {
 		mux := http.NewServeMux()
+		ws.registerWaitHandler(mux, id)
 		mux.HandleFunc("POST /write", func(w http.ResponseWriter, r *http.Request) {
 			data, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 			closeEOF := r.URL.Query().Get("eof") == "1"
@@ -573,7 +792,7 @@ func (s *Store) Worker(id string) error {
 					_, wErr = ptyMaster.Write(data)
 				}
 				if closeEOF && wErr == nil {
-					_, wErr = ptyMaster.Write([]byte{0x04}) // Ctrl+D (VEOF)
+					_, wErr = ptyMaster.Write([]byte{0x04})
 				}
 			} else if stdinWriter != nil && !stdinClosed {
 				if len(data) > 0 {
@@ -616,8 +835,6 @@ func (s *Store) Worker(id string) error {
 				return
 			}
 			if ptyMaster != nil {
-				// For interactive PTY sessions, deliver VINTR / VSUSP via terminal line discipline
-				// or signal the foreground process group directly.
 				if j.Persistent && sig == syscall.SIGINT {
 					if fg, e := ptyForegroundPgrp(ptyMaster); e == nil && fg > 0 && fg != cmd.Process.Pid {
 						_ = syscall.Kill(-fg, syscall.SIGINT)
@@ -669,7 +886,6 @@ func (s *Store) Worker(id string) error {
 		defer ctrlSrv.Close()
 	}
 
-	// Feed initial stdin if provided
 	if len(initStdin) > 0 {
 		go func() {
 			stdinMu.Lock()
@@ -689,7 +905,6 @@ func (s *Store) Worker(id string) error {
 		}()
 	}
 
-	// Copy output streams losslessly
 	var ioWG sync.WaitGroup
 	if ptyMaster != nil {
 		ioWG.Add(1)
@@ -728,7 +943,6 @@ func (s *Store) Worker(id string) error {
 
 	done := make(chan error, 1)
 	go func() {
-		// For pipe mode, wait for stdout/stderr EOF before cmd.Wait closes descriptors
 		if ptyMaster == nil {
 			ioWG.Wait()
 		}
@@ -740,74 +954,18 @@ func (s *Store) Worker(id string) error {
 		done <- wErr
 	}()
 
-	var timeoutCh <-chan time.Time
-	var timer *time.Timer
-	if !j.Spec.NoTimeout && j.Spec.TimeoutS > 0 {
-		timer = time.NewTimer(time.Duration(j.Spec.TimeoutS) * time.Second)
-		defer timer.Stop()
-		timeoutCh = timer.C
-	}
-
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	heartbeat := time.Now()
-	state := "succeeded"
-	detail := ""
-	var runErr error
-
-waitLoop:
-	for {
-		select {
-		case runErr = <-done:
-			break waitLoop
-		case <-timeoutCh:
-			state = "timed_out"
-			detail = "执行超时"
-			runErr = terminate(cmd.Process.Pid, done)
-			break waitLoop
-		case <-tick.C:
-			current, e := s.Job(Admin, id)
-			if e != nil || current.CancelRequested || current.State != "running" {
-				state = "cancelled"
-				detail = "任务已取消"
-				runErr = terminate(cmd.Process.Pid, done)
-				break waitLoop
+	return s.superviseLoop(id, j, func() int { return cmd.Process.Pid }, done, func() (*int, string) {
+		if cmd.ProcessState != nil {
+			if wst, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && wst.Signaled() {
+				sigStr := signalName(wst.Signal())
+				c := 128 + int(wst.Signal())
+				return &c, sigStr
 			}
-			if time.Since(heartbeat) >= time.Second {
-				if _, e = s.DB.Exec("UPDATE jobs SET updated=? WHERE id=? AND state='running'", time.Now().UnixMilli(), id); e != nil {
-					state = "failed"
-					detail = "任务心跳更新失败"
-					runErr = terminate(cmd.Process.Pid, done)
-					break waitLoop
-				}
-				heartbeat = time.Now()
-			}
-		}
-	}
-
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-
-	var code *int
-	var sigStr string
-	if cmd.ProcessState != nil {
-		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			sigStr = signalName(ws.Signal())
-			c := 128 + int(ws.Signal())
-			code = &c
-		} else {
 			c := cmd.ProcessState.ExitCode()
-			code = &c
+			return &c, ""
 		}
-	}
-	if state == "succeeded" && runErr != nil {
-		state = "failed"
-		detail = runErr.Error()
-	}
-	_ = f.Sync()
-	fw.mu.Lock()
-	truncated := fw.truncated
-	fw.mu.Unlock()
-	return s.finish(id, state, code, sigStr, detail, truncated)
+		return nil, ""
+	}, f, fw, nil)
 }
 
 func terminate(pid int, done <-chan error) error {
@@ -824,7 +982,7 @@ func terminate(pid int, done <-chan error) error {
 	}
 }
 
-func (s *Store) controlClient(id string) (*http.Client, error) {
+func (s *Store) controlClientWithTimeout(id string, timeout time.Duration) (*http.Client, error) {
 	sockPath, err := s.controlSocketPath(id)
 	if err != nil {
 		return nil, err
@@ -837,7 +995,55 @@ func (s *Store) controlClient(id string) (*http.Client, error) {
 			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", sockPath)
 		},
 	}
-	return &http.Client{Transport: tr, Timeout: 5 * time.Second}, nil
+	return &http.Client{Transport: tr, Timeout: timeout}, nil
+}
+
+func (s *Store) controlClient(id string) (*http.Client, error) {
+	return s.controlClientWithTimeout(id, 8*time.Second)
+}
+
+func (s *Store) waitWorkerEvent(ctx context.Context, id string, cursor int64, seq int64, onlyDone bool) {
+	hc, err := s.controlClientWithTimeout(id, 0)
+	if err != nil {
+		cur, jErr := s.Job(Admin, id)
+		if jErr != nil || !cur.Active() {
+			return
+		}
+		var ch <-chan struct{}
+		if s.Broker != nil {
+			ch = s.Broker.Subscribe(id)
+		}
+		select {
+		case <-ctx.Done():
+		case <-ch:
+		case <-time.After(15 * time.Millisecond):
+		}
+		return
+	}
+	defer hc.CloseIdleConnections()
+	onlyStr := "0"
+	if onlyDone {
+		onlyStr = "1"
+	}
+	u := fmt.Sprintf("http://unix/wait-event?cursor=%d&seq=%d&only_done=%s", cursor, seq, onlyStr)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if reqErr != nil {
+		return
+	}
+	resp, doErr := hc.Do(req)
+	if doErr == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return
+	}
+	cur, jErr := s.Job(Admin, id)
+	if jErr != nil || !cur.Active() {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(15 * time.Millisecond):
+	}
 }
 
 func (s *Store) WriteInput(ctx context.Context, p Principal, id string, data []byte, eof bool) error {
@@ -893,8 +1099,9 @@ func (s *Store) SendSignal(ctx context.Context, p Principal, id, sig string) (Jo
 			if resp.StatusCode != 200 {
 				return j, fmt.Errorf("发送信号 %s 失败", sigUpper)
 			}
-			// Give OS signal delivery a moment to settle
-			time.Sleep(40 * time.Millisecond)
+			wCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+			s.waitWorkerEvent(wCtx, id, -1, -1, true)
+			cancel()
 			return s.Job(p, id)
 		}
 	}
@@ -937,22 +1144,20 @@ func (s *Store) Wait(ctx context.Context, p Principal, id string, waitMs int) (J
 		waitMs = 20000
 	}
 	waitMs = min(waitMs, 25000)
-	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
-	defer timer.Stop()
-	tick := time.NewTicker(35 * time.Millisecond)
-	defer tick.Stop()
+	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
+	defer cancel()
 	for {
 		j, err := s.Job(p, id)
 		if err != nil || !j.Active() {
 			return j, err
 		}
-		select {
-		case <-ctx.Done():
-			return j, ctx.Err()
-		case <-timer.C:
+		if wCtx.Err() != nil {
+			if ctx.Err() != nil {
+				return j, ctx.Err()
+			}
 			return j, nil
-		case <-tick.C:
 		}
+		s.waitWorkerEvent(wCtx, id, -1, -1, true)
 	}
 }
 
@@ -962,52 +1167,52 @@ func (s *Store) WaitOutput(ctx context.Context, p Principal, id string, cursor i
 		return j, sl, err
 	}
 	waitMs = min(waitMs, 25000)
-	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
-	defer timer.Stop()
-	tick := time.NewTicker(30 * time.Millisecond)
-	defer tick.Stop()
+	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
+	defer cancel()
 	for {
-		select {
-		case <-ctx.Done():
+		if wCtx.Err() != nil {
 			return s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-		case <-timer.C:
-			return s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-		case <-tick.C:
-			j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-			if err != nil || !j.Active() || (cursor >= 0 && sl.NextCursor > cursor) {
-				return j, sl, err
-			}
+		}
+		waitCur := sl.TotalSize
+		if cursor >= 0 {
+			waitCur = cursor
+		}
+		s.waitWorkerEvent(wCtx, id, waitCur, -1, false)
+		j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
+		if err != nil || !j.Active() || (cursor >= 0 && sl.NextCursor > cursor) || len(sl.Merged) > 0 {
+			return j, sl, err
 		}
 	}
 }
 
 func (s *Store) SessionOpen(ctx context.Context, p Principal, spec Spec) (Job, StreamSlice, error) {
+	j, sl, _, err := s.SessionOpenWithIdempotency(ctx, p, spec)
+	return j, sl, err
+}
+
+func (s *Store) SessionOpenWithIdempotency(ctx context.Context, p Principal, spec Spec) (Job, StreamSlice, bool, error) {
 	spec.Persistent = true
 	if spec.Mode == "" {
 		spec.Mode = "pty"
 	}
-	j, err := s.Start(p, spec)
+	j, reused, err := s.StartWithIdempotency(p, spec)
 	if err != nil {
-		return Job{}, StreamSlice{}, err
+		return Job{}, StreamSlice{}, false, err
 	}
-	// In PTY mode, wait up to 1200ms for login shell precmd (OSC 133) so prompt is ready
-	if j.Mode == "pty" {
-		deadline := time.Now().Add(1200 * time.Millisecond)
-		for time.Now().Before(deadline) {
+	if !reused && j.Mode == "pty" {
+		wCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+		for wCtx.Err() == nil {
 			cur, e := s.Job(p, j.ID)
 			if e != nil || !cur.Active() || cur.CmdSeq >= 1 {
 				j = cur
 				break
 			}
-			select {
-			case <-ctx.Done():
-				break
-			case <-time.After(25 * time.Millisecond):
-			}
+			s.waitWorkerEvent(wCtx, j.ID, -1, 0, false)
 		}
+		cancel()
 	}
 	j, sl, err := s.ReadJobStream(p, j.ID, 0, 65536, "all")
-	return j, sl, err
+	return j, sl, reused, err
 }
 
 func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string, waitMs int) (Job, StreamSlice, error) {
@@ -1027,7 +1232,6 @@ func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string
 		payload += "\n"
 	}
 	if j.Persistent && j.Mode != "pty" {
-		// For non-PTY persistent shell, append OSC 133 completion marker on stdout
 		payload += "printf '\\033]133;D;%d;%s\\007' \"$?\" \"$PWD\"\n"
 	}
 	if err := s.WriteInput(ctx, p, id, []byte(payload), false); err != nil {
@@ -1037,26 +1241,19 @@ func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string
 		waitMs = 20000
 	}
 	waitMs = min(waitMs, 25000)
-	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
-	defer timer.Stop()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
+	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
+	defer cancel()
 	for {
-		select {
-		case <-ctx.Done():
-			return s.ReadJobStream(p, id, startCursor, 256<<10, "all")
-		case <-timer.C:
-			return s.ReadJobStream(p, id, startCursor, 256<<10, "all")
-		case <-tick.C:
-			cur, e := s.Job(p, id)
-			if e != nil {
-				return Job{}, StreamSlice{}, e
-			}
-			if !cur.Active() || (cur.Persistent && cur.CmdSeq > prevSeq) {
-				// Allow trailing pipe flush (10ms)
-				time.Sleep(10 * time.Millisecond)
-				return s.ReadJobStream(p, id, startCursor, 256<<10, "all")
-			}
+		cur, e := s.Job(p, id)
+		if e != nil {
+			return Job{}, StreamSlice{}, e
 		}
+		if !cur.Active() || (cur.Persistent && cur.CmdSeq > prevSeq) {
+			return s.ReadJobStream(p, id, startCursor, 256<<10, "all")
+		}
+		if wCtx.Err() != nil {
+			return s.ReadJobStream(p, id, startCursor, 256<<10, "all")
+		}
+		s.waitWorkerEvent(wCtx, id, -1, prevSeq, false)
 	}
 }

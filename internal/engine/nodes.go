@@ -41,8 +41,8 @@ func (s *Store) RuntimeInfo() RuntimeSummary {
 	host, _ := os.Hostname()
 	var activeJobs, activeSessions int
 	if s != nil && s.DB != nil {
-		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE state IN ('starting','running')").Scan(&activeJobs)
-		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE persistent=1 AND state IN ('starting','running')").Scan(&activeSessions)
+		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE node='local' AND state IN ('starting','running')").Scan(&activeJobs)
+		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE node='local' AND persistent=1 AND state IN ('starting','running')").Scan(&activeSessions)
 	}
 	return RuntimeSummary{
 		Hostname:      host,
@@ -58,27 +58,57 @@ func (s *Store) RuntimeInfo() RuntimeSummary {
 }
 
 type Node struct {
-	Name       string   `json:"name"`
-	Label      string   `json:"label"`
-	Mode       string   `json:"mode"`
-	URL        string   `json:"url"`
-	SSHTarget  string   `json:"ssh_target,omitempty"`
-	SSHPort    int      `json:"ssh_port,omitempty"`
-	RemotePort int      `json:"remote_port,omitempty"`
-	Tags       []string `json:"tags"`
-	Created    int64    `json:"created"`
+	Name        string   `json:"name"`
+	Label       string   `json:"label"`
+	Mode        string   `json:"mode"` // "ssh" | "reliable_ssh" | "tailscale" | "direct" | "ssh_tunnel"
+	URL         string   `json:"url"`
+	SSHTarget   string   `json:"ssh_target,omitempty"`
+	SSHPort     int      `json:"ssh_port,omitempty"`
+	SSHIdentity string   `json:"ssh_identity,omitempty"`
+	SSHConfig   string   `json:"ssh_config,omitempty"`
+	DefaultCwd  string   `json:"default_cwd,omitempty"`
+	RemotePort  int      `json:"remote_port,omitempty"`
+	Tags        []string `json:"tags"`
+	Created     int64    `json:"created"`
+}
+
+func (n Node) IsNativeSSH() bool {
+	return n.Mode == "ssh" || n.Mode == "reliable_ssh"
+}
+
+func (n Node) RemoteWorkspaces(probedHome string) []Workspace {
+	root := strings.TrimSpace(n.DefaultCwd)
+	if root == "" {
+		root = "~"
+	}
+	if probedHome != "" && probedHome != "~" {
+		if root == "~" {
+			root = probedHome
+		} else if strings.HasPrefix(root, "~/") {
+			root = filepath.Join(probedHome, root[2:])
+		}
+	}
+	return []Workspace{{
+		Name:     "remote",
+		Root:     root,
+		Shell:    true,
+		Programs: []string{},
+	}}
 }
 
 type NodeCreate struct {
-	Name       string   `json:"name"`
-	Label      string   `json:"label"`
-	Mode       string   `json:"mode"`
-	URL        string   `json:"url,omitempty"`
-	SSHTarget  string   `json:"ssh_target,omitempty"`
-	SSHPort    int      `json:"ssh_port,omitempty"`
-	RemotePort int      `json:"remote_port,omitempty"`
-	Token      string   `json:"token"`
-	Tags       []string `json:"tags,omitempty"`
+	Name        string   `json:"name"`
+	Label       string   `json:"label"`
+	Mode        string   `json:"mode"`
+	URL         string   `json:"url,omitempty"`
+	SSHTarget   string   `json:"ssh_target,omitempty"`
+	SSHPort     int      `json:"ssh_port,omitempty"`
+	SSHIdentity string   `json:"ssh_identity,omitempty"`
+	SSHConfig   string   `json:"ssh_config,omitempty"`
+	DefaultCwd  string   `json:"default_cwd,omitempty"`
+	RemotePort  int      `json:"remote_port,omitempty"`
+	Token       string   `json:"token,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
 }
 
 type NodeView struct {
@@ -87,6 +117,7 @@ type NodeView struct {
 	Online     bool            `json:"online"`
 	LatencyMs  int64           `json:"latency_ms"`
 	State      string          `json:"state"`
+	ConnState  string          `json:"conn_state,omitempty"`
 	Message    string          `json:"message,omitempty"`
 	Runtime    *RuntimeSummary `json:"runtime,omitempty"`
 	Workspaces []Workspace     `json:"workspaces,omitempty"`
@@ -255,7 +286,7 @@ func (s *Store) readNodeToken(name string) (string, error) {
 
 func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 	name := strings.TrimSpace(v.Name)
-	if !validName.MatchString(name) || name == "local" || name == "local-admin" {
+	if !validName.MatchString(name) || name == "local" || name == "local-admin" || name == InternalSSHWorkspace {
 		return Node{}, "", errors.New("节点标识名须为英文字母、数字、连字符或下划线，且不能为 local")
 	}
 	label := strings.TrimSpace(v.Label)
@@ -266,28 +297,54 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 		return Node{}, "", errors.New("节点显示名称过长")
 	}
 	mode := strings.TrimSpace(v.Mode)
+	sshTarget := strings.TrimSpace(v.SSHTarget)
 	if mode == "" {
-		mode = "tailscale"
+		if sshTarget != "" {
+			mode = "reliable_ssh"
+		} else {
+			mode = "tailscale"
+		}
 	}
-	if !slices.Contains([]string{"tailscale", "direct", "ssh"}, mode) {
-		return Node{}, "", errors.New("连接模式须为 tailscale、direct 或 ssh")
+	if !slices.Contains([]string{"ssh", "reliable_ssh", "tailscale", "direct", "ssh_tunnel"}, mode) {
+		return Node{}, "", errors.New("连接模式须为 ssh、reliable_ssh、tailscale、direct 或 ssh_tunnel")
 	}
 	rawURL := strings.TrimRight(strings.TrimSpace(v.URL), "/")
-	sshTarget := strings.TrimSpace(v.SSHTarget)
 	sshPort := v.SSHPort
-	if sshPort <= 0 {
-		sshPort = 22
+	if sshPort < 0 || sshPort > 65535 {
+		return Node{}, "", errors.New("SSH 端口无效")
 	}
 	remotePort := v.RemotePort
 	if remotePort <= 0 {
 		remotePort = 18780
 	}
-	if mode == "ssh" {
+	defaultCwd := strings.TrimSpace(v.DefaultCwd)
+	if defaultCwd == "" {
+		defaultCwd = "~"
+	}
+	sshIdentity := strings.TrimSpace(v.SSHIdentity)
+	sshConfig := strings.TrimSpace(v.SSHConfig)
+
+	isNativeSSH := mode == "ssh" || mode == "reliable_ssh"
+	if isNativeSSH {
 		if sshTarget == "" || strings.ContainsAny(sshTarget, " \t\r\n") {
-			return Node{}, "", errors.New("请填写有效的 SSH 目标（如 root@192.168.1.20）")
+			return Node{}, "", errors.New("请填写有效的 SSH 目标（如 macserver 或 xuciro@100.111.230.94）")
+		}
+		if sshPort > 0 && sshPort != 22 {
+			rawURL = fmt.Sprintf("%s://%s:%d", mode, sshTarget, sshPort)
+		} else {
+			rawURL = fmt.Sprintf("%s://%s", mode, sshTarget)
+		}
+		requireToken = false
+	} else if mode == "ssh_tunnel" {
+		if sshTarget == "" || strings.ContainsAny(sshTarget, " \t\r\n") {
+			return Node{}, "", errors.New("请填写有效的 SSH 目标")
+		}
+		p := sshPort
+		if p <= 0 {
+			p = 22
 		}
 		if rawURL == "" {
-			rawURL = fmt.Sprintf("ssh://%s:%d->127.0.0.1:%d", sshTarget, sshPort, remotePort)
+			rawURL = fmt.Sprintf("ssh-tunnel://%s:%d->127.0.0.1:%d", sshTarget, p, remotePort)
 		}
 	} else {
 		u, e := url.Parse(rawURL)
@@ -295,9 +352,10 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 			return Node{}, "", errors.New("请填写有效的节点 HTTP/HTTPS 地址（如 http://100.64.0.8:18780）")
 		}
 	}
+
 	tok := strings.TrimSpace(v.Token)
 	if requireToken && len(tok) < 8 {
-		return Node{}, "", errors.New("请提供远端 QuickRun 节点的访问令牌")
+		return Node{}, "", errors.New("请提供远端 QuickRun 网关节点的访问令牌")
 	}
 	tags := make([]string, 0, len(v.Tags))
 	for _, t := range v.Tags {
@@ -307,15 +365,18 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 		}
 	}
 	return Node{
-		Name:       name,
-		Label:      label,
-		Mode:       mode,
-		URL:        rawURL,
-		SSHTarget:  sshTarget,
-		SSHPort:    sshPort,
-		RemotePort: remotePort,
-		Tags:       tags,
-		Created:    time.Now().UnixMilli(),
+		Name:        name,
+		Label:       label,
+		Mode:        mode,
+		URL:         rawURL,
+		SSHTarget:   sshTarget,
+		SSHPort:     sshPort,
+		SSHIdentity: sshIdentity,
+		SSHConfig:   sshConfig,
+		DefaultCwd:  defaultCwd,
+		RemotePort:  remotePort,
+		Tags:        tags,
+		Created:     time.Now().UnixMilli(),
 	}, tok, nil
 }
 
@@ -333,7 +394,7 @@ func (s *Store) AddNode(p Principal, v NodeCreate) (Node, error) {
 		return Node{}, err
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
-		return Node{}, errors.New("节点名称已存在或无法创建密钥目录")
+		return Node{}, errors.New("节点名称已存在或无法创建节点目录")
 	}
 	committed := false
 	defer func() {
@@ -341,8 +402,10 @@ func (s *Store) AddNode(p Principal, v NodeCreate) (Node, error) {
 			_ = os.RemoveAll(dir)
 		}
 	}()
-	if err := privateFile(s.nodeTokenPath(n.Name), []byte(tok+"\n")); err != nil {
-		return Node{}, err
+	if tok != "" {
+		if err := privateFile(s.nodeTokenPath(n.Name), []byte(tok+"\n")); err != nil {
+			return Node{}, err
+		}
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -350,8 +413,8 @@ func (s *Store) AddNode(p Principal, v NodeCreate) (Node, error) {
 	}
 	defer tx.Rollback()
 	if _, err = tx.Exec(
-		"INSERT INTO nodes(name,label,mode,url,ssh_target,ssh_port,remote_port,tags,created) VALUES(?,?,?,?,?,?,?,?,?)",
-		n.Name, n.Label, n.Mode, n.URL, n.SSHTarget, n.SSHPort, n.RemotePort, string(rawTags), n.Created,
+		"INSERT INTO nodes(name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+		n.Name, n.Label, n.Mode, n.URL, n.SSHTarget, n.SSHPort, n.SSHIdentity, n.SSHConfig, n.DefaultCwd, n.RemotePort, string(rawTags), n.Created,
 	); err != nil {
 		return Node{}, errors.New("节点已存在或无法保存")
 	}
@@ -381,8 +444,8 @@ func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error)
 	n.Created = existing.Created
 	rawTags, _ := json.Marshal(n.Tags)
 	if _, err := s.DB.Exec(
-		"UPDATE nodes SET label=?,mode=?,url=?,ssh_target=?,ssh_port=?,remote_port=?,tags=? WHERE name=?",
-		n.Label, n.Mode, n.URL, n.SSHTarget, n.SSHPort, n.RemotePort, string(rawTags), name,
+		"UPDATE nodes SET label=?,mode=?,url=?,ssh_target=?,ssh_port=?,ssh_identity=?,ssh_config=?,default_cwd=?,remote_port=?,tags=? WHERE name=?",
+		n.Label, n.Mode, n.URL, n.SSHTarget, n.SSHPort, n.SSHIdentity, n.SSHConfig, n.DefaultCwd, n.RemotePort, string(rawTags), name,
 	); err != nil {
 		return Node{}, err
 	}
@@ -394,6 +457,9 @@ func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error)
 	if s.SSH != nil {
 		s.SSH.Stop(name)
 	}
+	if s.Mux != nil {
+		s.Mux.Stop(name, &existing)
+	}
 	_ = s.Audit(p.Name, "node.edit", name)
 	return n, nil
 }
@@ -402,6 +468,7 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if !p.Admin {
 		return ErrDenied
 	}
+	existing, _ := s.Node(name)
 	res, err := s.DB.Exec("DELETE FROM nodes WHERE name=?", name)
 	if err != nil {
 		return err
@@ -413,20 +480,31 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if s.SSH != nil {
 		s.SSH.Stop(name)
 	}
+	if s.Mux != nil {
+		s.Mux.Stop(name, &existing)
+	}
 	_ = os.RemoveAll(filepath.Dir(s.nodeTokenPath(name)))
 	_ = s.Audit(p.Name, "node.delete", name)
 	return nil
 }
 
+const nodeSelectCols = "name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created"
+
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	var rawTags string
-	err := row.Scan(&n.Name, &n.Label, &n.Mode, &n.URL, &n.SSHTarget, &n.SSHPort, &n.RemotePort, &rawTags, &n.Created)
+	err := row.Scan(
+		&n.Name, &n.Label, &n.Mode, &n.URL, &n.SSHTarget, &n.SSHPort,
+		&n.SSHIdentity, &n.SSHConfig, &n.DefaultCwd, &n.RemotePort, &rawTags, &n.Created,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return n, ErrNotFound
 	}
 	if err != nil {
 		return n, err
+	}
+	if n.DefaultCwd == "" {
+		n.DefaultCwd = "~"
 	}
 	_ = json.Unmarshal([]byte(rawTags), &n.Tags)
 	if n.Tags == nil {
@@ -436,11 +514,11 @@ func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 }
 
 func (s *Store) Node(name string) (Node, error) {
-	return scanNode(s.DB.QueryRow("SELECT name,label,mode,url,ssh_target,ssh_port,remote_port,tags,created FROM nodes WHERE name=?", name))
+	return scanNode(s.DB.QueryRow("SELECT "+nodeSelectCols+" FROM nodes WHERE name=?", name))
 }
 
 func (s *Store) Nodes() ([]Node, error) {
-	rows, err := s.DB.Query("SELECT name,label,mode,url,ssh_target,ssh_port,remote_port,tags,created FROM nodes ORDER BY created ASC")
+	rows, err := s.DB.Query("SELECT " + nodeSelectCols + " FROM nodes ORDER BY created ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -461,11 +539,14 @@ func (s *Store) ResolveNodeEndpoint(name string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	if n.IsNativeSSH() {
+		return "", "", errors.New("原生 SSH 节点由本机引擎直接执行，无需 HTTP 网关转发")
+	}
 	tok, err := s.readNodeToken(name)
 	if err != nil {
 		return "", "", err
 	}
-	if n.Mode == "ssh" {
+	if n.Mode == "ssh_tunnel" {
 		if s.SSH == nil {
 			return "", "", errors.New("SSH 隧道池未初始化")
 		}
@@ -476,7 +557,31 @@ func (s *Store) ResolveNodeEndpoint(name string) (string, string, error) {
 }
 
 func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
-	view := NodeView{Node: n, State: "offline"}
+	if n.IsNativeSSH() {
+		view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline}
+		rtt, rt, rHome, connState, err := s.Mux.EnsureReady(ctx, n)
+		view.ConnState = connState
+		view.Workspaces = n.RemoteWorkspaces(rHome)
+		if err != nil {
+			view.Message = err.Error()
+			return view
+		}
+		rtCopy := *rt
+		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE node=? AND state IN ('starting','running')", n.Name).Scan(&rtCopy.ActiveJobs)
+		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE node=? AND persistent=1 AND state IN ('starting','running')", n.Name).Scan(&rtCopy.ActiveSession)
+		view.Online = true
+		view.State = "online"
+		view.LatencyMs = rtt
+		view.Runtime = &rtCopy
+		modeTag := "Native SSH"
+		if n.Mode == "reliable_ssh" {
+			modeTag = "Reliable SSH"
+		}
+		view.Message = fmt.Sprintf("%s · 复用 %dms", modeTag, rtt)
+		return view
+	}
+
+	view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline}
 	t0 := time.Now()
 	base, tok, err := s.ResolveNodeEndpoint(n.Name)
 	if err != nil {
@@ -518,6 +623,7 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 	_, _ = doGet("/api/v1/workspaces", &ws)
 	view.Online = true
 	view.State = "online"
+	view.ConnState = ConnStateReady
 	view.Runtime = &rt
 	view.Workspaces = ws
 	view.Message = fmt.Sprintf("在线 · %dms", view.LatencyMs)
@@ -541,6 +647,7 @@ func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string
 			Online:     true,
 			LatencyMs:  0,
 			State:      "online",
+			ConnState:  ConnStateReady,
 			Message:    "本机直连 · 0ms",
 			Runtime:    &rt,
 			Workspaces: localWs,
@@ -565,7 +672,7 @@ func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string
 		wg.Add(1)
 		go func(idx int, node Node) {
 			defer wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 			defer cancel()
 			remoteViews[idx] = s.ProbeOneNode(cctx, node)
 		}(i, item)

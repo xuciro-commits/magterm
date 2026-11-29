@@ -40,7 +40,8 @@ func usage() {
   quickrun serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781]
   quickrun install | uninstall | status | token | dashboard
   quickrun workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
-  quickrun nodes | tailscale
+  quickrun nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
+  quickrun tailscale
   quickrun client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
   quickrun exec WORKSPACE -- PROGRAM [ARGS...]
   quickrun shell WORKSPACE "COMMAND"
@@ -122,7 +123,7 @@ func run(args []string) error {
 		if *home == "" || f.NArg() != 1 {
 			return errors.New("任务监督进程参数无效")
 		}
-		s, e := engine.Open(*home)
+		s, e := engine.OpenWorker(*home)
 		if e != nil {
 			return e
 		}
@@ -253,6 +254,32 @@ func run(args []string) error {
 		return request("POST", "/api/v1/workspaces", ws)
 	case "nodes":
 		return callTool("nodes", gateway.Empty{})
+	case "node":
+		if len(args) == 1 || (len(args) == 2 && args[1] == "list") {
+			return request("GET", "/api/v1/nodes", nil)
+		}
+		if len(args) == 3 && args[1] == "delete" {
+			return request("DELETE", "/api/v1/nodes/"+url.PathEscape(args[2]), nil)
+		}
+		if len(args) >= 4 && args[1] == "add" {
+			f := flag.NewFlagSet("node-add", flag.ContinueOnError)
+			mode := f.String("mode", "reliable_ssh", "连接模式: reliable_ssh | ssh | tailscale | direct")
+			cwd := f.String("cwd", "~", "远端默认工作目录")
+			label := f.String("label", "", "节点显示名称")
+			port := f.Int("port", 0, "SSH 端口（0 表示遵循 ~/.ssh/config 或默认 22）")
+			if e = f.Parse(args[4:]); e != nil {
+				return e
+			}
+			return request("POST", "/api/v1/nodes", engine.NodeCreate{
+				Name:       args[2],
+				Label:      *label,
+				Mode:       *mode,
+				SSHTarget:  args[3],
+				SSHPort:    *port,
+				DefaultCwd: *cwd,
+			})
+		}
+		return errors.New("node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME | node list")
 	case "tailscale":
 		return request("GET", "/api/v1/tailscale", nil)
 	case "client":

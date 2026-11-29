@@ -23,7 +23,7 @@
       <div class="brand-copy">
         <div class="brand-row">
           <span class="brand-title">QuickRun</span>
-          <span class="brand-badge" id="version-badge">KERNEL v0.7</span>
+          <span class="brand-badge" id="version-badge">KERNEL v0.8</span>
         </div>
         <small>透明的本地与跨网络原生 Shell / PTY 基础设施</small>
       </div>
@@ -455,8 +455,8 @@
               <div class="layer-head">
                 <span class="step-pill">第 2 层</span>
                 <div>
-                  <h2>跨设备计算节点集群（Local / Tailscale / SSH 隧道）</h2>
-                  <p>挂载你的 Mac mini、Linux 开发机或边缘工控网关；传输层对命令语义完全透明。</p>
+                  <h2>跨设备计算节点集群（免装远端服务 · ControlMaster 长连接复用）</h2>
+                  <p>只要能免密 SSH，无需在远端机器安装 QuickRun 即可获得与本机完全一致的 Exec / Stream / PTY 体验。</p>
                 </div>
                 <button type="button" class="secondary small-btn push-right" id="refresh-nodes-btn">↻ 探测全部节点</button>
               </div>
@@ -464,22 +464,27 @@
               <div class="card inspector-card admin-only" id="node-editor-card" hidden>
                 <div class="card-head compact">
                   <div>
-                    <h3 id="node-editor-title">分步挂载远端 QuickRun 节点</h3>
-                    <p>支持 Tailscale 内网直连、局域网直连，或通过免密 SSH 自动建立加密回环隧道（远端免开公网端口）。</p>
+                    <h3 id="node-editor-title">一键挂载远端计算机节点</h3>
+                    <p>默认采用 OpenSSH <code>ControlMaster</code> 长连接复用（~30ms），远端零预装、免配令牌。</p>
                   </div>
                   <button type="button" class="quiet" id="cancel-node-edit">收起</button>
                 </div>
 
-                <div class="quick-bar">
-                  <span class="quick-label">远端启动参考：</span>
-                  <code id="remote-boot-hint">quickrun serve --addr 0.0.0.0:18780 --allow-remote &amp;&amp; quickrun token</code>
-                  <button type="button" class="chip-btn" id="copy-remote-boot">复制命令</button>
+                <div id="ssh-hosts-wrap" class="ts-peers-wrap" hidden>
+                  <span class="quick-label">自动发现的本机 <code>~/.ssh/config</code> 与 Tailscale 主机（点击一键填入，免输令牌）：</span>
+                  <div id="ssh-hosts-list" class="chip-row"></div>
                 </div>
 
                 <div class="seg-tabs" id="node-mode-tabs">
-                  <button type="button" class="seg active" data-nmode="tailscale">1A · Tailscale 直连</button>
-                  <button type="button" class="seg" data-nmode="ssh">1B · SSH 免开端口隧道</button>
-                  <button type="button" class="seg" data-nmode="direct">1C · 局域网直连</button>
+                  <button type="button" class="seg active" data-nmode="reliable_ssh">1A · Reliable SSH（推荐 · 免装服务 + 断网续跑）</button>
+                  <button type="button" class="seg" data-nmode="ssh">1B · Native SSH（免装服务 · 极速直连）</button>
+                  <button type="button" class="seg" data-nmode="tailscale">1C · 远端 QuickRun 网关</button>
+                </div>
+
+                <div class="quick-bar" id="remote-boot-bar" hidden>
+                  <span class="quick-label">远端网关启动参考：</span>
+                  <code id="remote-boot-hint">quickrun serve --addr 0.0.0.0:18780 --allow-remote &amp;&amp; quickrun token</code>
+                  <button type="button" class="chip-btn" id="copy-remote-boot">复制命令</button>
                 </div>
 
                 <form id="node-form">
@@ -487,41 +492,44 @@
                   <div class="form-row three-col">
                     <div>
                       <label for="node-name">步骤 2 · 节点英文 ID</label>
-                      <input id="node-name" placeholder="mac-mini" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" required>
+                      <input id="node-name" placeholder="macserver" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" required>
                     </div>
                     <div>
                       <label for="node-label">显示名称</label>
-                      <input id="node-label" placeholder="Mac mini 常驻节点">
+                      <input id="node-label" placeholder="M6 MacServer 主力计算节点">
                     </div>
                     <div>
                       <label for="node-tags">分组标签（可选）</label>
-                      <input id="node-tags" placeholder="mini, tailnet">
+                      <input id="node-tags" placeholder="macserver, m6, tailnet">
                     </div>
                   </div>
 
-                  <div id="node-url-row">
-                    <label for="node-url">步骤 3 · 远端节点地址</label>
+                  <div id="node-ssh-row" class="form-row three-col">
+                    <div>
+                      <label for="node-ssh-target">步骤 3 · SSH 目标（别名或 user@host）</label>
+                      <input id="node-ssh-target" placeholder="macserver 或 xuciro@100.111.230.94" required>
+                    </div>
+                    <div>
+                      <label for="node-default-cwd">远端默认工作目录</label>
+                      <input id="node-default-cwd" placeholder="~" value="~">
+                    </div>
+                    <div>
+                      <label for="node-ssh-port">SSH 端口（0=遵循 ssh/config）</label>
+                      <input id="node-ssh-port" type="number" value="0" min="0" max="65535">
+                    </div>
+                  </div>
+
+                  <div id="node-url-row" hidden>
+                    <label for="node-url">步骤 3 · 远端 QuickRun 网关地址</label>
                     <input id="node-url" placeholder="http://100.64.0.8:18780">
                   </div>
 
-                  <div id="node-ssh-row" class="form-row three-col" hidden>
-                    <div>
-                      <label for="node-ssh-target">步骤 3 · SSH 登录目标</label>
-                      <input id="node-ssh-target" placeholder="ciro@192.168.1.50">
-                    </div>
-                    <div>
-                      <label for="node-ssh-port">SSH 端口</label>
-                      <input id="node-ssh-port" type="number" value="22" min="1" max="65535">
-                    </div>
-                    <div>
-                      <label for="node-remote-port">远端 QuickRun 端口</label>
-                      <input id="node-remote-port" type="number" value="18780" min="1" max="65535">
-                    </div>
+                  <div id="node-token-wrap" hidden>
+                    <label for="node-token">步骤 4 · 远端网关令牌（仅连接另一台 QuickRun 网关时需要）</label>
+                    <input id="node-token" type="password" autocomplete="off" placeholder="粘贴远端 QuickRun 节点的令牌">
                   </div>
 
-                  <label for="node-token">步骤 4 · 远端访问令牌（本机以 0600 权限独立加密存储）</label>
-                  <input id="node-token" type="password" autocomplete="off" placeholder="粘贴远端节点的令牌">
-                  <button class="primary" type="submit" id="node-submit-btn">测试连通性并保存节点</button>
+                  <button class="primary" type="submit" id="node-submit-btn">探测 SSH 复用延迟并挂载节点</button>
                 </form>
               </div>
 
@@ -779,7 +787,7 @@
   <footer>
     <span>QUICKRUN KERNEL</span>
     <span>·</span>
-    <span id="footer-ver">v0.7.0</span>
+    <span id="footer-ver">v0.8.0</span>
     <span>·</span>
     <span>Zero Command Abstraction · Native Exec / Stream / PTY · Explicit Three-Pillar Grants</span>
   </footer>

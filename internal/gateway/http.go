@@ -187,10 +187,17 @@ func (s Server) Handler() http.Handler {
 		write(w, 200, map[string]any{"refreshed": true, "vars": len(env), "shell": engine.UserShell()})
 	}))
 
-	// Workspaces
 	mux.HandleFunc("GET /api/v1/workspaces", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/workspaces") {
+			return
+		}
+		if sshNode, err := s.nativeSSHNode(p, node); err != nil {
+			fail(w, err)
+			return
+		} else if sshNode != nil {
+			_, _, _, rHome, _ := s.Store.Mux.Snapshot(sshNode.Name)
+			write(w, 200, sshNode.RemoteWorkspaces(rHome))
 			return
 		}
 		v, e := s.Store.Workspaces(p)
@@ -206,6 +213,28 @@ func (s Server) Handler() http.Handler {
 			fail(w, e)
 			return
 		}
+		if sshNode, err := s.nativeSSHNode(p, node); err != nil {
+			fail(w, err)
+			return
+		} else if sshNode != nil {
+			updated, uErr := s.Store.UpdateNode(p, sshNode.Name, engine.NodeCreate{
+				Name:        sshNode.Name,
+				Label:       sshNode.Label,
+				Mode:        sshNode.Mode,
+				SSHTarget:   sshNode.SSHTarget,
+				SSHPort:     sshNode.SSHPort,
+				SSHIdentity: sshNode.SSHIdentity,
+				SSHConfig:   sshNode.SSHConfig,
+				DefaultCwd:  v.Root,
+				Tags:        sshNode.Tags,
+			})
+			if uErr != nil {
+				fail(w, uErr)
+				return
+			}
+			write(w, 200, updated.RemoteWorkspaces("")[0])
+			return
+		}
 		out, e := s.Store.AddWorkspace(p, v)
 		respond(w, out, e)
 	}))
@@ -217,6 +246,28 @@ func (s Server) Handler() http.Handler {
 		var v engine.Workspace
 		if e := decode(w, r, &v); e != nil {
 			fail(w, e)
+			return
+		}
+		if sshNode, err := s.nativeSSHNode(p, node); err != nil {
+			fail(w, err)
+			return
+		} else if sshNode != nil {
+			updated, uErr := s.Store.UpdateNode(p, sshNode.Name, engine.NodeCreate{
+				Name:        sshNode.Name,
+				Label:       sshNode.Label,
+				Mode:        sshNode.Mode,
+				SSHTarget:   sshNode.SSHTarget,
+				SSHPort:     sshNode.SSHPort,
+				SSHIdentity: sshNode.SSHIdentity,
+				SSHConfig:   sshNode.SSHConfig,
+				DefaultCwd:  v.Root,
+				Tags:        sshNode.Tags,
+			})
+			if uErr != nil {
+				fail(w, uErr)
+				return
+			}
+			write(w, 200, updated.RemoteWorkspaces("")[0])
 			return
 		}
 		out, e := s.Store.UpdateWorkspace(p, r.PathValue("name"), v)
@@ -231,7 +282,6 @@ func (s Server) Handler() http.Handler {
 		respond(w, map[string]bool{"deleted": e == nil}, e)
 	}))
 
-	// Clients & Independent Grants
 	mux.HandleFunc("GET /api/v1/clients", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		v, e := s.Store.Clients(p)
 		respond(w, v, e)
@@ -298,18 +348,25 @@ func (s Server) Handler() http.Handler {
 	s.registerLocalClients(mux)
 	s.registerNodes(mux)
 
-	// Persistent Sessions & Native Jobs
 	mux.HandleFunc("GET /api/v1/sessions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/sessions") {
 			return
 		}
-		v, e := s.Store.Sessions(p)
+		filter := "local"
+		if !isLocalNode(node) {
+			if _, err := s.nativeSSHNode(p, node); err != nil {
+				fail(w, err)
+				return
+			}
+			filter = strings.TrimSpace(node)
+		}
+		v, e := s.Store.SessionsByNode(p, filter)
 		respond(w, v, e)
 	}))
 	mux.HandleFunc("POST /api/v1/sessions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		node := r.URL.Query().Get("node")
-		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/sessions") {
+		qNode := strings.TrimSpace(r.URL.Query().Get("node"))
+		if s.proxyNodeHTTP(w, r, p, qNode, "/api/v1/sessions") {
 			return
 		}
 		var v engine.Spec
@@ -317,25 +374,35 @@ func (s Server) Handler() http.Handler {
 			fail(w, e)
 			return
 		}
-		if !isLocalNode(v.Node) {
-			rem, err := s.remoteForNode(p, v.Node)
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			v.Node = ""
-			b, _ := json.Marshal(v)
-			raw, err := rem.Request(r.Context(), http.MethodPost, "/api/v1/sessions", bytes.NewReader(b))
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(200)
-			_, _ = w.Write(raw)
-			return
+		if v.Node == "" && !isLocalNode(qNode) {
+			v.Node = qNode
 		}
-		j, sl, e := s.Store.SessionOpen(r.Context(), p, v)
+		if !isLocalNode(v.Node) {
+			sshNode, err := s.nativeSSHNode(p, v.Node)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			if sshNode == nil {
+				rem, rErr := s.remoteForNode(p, v.Node)
+				if rErr != nil {
+					fail(w, rErr)
+					return
+				}
+				v.Node = ""
+				b, _ := json.Marshal(v)
+				raw, rErr := rem.Request(r.Context(), http.MethodPost, "/api/v1/sessions", bytes.NewReader(b))
+				if rErr != nil {
+					fail(w, rErr)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write(raw)
+				return
+			}
+		}
+		j, sl, _, e := s.Store.SessionOpenWithIdempotency(r.Context(), p, v)
 		if e != nil {
 			fail(w, e)
 			return
@@ -348,11 +415,19 @@ func (s Server) Handler() http.Handler {
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/jobs") {
 			return
 		}
-		v, e := s.Store.Jobs(p)
+		filter := "local"
+		if !isLocalNode(node) {
+			if _, err := s.nativeSSHNode(p, node); err != nil {
+				fail(w, err)
+				return
+			}
+			filter = strings.TrimSpace(node)
+		}
+		v, e := s.Store.JobsByNode(p, filter)
 		respond(w, v, e)
 	}))
 	mux.HandleFunc("POST /api/v1/jobs", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		qNode := r.URL.Query().Get("node")
+		qNode := strings.TrimSpace(r.URL.Query().Get("node"))
 		if s.proxyNodeHTTP(w, r, p, qNode, "/api/v1/jobs") {
 			return
 		}
@@ -361,25 +436,35 @@ func (s Server) Handler() http.Handler {
 			fail(w, e)
 			return
 		}
-		if !isLocalNode(v.Node) {
-			rem, err := s.remoteForNode(p, v.Node)
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			v.Node = ""
-			b, _ := json.Marshal(v)
-			raw, err := rem.Request(r.Context(), http.MethodPost, "/api/v1/jobs", bytes.NewReader(b))
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(200)
-			_, _ = w.Write(raw)
-			return
+		if v.Node == "" && !isLocalNode(qNode) {
+			v.Node = qNode
 		}
-		j, e := s.Store.Start(p, v)
+		if !isLocalNode(v.Node) {
+			sshNode, err := s.nativeSSHNode(p, v.Node)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			if sshNode == nil {
+				rem, rErr := s.remoteForNode(p, v.Node)
+				if rErr != nil {
+					fail(w, rErr)
+					return
+				}
+				v.Node = ""
+				b, _ := json.Marshal(v)
+				raw, rErr := rem.Request(r.Context(), http.MethodPost, "/api/v1/jobs", bytes.NewReader(b))
+				if rErr != nil {
+					fail(w, rErr)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write(raw)
+				return
+			}
+		}
+		j, _, e := s.Store.StartWithIdempotency(p, v)
 		respond(w, j, e)
 	}))
 	mux.HandleFunc("GET /api/v1/jobs/{id}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -401,15 +486,17 @@ func (s Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/jobs/{id}/logs", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if !isLocalNode(node) {
-			q := r.URL.Query()
-			q.Del("node")
-			qs := q.Encode()
-			path := "/api/v1/jobs/" + url.PathEscape(r.PathValue("id")) + "/logs"
-			if qs != "" {
-				path += "?" + qs
+			if sshNode, _ := s.nativeSSHNode(p, node); sshNode == nil {
+				q := r.URL.Query()
+				q.Del("node")
+				qs := q.Encode()
+				path := "/api/v1/jobs/" + url.PathEscape(r.PathValue("id")) + "/logs"
+				if qs != "" {
+					path += "?" + qs
+				}
+				s.proxyNodeHTTP(w, r, p, node, path)
+				return
 			}
-			s.proxyNodeHTTP(w, r, p, node, path)
-			return
 		}
 		rawOffset := r.URL.Query().Get("offset")
 		if rawOffset == "" {
@@ -434,6 +521,96 @@ func (s Server) Handler() http.Handler {
 		}
 		write(w, 200, buildStreamChunk(j, sl, encoding))
 	}))
+
+	mux.HandleFunc("GET /api/v1/jobs/{id}/events", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		id := r.PathValue("id")
+		node := r.URL.Query().Get("node")
+		if !isLocalNode(node) {
+			if sshNode, err := s.nativeSSHNode(p, node); err != nil {
+				fail(w, err)
+				return
+			} else if sshNode == nil {
+				q := r.URL.Query()
+				q.Del("node")
+				q.Set("wait_ms", "8000")
+				rem, rErr := s.remoteForNode(p, node)
+				if rErr != nil {
+					fail(w, rErr)
+					return
+				}
+				raw, rErr := rem.Request(r.Context(), http.MethodGet, "/api/v1/jobs/"+url.PathEscape(id)+"/logs?"+q.Encode(), nil)
+				if rErr != nil {
+					fail(w, rErr)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.WriteHeader(200)
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", strings.TrimSpace(string(raw)))
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				return
+			}
+		}
+
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			fail(w, errors.New("当前连接不支持流式推送"))
+			return
+		}
+		cursor := int64(0)
+		if rawCur := r.URL.Query().Get("cursor"); rawCur != "" {
+			if parsed, pErr := strconv.ParseInt(rawCur, 10, 64); pErr == nil {
+				cursor = parsed
+			}
+		}
+		streamFilter := r.URL.Query().Get("stream")
+		encoding := r.URL.Query().Get("encoding")
+
+		if _, err := s.Store.Job(p, id); err != nil {
+			fail(w, err)
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(200)
+
+		first := true
+		for r.Context().Err() == nil {
+			waitMs := 15000
+			if first {
+				waitMs = 0
+			}
+			j, sl, err := s.Store.WaitOutput(r.Context(), p, id, cursor, waitMs, 65536, streamFilter)
+			if err != nil {
+				return
+			}
+			hasBytes := sl.NextCursor > cursor || len(sl.Merged) > 0
+			if first || hasBytes || !j.Active() {
+				chunk := buildStreamChunk(j, sl, encoding)
+				b, _ := json.Marshal(chunk)
+				if _, wErr := fmt.Fprintf(w, "data: %s\n\n", string(b)); wErr != nil {
+					return
+				}
+				flusher.Flush()
+				cursor = sl.NextCursor
+				first = false
+				if !j.Active() && !sl.More {
+					return
+				}
+			} else {
+				if _, wErr := io.WriteString(w, ": keepalive\n\n"); wErr != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+	}))
+
 	mux.HandleFunc("POST /api/v1/jobs/{id}/io", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/jobs/"+url.PathEscape(r.PathValue("id"))+"/io") {
@@ -497,7 +674,6 @@ func (s Server) Handler() http.Handler {
 		write(w, 200, buildStreamChunk(j, sl, req.Encoding))
 	}))
 
-	// MCP Tool Dispatch (5 pure primitives: exec, session, io, jobs, nodes)
 	mux.HandleFunc("POST /api/v1/tools/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 		if e != nil {

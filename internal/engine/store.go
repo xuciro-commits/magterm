@@ -18,9 +18,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const Version = "0.7.0"
+const Version = "0.8.0"
 const MaxActive = 16
-const MaxLogBytes = 32 << 20
+const MaxLogBytes = 128 << 20
+const InternalSSHWorkspace = "__ssh__"
 
 var ErrNotFound = errors.New("未找到")
 var ErrDenied = errors.New("未授权")
@@ -36,10 +37,6 @@ type Workspace struct {
 	Programs []string `json:"programs"`
 }
 
-// ClientGrants explicitly separates the three orthogonal permission dimensions:
-// 1. AllowPTY: interactive shell / PTY session permission within bound workspace
-// 2. AllowedNodes: cross-node routing targets (default ["local"] only)
-// 3. AllowRemoteIngress: whether this token is accepted on the exposed Scoped MCP (:18781) port
 type ClientGrants struct {
 	AllowPTY           bool     `json:"allow_pty"`
 	AllowedNodes       []string `json:"allowed_nodes"`
@@ -118,6 +115,7 @@ type Client struct {
 type Spec struct {
 	Node        string            `json:"node,omitempty"`
 	Workspace   string            `json:"workspace,omitempty"`
+	RequestID   string            `json:"request_id,omitempty"`
 	Mode        string            `json:"mode,omitempty"`       // "exec" | "stream" | "pty"
 	Persistent  bool              `json:"persistent,omitempty"` // true = persistent shell session
 	Cwd         string            `json:"cwd,omitempty"`
@@ -136,6 +134,8 @@ type Spec struct {
 
 type Job struct {
 	ID              string `json:"id"`
+	Node            string `json:"node,omitempty"`
+	RequestID       string `json:"request_id,omitempty"`
 	Actor           string `json:"actor"`
 	Spec            Spec   `json:"spec"`
 	Mode            string `json:"mode"`
@@ -159,9 +159,12 @@ type Job struct {
 func (j Job) Active() bool { return j.State == "starting" || j.State == "running" }
 
 type Store struct {
-	DB  *sql.DB
-	Dir string
-	SSH *SSHPool
+	DB     *sql.DB
+	Dir    string
+	SSH    *SSHPool
+	Mux     *SSHControlPool
+	Broker  *StreamBroker
+	ownsMux bool
 }
 
 func DefaultDir() string {
@@ -224,7 +227,14 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{DB: db, Dir: dir, SSH: NewSSHPool()}
+	s := &Store{
+		DB:     db,
+		Dir:    dir,
+		SSH:    NewSSHPool(),
+		Mux:     NewSSHControlPool(dir),
+		Broker:  NewStreamBroker(),
+		ownsMux: true,
+	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL, shell INTEGER NOT NULL, programs TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS client_metadata(name TEXT PRIMARY KEY REFERENCES clients(name), label TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
@@ -237,6 +247,7 @@ func Open(dir string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS jobs_workspace_created ON jobs(workspace, created DESC);
  CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
  CREATE INDEX IF NOT EXISTS jobs_actor_state ON jobs(actor,state);
+ CREATE TABLE IF NOT EXISTS idempotency_keys(actor TEXT NOT NULL, request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, created INTEGER NOT NULL, PRIMARY KEY(actor, request_id));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, url TEXT NOT NULL, ssh_target TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 22, remote_port INTEGER NOT NULL DEFAULT 18780, tags TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);
  DROP TABLE IF EXISTS snippets;`)
@@ -244,7 +255,6 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	// Idempotent migrations for existing databases
 	ensureColumn(db, "jobs", "mode TEXT NOT NULL DEFAULT 'exec'")
 	ensureColumn(db, "jobs", "persistent INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "jobs", "pid INTEGER NOT NULL DEFAULT 0")
@@ -254,6 +264,13 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "jobs", "signal TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "jobs", "cols INTEGER NOT NULL DEFAULT 120")
 	ensureColumn(db, "jobs", "rows INTEGER NOT NULL DEFAULT 36")
+	ensureColumn(db, "jobs", "node TEXT NOT NULL DEFAULT 'local'")
+	ensureColumn(db, "jobs", "request_id TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "nodes", "ssh_identity TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
+
+	_, _ = db.Exec("INSERT OR IGNORE INTO workspaces(name,root,shell,programs) VALUES(?,?,1,'[]')", InternalSSHWorkspace, "/")
 
 	if err = os.Chmod(dbPath, 0600); err != nil {
 		db.Close()
@@ -262,9 +279,34 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
+
+// OpenWorker opens an existing initialized Store directory for a job supervisor subprocess
+// without re-running schema DDL / ALTER TABLE write locks on quickrun.db.
+func OpenWorker(dir string) (*Store, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(dir, "quickrun.db")
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return &Store{
+		DB:     db,
+		Dir:    dir,
+		Mux:    NewSSHControlPool(dir),
+		Broker: NewStreamBroker(),
+	}, nil
+}
+
 func (s *Store) Close() error {
 	if s.SSH != nil {
 		s.SSH.CloseAll()
+	}
+	if s.Mux != nil && s.ownsMux {
+		s.Mux.CloseAll()
 	}
 	return s.DB.Close()
 }
@@ -334,7 +376,7 @@ func (s *Store) Audit(actor, action, target string) error {
 }
 
 func normalizeWorkspace(w Workspace) (Workspace, error) {
-	if !validName.MatchString(w.Name) {
+	if !validName.MatchString(w.Name) || w.Name == InternalSSHWorkspace {
 		return w, errors.New("工作区名称须为 1–64 个英文字母、数字、连字符或下划线")
 	}
 	if !filepath.IsAbs(w.Root) {
@@ -418,6 +460,9 @@ func (s *Store) DeleteWorkspace(p Principal, name string) error {
 	if !p.Admin {
 		return ErrDenied
 	}
+	if name == InternalSSHWorkspace {
+		return ErrDenied
+	}
 	var clientCount int
 	if err := s.DB.QueryRow("SELECT count(*) FROM clients WHERE workspace=? AND revoked=0", name).Scan(&clientCount); err != nil {
 		return err
@@ -459,6 +504,9 @@ func scanWorkspace(row interface{ Scan(...any) error }) (Workspace, error) {
 }
 
 func (s *Store) Workspace(p Principal, name string) (Workspace, error) {
+	if name == InternalSSHWorkspace {
+		return Workspace{}, ErrNotFound
+	}
 	if !p.Allows(name) {
 		return Workspace{}, ErrDenied
 	}
@@ -466,10 +514,10 @@ func (s *Store) Workspace(p Principal, name string) (Workspace, error) {
 }
 
 func (s *Store) Workspaces(p Principal) ([]Workspace, error) {
-	q := "SELECT name,root,shell,programs FROM workspaces"
-	var args []any
+	q := "SELECT name,root,shell,programs FROM workspaces WHERE name!=?"
+	args := []any{InternalSSHWorkspace}
 	if !p.Admin {
-		q += " WHERE name=?"
+		q += " AND name=?"
 		args = append(args, p.Workspace)
 	}
 	rows, err := s.DB.Query(q+" ORDER BY name", args...)
@@ -600,14 +648,14 @@ func (s *Store) Revoke(p Principal, name string) error {
 	return s.RemoveLocalToken(name)
 }
 
-const jobCols = "id,actor,spec,mode,persistent,pid,cwd,state,exit_code,last_exit,cmd_seq,signal,cols,rows,error,created,updated,cancel_requested,truncated"
+const jobCols = "id,node,request_id,actor,spec,mode,persistent,pid,cwd,state,exit_code,last_exit,cmd_seq,signal,cols,rows,error,created,updated,cancel_requested,truncated"
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var j Job
 	var raw string
 	var code, lastExit sql.NullInt64
 	err := row.Scan(
-		&j.ID, &j.Actor, &raw, &j.Mode, &j.Persistent, &j.PID, &j.Cwd,
+		&j.ID, &j.Node, &j.RequestID, &j.Actor, &raw, &j.Mode, &j.Persistent, &j.PID, &j.Cwd,
 		&j.State, &code, &lastExit, &j.CmdSeq, &j.Signal, &j.Cols, &j.Rows,
 		&j.Error, &j.Created, &j.Updated, &j.CancelRequested, &j.Truncated,
 	)
@@ -626,6 +674,9 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 		j.LastExit = &n
 	}
 	err = json.Unmarshal([]byte(raw), &j.Spec)
+	if j.Node == "" {
+		j.Node = "local"
+	}
 	if j.Mode == "" {
 		j.Mode = "exec"
 	}
@@ -643,18 +694,30 @@ func (s *Store) Job(p Principal, id string) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	if !p.Allows(j.Spec.Workspace) {
+	if !p.AllowsNode(j.Node) {
+		return Job{}, ErrDenied
+	}
+	if !p.Admin && !p.Allows(j.Spec.Workspace) {
 		return Job{}, ErrNotFound
 	}
 	return j, nil
 }
 
 func (s *Store) Jobs(p Principal) ([]Job, error) {
-	q := "SELECT " + jobCols + " FROM jobs"
+	return s.JobsByNode(p, "")
+}
+
+func (s *Store) JobsByNode(p Principal, nodeFilter string) ([]Job, error) {
+	q := "SELECT " + jobCols + " FROM jobs WHERE 1=1"
 	var args []any
 	if !p.Admin {
-		q += " WHERE workspace=?"
+		q += " AND workspace=?"
 		args = append(args, p.Workspace)
+	}
+	nodeFilter = strings.TrimSpace(nodeFilter)
+	if nodeFilter != "" && nodeFilter != "*" {
+		q += " AND node=?"
+		args = append(args, nodeFilter)
 	}
 	rows, err := s.DB.Query(q+" ORDER BY (state IN ('starting','running')) DESC, persistent DESC, created DESC LIMIT 200", args...)
 	if err != nil {
@@ -667,17 +730,28 @@ func (s *Store) Jobs(p Principal) ([]Job, error) {
 		if e != nil {
 			return nil, e
 		}
-		out = append(out, j)
+		if p.AllowsNode(j.Node) {
+			out = append(out, j)
+		}
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) Sessions(p Principal) ([]Job, error) {
+	return s.SessionsByNode(p, "")
+}
+
+func (s *Store) SessionsByNode(p Principal, nodeFilter string) ([]Job, error) {
 	q := "SELECT " + jobCols + " FROM jobs WHERE persistent=1 AND state IN ('starting','running')"
 	var args []any
 	if !p.Admin {
 		q += " AND workspace=?"
 		args = append(args, p.Workspace)
+	}
+	nodeFilter = strings.TrimSpace(nodeFilter)
+	if nodeFilter != "" && nodeFilter != "*" {
+		q += " AND node=?"
+		args = append(args, nodeFilter)
 	}
 	rows, err := s.DB.Query(q+" ORDER BY created DESC", args...)
 	if err != nil {
@@ -690,7 +764,9 @@ func (s *Store) Sessions(p Principal) ([]Job, error) {
 		if e != nil {
 			return nil, e
 		}
-		out = append(out, j)
+		if p.AllowsNode(j.Node) {
+			out = append(out, j)
+		}
 	}
 	return out, rows.Err()
 }
@@ -716,6 +792,9 @@ func (s *Store) Cancel(p Principal, id string) (Job, error) {
 	}
 	if err = tx.Commit(); err != nil {
 		return j, err
+	}
+	if s.Broker != nil {
+		s.Broker.Publish(id)
 	}
 	return s.Job(p, id)
 }
@@ -744,7 +823,7 @@ type StreamChunk struct {
 	StderrBytes  int    `json:"stderr_bytes"`
 	Cursor       int64  `json:"cursor"`
 	NextCursor   int64  `json:"next_cursor"`
-	Offset       int64  `json:"offset"` // alias for NextCursor compatibility
+	Offset       int64  `json:"offset"`
 	More         bool   `json:"more"`
 }
 
@@ -758,7 +837,6 @@ func (s *Store) ReadJobStream(p Principal, id string, cursor int64, maxBytes int
 		sl, e := readFramedFile(fp, cursor, maxBytes, streamFilter)
 		return j, sl, e
 	}
-	// Fallback for legacy .log entries if any exist in ~/.quickrun/logs
 	lp := s.LegacyLogPath(id)
 	f, err := os.Open(lp)
 	if errors.Is(err, os.ErrNotExist) {

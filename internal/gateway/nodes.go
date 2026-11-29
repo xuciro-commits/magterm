@@ -19,6 +19,24 @@ func isLocalNode(node string) bool {
 	return node == "" || node == "local"
 }
 
+func (s Server) nativeSSHNode(p engine.Principal, node string) (*engine.Node, error) {
+	node = strings.TrimSpace(node)
+	if isLocalNode(node) {
+		return nil, nil
+	}
+	if !p.AllowsNode(node) {
+		return nil, engine.ErrDenied
+	}
+	n, err := s.Store.Node(node)
+	if err != nil {
+		return nil, err
+	}
+	if n.IsNativeSSH() {
+		return &n, nil
+	}
+	return nil, nil
+}
+
 func (s Server) remoteForNode(p engine.Principal, node string) (Remote, error) {
 	if !p.AllowsNode(node) {
 		return Remote{}, engine.ErrDenied
@@ -31,7 +49,15 @@ func (s Server) remoteForNode(p engine.Principal, node string) (Remote, error) {
 }
 
 func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.Principal, node, remotePath string) bool {
+	node = strings.TrimSpace(node)
 	if isLocalNode(node) {
+		return false
+	}
+	if !p.AllowsNode(node) {
+		fail(w, engine.ErrDenied)
+		return true
+	}
+	if n, err := s.Store.Node(node); err == nil && n.IsNativeSSH() {
 		return false
 	}
 	rem, err := s.remoteForNode(p, node)
@@ -60,7 +86,36 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/runtime") {
 			return
 		}
+		if sshNode, err := s.nativeSSHNode(p, node); err != nil {
+			fail(w, err)
+			return
+		} else if sshNode != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			view := s.Store.ProbeOneNode(ctx, *sshNode)
+			if view.Runtime != nil {
+				write(w, 200, view.Runtime)
+				return
+			}
+			write(w, 200, engine.RuntimeSummary{
+				Hostname:  sshNode.Name,
+				OS:        "ssh",
+				Arch:      "-",
+				Shell:     "/bin/sh",
+				Version:   "native-ssh",
+				MaxActive: engine.MaxActive,
+			})
+			return
+		}
 		write(w, 200, s.Store.RuntimeInfo())
+	}))
+
+	mux.HandleFunc("GET /api/v1/ssh-hosts", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		write(w, 200, engine.DiscoverSSHConfigHosts(s.ScopedMCPPort))
 	}))
 
 	mux.HandleFunc("GET /api/v1/nodes", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -83,7 +138,7 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(r.Context(), 3500*time.Millisecond)
 		defer cancel()
 		write(w, 200, s.Store.ProbeOneNode(ctx, n))
 	}))
@@ -99,7 +154,7 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(r.Context(), 3500*time.Millisecond)
 		defer cancel()
 		write(w, 200, s.Store.ProbeOneNode(ctx, n))
 	}))
@@ -120,7 +175,7 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(r.Context(), 3500*time.Millisecond)
 		defer cancel()
 		write(w, 200, s.Store.ProbeOneNode(ctx, n))
 	}))
@@ -139,7 +194,7 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 			return
 		}
 		var req struct {
-			Mode string `json:"mode"` // "serve" | "funnel" | "off"
+			Mode string `json:"mode"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
@@ -174,10 +229,6 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 	}))
 }
 
-// NewScopedMCPHandler builds an isolated MCP-only HTTP ingress for Tailscale Serve,
-// Tailscale Funnel, and Aperture (/v1/mcp).
-// It never exposes Web UI or /api/v1 routes, rejects local-admin tokens, and ONLY admits
-// qr_ client tokens explicitly granted `allow_remote_ingress = true`.
 func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

@@ -24,6 +24,7 @@ type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
 type ExecArgs struct {
 	Node        string            `json:"node,omitempty"`
 	Workspace   string            `json:"workspace,omitempty"`
+	RequestID   string            `json:"request_id,omitempty"`
 	Command     string            `json:"command,omitempty"`
 	Argv        []string          `json:"argv,omitempty"`
 	Cwd         string            `json:"cwd,omitempty"`
@@ -43,6 +44,7 @@ type ExecArgs struct {
 type SessionArgs struct {
 	Node      string            `json:"node,omitempty"`
 	Workspace string            `json:"workspace,omitempty"`
+	RequestID string            `json:"request_id,omitempty"`
 	Action    string            `json:"action,omitempty"` // "open" | "exec" | "resize" | "list" | "close"
 	ID        string            `json:"id,omitempty"`
 	Command   string            `json:"command,omitempty"`
@@ -193,6 +195,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if v.Online {
 					st = "online"
 				}
+				conn := v.ConnState
+				if conn == "" {
+					conn = st
+				}
 				rtInfo := "-"
 				if v.Runtime != nil {
 					rtInfo = fmt.Sprintf("%s/%s cpus=%d shell=%s", v.Runtime.OS, v.Runtime.Arch, v.Runtime.CPUs, v.Runtime.Shell)
@@ -201,8 +207,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				for _, w := range v.Workspaces {
 					wsNames = append(wsNames, w.Name)
 				}
-				lines = append(lines, fmt.Sprintf("node=%s state=%s latency=%dms mode=%s %s workspaces=[%s]",
-					v.Name, st, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
+				lines = append(lines, fmt.Sprintf("node=%s state=%s conn=%s latency=%dms mode=%s %s workspaces=[%s]",
+					v.Name, st, conn, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
 			}
 			if len(lines) == 0 {
 				return ToolReply{Text: "no authorized nodes"}, nil
@@ -214,17 +220,25 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if !p.AllowsNode(targetNode) {
 			return ToolReply{}, engine.ErrDenied
 		}
+		execNode := "local"
 		if !isLocalNode(targetNode) {
-			base, tok, err := s.ResolveNodeEndpoint(targetNode)
+			n, err := s.Node(targetNode)
 			if err != nil {
 				return ToolReply{}, err
 			}
-			rep, err := NewRemote(base, tok).Dispatch(ctx, name, cleanedRaw)
-			if err != nil {
-				return ToolReply{}, err
+			if !n.IsNativeSSH() {
+				base, tok, rErr := s.ResolveNodeEndpoint(targetNode)
+				if rErr != nil {
+					return ToolReply{}, rErr
+				}
+				rep, dErr := NewRemote(base, tok).Dispatch(ctx, name, cleanedRaw)
+				if dErr != nil {
+					return ToolReply{}, dErr
+				}
+				rep.Text = attachNodeHeader(rep.Text, targetNode)
+				return rep, nil
 			}
-			rep.Text = attachNodeHeader(rep.Text, targetNode)
-			return rep, nil
+			execNode = targetNode
 		}
 		raw = cleanedRaw
 
@@ -241,7 +255,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				mode = "stream"
 			}
 			spec := engine.Spec{
+				Node:        execNode,
 				Workspace:   v.Workspace,
+				RequestID:   v.RequestID,
 				Mode:        mode,
 				Cwd:         v.Cwd,
 				Command:     v.Command,
@@ -263,7 +279,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				spec.NoTimeout = true
 			}
 			t0 := time.Now()
-			j, err := s.Start(p, spec)
+			j, reused, err := s.StartWithIdempotency(p, spec)
 			if err != nil {
 				return ToolReply{}, err
 			}
@@ -284,10 +300,14 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if !j.Active() && j.Updated >= j.Created {
 				elapsed = j.Updated - j.Created
 			}
+			reusedPart := ""
+			if reused {
+				reusedPart = " reused=true"
+			}
 			var hdr string
 			if j.Active() {
-				hdr = fmt.Sprintf("state=%s mode=%s pid=%d elapsed=%s cursor=%d next_cursor=%d cwd=%s job=%s",
-					j.State, j.Mode, j.PID, formatElapsed(elapsed), sl.Cursor, sl.NextCursor, j.Cwd, j.ID)
+				hdr = fmt.Sprintf("state=%s mode=%s pid=%d elapsed=%s cursor=%d next_cursor=%d cwd=%s job=%s%s",
+					j.State, j.Mode, j.PID, formatElapsed(elapsed), sl.Cursor, sl.NextCursor, j.Cwd, j.ID, reusedPart)
 			} else {
 				exitVal := -1
 				if j.ExitCode != nil {
@@ -301,8 +321,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if j.State != "succeeded" && j.State != "failed" {
 					statePart = " state=" + j.State
 				}
-				hdr = fmt.Sprintf("exit=%d%s%s elapsed=%s cwd=%s job=%s",
-					exitVal, sigPart, statePart, formatElapsed(elapsed), j.Cwd, j.ID)
+				hdr = fmt.Sprintf("exit=%d%s%s elapsed=%s cwd=%s job=%s%s",
+					exitVal, sigPart, statePart, formatElapsed(elapsed), j.Cwd, j.ID, reusedPart)
 				if j.Error != "" && exitVal == -1 {
 					hdr += " error=" + strconvQuote(j.Error)
 				}
@@ -312,6 +332,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if body != "" {
 				txt += "\n" + body
 			}
+			txt = attachNodeHeader(txt, j.Node)
 			failed := !j.Active() && j.State != "succeeded"
 			return ToolReply{Text: txt, IsError: failed}, nil
 
@@ -343,7 +364,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					mode = "stream"
 				}
 				spec := engine.Spec{
+					Node:       execNode,
 					Workspace:  v.Workspace,
+					RequestID:  v.RequestID,
 					Mode:       mode,
 					Persistent: true,
 					Cwd:        v.Cwd,
@@ -351,11 +374,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					Cols:       v.Cols,
 					Rows:       v.Rows,
 				}
-				j, sl, err := s.SessionOpen(ctx, p, spec)
+				j, sl, reused, err := s.SessionOpenWithIdempotency(ctx, p, spec)
 				if err != nil {
 					return ToolReply{}, err
 				}
-				if v.Command != "" {
+				if v.Command != "" && !reused {
 					waitMs := 20000
 					if v.WaitMs != nil {
 						waitMs = *v.WaitMs
@@ -365,15 +388,21 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					if err != nil {
 						return ToolReply{}, err
 					}
-					return buildSessionExecReply(j, sl, time.Since(t0).Milliseconds()), nil
+					rep := buildSessionExecReply(j, sl, time.Since(t0).Milliseconds())
+					rep.Text = attachNodeHeader(rep.Text, j.Node)
+					return rep, nil
 				}
-				hdr := fmt.Sprintf("session=%s state=%s mode=%s pid=%d cols=%d rows=%d cwd=%s",
-					j.ID, j.State, j.Mode, j.PID, j.Cols, j.Rows, j.Cwd)
+				reusedPart := ""
+				if reused {
+					reusedPart = " reused=true"
+				}
+				hdr := fmt.Sprintf("session=%s state=%s mode=%s pid=%d cols=%d rows=%d cwd=%s%s",
+					j.ID, j.State, j.Mode, j.PID, j.Cols, j.Rows, j.Cwd, reusedPart)
 				body := formatStreamBody(sl, j.Mode, "utf8", j.ID)
 				if strings.TrimSpace(body) != "" {
 					hdr += "\n" + body
 				}
-				return ToolReply{Text: hdr}, nil
+				return ToolReply{Text: attachNodeHeader(hdr, j.Node)}, nil
 
 			case "exec":
 				if v.ID == "" || v.Command == "" {
@@ -388,7 +417,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if err != nil {
 					return ToolReply{}, err
 				}
-				return buildSessionExecReply(j, sl, time.Since(t0).Milliseconds()), nil
+				rep := buildSessionExecReply(j, sl, time.Since(t0).Milliseconds())
+				rep.Text = attachNodeHeader(rep.Text, j.Node)
+				return rep, nil
 
 			case "resize":
 				if v.ID == "" || v.Cols == 0 || v.Rows == 0 {
@@ -398,7 +429,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if err != nil {
 					return ToolReply{}, err
 				}
-				return ToolReply{Text: fmt.Sprintf("session=%s state=%s cols=%d rows=%d cwd=%s", j.ID, j.State, j.Cols, j.Rows, j.Cwd)}, nil
+				txt := fmt.Sprintf("session=%s state=%s cols=%d rows=%d cwd=%s", j.ID, j.State, j.Cols, j.Rows, j.Cwd)
+				return ToolReply{Text: attachNodeHeader(txt, j.Node)}, nil
 
 			case "close":
 				if v.ID == "" {
@@ -408,10 +440,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if err != nil {
 					return ToolReply{}, err
 				}
-				return ToolReply{Text: fmt.Sprintf("session=%s state=%s", j.ID, j.State)}, nil
+				txt := fmt.Sprintf("session=%s state=%s", j.ID, j.State)
+				return ToolReply{Text: attachNodeHeader(txt, j.Node)}, nil
 
 			case "list":
-				list, err := s.Sessions(p)
+				nodeFilter := ""
+				if execNode != "local" {
+					nodeFilter = execNode
+				}
+				list, err := s.SessionsByNode(p, nodeFilter)
 				if err != nil {
 					return ToolReply{}, err
 				}
@@ -421,8 +458,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				var lines []string
 				now := time.Now().UnixMilli()
 				for _, j := range list {
-					lines = append(lines, fmt.Sprintf("session=%s mode=%s pid=%d cols=%dx%d uptime=%s cwd=%s",
-						j.ID, j.Mode, j.PID, j.Cols, j.Rows, formatElapsed(now-j.Created), j.Cwd))
+					ln := fmt.Sprintf("session=%s mode=%s pid=%d cols=%dx%d uptime=%s cwd=%s",
+						j.ID, j.Mode, j.PID, j.Cols, j.Rows, formatElapsed(now-j.Created), j.Cwd)
+					lines = append(lines, attachNodeHeader(ln, j.Node))
 				}
 				return ToolReply{Text: strings.Join(lines, "\n")}, nil
 
@@ -508,14 +546,18 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if body != "" {
 				hdr += "\n" + body
 			}
-			return ToolReply{Text: hdr}, nil
+			return ToolReply{Text: attachNodeHeader(hdr, j.Node)}, nil
 
 		case "jobs":
 			var v JobsArgs
 			if len(raw) > 0 {
 				_ = json.Unmarshal(raw, &v)
 			}
-			list, err := s.Jobs(p)
+			nodeFilter := ""
+			if execNode != "local" {
+				nodeFilter = execNode
+			}
+			list, err := s.JobsByNode(p, nodeFilter)
 			if err != nil {
 				return ToolReply{}, err
 			}
@@ -549,8 +591,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if j.ExitCode != nil {
 					exitStr = fmt.Sprintf("%d", *j.ExitCode)
 				}
-				lines = append(lines, fmt.Sprintf("id=%s kind=%s state=%s exit=%s pid=%d elapsed=%s cwd=%s cmd=%q",
-					j.ID, kind, j.State, exitStr, j.PID, formatElapsed(end-j.Created), j.Cwd, cmdDesc))
+				ln := fmt.Sprintf("id=%s kind=%s state=%s exit=%s pid=%d elapsed=%s cwd=%s cmd=%q",
+					j.ID, kind, j.State, exitStr, j.PID, formatElapsed(end-j.Created), j.Cwd, cmdDesc)
+				lines = append(lines, attachNodeHeader(ln, j.Node))
 				if len(lines) >= limit {
 					break
 				}
@@ -622,11 +665,11 @@ func NewMCP(d Dispatch) *mcp.Server { return NewMCPWithOptions(d, nil) }
 
 func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "quickrun", Version: engine.Version}, opts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及可选 Base64 无损二进制 stdin/stdout；timeout_s=0 支持无限后台运行。", false)
-	addPrimitive[SessionArgs](s, d, "session", "管理跨轮次持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义。", false)
-	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按偏移量分流读取 stdout/stderr。", false)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；支持 request_id 断线幂等去重与 timeout_s=0 无限后台运行。", false)
+	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义。", false)
+	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按偏移量分流读取 stdout/stderr。", false)
 	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true)
-	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点(Local / SSH / Tailscale)及在线状态。", true)
+	addPrimitive[Empty](s, d, "nodes", "列出当前客户端获准访问的计算节点(Local / Native SSH / Reliable SSH / Tailscale)及连接状态机与复用延迟。", true)
 	return s
 }
 
