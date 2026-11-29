@@ -326,9 +326,9 @@ func discoveryStatus(base string) Status {
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&h) != nil {
 		return status
 	}
-	if h.Components.MCP.Details.Initialize.OK && h.Components.MCP.Details.Tools.OK {
+	if h.Components.MCP.Details.Tools.OK {
 		status.State = "ready"
-		status.Message = "隧道在线，已观察到主 MCP 握手及工具发现；实际工具执行仍需验证。"
+		status.Message = "隧道在线，MCP 工具发现成功；历史请求失败不代表当前连接异常。"
 	} else if h.Components.Dispatcher.Details.Failures > 0 {
 		status.State = "discovery_failed"
 		status.Message = "隧道在线，但请求分发曾失败，主 MCP 尚未完成工具发现。请检查 ChatGPT 连接认证配置。"

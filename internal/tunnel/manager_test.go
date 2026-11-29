@@ -40,6 +40,7 @@ func TestDiscoveryStatus(t *testing.T) {
 		{"{}", "awaiting"},
 		{`{"components":{"dispatcher":{"details":{"failures":4}},"harpoon":{"details":{"target_count":0}}}}`, "discovery_failed"},
 		{`{"components":{"mcp":{"details":{"initialize":{"ok":true},"tools_list":{"ok":true}}}}}`, "ready"},
+		{`{"components":{"mcp":{"state":"discovered","details":{"initialize":{"ok":false},"tools_list":{"ok":true}}},"dispatcher":{"details":{"completed":8,"failures":2}}}}`, "ready"},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(c.body)) }))
 		st := discoveryStatus(srv.URL)
