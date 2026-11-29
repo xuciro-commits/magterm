@@ -2411,7 +2411,7 @@ function renderSharedMCP(){
  const q=$("cap-search").value.trim().toLowerCase();
  for(const s of sharedMCP.filter(s=>(!q||s.name.toLowerCase().includes(q))&&(!$("cap-enabled-only").checked||s.enabled))){
   const group=node("div",undefined,"cap-item"),row=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
-  title.append(node("strong",s.name),node("span","网关共享 · 本机","tag"));
+  title.append(node("strong",s.name),node("span",s.transport==="http"?"网关共享 · HTTP":"网关共享 · 本机","tag"));
   who.append(title,node("div",(s.enabled?"已启用":"未启用")+" · "+s.agents.length+" 个智能体","cap-muted"));
   const actions=node("div",undefined,"cap-controls");
   actions.append(capButton(mcpExpanded.has(s.id)?"收起":"详情 ›",async()=>{if(mcpExpanded.has(s.id))mcpExpanded.delete(s.id);else mcpExpanded.add(s.id);renderSharedMCP()}),
@@ -2432,14 +2432,20 @@ function renderSharedMCP(){
     const r=node("div",undefined,"cap-row"),on=s.agents.includes(c.name),sw=skillSwitch(s.name+" 分配给 "+c.name,on,()=>api("/mcp-servers/"+s.id+"/grant","PUT",{actor:c.name,enabled:!on}));
     sw.disabled=!s.enabled||(!capData.eligible?.[c.name]&&!on);r.append(node("span",c.label||c.name),sw);detail.append(r)
    }
-   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify({command:s.command,args:s.args},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
+   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint}:{command:s.command,args:s.args},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
   }
   box.append(group)
  }
  if(!box.childNodes.length)box.append(node("div","暂无共享服务器","cap-empty"));
 }
-$("mcp-add").onclick=()=>{$("mcp-form").hidden=false;$("mcp-name").focus()};
+function syncMCPForm(){
+ const http=$("mcp-transport").value==="http";
+ $("mcp-stdio-fields").hidden=http;$("mcp-http-fields").hidden=!http;
+ $("mcp-command").required=!http;$("mcp-endpoint").required=http;
+}
+$("mcp-transport").onchange=syncMCPForm;
+$("mcp-add").onclick=()=>{syncMCPForm();$("mcp-form").hidden=false;$("mcp-name").focus()};
 $("mcp-cancel").onclick=()=>{$("mcp-form").hidden=true;$("mcp-form").reset()};
 $("mcp-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('[type=submit]');b.disabled=true;try{
- const v=await api("/mcp-servers","POST",{name:$("mcp-name").value,command:$("mcp-command").value,args:$("mcp-args").value.split(/\r?\n/).filter(a=>a!=="")});mcpExpanded.add(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;await refreshCapabilities();toast("服务器已添加")
+ const v=await api("/mcp-servers","POST",{name:$("mcp-name").value,transport:$("mcp-transport").value,...($("mcp-transport").value==="http"?{endpoint:$("mcp-endpoint").value,bearer:$("mcp-bearer").value}:{command:$("mcp-command").value,args:$("mcp-args").value.split(/\r?\n/).filter(a=>a!=="")})});mcpExpanded.add(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;await refreshCapabilities();toast("服务器已添加")
 }catch(e){showError(e)}finally{b.disabled=false}};

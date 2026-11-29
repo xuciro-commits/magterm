@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -144,5 +145,49 @@ func TestLibraryMCP(t *testing.T) {
 	}
 	if _, e = s.MCPServer(v.ID); !errors.Is(e, engine.ErrNotFound) {
 		t.Fatal(e)
+	}
+}
+
+func TestLibraryMCPHTTP(t *testing.T) {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "http-fixture", Version: "1"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "ping"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "HTTP_OK"}}}, nil, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-only-token" {
+			w.WriteHeader(401)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer h.Close()
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	v, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "HTTP fixture", Transport: "http", Endpoint: h.URL, Bearer: "test-only-token"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if v.Bearer != "" {
+		t.Fatal("registration leaked token")
+	}
+	ls, e := s.MCPServers(engine.Admin)
+	if e != nil || len(ls) != 1 || ls[0].Bearer != "" {
+		t.Fatal("list leaked token", e)
+	}
+	if e = s.SetCapabilityBinding(engine.Admin, v.ID, "local", true); e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	rep, e := invokeLibraryMCP(ctx, s, engine.Admin, "local", ExecArgs{Capability: v.ID, Operation: "ping"})
+	if e != nil || rep.Text != "HTTP_OK" {
+		t.Fatal(rep, e)
+	}
+	if _, e = s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "bad", Transport: "http", Endpoint: "http://example.com/mcp", Bearer: "test-only-token"}); e == nil {
+		t.Fatal("accepted plaintext credential")
 	}
 }

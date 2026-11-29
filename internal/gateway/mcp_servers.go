@@ -16,6 +16,18 @@ import (
 
 const mcpLibraryInstructions = "Shared MCP servers: nodes(action=mcp/list) lists assigned servers, nodes(action=mcp/tools,capability=ID,cursor=...) lists tool names and descriptions, nodes(action=mcp/describe,capability=ID,operation=NAME) obtains the full schema. Invoke exec(capability=ID,operation=NAME,arguments={...}). No need to install the server in the host."
 
+// Only the registered endpoint receives its configured token; never forward
+// gateway credentials or follow redirects to a different endpoint.
+type mcpHTTPAuth struct{ bearer string }
+
+func (a mcpHTTPAuth) RoundTrip(r *http.Request) (*http.Response, error) {
+	req := r.Clone(r.Context())
+	if a.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+a.bearer)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
 func mcpServerAccess(s *engine.Store, p engine.Principal, id string) (engine.MCPServer, error) {
 	fresh, e := s.CurrentCapabilityPrincipal(p)
 	if e != nil {
@@ -39,6 +51,10 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 	defer cancel()
 	authorize := func() error { _, e := mcpServerAccess(s, p, id); return e }
 	return s.CapabilityRuntime.WithTransport(ctx, p.Name+"/library/"+id, func() mcp.Transport {
+		if v.Transport == "http" {
+			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: mcpHTTPAuth{bearer: v.Bearer}}
+			return &mcp.StreamableClientTransport{Endpoint: v.Endpoint, HTTPClient: client, MaxRetries: -1, DisableStandaloneSSE: true}
+		}
 		return &mcp.CommandTransport{Command: exec.Command(v.Command, v.Args...), TerminateDuration: time.Second}
 	}, authorize, func(cs *mcp.ClientSession) error { return fn(ctx, cs) })
 }

@@ -281,6 +281,9 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	ensureColumn(db, "mcp_servers", "transport TEXT NOT NULL DEFAULT 'stdio'")
+	ensureColumn(db, "mcp_servers", "endpoint TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "mcp_servers", "bearer TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "jobs", "mode TEXT NOT NULL DEFAULT 'exec'")
 	ensureColumn(db, "jobs", "persistent INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "jobs", "pid INTEGER NOT NULL DEFAULT 0")

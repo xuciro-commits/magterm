@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -11,12 +13,15 @@ import (
 )
 
 type MCPServer struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-	Enabled bool     `json:"enabled"`
-	Agents  []string `json:"agents"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Transport string   `json:"transport"`
+	Endpoint  string   `json:"endpoint,omitempty"`
+	Bearer    string   `json:"bearer,omitempty"`
+	Command   string   `json:"command"`
+	Args      []string `json:"args"`
+	Enabled   bool     `json:"enabled"`
+	Agents    []string `json:"agents"`
 }
 
 func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
@@ -32,15 +37,40 @@ func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 			return v, errors.New("invalid argument")
 		}
 	}
-	bin, e := exec.LookPath(v.Command)
-	if e != nil {
-		return v, errors.New("MCP executable not found")
+	if v.Transport == "" {
+		v.Transport = "stdio"
 	}
-	bin, e = filepath.Abs(bin)
-	if e != nil {
-		return v, e
+	switch v.Transport {
+	case "stdio":
+		if v.Endpoint != "" || v.Bearer != "" {
+			return v, errors.New("stdio does not accept HTTP configuration")
+		}
+		bin, e := exec.LookPath(v.Command)
+		if e != nil {
+			return v, errors.New("MCP executable not found")
+		}
+		bin, e = filepath.Abs(bin)
+		if e != nil {
+			return v, e
+		}
+		v.Command = bin
+	case "http":
+		u, e := url.Parse(v.Endpoint)
+		if e != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" || len(v.Endpoint) > 4096 {
+			return v, errors.New("enter a valid HTTP MCP endpoint")
+		}
+		if v.Command != "" || len(v.Args) > 0 || len(v.Bearer) > 8192 || strings.ContainsAny(v.Bearer, "\r\n\x00") {
+			return v, errors.New("invalid HTTP configuration")
+		}
+		if v.Bearer != "" && u.Scheme != "https" {
+			ip := net.ParseIP(u.Hostname())
+			if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+				return v, errors.New("bearer credentials require HTTPS or loopback")
+			}
+		}
+	default:
+		return v, errors.New("unknown MCP transport")
 	}
-	v.Command = bin
 	id, e := Random(12)
 	if e != nil {
 		return v, e
@@ -57,7 +87,7 @@ func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 		return v, e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args) VALUES(?,?,?,?)", v.ID, v.Name, v.Command, string(args)); e != nil {
+	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args,transport,endpoint,bearer) VALUES(?,?,?,?,?,?,?)", v.ID, v.Name, v.Command, string(args), v.Transport, v.Endpoint, v.Bearer); e != nil {
 		return v, e
 	}
 	if _, e = tx.Exec("INSERT INTO capability_bindings VALUES(?,'local',0,'unknown','',0)", v.ID); e != nil {
@@ -66,13 +96,14 @@ func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 	if _, e = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "mcp.register", v.ID); e != nil {
 		return v, e
 	}
+	v.Bearer = ""
 	return v, tx.Commit()
 }
 func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	if !p.Admin {
 		return nil, ErrDenied
 	}
-	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node='local' ORDER BY m.name,m.id")
+	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node='local' ORDER BY m.name,m.id")
 	if e != nil {
 		return nil, e
 	}
@@ -80,7 +111,7 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	for rows.Next() {
 		var v MCPServer
 		var args string
-		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled); e != nil {
+		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -117,7 +148,7 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 func (s *Store) MCPServer(id string) (MCPServer, error) {
 	var v MCPServer
 	var args string
-	e := s.DB.QueryRow("SELECT m.id,m.name,m.command,m.args,b.enabled FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node='local' WHERE m.id=?", id).Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled)
+	e := s.DB.QueryRow("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.bearer FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node='local' WHERE m.id=?", id).Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Bearer)
 	if errors.Is(e, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}
