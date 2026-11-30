@@ -33,6 +33,8 @@ type NodeTelemetry struct {
 	DiskUsedGB         float64  `json:"disk_used_gb"`
 	DiskTotalGB        float64  `json:"disk_total_gb"`
 	DiskPercent        *float64 `json:"disk_percent,omitempty"`
+	NetRxBps           *int64   `json:"net_rx_bps,omitempty"`
+	NetTxBps           *int64   `json:"net_tx_bps,omitempty"`
 	Error              string   `json:"error,omitempty"`
 }
 
@@ -44,8 +46,13 @@ if [ "$OS" = "Darwin" ]; then
   echo "CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
   echo "CPU_CORES=$(sysctl -n hw.ncpu 2>/dev/null)"
   echo "LOAD=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')"
+  net_bytes() { netstat -ibn 2>/dev/null | awk '$3 ~ /^<Link#/ && $1 ~ /^en[0-9]+$/ && NF>=10 { rx += $(NF-4); tx += $(NF-1) } END { printf "%.0f %.0f\n", rx, tx }'; }
+  n1=$(net_bytes)
   LC_ALL=C top -l 2 -s 1 -n 0 2>/dev/null | awk '/^CPU usage:/ {if (++n==2) {gsub(/%/,"",$7); if ($7 ~ /^[0-9.]+$/ && ($7+0)>=0 && ($7+0)<=100) printf "CPU_PCT=%.1f\n",100-($7+0)}}'
+  n2=$(net_bytes)
+  printf '%s\n%s\n' "$n1" "$n2" | awk 'NR==1&&NF==2 {r=$1;t=$2;ok=1} NR==2&&NF==2&&ok {dr=$1-r;dt=$2-t;if(dr>=0&&dt>=0) printf "NET_BPS=%.0f %.0f\n", dr, dt}'
   echo "MEM_BYTES=$(sysctl -n hw.memsize 2>/dev/null)"
+  vm_stat 2>/dev/null | awk '/page size of/ { for(i=1;i<=NF;i++) if ($i ~ /^[0-9]+$/) { ps=$i; break } } /^Anonymous pages:/ { gsub(/\./,"",$NF); anon=$NF } /^Pages active:/ { gsub(/\./,"",$NF); act=$NF } /^Pages purgeable:/ { gsub(/\./,"",$NF); purg=$NF } /^Pages wired down:/ { gsub(/\./,"",$NF); wired=$NF } /^Pages occupied by compressor:/ { gsub(/\./,"",$NF); comp=$NF } END { if (ps>0) { app=(anon>0 ? anon-purg : act); if (app<0) app=0; used=app+wired+comp; if (used>0) printf "MEM_USED_BYTES=%.0f\n", used*ps } }'
   echo "MEM_FREE_PCT=$(memory_pressure -Q 2>/dev/null | awk '/free percentage/ {gsub(/%/,"",$NF); print $NF}')"
   echo "UNIFIED=$(uname -m)"
   echo "VRAM_LIMIT_MB=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
@@ -59,10 +66,12 @@ else
   CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)
   echo "CPU_CORES=${CORES:-1}"
   echo "LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
+  net_bytes() { [ -r /proc/net/dev ] && awk 'NR>2 { sub(/:/," "); if ($1 != "lo" && $1 !~ /^(veth|docker)/) { rx += $2; tx += $10 } } END { printf "%.0f %.0f\n", rx, tx }' /proc/net/dev; }
   if [ -r /proc/stat ]; then
     cpu_ticks() { awk '/^cpu / {t=0; for(i=2;i<=9&&i<=NF;i++)t+=$i; print t,$5+$6; exit}' /proc/stat; }
-    a=$(cpu_ticks); sleep 1; b=$(cpu_ticks)
+    a=$(cpu_ticks); n1=$(net_bytes); sleep 1; b=$(cpu_ticks); n2=$(net_bytes)
     printf '%s\n%s\n' "$a" "$b" | awk 'NR==1&&NF==2 {t=$1;idle=$2;ok=1} NR==2&&NF==2&&ok {dt=$1-t;di=$2-idle;if(dt>0&&di>=0&&di<=dt) printf "CPU_PCT=%.1f\n",100*(dt-di)/dt}'
+    printf '%s\n%s\n' "$n1" "$n2" | awk 'NR==1&&NF==2 {r=$1;t=$2;ok=1} NR==2&&NF==2&&ok {dr=$1-r;dt=$2-t;if(dr>=0&&dt>=0) printf "NET_BPS=%.0f %.0f\n", dr, dt}'
   fi
   awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2; ha=1} /^MemFree:/ {f=$2} /^Buffers:/ {b=$2} /^Cached:/ {c=$2} END {if (!ha) a=f+b+c; u=t-a; if (u<0) u=0; printf "MEM_KB=%d %d\n", t, u}' /proc/meminfo 2>/dev/null
   if command -v nvidia-smi >/dev/null 2>&1; then
@@ -98,6 +107,11 @@ func parseTelemetryOutput(node, out string) NodeTelemetry {
 	if kv["OS"] == "Darwin" {
 		if memBytes, err := strconv.ParseInt(kv["MEM_BYTES"], 10, 64); err == nil && memBytes > 0 {
 			t.MemTotalMB = memBytes / (1024 * 1024)
+			if usedBytes, err := strconv.ParseInt(kv["MEM_USED_BYTES"], 10, 64); err == nil && usedBytes >= 0 && usedBytes <= memBytes {
+				t.MemUsedMB = usedBytes / (1024 * 1024)
+				pct := math.Round(float64(usedBytes)/float64(memBytes)*1000) / 10
+				t.MemPercent = &pct
+			}
 			if freePct, err := strconv.ParseFloat(kv["MEM_FREE_PCT"], 64); err == nil && freePct >= 0 && freePct <= 100 {
 				t.MemoryPressureFree = &freePct
 			}
@@ -150,6 +164,14 @@ func parseTelemetryOutput(node, out string) NodeTelemetry {
 				pct := math.Round((usedKB/totKB)*1000) / 10
 				t.DiskPercent = &pct
 			}
+		}
+	}
+	if parts := strings.Fields(kv["NET_BPS"]); len(parts) == 2 {
+		rx, e1 := strconv.ParseInt(parts[0], 10, 64)
+		tx, e2 := strconv.ParseInt(parts[1], 10, 64)
+		if e1 == nil && e2 == nil && rx >= 0 && tx >= 0 {
+			t.NetRxBps = &rx
+			t.NetTxBps = &tx
 		}
 	}
 	return t

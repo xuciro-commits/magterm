@@ -495,7 +495,7 @@
           <div class="card-head">
             <div>
               <h3 id="node-editor-title">挂载远端计算节点</h3>
-              <p>默认采用 Reliable SSH 断网续跑监督模式，远端零预装、免填令牌。</p>
+              <p>默认采用稳定直连模式（断网自动续跑），远端无需预装任何软件。</p>
             </div>
             <button type="button" class="quiet" id="cancel-node-edit">收起</button>
           </div>
@@ -506,9 +506,9 @@
           </div>
 
           <div class="seg-tabs" id="node-mode-tabs" style="margin-bottom:10px">
-            <button type="button" class="seg active" data-nmode="reliable_ssh">Reliable SSH（推荐 · 断网续跑）</button>
-            <button type="button" class="seg" data-nmode="ssh">Native SSH（极速直连）</button>
-            <button type="button" class="seg" data-nmode="tailscale">远端 Magterm 网关</button>
+            <button type="button" class="seg active" data-nmode="reliable_ssh">稳定直连（推荐 · 断网续跑）</button>
+            <button type="button" class="seg" data-nmode="ssh">极速直连（普通 SSH）</button>
+            <button type="button" class="seg" data-nmode="tailscale">远端网关</button>
           </div>
 
           <div id="remote-boot-bar" class="token-tools" hidden>

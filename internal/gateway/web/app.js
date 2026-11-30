@@ -677,7 +677,8 @@ function shortOSName(osVer, rt) {
 }
 
 function fmtCompactSize(mb) {
-  if (!mb || mb <= 0) return "";
+  if (mb == null || mb < 0) return "";
+  if (mb === 0) return "0M";
   if (mb >= 1024) {
     const gb = mb / 1024;
     return (gb >= 10 ? Math.round(gb) : gb.toFixed(1)) + "G";
@@ -686,9 +687,28 @@ function fmtCompactSize(mb) {
 }
 
 function fmtCompactDisk(gb) {
-  if (!gb || gb <= 0) return "";
+  if (gb == null || gb < 0) return "";
+  if (gb === 0) return "0G";
   if (gb >= 1000) return (gb / 1024).toFixed(1) + "T";
   return (gb >= 100 ? Math.round(gb) : gb.toFixed(1)) + "G";
+}
+
+function fmtNetRate(bps) {
+  if (!Number.isFinite(bps) || bps < 0) return "—";
+  if (bps < 1024) return Math.round(bps) + " B/s";
+  if (bps < 1024 * 1024) {
+    const k = bps / 1024;
+    return (k >= 100 ? Math.round(k) : k.toFixed(1)) + " KB/s";
+  }
+  const m = bps / (1024 * 1024);
+  return (m >= 100 ? Math.round(m) : m.toFixed(1)) + " MB/s";
+}
+
+function makeInlineStat(label, value, valCls = "") {
+  const wrap = node("div", undefined, "node-stat");
+  wrap.append(node("span", label, "node-stat-lbl"));
+  wrap.append(node("span", value, "node-stat-val" + (valCls ? " " + valCls : "")));
+  return wrap;
 }
 
 function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
@@ -760,58 +780,80 @@ function renderNodesMatrix() {
     if (cpuShort || cores) {
       badges.append(node("span", (cpuShort ? cpuShort + (cores ? " · " + cores + "核" : "") : cores + "核"), "node-badge"));
     }
-    const modeLabel = n.mode === "reliable_ssh" ? "Reliable SSH" : n.mode === "ssh" ? "Native SSH" : n.is_local ? "本机直连" : "Magterm 网关";
-    badges.append(node("span", modeLabel, "node-badge nb-mode"));
-    if (tel && !tel.error) {
-      if (tel.vram_total_mb > 0 && !tel.vram_unified && Number.isFinite(tel.vram_used_mb)) {
-        badges.append(node("span", "GPU " + fmtCompactSize(tel.vram_used_mb) + "/" + fmtCompactSize(tel.vram_total_mb), "node-badge nb-other"));
-      } else if (tel.vram_unified && tel.vram_total_mb > 0) {
-        badges.append(node("span", "统一显存 " + fmtCompactSize(tel.vram_total_mb), "node-badge nb-macos"));
-      }
-    }
+    const modeLabel = n.is_local ? "本机直连" : n.mode === "reliable_ssh" ? "稳定直连" : n.mode === "ssh" ? "极速直连" : "远端网关";
+    const modeBadge = node("span", modeLabel, "node-badge nb-mode");
+    modeBadge.title = n.is_local ? "本机直接执行" : n.mode === "reliable_ssh" ? "断网自动续跑，远端免装" : n.mode === "ssh" ? "普通 SSH 直连" : "通过远端网关接入";
+    badges.append(modeBadge);
 
     const telCtrl = node("div", undefined, "node-tel-ctrl");
     telCtrl.append(node("span", isLoading ? "采样中" : fmtSampleAge(tel?.sampled_at)));
     const telBtn = node("button", undefined, "node-tel-btn" + (isLoading ? " spinning" : ""));
     telBtn.type = "button";
     telBtn.disabled = isLoading;
-    telBtn.title = "刷新该节点遥测";
+    telBtn.title = "刷新该节点状态";
     telBtn.innerHTML = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     telBtn.onclick = () => refreshNodeTelemetry(n.name);
     telCtrl.append(telBtn);
     badgeRow.append(badges, telCtrl);
     card.append(badgeRow);
 
-    // 3. Single-Row 3-Column Colored Telemetry Bars (CPU / 内存 / 硬盘)
-    const mRow = node("div", undefined, "node-metrics-row");
+    // 3. Compact 2-Row Telemetry Box (Row 1: CPU / 内存 / 硬盘; Row 2: 显卡 / 下载 / 上传)
+    const mBox = node("div", undefined, "node-metrics-box");
+    const mRow1 = node("div", undefined, "node-metrics-row");
+    const mRow2 = node("div", undefined, "node-metrics-row sub");
     if (tel && !tel.error) {
       const cpuKnown = Number.isFinite(tel.cpu_percent);
       const cpuPct = cpuKnown ? Math.round(tel.cpu_percent) : null;
-      const cpuSub = tel.load_avg ? ("L" + tel.load_avg) : "";
-      mRow.append(makeInlineMetric("CPU", cpuSub, cpuPct != null ? (cpuPct + "%") : "未知", cpuPct, "bar-cpu", cpuPct == null));
+      mRow1.append(makeInlineMetric("CPU", "", cpuPct != null ? (cpuPct + "%") : "—", cpuPct, "bar-cpu", cpuPct == null));
 
       const memKnown = Number.isFinite(tel.mem_percent);
       const memPct = memKnown ? Math.round(tel.mem_percent)
         : (Number.isFinite(tel.memory_pressure_free) ? Math.max(0, Math.min(100, Math.round(100 - tel.memory_pressure_free))) : null);
       const memSub = tel.mem_total_mb > 0
-        ? (memKnown && tel.mem_used_mb > 0 ? (fmtCompactSize(tel.mem_used_mb) + "/" + fmtCompactSize(tel.mem_total_mb)) : fmtCompactSize(tel.mem_total_mb))
+        ? (memKnown ? (fmtCompactSize(tel.mem_used_mb) + "/" + fmtCompactSize(tel.mem_total_mb)) : fmtCompactSize(tel.mem_total_mb))
         : "";
-      const memPctLbl = memKnown ? (memPct + "%") : (Number.isFinite(tel.memory_pressure_free) ? ("空" + Math.round(tel.memory_pressure_free) + "%") : "未知");
-      mRow.append(makeInlineMetric("内存", memSub, memPctLbl, memPct, "bar-mem", memPct == null && !tel.mem_total_mb));
+      mRow1.append(makeInlineMetric("内存", memSub, memPct != null ? (memPct + "%") : "—", memPct, "bar-mem", memPct == null && !tel.mem_total_mb));
 
       const diskKnown = Number.isFinite(tel.disk_percent);
       const diskPct = diskKnown ? Math.round(tel.disk_percent) : null;
       const diskSub = tel.disk_total_gb > 0 ? (fmtCompactDisk(tel.disk_used_gb) + "/" + fmtCompactDisk(tel.disk_total_gb)) : "";
-      mRow.append(makeInlineMetric("硬盘", diskSub, diskPct != null ? (diskPct + "%") : "未知", diskPct, "bar-disk", !diskKnown));
+      mRow1.append(makeInlineMetric("硬盘", diskSub, diskPct != null ? (diskPct + "%") : "—", diskPct, "bar-disk", !diskKnown));
+
+      if (tel.vram_total_mb > 0 && !tel.vram_unified && Number.isFinite(tel.vram_used_mb)) {
+        const vramPct = Math.round((tel.vram_used_mb / tel.vram_total_mb) * 100);
+        const gpuEl = makeInlineMetric("显存", fmtCompactSize(tel.vram_used_mb) + "/" + fmtCompactSize(tel.vram_total_mb), vramPct + "%", vramPct, "bar-gpu", false);
+        if (tel.gpu_model) gpuEl.title = tel.gpu_model;
+        mRow2.append(gpuEl);
+      } else if (tel.vram_unified && (tel.vram_total_mb > 0 || tel.mem_total_mb > 0)) {
+        const uSize = fmtCompactSize(tel.vram_total_mb > 0 ? tel.vram_total_mb : tel.mem_total_mb);
+        const gpuEl = makeInlineStat("显卡", "共享 " + uSize, "stat-gpu");
+        gpuEl.title = "统一内存架构（与系统共享显存）";
+        mRow2.append(gpuEl);
+      } else {
+        mRow2.append(makeInlineStat("显卡", "无独显", "muted"));
+      }
+
+      const rxKnown = Number.isFinite(tel.net_rx_bps);
+      const txKnown = Number.isFinite(tel.net_tx_bps);
+      mRow2.append(
+        makeInlineStat("下载", rxKnown ? ("↓ " + fmtNetRate(tel.net_rx_bps)) : "—", rxKnown ? "stat-rx" : "muted"),
+        makeInlineStat("上传", txKnown ? ("↑ " + fmtNetRate(tel.net_tx_bps)) : "—", txKnown ? "stat-tx" : "muted")
+      );
     } else {
       const msg = isLoading ? "采集中" : "—";
-      mRow.append(
+      mRow1.append(
         makeInlineMetric("CPU", "", msg, null, "bar-cpu", true),
         makeInlineMetric("内存", "", msg, null, "bar-mem", true),
         makeInlineMetric("硬盘", "", msg, null, "bar-disk", true)
       );
+      mRow2.append(
+        makeInlineStat("显卡", msg, "muted"),
+        makeInlineStat("下载", msg, "muted"),
+        makeInlineStat("上传", msg, "muted")
+      );
     }
-    card.append(mRow);
+    mBox.append(mRow1, mRow2);
+    card.append(mBox);
 
     // 4. Compact Footer: Left = 直接 sudo switch | Right = 目录 / 编辑 / 移除
     const foot = node("div", undefined, "node-card-foot");
