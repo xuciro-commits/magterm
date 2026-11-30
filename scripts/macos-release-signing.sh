@@ -45,8 +45,17 @@ elif [[ "$mode" == prepare-community ]]; then
   security unlock-keychain -p "$password" "$keychain"
   security import "$dir/community.p12" -k "$keychain" -P "$MACOS_COMMUNITY_PASSWORD" -T /usr/bin/codesign >/dev/null
   security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+  # codesign consults the user search list even with --keychain (for
+  # certificate-chain resolution). Hosted runners are disposable.
+  security list-keychains -d user -s "$keychain"
   security find-identity -p codesigning "$keychain" | grep -F "$identity" >/dev/null
   rm -f "$dir/community.p12"
+  # Fail before compiling anything if the imported identity is not usable.
+  cp /usr/bin/true "$dir/signing-probe"
+  pin="identifier \"dev.magterm.signing-probe\" and certificate leaf = H\"$identity\""
+  codesign --force --keychain "$keychain" --sign "$identity" --identifier dev.magterm.signing-probe -r="designated => $pin" "$dir/signing-probe"
+  codesign --verify --strict "-R=$pin" "$dir/signing-probe"
+  rm "$dir/signing-probe"
   printf 'MAGTERM_COMMUNITY_KEYCHAIN=%s\nMAGTERM_COMMUNITY_SHA1=%s\n' "$keychain" "$identity" >> "$GITHUB_ENV"
 elif [[ "$mode" == notarize ]]; then
   : "${MAGTERM_NOTARY_KEY:?}" "${MACOS_NOTARY_KEY_ID:?}" "${MACOS_NOTARY_ISSUER_ID:?}"
