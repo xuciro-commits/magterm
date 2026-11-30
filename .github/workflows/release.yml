@@ -46,10 +46,7 @@ jobs:
           echo "PREVIOUS=$(jq -r .base <<<"$result")" >> "$GITHUB_ENV"
           echo "MAGTERM_CI_RUN=$(jq -r .ci_run <<<"$result")" >> "$GITHUB_ENV"
           echo "Reusing successful main CI run $(jq -r .ci_run <<<"$result")"
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/go-setup
       - name: Prepare formal Developer ID signing
         if: vars.MAGTERM_FORMAL_SIGNING == 'true'
         env:

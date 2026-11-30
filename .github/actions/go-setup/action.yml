@@ -1,0 +1,40 @@
+name: Go toolchain
+description: Select the exact go.mod toolchain using Go itself and cache it with dependencies.
+runs:
+  using: composite
+  steps:
+    - name: Resolve Go version and cache paths
+      id: paths
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(awk '$1=="go" {print $2; exit}' go.mod)"
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        command -v go >/dev/null
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "GOMODCACHE=$HOME/go/pkg/mod" >> "$GITHUB_ENV"
+        echo "GOCACHE=$HOME/.cache/magterm-go-build" >> "$GITHUB_ENV"
+    - name: Restore Go toolchain and build cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/magterm-go-build
+        key: magterm-native-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.version }}-${{ hashFiles('go.mod', 'go.sum') }}
+    - name: Select and verify exact Go toolchain
+      shell: bash
+      env:
+        EXPECTED_GO: ${{ steps.paths.outputs.version }}
+      run: |
+        set -euo pipefail
+        export GOTOOLCHAIN="go$EXPECTED_GO"
+        export GOPROXY=https://proxy.golang.org
+        export GOSUMDB=sum.golang.org
+        # Go's standard launcher downloads and verifies the requested toolchain
+        # only if necessary. Use the resolved binary directly thereafter.
+        root="$(go env GOROOT)"
+        version="$(GOTOOLCHAIN=local "$root/bin/go" version)"
+        [[ "$version" == "go version go$EXPECTED_GO "* ]]
+        echo "$root/bin" >> "$GITHUB_PATH"
+        echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
+        echo "$version"
