@@ -662,11 +662,15 @@ func (s *Store) Worker(id string) error {
 	}
 
 	envBase := mergeEnv(LoginEnv(), j.Spec.Env)
+	localCmd := j.Spec.Command
 	if CommandUsesSudo(j.Spec) && s.NodeSudoEnabled("local") {
 		if pw, ok := s.readSudoPassword("local"); ok && pw != "" {
 			if sudoDir, cleanup, err := PrepareLocalSudoShim(pw); err == nil {
 				defer cleanup()
 				envBase = injectLocalSudoEnv(envBase, sudoDir)
+				if localCmd != "" {
+					localCmd = `sudo() { /usr/bin/sudo -A "$@"; }; ` + localCmd
+				}
 			}
 		}
 	}
@@ -719,7 +723,7 @@ func (s *Store) Worker(id string) error {
 			cmd = exec.Command(sh, shArgs...)
 			envBase = mergeEnv(envBase, rcEnv)
 		} else if j.Spec.Command != "" {
-			cmd = exec.Command(UserShell(), "-lc", j.Spec.Command)
+			cmd = exec.Command(UserShell(), "-lc", localCmd)
 		} else {
 			prog, e := lookupExecutableInEnv(j.Spec.Argv[0], envBase)
 			if e != nil {
@@ -739,7 +743,7 @@ func (s *Store) Worker(id string) error {
 		if j.Persistent {
 			cmd = exec.Command(UserShell(), "-l")
 		} else if j.Spec.Command != "" {
-			cmd = exec.Command(UserShell(), "-lc", j.Spec.Command)
+			cmd = exec.Command(UserShell(), "-lc", localCmd)
 		} else {
 			prog, e := lookupExecutableInEnv(j.Spec.Argv[0], envBase)
 			if e != nil {
