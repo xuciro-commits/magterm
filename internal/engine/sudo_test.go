@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -16,6 +18,7 @@ func TestCommandUsesSudo(t *testing.T) {
 		{Spec{Command: "echo hi && /usr/bin/sudo mdutil -a -i off"}, true},
 		{Spec{Command: "echo sudoing"}, false},
 		{Spec{Command: "ls -la /tmp/pseudocode"}, false},
+		{Spec{Command: "cat <<'EOF'\nsudo fake\nEOF"}, false},
 		{Spec{Argv: []string{"sudo", "true"}}, true},
 		{Spec{Argv: []string{"/usr/bin/sudo", "ls"}}, true},
 		{Spec{Argv: []string{"echo", "hello"}}, false},
@@ -27,18 +30,42 @@ func TestCommandUsesSudo(t *testing.T) {
 	}
 }
 
-func TestNodeSudoNoCredentialAndIdentityReset(t *testing.T) {
+func TestNodeSudoVaultShimAndIdentityReset(t *testing.T) {
 	s, e := Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer s.Close()
+	s.sudoFileVault = true
+
 	if _, e = s.SetNodeSudo(context.Background(), Principal{Name: "agent"}, "local", true, ""); !errors.Is(e, ErrDenied) {
 		t.Fatal(e)
 	}
-	if _, e = s.SetNodeSudo(context.Background(), Admin, "local", true, "fixture-secret"); e == nil {
-		t.Fatal("accepted password")
+	if e = s.saveSudoPassword("fixture", "s3cr3t'pw"); e != nil {
+		t.Fatal(e)
 	}
+	if pw, ok := s.readSudoPassword("fixture"); !ok || pw != "s3cr3t'pw" {
+		t.Fatalf("unexpected vault read: %q ok=%v", pw, ok)
+	}
+	dir, cleanup, e := PrepareLocalSudoShim("s3cr3t'pw")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer cleanup()
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("expected 0700 shim dir, got %v err=%v", info, err)
+	}
+	env := injectLocalSudoEnv([]string{"PATH=/usr/bin:/bin"}, dir)
+	foundAsk := false
+	for _, kv := range env {
+		if kv == "SUDO_ASKPASS="+filepath.Join(dir, "askpass") {
+			foundAsk = true
+		}
+	}
+	if !foundAsk {
+		t.Fatalf("missing SUDO_ASKPASS in %v", env)
+	}
+
 	if _, e = s.AddNode(Admin, NodeCreate{Name: "fixture", Mode: "ssh", SSHTarget: "fixture.invalid"}); e != nil {
 		t.Fatal(e)
 	}
