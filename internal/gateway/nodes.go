@@ -1,11 +1,14 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"time"
@@ -80,7 +83,103 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 	return true
 }
 
+// Child management is administrative, not an implicit grant to route MCP calls.
+func (s Server) childGateway(p engine.Principal, name string) (Remote, error) {
+	if !p.Admin {
+		return Remote{}, engine.ErrDenied
+	}
+	n, err := s.Store.Node(name)
+	if err != nil {
+		return Remote{}, err
+	}
+	if n.IsNativeSSH() {
+		return Remote{}, errors.New("此设备是直连终端，不是网关")
+	}
+	return s.remoteForNode(p, name)
+}
+
+func (s Server) registerGatewayChildren(mux *http.ServeMux) {
+	handler := func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		rem, err := s.childGateway(p, r.PathValue("name"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		path := "/api/v1/nodes"
+		var body io.Reader
+		if r.Method != http.MethodGet {
+			child := r.PathValue("child")
+			if child != "" {
+				if child == "local" {
+					fail(w, engine.ErrDenied)
+					return
+				}
+				// Only manage SSH terminals in this one-level tree.
+				raw, e := rem.Request(r.Context(), http.MethodGet, path, nil)
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				var views []engine.NodeView
+				if e = json.Unmarshal(raw, &views); e != nil {
+					fail(w, e)
+					return
+				}
+				found := false
+				for _, n := range views {
+					if n.Name == child && n.IsNativeSSH() {
+						found = true
+						break
+					}
+				}
+				if !found {
+					fail(w, engine.ErrNotFound)
+					return
+				}
+				path += "/" + url.PathEscape(child)
+			}
+			if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+				var v engine.NodeCreate
+				if e := decode(w, r, &v); e != nil {
+					fail(w, e)
+					return
+				}
+				if v.Mode != "ssh" && v.Mode != "reliable_ssh" {
+					fail(w, errors.New("网关下仅支持添加 SSH 终端"))
+					return
+				}
+				if v.Token != "" || v.URL != "" {
+					fail(w, errors.New("终端不需要网关令牌或地址"))
+					return
+				}
+				raw, e := json.Marshal(v)
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				body = bytes.NewReader(raw)
+			}
+		}
+		raw, err := rem.Request(r.Context(), r.Method, path, body)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}
+	for _, pattern := range []string{
+		"GET /api/v1/nodes/{name}/children",
+		"POST /api/v1/nodes/{name}/children",
+		"PATCH /api/v1/nodes/{name}/children/{child}",
+		"DELETE /api/v1/nodes/{name}/children/{child}",
+	} {
+		mux.HandleFunc(pattern, s.auth(handler))
+	}
+}
+
 func (s Server) registerNodes(mux *http.ServeMux) {
+	s.registerGatewayChildren(mux)
 	mux.HandleFunc("GET /api/v1/runtime", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/runtime") {
@@ -233,6 +332,31 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 		if nodeName != "" {
 			if !p.AllowsNode(nodeName) {
 				fail(w, engine.ErrDenied)
+				return
+			}
+			if n, e := s.Store.Node(nodeName); e == nil && !n.IsNativeSSH() {
+				rem, e := s.remoteForNode(p, nodeName)
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				raw, e := rem.Request(r.Context(), http.MethodGet, "/api/v1/nodes/telemetry?node=local", nil)
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				var data map[string]engine.NodeTelemetry
+				if e = json.Unmarshal(raw, &data); e != nil {
+					fail(w, e)
+					return
+				}
+				t, ok := data["local"]
+				if !ok {
+					fail(w, errors.New("网关未返回本机遥测"))
+					return
+				}
+				t.Node = nodeName
+				write(w, 200, map[string]engine.NodeTelemetry{nodeName: t})
 				return
 			}
 			t := s.Store.SampleNodeTelemetry(r.Context(), nodeName)

@@ -440,6 +440,39 @@ try {
       assert.equal(await page.locator("#node-token-wrap").isHidden(), true, "Reliable SSH must not ask for remote Magterm token");
       await page.locator("#cancel-node-edit").click();
 
+      // Real second Magterm instance backs the tree, not a mocked topology.
+      const gateway=page.locator('#gateway-cards [data-gateway="mini-edge"]');
+      await gateway.getByRole("button",{name:"▸ 下属设备"}).click();
+      await gateway.getByText("暂无下属终端",{exact:false}).waitFor();
+      await gateway.getByRole("button",{name:"＋ 添加终端",exact:true}).click();
+      await page.locator("#node-name").fill("tree-edge");
+      await page.locator("#node-label").fill("树形终端");
+      await page.locator("#node-ssh-target").fill("127.0.0.1");
+      await page.locator("#node-ssh-port").fill("1");
+      await page.locator("#node-submit-btn").click();
+      const child=gateway.locator('[data-child="tree-edge"]');
+      await child.getByText("树形终端",{exact:true}).waitFor();
+      assert.equal((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="tree-edge"),true);
+      assert.equal((await ok("/api/v1/nodes")).some(n=>n.name==="tree-edge"),false);
+      const refused=await request("/api/v1/nodes/mini-edge/children",{token:fleetIngressTok});
+      assert.equal(refused.status,403);
+      await child.getByRole("button",{name:"编辑",exact:true}).click();
+      await page.locator("#node-label").fill("已编辑终端");
+      await page.locator("#node-submit-btn").click();
+      await child.getByText("已编辑终端",{exact:true}).waitFor();
+      page.once("dialog",d=>d.accept());
+      await child.getByRole("button",{name:"移除",exact:true}).click();
+      await child.waitFor({state:"detached"});
+      assert.equal((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="tree-edge"),false);
+      await page.locator("#open-add-gateway").click();
+      assert.equal(await page.locator('[data-nmode="direct"]').isVisible(),true);
+      assert.equal(await page.locator('[data-nmode="ssh"]').isHidden(),true);
+      await page.locator('[data-nmode="ssh_tunnel"]').click();
+      assert.equal(await page.locator("#node-remote-port-row").isVisible(),true);
+      assert.equal(await page.locator("#node-url-row").isHidden(),true);
+      await page.locator("#cancel-node-edit").click();
+      console.log("PASS: real gateway tree, remote child create/edit/delete, permission isolation, new gateway modes");
+
       await page.locator('.nav[data-view="directories"]').click();
       await page.locator("#focus-add-ws").click();
       await page.locator("#ws-editor-box").waitFor({ state: "visible" });
@@ -451,11 +484,17 @@ try {
       // Gateway status entry & Devices -> Screen/Desktop Permissions
       await page.locator("#daemon-pill").click();
       await page.locator("#ts-card").waitFor({ state: "visible" });
-      if (await page.locator('.nav[data-panel="desktop"]').isHidden()) await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
+      if (await page.locator('.nav[data-panel="desktop"]').isHidden()) await page.locator('.nav-disclosure[aria-controls="nav-library"]').click();
       await page.locator('.nav[data-panel="desktop"]').click();
       await page.locator("#desktop-list").getByText("Cua Driver",{exact:true}).waitFor();
       await page.locator("#desktop-list").getByText("Agent Browser",{exact:true}).waitFor();
       await page.locator("#desktop-list").getByText("Magterm.app 原生宿主签名").waitFor();
+      assert.equal(await page.locator("#node-switcher-wrap").isHidden(),true);
+      await page.getByRole("button",{name:"分配浏览器技能",exact:true}).click();
+      await page.locator("#skill-list").getByText("agent-browser",{exact:true}).waitFor();
+      assert.equal(await page.locator("#skill-search").inputValue(),"agent-browser");
+      await page.locator("#skill-search").fill("");
+
 
       // Open live interactive PTY session directly from Developer Tools -> Command Console
       await page.locator("#nav-observation summary").click();
