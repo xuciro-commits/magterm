@@ -166,6 +166,7 @@ function nodePath(path) {
 }
 
 async function api(path, method = "GET", body) {
+  if (typeof method !== "string") throw new TypeError("API 调用格式错误：请使用 api(path, method, body)");
   const requestToken = token;
   let r;
   try {
