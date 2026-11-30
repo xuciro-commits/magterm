@@ -325,6 +325,7 @@ func Open(dir string) (*Store, error) {
  CREATE TRIGGER IF NOT EXISTS capability_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM capability_grants WHERE actor=NEW.name; END;
  INSERT OR IGNORE INTO capability_bindings VALUES('cua-driver','local',1,'unknown','',0);
  CREATE TABLE IF NOT EXISTS skill_entries(id TEXT PRIMARY KEY,uri TEXT UNIQUE NOT NULL,manifest TEXT NOT NULL,enabled INTEGER NOT NULL,builtin INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS skill_history(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,revision INTEGER NOT NULL,manifest TEXT NOT NULL,source_meta TEXT NOT NULL,payload BLOB NOT NULL,archived_at INTEGER NOT NULL,PRIMARY KEY(skill_id,revision));
  CREATE TABLE IF NOT EXISTS skill_files(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,uri TEXT PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS skill_grants(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,PRIMARY KEY(skill_id,actor));
  CREATE TRIGGER IF NOT EXISTS skill_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM skill_grants WHERE actor=NEW.name; END;
@@ -340,6 +341,7 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "mcp_servers", "cwd TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "mcp_servers", "env TEXT NOT NULL DEFAULT '{}'")
 	ensureColumn(db, "mcp_servers", "revision INTEGER NOT NULL DEFAULT 1")
+	ensureColumn(db, "skill_entries", "revision INTEGER NOT NULL DEFAULT 1")
 	for _, table := range []string{"mcp_servers", "skill_entries"} {
 		ensureColumn(db, table, "source_key TEXT NOT NULL DEFAULT ''")
 		ensureColumn(db, table, "source_meta TEXT NOT NULL DEFAULT ''")

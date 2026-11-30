@@ -30,17 +30,19 @@ type resourceScope struct {
 	Workspace string `json:"workspace,omitempty"`
 }
 type resourceCandidate struct {
-	Origin   engine.ResourceOrigin  `json:"origin"`
-	Kind     string                 `json:"kind"`
-	Name     string                 `json:"name"`
-	Summary  string                 `json:"summary"`
-	State    string                 `json:"state"`
-	Message  string                 `json:"message,omitempty"`
-	Existing string                 `json:"existing,omitempty"`
-	Files    []engine.SkillResource `json:"files,omitempty"`
-	mcp      *engine.MCPServer
-	skill    *engine.SkillImport
-	program  string
+	Origin    engine.ResourceOrigin  `json:"origin"`
+	Kind      string                 `json:"kind"`
+	Name      string                 `json:"name"`
+	Summary   string                 `json:"summary"`
+	State     string                 `json:"state"`
+	Message   string                 `json:"message,omitempty"`
+	Existing  string                 `json:"existing,omitempty"`
+	Revision  int64                  `json:"revision,omitempty"`
+	CanUpdate bool                   `json:"can_update,omitempty"`
+	Files     []engine.SkillResource `json:"files,omitempty"`
+	mcp       *engine.MCPServer
+	skill     *engine.SkillImport
+	program   string
 }
 type discoveryResult struct {
 	Candidates []resourceCandidate `json:"candidates"`
@@ -821,6 +823,8 @@ func scanResources(ctx context.Context, s Server, req resourceScope) (discoveryR
 				if x.Source != nil && x.Source.Key == c.Origin.Key {
 					origin = x.Source
 					c.Existing = x.ID
+					c.Revision = x.Revision
+					c.CanUpdate = !x.Enabled && !x.HasBearer && x.OAuthStatus == "" && c.mcp != nil && x.Node == c.mcp.Node
 					break
 				}
 			}
@@ -830,15 +834,20 @@ func scanResources(ctx context.Context, s Server, req resourceScope) (discoveryR
 				if x.Source != nil && x.Source.Key == c.Origin.Key {
 					origin = x.Source
 					c.Existing = x.ID
+					c.Revision = x.Revision
+					c.CanUpdate = !x.Enabled && !x.Builtin && c.skill != nil
 					break
 				}
 			}
 		}
-		if origin != nil {
+		if origin != nil && c.State == "ready" {
 			c.State = "imported"
 			if origin.Digest != c.Origin.Digest {
 				c.State = "changed"
-				c.Message = "源内容已变化；保留已有快照，暂不自动覆盖"
+				c.Message = "源内容已变化；更新会替换配置或文件并清除分配，默认关闭"
+				if !c.CanUpdate {
+					c.Message += "。请先停用资源、清除 HTTP 凭据或检查终端范围"
+				}
 			}
 		}
 	}
@@ -846,8 +855,10 @@ func scanResources(ctx context.Context, s Server, req resourceScope) (discoveryR
 }
 
 type selectedResource struct {
-	Key    string `json:"key"`
-	Digest string `json:"digest"`
+	Key      string `json:"key"`
+	Digest   string `json:"digest"`
+	Revision int64  `json:"revision,omitempty"`
+	Update   bool   `json:"update,omitempty"`
 }
 
 func (s Server) registerResourceDiscovery(mux *http.ServeMux) {
@@ -904,10 +915,32 @@ func (s Server) registerResourceDiscovery(mux *http.ServeMux) {
 				if c.Origin.Key != x.Key || c.Origin.Digest != x.Digest {
 					continue
 				}
-				if c.State == "imported" {
+				if c.State == "imported" && !x.Update {
 					r.State = "already_imported"
 					r.ID = c.Existing
 					r.Message = ""
+					break
+				}
+				if x.Update {
+					if c.State != "changed" || !c.CanUpdate || x.Revision != c.Revision {
+						break
+					}
+					var err error
+					switch c.Kind {
+					case "skill":
+						err = s.Store.UpdateDiscoveredSkill(p, c.Existing, x.Revision, *c.skill, c.Origin)
+					case "mcp":
+						err = s.Store.UpdateDiscoveredMCP(p, c.Existing, x.Revision, *c.mcp, c.Origin)
+					default:
+						err = engine.ErrDenied
+					}
+					if err == nil {
+						r.State = "updated"
+						r.ID = c.Existing
+						r.Message = ""
+					} else {
+						r.Message = "更新被拒绝，请重新检查版本、停用状态和来源"
+					}
 					break
 				}
 				if c.State != "ready" {

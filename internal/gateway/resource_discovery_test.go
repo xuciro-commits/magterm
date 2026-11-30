@@ -66,7 +66,7 @@ func TestResourceDiscoveryImportLifecycle(t *testing.T) {
 	var selected []selectedResource
 	for _, c := range v.Candidates {
 		if c.State == "ready" {
-			selected = append(selected, selectedResource{c.Origin.Key, c.Origin.Digest})
+			selected = append(selected, selectedResource{Key: c.Origin.Key, Digest: c.Origin.Digest})
 		} else if c.State != "blocked" {
 			t.Fatal(c)
 		}
@@ -113,6 +113,58 @@ func TestResourceDiscoveryImportLifecycle(t *testing.T) {
 		t.Fatal(code, string(raw))
 	}
 	if code, raw = call(admin, "import", payload); code != 200 || !bytes.Contains(raw, []byte(`"state":"rejected"`)) {
+		t.Fatal(code, string(raw))
+	}
+	// Both kinds update in-place only with a fresh preview and explicit intent.
+	writeFixture(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"example":{"command":"/usr/bin/true","args":["new"],"env":{"VALUE":"fresh"}}}}`)
+	code, raw = call(admin, "discover", scope)
+	if code != 200 {
+		t.Fatal(code)
+	}
+	if e = json.Unmarshal(raw, &v); e != nil {
+		t.Fatal(e)
+	}
+	updates := []selectedResource{}
+	for _, c := range v.Candidates {
+		if c.State == "changed" && c.CanUpdate {
+			updates = append(updates, selectedResource{Key: c.Origin.Key, Digest: c.Origin.Digest, Revision: c.Revision, Update: true})
+		}
+	}
+	if len(updates) != 2 {
+		t.Fatal("missing update candidates", string(raw))
+	}
+	payload.Selected = updates
+	if code, raw = call(admin, "import", payload); code != 200 || strings.Count(string(raw), `"state":"updated"`) != 2 {
+		t.Fatal(code, string(raw))
+	}
+	if code, raw = call(admin, "import", payload); code != 200 || strings.Count(string(raw), `"state":"rejected"`) != 2 {
+		t.Fatal("stale update accepted", code, string(raw))
+	}
+	cfg, e := s.MCPServer(mcps[0].ID)
+	if e != nil || cfg.Revision != 2 || cfg.Enabled || cfg.Env["VALUE"] != "fresh" || len(cfg.Args) != 1 {
+		t.Fatal("configuration not replaced", e)
+	}
+	views, e := s.SkillViews(engine.Admin)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, x := range views {
+		if !x.Builtin {
+			if x.Revision != 2 || x.Enabled || len(x.Agents) != 0 {
+				t.Fatal(x)
+			}
+			history, e := s.SkillHistory(engine.Admin, x.ID)
+			if e != nil || len(history) != 1 || history[0].Revision != 1 {
+				t.Fatal(history, e)
+			}
+			if e = s.RollbackSkill(engine.Admin, x.ID, 2, 1); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	// Old source digest after rollback is deliberately different from source now.
+	code, raw = call(admin, "discover", scope)
+	if code != 200 || !bytes.Contains(raw, []byte(`"state":"changed"`)) {
 		t.Fatal(code, string(raw))
 	}
 	if _, e = os.Stat(filepath.Join(skill, "guide.txt")); e != nil {

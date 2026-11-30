@@ -2440,7 +2440,7 @@ $("cap-report").onsubmit=async e=>{e.preventDefault();const b=$("cap-report-save
 document.addEventListener("magterm:connection-snapshot",()=>{if(me?.admin&&!$("capabilities").hidden&&capData&&capCompat)renderCapabilityCompatibility()});
 
 // Gateway-owned skill packages: import a reviewed snapshot, then assign.
-let skillData=[],skillPending=null;
+let skillData=[],skillPending=null,skillEditing=null;
 const skillExpanded=new Set();
 function skillSwitch(label,on,change){
  const b=node("button",undefined,"lib-switch"+(on?" on":""));b.type="button";b.setAttribute("role","switch");b.setAttribute("aria-label",label);b.setAttribute("aria-checked",String(on));b.append(node("i"));
@@ -2453,7 +2453,7 @@ function renderSkillsLibrary(){
  for(const s of skillData.filter(s=>(s.entry.frontmatter.name+" "+s.entry.frontmatter.description).toLowerCase().includes(q))){
   const {name,description}=s.entry.frontmatter;
   const group=node("div",undefined,"cap-item"),r=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
-  title.append(node("strong",name),node("span",s.builtin?"内置 · 网关":"网关共享","tag"));
+  title.append(node("strong",name),node("span",s.builtin?"内置 · 网关":"网关共享 · r"+s.revision,"tag"));
   who.append(title,node("div",description,"cap-muted"),node("div",(s.enabled?"已启用":"未启用")+" · "+s.entry.resources.length+" 个文件 · "+s.agents.length+" 个 Agent","cap-muted"));
   if(s.source)who.append(node("div","来源 · "+s.source.scope+" · "+s.source.node+" · "+s.source.path,"cap-muted"));
   const actions=node("div",undefined,"cap-controls");
@@ -2476,6 +2476,24 @@ function renderSkillsLibrary(){
     });list.append(b);
    }
    files.append(list,preview);detail.append(files);
+   if(!s.builtin){
+    const history=node("div",undefined,"cap-guide");
+    const versions=capButton("历史版本",async()=>{
+     const vs=await api("/skills/"+s.id+"/versions");history.replaceChildren();
+     if(!vs.length)history.append(node("div","暂无历史快照","cap-muted"));
+     for(const v of vs){
+      const line=node("div",undefined,"cap-row"),info=node("div",undefined,"cap-who");
+      info.append(node("strong","r"+v.revision),node("div",v.entry.resources.length+" 个文件 · "+new Date(v.archived_at).toLocaleString(),"cap-muted"));
+      const manifest=node("details");manifest.append(node("summary","文件指纹"),node("pre",v.entry.resources.map(f=>decodeURIComponent(f.uri.split("/").slice(5).join("/"))+" · "+f.digest).join("\n"),"pg-pre"));info.append(manifest);
+      const restore=capButton("回退至 r"+v.revision,async()=>{
+       if(!confirm("恢复该快照为新版本？技能保持关闭并清除已有分配。"))return;
+       await api("/skills/"+s.id+"/rollback","POST",{revision:s.revision,target:v.revision});await refreshCapabilities();toast("已恢复为新版本");
+      });restore.disabled=s.enabled;line.append(info,restore);history.append(line);
+     }
+    });
+    detail.append(versions,history);
+    if(!s.source){const update=capButton("更新技能目录",async()=>{skillEditing=s;$("skill-folder").value="";$("skill-folder").click()});update.disabled=s.enabled;detail.append(update)}
+   }
    if(!s.builtin){detail.append(capButton("移除技能",async()=>{if(!confirm("移除此技能及其分配？原始文件不会改变。"))return;await api("/skills/"+s.id,"DELETE");await refreshCapabilities()}))}
    group.append(detail);
   }
@@ -2484,21 +2502,22 @@ function renderSkillsLibrary(){
  if(!box.childNodes.length)box.append(node("div","没有符合条件的技能","cap-empty"));
 }
 $("skill-search").oninput=renderSkillsLibrary;
-$("skill-add").onclick=()=>{$("skill-folder").value="";$("skill-folder").click()};
+$("skill-add").onclick=()=>{skillEditing=null;$("skill-folder").value="";$("skill-folder").click()};
 $("skill-folder").onchange=()=>{
  const fs=[...$("skill-folder").files];if(!fs.length)return;
  const folder=fs[0].webkitRelativePath.split("/")[0];
  if(!folder||fs.some(f=>!f.webkitRelativePath.startsWith(folder+"/"))||fs.length>512||fs.reduce((a,f)=>a+f.size,0)>16*1024*1024||fs.some(f=>f.size>4*1024*1024)){showError(Error("请选择一个技能目录，最多 512 个文件、16 MiB，每个文件不超过 4 MiB"));return}
- skillPending={folder,fs};$("skill-import-preview").hidden=false;$("skill-import-summary").textContent=folder+" · "+fs.length+" 个文件。请确认没有凭证或无关文件。";
+ skillPending={folder,fs,editing:skillEditing};
+ $("skill-import-confirm").textContent=skillEditing?"更新（清除分配）":"导入（默认关闭）";$("skill-import-preview").hidden=false;$("skill-import-summary").textContent=folder+" · "+fs.length+" 个文件。请确认没有凭证或无关文件。"+(skillEditing?" 将替换当前快照并清除分配。":"");
  $("skill-import-files").textContent=fs.map(f=>f.webkitRelativePath.slice(folder.length+1)+" · "+f.size+" B").join("\n");
 };
-$("skill-import-cancel").onclick=()=>{skillPending=null;$("skill-import-preview").hidden=true};
+$("skill-import-cancel").onclick=()=>{skillPending=null;skillEditing=null;$("skill-import-preview").hidden=true};
 $("skill-import-confirm").onclick=async()=>{
  if(!skillPending)return;const b=$("skill-import-confirm"),pending=skillPending;b.disabled=true;
  try{
   const files=Object.create(null);
   for(const f of pending.fs){const data=new Uint8Array(await f.arrayBuffer());let text="";for(let i=0;i<data.length;i+=16384)text+=String.fromCharCode(...data.subarray(i,i+16384));files[f.webkitRelativePath.slice(pending.folder.length+1)]=btoa(text)}
-  await api("/skills/import","POST",{folder:pending.folder,files});skillPending=null;$("skill-import-preview").hidden=true;await refreshCapabilities();toast("技能已导入，请检查后启用")
+  if(pending.editing){await api("/skills/"+pending.editing.id+"/update","POST",{folder:pending.folder,files,revision:pending.editing.revision})}else await api("/skills/import","POST",{folder:pending.folder,files});skillPending=null;skillEditing=null;$("skill-import-preview").hidden=true;await refreshCapabilities();toast(pending.editing?"技能已更新，请重新启用和分配":"技能已导入，请检查后启用")
  }catch(e){showError(e)}finally{b.disabled=false}
 };
 
@@ -2660,7 +2679,7 @@ function renderResourceDiscovery(){
    files.append(node("pre",c.files.map(f=>decodeURIComponent(f.uri.split("/").slice(5).join("/"))+" · "+f.size+" B").join("\n"),"pg-pre"));who.append(files);
   }
   line.append(who);
-  if(c.state==="ready"){
+  if(c.state==="ready"||(c.state==="changed"&&c.can_update)){
    const cb=document.createElement("input");cb.type="checkbox";cb.checked=discoverySelected.has(c.origin.key);
    cb.setAttribute("aria-label","选择 "+c.name);
    cb.onchange=()=>{if(cb.checked)discoverySelected.add(c.origin.key);else discoverySelected.delete(c.origin.key);$("resource-discover-import").disabled=!discoverySelected.size||discoverySelected.size>20;};
@@ -2689,12 +2708,13 @@ $("resource-discover-import").onclick=async()=>{
  if(!scope||!discoverySelected.size||discoverySelected.size>20)return;
  b.disabled=true;
  try{
-  const selected=discoveryItems.filter(c=>discoverySelected.has(c.origin.key)).map(c=>({key:c.origin.key,digest:c.origin.digest}));
+  const selected=discoveryItems.filter(c=>discoverySelected.has(c.origin.key)).map(c=>({key:c.origin.key,digest:c.origin.digest,revision:c.revision||0,update:c.state==="changed"}));
+  if(selected.some(x=>x.update)&&!confirm("更新所选已导入资源？将替换当前配置或快照，清除已有分配并保持关闭。"))return;
   const res=await api("/resources/import","POST",{...scope,selected});
   if(epoch!==discoveryEpoch)return;
   const v=await api("/resources/discover","POST",scope);if(epoch!==discoveryEpoch)return;
   discoveryItems=v.candidates||[];discoverySelected.clear();renderResourceDiscovery();
-  $("resource-discover-status").textContent=(res.results||[]).map(x=>x.state==="imported"?"已导入":x.state==="already_imported"?"已存在":x.message).join("；")+(v.warnings?.length?" · "+v.warnings.join("；"):"");
+  $("resource-discover-status").textContent=(res.results||[]).map(x=>x.state==="updated"?"已更新":x.state==="imported"?"已导入":x.state==="already_imported"?"已存在":x.message).join("；")+(v.warnings?.length?" · "+v.warnings.join("；"):"");
   await refreshCapabilities();
  }catch(e){showError(e)}finally{if(epoch===discoveryEpoch)b.disabled=!discoverySelected.size||discoverySelected.size>20}
 };

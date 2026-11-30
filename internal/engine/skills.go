@@ -59,12 +59,13 @@ type SkillEntry struct {
 	Resources   []SkillResource `json:"resources"`
 }
 type SkillView struct {
-	Source  *ResourceOrigin `json:"source,omitempty"`
-	ID      string          `json:"id"`
-	Entry   SkillEntry      `json:"entry"`
-	Enabled bool            `json:"enabled"`
-	Builtin bool            `json:"builtin"`
-	Agents  []string        `json:"agents"`
+	Revision int64           `json:"revision"`
+	Source   *ResourceOrigin `json:"source,omitempty"`
+	ID       string          `json:"id"`
+	Entry    SkillEntry      `json:"entry"`
+	Enabled  bool            `json:"enabled"`
+	Builtin  bool            `json:"builtin"`
+	Agents   []string        `json:"agents"`
 }
 type SkillFile struct {
 	URI      string `json:"uri"`
@@ -276,7 +277,7 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 			return nil, e
 		}
 	}
-	q := "SELECT id,manifest,enabled,builtin,source_meta FROM skill_entries"
+	q := "SELECT id,manifest,enabled,builtin,source_meta,revision FROM skill_entries"
 	args := []any{}
 	if !p.Admin {
 		q += " WHERE enabled=1 AND EXISTS(SELECT 1 FROM skill_grants g WHERE g.skill_id=skill_entries.id AND g.actor=?)"
@@ -291,7 +292,7 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 	for rows.Next() {
 		var v SkillView
 		var b, meta string
-		if e = rows.Scan(&v.ID, &b, &v.Enabled, &v.Builtin, &meta); e != nil {
+		if e = rows.Scan(&v.ID, &b, &v.Enabled, &v.Builtin, &meta, &v.Revision); e != nil {
 			rows.Close()
 			return nil, e
 		}

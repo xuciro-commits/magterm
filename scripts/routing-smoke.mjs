@@ -90,6 +90,23 @@ try {
   const discoveredSkills=await call("/api/v1/skills");
   const ds=discoveredSkills.find(x=>x.entry.frontmatter.name==="discovered-skill");
   assert.ok(ds.source);assert.equal(ds.enabled,false);
+  writeFileSync(join(workspace,".mcp.json"),JSON.stringify({mcpServers:{"discovered-http":{url:"https://example.invalid/new-mcp"}}}));
+  writeFileSync(join(workspace,"skills","discovered-skill","SKILL.md"),"---\nname: discovered-skill\ndescription: Updated fixture\n---\nnew body\n");
+  await page.locator("#resource-discover-open").click();
+  await page.locator("#resource-discover-scope").selectOption("project");
+  await page.locator("#resource-discover-workspace").selectOption("route-demo");
+  await page.locator("#resource-discover-form button[type=submit]").click();
+  await page.getByRole("checkbox",{name:"选择 discovered-http",exact:true}).check();
+  await page.getByRole("checkbox",{name:"选择 discovered-skill",exact:true}).check();
+  page.once("dialog",d=>d.accept());
+  await page.locator("#resource-discover-import").click();
+  await page.waitForFunction(()=>document.querySelector("#resource-discover-status")?.textContent.includes("已更新"));
+  await page.locator("#resource-discover-close").click();
+  const updatedMCP=(await call("/api/v1/mcp-servers")).find(x=>x.id===discovered.id);
+  const updatedSkill=(await call("/api/v1/skills")).find(x=>x.id===ds.id);
+  assert.equal(updatedMCP.revision,2);assert.equal(updatedMCP.endpoint,"https://example.invalid/new-mcp");assert.equal(updatedMCP.enabled,false);
+  assert.equal(updatedSkill.revision,2);assert.equal(updatedSkill.enabled,false);assert.notEqual(updatedSkill.entry.uri,ds.entry.uri);
+  console.log("PASS: reviewed source update for existing MCP and Skills IDs");
   // Remove these isolated fixtures so the existing resource-library smoke keeps
   // its original one-server assertions.
   for(const p of ["/api/v1/mcp-servers/"+discovered.id,"/api/v1/skills/"+ds.id]){
@@ -263,6 +280,23 @@ try {
   await page.locator("#skill-import-confirm").click();
   await page.getByRole("switch",{name:"test-skill 启用",exact:true}).waitFor();
   assert.equal(await page.getByRole("switch",{name:"test-skill 启用",exact:true}).getAttribute("aria-checked"),"false");
+  const skillRow=page.locator("#skill-list .cap-item").filter({hasText:"test-skill"});
+  await skillRow.getByRole("button",{name:"详情 ›",exact:true}).click();
+  await skillRow.getByRole("switch",{name:"test-skill 分配给 route-agent",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="test-skill 分配给 route-agent"]')?.getAttribute("aria-checked")==="true");
+  writeFileSync(join(importFolder,"SKILL.md"),"---\nname: test-skill\ndescription: Browser update fixture\n---\nNew body\n");
+  const chooser=page.waitForEvent("filechooser");
+  await skillRow.getByRole("button",{name:"更新技能目录",exact:true}).click();
+  await (await chooser).setFiles(importFolder);
+  await page.locator("#skill-import-confirm").click();
+  await skillRow.getByText("网关共享 · r2",{exact:true}).waitFor();
+  assert.equal(await skillRow.getByRole("switch",{name:"test-skill 分配给 route-agent",exact:true}).getAttribute("aria-checked"),"false");
+  await skillRow.getByRole("button",{name:"历史版本",exact:true}).click();
+  page.once("dialog",d=>d.accept());
+  await skillRow.getByRole("button",{name:"回退至 r1",exact:true}).click();
+  await skillRow.getByText("网关共享 · r3",{exact:true}).waitFor();
+  await skillRow.getByText("Browser import fixture",{exact:true}).waitFor();
+  console.log("PASS: in-place skill directory update, history, grant reset and rollback");
   console.log("PASS: collapsed navigation, secondary directories and resource routes");
   console.log("PASS: directory picker, review, import and default-off behavior");
   console.log("PASS: Skills tab, per-agent assignment and enable toggle reflected in actual agent discovery");
