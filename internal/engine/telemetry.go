@@ -44,7 +44,7 @@ if [ "$OS" = "Darwin" ]; then
   echo "CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
   echo "CPU_CORES=$(sysctl -n hw.ncpu 2>/dev/null)"
   echo "LOAD=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')"
-  LC_ALL=C top -l 2 -s 1 -n 0 2>/dev/null | awk '/^CPU usage:/ {if (++n==2) {gsub(/%/,"",$7); if ($7 ~ /^[0-9.]+$/ && $7>=0 && $7<=100) printf "CPU_PCT=%.1f\n",100-$7}}'
+  LC_ALL=C top -l 2 -s 1 -n 0 2>/dev/null | awk '/^CPU usage:/ {if (++n==2) {gsub(/%/,"",$7); if ($7 ~ /^[0-9.]+$/ && ($7+0)>=0 && ($7+0)<=100) printf "CPU_PCT=%.1f\n",100-($7+0)}}'
   echo "MEM_BYTES=$(sysctl -n hw.memsize 2>/dev/null)"
   echo "MEM_FREE_PCT=$(memory_pressure -Q 2>/dev/null | awk '/free percentage/ {gsub(/%/,"",$NF); print $NF}')"
   echo "UNIFIED=$(uname -m)"
