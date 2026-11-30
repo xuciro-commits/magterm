@@ -101,7 +101,7 @@ Claude / Gemini / ChatGPT / Cursor / Codex
 
 ### 共享 MCP 长任务
 
-共享 MCP 使用原有 exec / io / jobs：`exec(capability=ID,operation=NAME,arguments={...},background=true,request_id=...)` 返回任务 ID；`io(id=ID,cursor=0)` 等待并读取完整原生结果；`io(id=ID,signal=SIGINT)` 请求取消。默认同步等待至多 15 秒后让出，缺省执行期限 600 秒，后台或 timeout_s=0 无显式期限。网关重启不重放未完成 RPC，取消不是远端业务回滚。资源详情可先停用再编辑 cwd/env 或 HTTP Bearer，编辑后重新授权。原任务列表同时展示 RPC 与进程任务，RPC 详情显示原生结果及取消入口，不模拟终端输出流。OAuth 及宿主专用鉴权迁移尚待完善。
+共享 MCP 使用原有 exec / io / jobs：`exec(capability=ID,operation=NAME,arguments={...},background=true,request_id=...)` 返回任务 ID；`io(id=ID,cursor=0)` 等待并读取完整原生结果；`io(id=ID,signal=SIGINT)` 请求取消。默认同步等待至多 15 秒后让出，缺省执行期限 600 秒，后台或 timeout_s=0 无显式期限。网关重启不重放未完成 RPC，取消不是远端业务回滚。资源详情可先停用再编辑 cwd/env 或 HTTP Bearer，编辑后重新授权。原任务列表同时展示 RPC 与进程任务，RPC 详情显示原生结果及取消入口，不模拟终端输出流。OAuth 支持已注册 public client：停用 HTTP MCP 后配置可信 issuer、client ID 与 scope，注册页面展示的本机回调 URI，浏览器授权后再启用和分配。验证标准资源与授权服务器元数据、PKCE S256；自动刷新，401 不重放 RPC。解除仅删除本地凭据与分配，服务端授权须另行撤销。动态注册、client secret、非标准元数据与宿主专用鉴权迁移尚待完善。
 
 ### 主动发现资源
 

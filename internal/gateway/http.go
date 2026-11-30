@@ -465,6 +465,7 @@ func (s Server) Handler() http.Handler {
 	s.registerSkills(mux)
 	s.registerResourceDiscovery(mux)
 	s.registerMCPServers(mux)
+	s.registerMCPOAuth(mux)
 	s.registerConnectionEvents(mux)
 	s.registerLocalClients(mux)
 	s.registerUpdateRoutes(mux)
@@ -856,7 +857,7 @@ func (s Server) Handler() http.Handler {
 			http.Error(w, "已拒绝跨源请求", 403)
 			return
 		}
-		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" && !(r.Method == "GET" && r.URL.Path == oauthCallbackPath) {
 			http.Error(w, "已拒绝跨站请求", 403)
 			return
 		}

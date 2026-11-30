@@ -16,22 +16,23 @@ import (
 )
 
 type MCPServer struct {
-	Source    *ResourceOrigin   `json:"source,omitempty"`
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Node      string            `json:"node"`
-	Transport string            `json:"transport"`
-	Endpoint  string            `json:"endpoint,omitempty"`
-	Bearer    string            `json:"bearer,omitempty"`
-	Command   string            `json:"command"`
-	Args      []string          `json:"args"`
-	Cwd       string            `json:"cwd,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	EnvKeys   []string          `json:"env_keys,omitempty"`
-	HasBearer bool              `json:"has_bearer,omitempty"`
-	Revision  int64             `json:"revision"`
-	Enabled   bool              `json:"enabled"`
-	Agents    []string          `json:"agents"`
+	Source      *ResourceOrigin   `json:"source,omitempty"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Node        string            `json:"node"`
+	Transport   string            `json:"transport"`
+	Endpoint    string            `json:"endpoint,omitempty"`
+	Bearer      string            `json:"bearer,omitempty"`
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	Cwd         string            `json:"cwd,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	EnvKeys     []string          `json:"env_keys,omitempty"`
+	OAuthStatus string            `json:"oauth_status,omitempty"`
+	HasBearer   bool              `json:"has_bearer,omitempty"`
+	Revision    int64             `json:"revision"`
+	Enabled     bool              `json:"enabled"`
+	Agents      []string          `json:"agents"`
 }
 
 func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
@@ -199,6 +200,19 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	if e != nil {
 		return nil, e
 	}
+	for i := range out {
+		if out[i].Transport != "http" {
+			continue
+		}
+		v, e := s.MCPOAuth(out[i].ID)
+		if errors.Is(e, ErrNotFound) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		out[i].OAuthStatus = v.Status(time.Now().Unix())
+	}
 	rows, e = s.DB.Query("SELECT g.capability,g.actor FROM capability_grants g JOIN clients c ON c.name=g.actor AND c.revoked=0 WHERE g.enabled=1")
 	if e != nil {
 		return nil, e
@@ -241,6 +255,9 @@ func (s *Store) DeleteMCPServer(p Principal, id string) error {
 		return e
 	}
 	defer tx.Rollback()
+	if _, e = tx.Exec("DELETE FROM mcp_oauth WHERE id=?", id); e != nil {
+		return e
+	}
 	r, e := tx.Exec("DELETE FROM mcp_servers WHERE id=?", id)
 	if e != nil {
 		return e
@@ -331,7 +348,7 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 		return MCPServer{}, e
 	}
 	defer tx.Rollback()
-	r, e := tx.Exec(`UPDATE mcp_servers SET name=?,command=?,args=?,endpoint=?,bearer=?,cwd=?,env=?,revision=revision+1 WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM capability_bindings b WHERE b.capability=mcp_servers.id AND b.node=mcp_servers.node AND b.enabled=0)`, v.Name, v.Command, string(args), v.Endpoint, v.Bearer, v.Cwd, string(env), id, in.Revision)
+	r, e := tx.Exec(`UPDATE mcp_servers SET name=?,command=?,args=?,endpoint=?,bearer=?,cwd=?,env=?,revision=revision+1 WHERE id=? AND revision=? AND NOT EXISTS(SELECT 1 FROM mcp_oauth o WHERE o.id=mcp_servers.id) AND EXISTS(SELECT 1 FROM capability_bindings b WHERE b.capability=mcp_servers.id AND b.node=mcp_servers.node AND b.enabled=0)`, v.Name, v.Command, string(args), v.Endpoint, v.Bearer, v.Cwd, string(env), id, in.Revision)
 	if e != nil {
 		return MCPServer{}, e
 	}

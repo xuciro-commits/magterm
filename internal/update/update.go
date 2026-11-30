@@ -351,6 +351,9 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 	if onProgress != nil {
 		onProgress(Progress{Step: "verifying", Done: asset.Size, Total: asset.Size})
 	}
+	if _, ok := findChecksumAsset(rel); !ok {
+		return "", errors.New("发布缺少 SHA256SUMS.txt，拒绝升级")
+	}
 	if sumAsset, hasSums := findChecksumAsset(rel); hasSums {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, sumAsset.URL, nil)
 		if err != nil {
@@ -408,6 +411,11 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 	if _, err := os.Stat(binaryToTest); err != nil {
 		return "", fmt.Errorf("解压后未找到可执行文件: %w", err)
 	}
+	if isAppBundle && cfg.AppPath != "" && runtime.GOOS == "darwin" {
+		if e := verifyAppIdentity(ctx, cfg.AppPath, stagedTarget); e != nil {
+			return "", e
+		}
+	}
 	if !cfg.SkipPreflight {
 		if onProgress != nil {
 			onProgress(Progress{Step: "preflight", Done: asset.Size, Total: asset.Size})
@@ -425,6 +433,46 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 	}
 
 	return stagedTarget, nil
+}
+
+// Preserve the designated requirement of a locally team-signed app. A
+// public ad-hoc package may be valid but must not replace that identity.
+func verifyAppIdentity(ctx context.Context, current, candidate string) error {
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, e := exec.CommandContext(c, "/usr/bin/codesign", "--verify", "--deep", "--strict", candidate).CombinedOutput(); e != nil {
+		return errors.New("新应用签名完整性校验失败")
+	}
+	raw, e := exec.CommandContext(c, "/usr/bin/codesign", "-d", "--verbose=4", current).CombinedOutput()
+	if e != nil {
+		return errors.New("无法确认当前应用签名")
+	}
+	team := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "TeamIdentifier=") {
+			team = strings.TrimPrefix(line, "TeamIdentifier=")
+		}
+	}
+	if team == "" || team == "not set" {
+		return nil
+	}
+	raw, e = exec.CommandContext(c, "/usr/bin/codesign", "-d", "-r-", current).CombinedOutput()
+	if e != nil {
+		return errors.New("无法读取当前应用 designated requirement")
+	}
+	requirement := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "designated => ") {
+			requirement = strings.TrimPrefix(line, "designated => ")
+		}
+	}
+	if requirement == "" {
+		return errors.New("当前签名缺少 designated requirement")
+	}
+	if _, e = exec.CommandContext(c, "/usr/bin/codesign", "--verify", "--deep", "--strict", "-R="+requirement, candidate).CombinedOutput(); e != nil {
+		return errors.New("发布包与当前应用签名身份不一致；为保护 TCC 权限，拒绝在线替换")
+	}
+	return nil
 }
 
 func downloadFile(ctx context.Context, client *http.Client, url, dest string, expectedSize int64, onProgress func(Progress)) (string, error) {

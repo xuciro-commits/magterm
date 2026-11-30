@@ -128,7 +128,19 @@ try {
   assert.equal(edited.revision,2);assert.equal(edited.cwd,workspace);assert.deepEqual(edited.env_keys,["FIXTURE_VALUE"]);assert.equal(edited.env,undefined);assert.deepEqual(edited.agents,[]);
   console.log("PASS: MCP configuration edit, revision and redacted environment");
   rpcFixture=createHTTPServer(async(req,res)=>{
+    const issuer="http://127.0.0.1:"+rpcFixture.address().port;
+    const u=new URL(req.url,issuer);
+    const json=x=>{res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify(x))};
+    if(u.pathname==="/.well-known/oauth-protected-resource/oauth-fixture"){json({resource:issuer+"/oauth-fixture",authorization_servers:[issuer]});return}
+    if(u.pathname==="/.well-known/oauth-authorization-server"){json({issuer,authorization_endpoint:issuer+"/authorize",token_endpoint:issuer+"/token",code_challenge_methods_supported:["S256"],token_endpoint_auth_methods_supported:["none"]});return}
+    if(u.pathname==="/authorize"){
+     const cb=new URL(u.searchParams.get("redirect_uri"));cb.searchParams.set("code","browser-fixture");cb.searchParams.set("state",u.searchParams.get("state"));
+     res.writeHead(302,{Location:cb.href});res.end();return
+    }
     let raw="";for await(const chunk of req)raw+=chunk;
+    if(u.pathname==="/token"){const f=new URLSearchParams(raw);assert.equal(f.get("code"),"browser-fixture");assert.ok(f.get("code_verifier"));json({access_token:"browser-fixture-value",token_type:"Bearer",expires_in:120});return}
+    if(u.pathname==="/oauth-fixture"&&req.headers.authorization!=="Bearer browser-fixture-value"){res.writeHead(401);res.end();return}
+
     const m=JSON.parse(raw);
     if(!m.id){res.writeHead(202);res.end();return}
     const reply=result=>{if(!res.destroyed){res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({jsonrpc:"2.0",id:m.id,result}))}};
@@ -159,6 +171,33 @@ try {
   assert.equal(await page.locator("#rpc-cancel").isHidden(),true);
   await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
   console.log("PASS: unified RPC job list, typed result and cancellation controls");
+  const issuer="http://127.0.0.1:"+rpcFixture.address().port;
+  const oauth=await call("/api/v1/mcp-servers",admin,{name:"Browser OAuth fixture",transport:"http",endpoint:issuer+"/oauth-fixture"});
+  await page.locator("#cap-refresh").click();
+  const row=page.locator("#mcp-list .cap-item").filter({hasText:"Browser OAuth fixture"});
+  await row.getByRole("button",{name:"详情 ›",exact:true}).click();
+  await row.getByRole("button",{name:"配置 OAuth",exact:true}).click();
+  await row.getByLabel("授权服务器 Issuer").fill(issuer);
+  await row.getByLabel("已注册 public client ID").fill("browser-fixture");
+  await row.getByRole("button",{name:"生成授权链接"}).click();
+  const link=row.getByRole("link",{name:"打开授权页面"});
+  await link.waitFor();
+  const [popup]=await Promise.all([page.context().waitForEvent("page"),link.click()]);
+  await popup.getByText(/授权成功/).waitFor();
+  await popup.close();
+  await page.locator("#cap-refresh").click();
+  await row.getByText("OAuth · 已授权",{exact:true}).waitFor();
+  await row.getByRole("switch",{name:"Browser OAuth fixture 启用",exact:true}).click();
+  await row.getByRole("switch",{name:"Browser OAuth fixture 分配给 route-agent",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="Browser OAuth fixture 分配给 route-agent"]')?.getAttribute("aria-checked")==="true");
+  const authorized=await call("/api/v1/tools/exec",token,{capability:oauth.id,operation:"result"});
+  assert.equal(authorized.native.content[0].text,"RPC browser result");
+  page.once("dialog",d=>d.accept());
+  await row.getByRole("button",{name:"解除 OAuth",exact:true}).click();
+  await row.getByText("OAuth · 未配置",{exact:true}).waitFor();
+  assert.equal(await row.getByRole("switch",{name:"Browser OAuth fixture 启用",exact:true}).getAttribute("aria-checked"),"false");
+  console.log("PASS: browser OAuth redirect, explicit grant, authenticated RPC and disconnect");
+
 
 
   console.log("PASS: MCP registration and assignment through resource library");

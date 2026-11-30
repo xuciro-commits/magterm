@@ -22,7 +22,7 @@
 2. **网关状态机与 API（`internal/gateway/update.go`）**
    - 状态流转：`idle` → `checking` → `found` → `downloading` → `verifying` → `ready` → `waiting`（如有活跃任务/持久 PTY）→ `restarting` → 新版本就绪（或 `error`）。
    - 后台每 6 小时自动检查一次；支持手动触发。
-   - 忙碌判定：直接查询 `Store.ActiveUpgradeBlockers()`（运行中 `jobs` 与活跃持久 `PTY` 会话数）。有活跃任务且 `when != "now"` 时进入 `waiting`，任务清零并静默 `10s`（`idleSettle`）后自动切换。
+   - 忙碌判定：直接查询 `Store.ActiveUpgradeBlockers()`（运行中 `jobs`、MCP RPC 与活跃持久 `PTY` 会话数）。有活跃任务且 `when != "now"` 时进入 `waiting`，任务清零并静默 `10s`（`idleSettle`）后自动切换。
    - 暴露 3 个管理员接口：
      - `GET /api/v1/update`：返回完整升级快照（当前/最新版本、状态、进度、速率、发布说明、活跃阻塞任务数、错误信息）。
      - `POST /api/v1/update/check`：立即检查远端最新版本。
@@ -49,3 +49,5 @@
 3. **阶段 3 — `launchd` Socket Activation 与 `serve` 接通**：实现 `cmd/magterm/launchd_socket_darwin.go`、`launchd_socket_other.go`，更新 `service_darwin.go` 与 `main.go`。
 4. **阶段 4 — 前端右上角升级按钮与弹窗**：更新 `index.html`、`style.css`、`app.js`，并运行 `make check` 与 `go test ./...`。
 5. **阶段 5 — 编译上线与实测闭环**：执行 `make upgrade` 原位上线新版 `Magterm.app`，通过 `magterm` MCP 实测调用 `/healthz`、`GET /api/v1/update`、`POST /api/v1/update/check` 验证线上状态与前端资产生效。
+
+0.8.9 安全收口：发布必须具有 SHA256SUMS.txt；实际 macOS App 升级验证候选完整签名，若当前 App 为团队证书签名，则候选必须满足当前 designated requirement，拒绝签名降级造成 TCC 权限丢失。端口托管不等同于所有请求零延迟；真实换血需持续请求实测。

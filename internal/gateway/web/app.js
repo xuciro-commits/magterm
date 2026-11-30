@@ -2507,9 +2507,10 @@ function renderSharedMCP(){
     catch(e){mcpProbes.set(s.id,{ok:false,error:e.message})}
     renderSharedMCP()
    });probe.disabled=!s.enabled;
-   const edit=capButton("编辑配置",async()=>openMCPForm(s));edit.disabled=s.enabled;
-   if(s.enabled)edit.title="请先停用，编辑后重新授权";
+   const edit=capButton("编辑配置",async()=>openMCPForm(s));edit.disabled=s.enabled||!!s.oauth_status;
+   if(s.enabled||s.oauth_status)edit.title="请先停用并解除 OAuth，编辑后重新授权";
    buttons.append(probe,edit,capButton("移除",async()=>{if(!confirm("移除此服务器及其分配？不会卸载原程序。"))return;await api("/mcp-servers/"+s.id,"DELETE");mcpProbes.delete(s.id);await refreshCapabilities()}));detail.append(buttons);
+   if(s.transport==="http")detail.append(oauthPanel(s));
    const result=mcpProbes.get(s.id);
    if(result){detail.append(node("span",result.ok?"连接成功 · "+result.tools.length+" 个工具"+(result.more?"（另有更多）":""):"连接失败","cap-muted"));const info=node("details");info.append(node("summary","检查详情"),node("pre",result.ok?result.tools.map(t=>t.name).join("\n"):result.error,"pg-pre"));detail.append(info)}
    detail.append(node("strong","分配给智能体"));
@@ -2522,6 +2523,45 @@ function renderSharedMCP(){
   box.append(group)
  }
  if(!box.childNodes.length)box.append(node("div","暂无共享服务器","cap-empty"));
+}
+const oauthDrafts=new Map();
+function oauthPanel(s){
+ const outer=node("div",undefined,"editor-card"),status=node("div",undefined,"cap-muted");
+ const names={pending:"等待浏览器授权",authorized:"已授权",refreshable:"可自动刷新",reauthorize:"需要重新授权"};
+ status.textContent="OAuth · "+(names[s.oauth_status]||"未配置");
+ outer.append(status);
+ const link=oauthDrafts.get(s.id);
+ if(link&&s.oauth_status==="pending"){
+  const a=document.createElement("a");a.href=link;a.target="_blank";a.rel="noopener noreferrer";a.textContent="打开授权页面";outer.append(a);
+ }
+ const form=document.createElement("form");form.hidden=true;
+ const field=(title,placeholder)=>{const l=document.createElement("label");l.textContent=title;const i=document.createElement("input");i.placeholder=placeholder;l.append(i);form.append(l);return i};
+ const issuer=field("授权服务器 Issuer","https://auth.example.com"),client=field("已注册 public client ID","client-id"),scope=field("Scope（可选）","read");
+ issuer.required=true;client.required=true;
+ const cb=node("p","","cap-hint");form.append(cb);
+ const start=node("button","生成授权链接","primary");start.type="submit";form.append(start);
+ const configure=capButton(s.oauth_status?"重新授权":"配置 OAuth",async()=>{
+  const state=await api("/mcp-servers/"+s.id+"/oauth");
+  issuer.value=state.issuer||"";client.value=state.client_id||"";scope.value=state.scope||"";
+  cb.textContent="在授权服务中注册回调："+(state.redirect_uri||"仅本机网关可授权")+"。重新授权将清除旧令牌和资源分配。";
+  form.hidden=false;
+ });configure.disabled=s.enabled;
+ outer.append(configure,form);
+ form.onsubmit=async e=>{
+  e.preventDefault();start.disabled=true;
+  try{
+   const result=await api("/mcp-servers/"+s.id+"/oauth","POST",{revision:s.revision,issuer:issuer.value.trim(),client_id:client.value.trim(),scope:scope.value.trim()});
+   oauthDrafts.set(s.id,result.authorization_url);await refreshCapabilities();toast("请打开授权页面完成授权，返回后刷新资源");
+  }catch(err){showError(err)}finally{start.disabled=false}
+ };
+ if(s.oauth_status){
+  const disconnect=capButton("解除 OAuth",async()=>{
+   if(!confirm("解除本机 OAuth 连接、停用此资源并清除分配？服务端授权需在提供商处另行撤销。"))return;
+   await api("/mcp-servers/"+s.id+"/oauth","DELETE",{revision:s.revision});oauthDrafts.delete(s.id);await refreshCapabilities();
+  });
+  outer.append(disconnect);
+ }
+ return outer;
 }
 function syncMCPForm(){
  const mode=$("mcp-transport").value,http=mode==="http",ssh=mode==="ssh";

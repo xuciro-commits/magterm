@@ -519,7 +519,12 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	defer cancel()
 
 	targetPath, isAppBundle := detectUpgradeTarget()
+	appPath := ""
+	if isAppBundle {
+		appPath = targetPath
+	}
 	updater := gateway.NewUpdateManager(store, update.Config{
+		AppPath:        appPath,
 		CurrentVersion: engine.Version,
 		WorkDir:        store.Dir,
 	}, targetPath, isAppBundle, socketActivated, func(backupPath, targetVersion string) error {

@@ -97,6 +97,11 @@ func (m *UpdateManager) defaultBusyCounts() (int, int) {
 			}
 		}
 	}
+	if list, err := m.store.MCPJobs(engine.Admin, "", true, 200); err == nil {
+		jobs += len(list)
+	} else {
+		jobs++
+	} // fail closed on unreadable RPC activity
 	sessions := 0
 	if list, err := m.store.Sessions(engine.Admin); err == nil {
 		for _, s := range list {

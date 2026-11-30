@@ -135,6 +135,12 @@ func TestDownloadVerifyAndSwapRollback(t *testing.T) {
 	workDir := t.TempDir()
 	cfg := Config{CurrentVersion: "0.8.5", WorkDir: workDir}
 
+	// A missing checksum file must fail closed, even if the asset itself works.
+	noSums := *rel
+	noSums.Assets = noSums.Assets[:1]
+	if _, err := DownloadAndVerify(context.Background(), cfg, &noSums, true, nil); err == nil {
+		t.Fatal("missing checksum accepted")
+	}
 	// Bad checksum must be rejected.
 	currentSum = badSum
 	if _, err := DownloadAndVerify(context.Background(), cfg, rel, true, nil); err == nil {

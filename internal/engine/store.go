@@ -18,7 +18,7 @@ import (
 	_ "magterm/internal/sqlite"
 )
 
-const Version = "0.8.8"
+const Version = "0.8.9"
 const MaxActive = 16
 const MaxLogBytes = 128 << 20
 const InternalSSHWorkspace = "__ssh__"
@@ -318,6 +318,8 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS mcp_jobs(id TEXT PRIMARY KEY,actor TEXT NOT NULL,node TEXT NOT NULL,capability TEXT NOT NULL,operation TEXT NOT NULL,revision INTEGER NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,result BLOB,error TEXT NOT NULL DEFAULT '');
  CREATE UNIQUE INDEX IF NOT EXISTS mcp_jobs_request ON mcp_jobs(actor,request_id) WHERE request_id<>'';
  CREATE TABLE IF NOT EXISTS mcp_servers(id TEXT PRIMARY KEY,name TEXT NOT NULL,command TEXT NOT NULL,args TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS mcp_oauth(id TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,revision INTEGER NOT NULL,issuer TEXT NOT NULL,authorization_url TEXT NOT NULL,token_url TEXT NOT NULL,client_id TEXT NOT NULL,scope TEXT NOT NULL,resource TEXT NOT NULL,redirect TEXT NOT NULL,state_hash TEXT NOT NULL DEFAULT '',verifier TEXT NOT NULL DEFAULT '',deadline INTEGER NOT NULL DEFAULT 0,access TEXT NOT NULL DEFAULT '',refresh TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,require_issuer INTEGER NOT NULL DEFAULT 0);
+ CREATE UNIQUE INDEX IF NOT EXISTS mcp_oauth_state ON mcp_oauth(state_hash) WHERE state_hash<>'';
  CREATE TABLE IF NOT EXISTS compatibility_reports(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,kind TEXT NOT NULL,state TEXT NOT NULL,note TEXT NOT NULL,at INTEGER NOT NULL,version TEXT NOT NULL,PRIMARY KEY(actor,kind));
  CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS capability_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM capability_grants WHERE actor=NEW.name; END;

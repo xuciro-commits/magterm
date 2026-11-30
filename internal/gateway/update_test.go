@@ -195,3 +195,28 @@ func TestUpdateHTTPHandlers(t *testing.T) {
 		t.Fatalf("unexpected snapshot: %+v err=%v", snap, err)
 	}
 }
+
+func TestUpgradeCountsActiveRPC(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	j, _, e := s.StartMCPJob(engine.Admin, engine.MCPServer{ID: "fixture", Node: "local", Revision: 1}, "wait", "", "fixture", time.Minute, func() error { return nil }, func(ctx context.Context) ([]byte, bool, error) { <-ctx.Done(); return nil, false, ctx.Err() })
+	if e != nil {
+		t.Fatal(e)
+	}
+	mgr := NewUpdateManager(s, update.Config{}, "", false, false, nil)
+	if n, _ := mgr.defaultBusyCounts(); n != 1 {
+		t.Fatal("active RPC missing", n)
+	}
+	if e = s.CancelMCPJob(engine.Admin, j.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.WaitMCPJob(context.Background(), engine.Admin, j.ID, 3000); e != nil {
+		t.Fatal(e)
+	}
+	if n, _ := mgr.defaultBusyCounts(); n != 0 {
+		t.Fatal("RPC still counted", n)
+	}
+}

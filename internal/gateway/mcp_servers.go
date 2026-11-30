@@ -85,7 +85,20 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 	}
 	return s.CapabilityRuntime.WithTransport(ctx, key, func() (mcp.Transport, error) {
 		if v.Transport == "http" {
-			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: mcpHTTPAuth{bearer: v.Bearer}}
+			var tr http.RoundTripper = mcpHTTPAuth{bearer: v.Bearer}
+			oauth, e := s.MCPOAuth(v.ID)
+			if e == nil {
+				if oauth.Revision != v.Revision {
+					return nil, engine.ErrDenied
+				}
+				tr = oauthRoundTripper{store: s, cfg: v, authorize: authorize}
+			} else if !errors.Is(e, engine.ErrNotFound) {
+				return nil, e
+			}
+			if e = authorize(); e != nil {
+				return nil, e
+			}
+			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: tr}
 			return &mcp.StreamableClientTransport{Endpoint: v.Endpoint, HTTPClient: client, MaxRetries: -1, DisableStandaloneSSE: true}, nil
 		}
 		var cmd *exec.Cmd
@@ -374,6 +387,17 @@ func (s Server) registerMCPServers(mux *http.ServeMux) {
 		if e := decode(w, r, &v); e != nil {
 			fail(w, e)
 			return
+		}
+		if v.Enabled {
+			o, err := s.Store.MCPOAuth(id)
+			if err == nil && (o.Revision != cfg.Revision || o.Access == "" && o.Refresh == "" || o.Expires <= time.Now().Unix() && o.Refresh == "") {
+				fail(w, errors.New("请先完成 OAuth 授权"))
+				return
+			}
+			if err != nil && !errors.Is(err, engine.ErrNotFound) {
+				fail(w, err)
+				return
+			}
 		}
 		e = s.Store.SetCapabilityBinding(p, id, cfg.Node, v.Enabled)
 		respond(w, map[string]bool{"ok": true}, e)
