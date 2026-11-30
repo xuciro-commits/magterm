@@ -309,8 +309,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				for _, w := range v.Workspaces {
 					wsNames = append(wsNames, w.Name)
 				}
-				lines = append(lines, fmt.Sprintf("node=%s state=%s conn=%s latency=%dms mode=%s %s workspaces=[%s]",
-					v.Name, st, conn, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
+				lbl := ""
+				if strings.TrimSpace(v.Label) != "" && v.Label != v.Name {
+					lbl = fmt.Sprintf(" label=%q", v.Label)
+				}
+				lines = append(lines, fmt.Sprintf("node=%s%s state=%s conn=%s latency=%dms mode=%s %s workspaces=[%s]",
+					v.Name, lbl, st, conn, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
 			}
 			if len(lines) == 0 {
 				return ToolReply{Text: "no authorized nodes"}, nil

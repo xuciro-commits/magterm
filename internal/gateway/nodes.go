@@ -227,6 +227,37 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 		}
 		write(w, 200, map[string]any{"ok": true, "output": strings.TrimSpace(string(out)), "status": engine.InspectTailscale(s.ScopedMCPPort)})
 	}))
+
+	mux.HandleFunc("GET /api/v1/nodes/telemetry", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		nodeName := strings.TrimSpace(r.URL.Query().Get("node"))
+		if nodeName != "" {
+			if !p.AllowsNode(nodeName) {
+				fail(w, engine.ErrDenied)
+				return
+			}
+			t := s.Store.SampleNodeTelemetry(r.Context(), nodeName)
+			write(w, 200, map[string]engine.NodeTelemetry{nodeName: t})
+			return
+		}
+		write(w, 200, s.Store.SampleAllTelemetry(r.Context(), p))
+	}))
+
+	mux.HandleFunc("PUT /api/v1/nodes/{name}/sudo", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var req struct {
+			Enabled  bool   `json:"enabled"`
+			Password string `json:"password,omitempty"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		res, err := s.Store.SetNodeSudo(r.Context(), p, r.PathValue("name"), req.Enabled, req.Password)
+		respond(w, res, err)
+	}))
 }
 
 func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {

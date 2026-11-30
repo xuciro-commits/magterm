@@ -113,14 +113,15 @@ type NodeCreate struct {
 
 type NodeView struct {
 	Node
-	IsLocal    bool            `json:"is_local"`
-	Online     bool            `json:"online"`
-	LatencyMs  int64           `json:"latency_ms"`
-	State      string          `json:"state"`
-	ConnState  string          `json:"conn_state,omitempty"`
-	Message    string          `json:"message,omitempty"`
-	Runtime    *RuntimeSummary `json:"runtime,omitempty"`
-	Workspaces []Workspace     `json:"workspaces,omitempty"`
+	IsLocal     bool            `json:"is_local"`
+	Online      bool            `json:"online"`
+	LatencyMs   int64           `json:"latency_ms"`
+	State       string          `json:"state"`
+	ConnState   string          `json:"conn_state,omitempty"`
+	Message     string          `json:"message,omitempty"`
+	Runtime     *RuntimeSummary `json:"runtime,omitempty"`
+	Workspaces  []Workspace     `json:"workspaces,omitempty"`
+	SudoEnabled bool            `json:"sudo_enabled"`
 }
 
 type TailnetPeer struct {
@@ -558,7 +559,8 @@ func (s *Store) ResolveNodeEndpoint(name string) (string, string, error) {
 
 func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 	if n.IsNativeSSH() {
-		view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline}
+		sudoEn := s.NodeSudoEnabled(n.Name)
+		view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline, SudoEnabled: sudoEn}
 		rtt, rt, rHome, connState, err := s.Mux.EnsureReady(ctx, n)
 		view.ConnState = connState
 		view.Workspaces = n.RemoteWorkspaces(rHome)
@@ -581,7 +583,8 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 		return view
 	}
 
-	view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline}
+	sudoEn := s.NodeSudoEnabled(n.Name)
+	view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline, SudoEnabled: sudoEn}
 	t0 := time.Now()
 	base, tok, err := s.ResolveNodeEndpoint(n.Name)
 	if err != nil {
@@ -643,14 +646,15 @@ func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string
 				URL:   localBaseURL,
 				Tags:  []string{rt.OS, rt.Arch},
 			},
-			IsLocal:    true,
-			Online:     true,
-			LatencyMs:  0,
-			State:      "online",
-			ConnState:  ConnStateReady,
-			Message:    "本机直连 · 0ms",
-			Runtime:    &rt,
-			Workspaces: localWs,
+			IsLocal:     true,
+			Online:      true,
+			LatencyMs:   0,
+			State:       "online",
+			ConnState:   ConnStateReady,
+			Message:     "本机直连 · 0ms",
+			Runtime:     &rt,
+			Workspaces:  localWs,
+			SudoEnabled: s.NodeSudoEnabled("local"),
 		})
 	}
 	list, err := s.Nodes()

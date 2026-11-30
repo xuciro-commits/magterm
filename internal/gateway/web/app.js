@@ -229,7 +229,7 @@ function panel(name, view="") {
   if(name==="capabilities")selectLibraryTab(currentView);
   syncNavigation();
   clearError();
-  if (name === "workspaces" || name === "gateway") refreshFleet(true).catch(() => {});
+  if (name === "workspaces" || name === "gateway") { refreshFleet(true).catch(() => {}); if (name === "workspaces" && currentView !== "directories") refreshNodeTelemetry(); }
   if (name === "clients") renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
   if (name === "desktop") refreshDesktop().catch(() => {});
   if (name === "capabilities") refreshCapabilities().catch(showError);
@@ -592,80 +592,195 @@ const connStateText = s => ({
   ready: "复用就绪", connecting: "握手中", reconnecting: "自动重连中", offline: "离线", idle: "待命"
 }[s] || s);
 
+let nodeTelemetry = {};
+const nodeTelemetryLoading = new Set();
+
+function fmtMemGB(mb) {
+  if (!mb || mb <= 0) return "0 GB";
+  return (mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + " GB" : mb + " MB");
+}
+
+function fmtDisk(gb) {
+  if (!gb || gb <= 0) return "0 GB";
+  return gb >= 1000 ? (gb / 1024).toFixed(1) + " TB" : (gb >= 100 ? Math.round(gb) : gb.toFixed(1)) + " GB";
+}
+
+function fmtSampleAge(ts) {
+  if (!ts) return "未采样";
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 15) return "刚刚";
+  if (sec < 60) return sec + " 秒前";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return min + " 分钟前";
+  return Math.floor(min / 60) + " 小时前";
+}
+
+async function refreshNodeTelemetry(singleNode = "") {
+  if (singleNode) {
+    nodeTelemetryLoading.add(singleNode);
+    renderNodesMatrix();
+  } else {
+    for (const n of fleetNodes) nodeTelemetryLoading.add(n.name);
+    renderNodesMatrix();
+  }
+  try {
+    const q = singleNode ? ("?node=" + encodeURIComponent(singleNode)) : "";
+    const data = await api("/nodes/telemetry" + q);
+    if (data && typeof data === "object") {
+      Object.assign(nodeTelemetry, data);
+    }
+  } catch (e) {
+    if (singleNode) showError(e);
+  } finally {
+    if (singleNode) nodeTelemetryLoading.delete(singleNode);
+    else nodeTelemetryLoading.clear();
+    renderNodesMatrix();
+  }
+}
+
+function makeMetricCell(label, valText, pct, muted = false) {
+  const cell = node("div", undefined, "node-metric");
+  const top = node("div", undefined, "node-metric-top");
+  top.append(node("span", label, "node-metric-label"), node("span", valText, "node-metric-val" + (muted ? " muted" : "")));
+  cell.append(top);
+  const bar = node("div", undefined, "node-bar" + (pct >= 90 ? " crit" : pct >= 75 ? " warn" : ""));
+  const fill = document.createElement("i");
+  fill.style.width = (muted || pct == null ? 0 : Math.min(100, Math.max(0, pct))) + "%";
+  bar.append(fill);
+  cell.append(bar);
+  return cell;
+}
+
 function renderNodesMatrix() {
   const listEl = $("node-cards");
   if (!listEl) return;
   listEl.replaceChildren();
-  const list = fleetNodes.length ? fleetNodes : [{
-    name: "local", label: "本机 (local)", mode: "local", url: location.origin,
-    is_local: true, online: true, state: "online", conn_state: "ready", latency_ms: 0, runtime: runtimeInfo, workspaces
-  }];
+  const ordered = [...fleetNodes].sort((a, b) => (a.is_local ? -1 : b.is_local ? 1 : a.name.localeCompare(b.name)));
+  for (const n of ordered) {
+    const isCur = activeNode === n.name;
+    const tel = nodeTelemetry[n.name];
+    const isLoading = nodeTelemetryLoading.has(n.name);
 
-  for (const n of list) {
-    const isCur = n.name === activeNode;
-    const row = node("div", undefined, "row conn");
-    const iconSvg = n.is_local
-      ? '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7 16.5h6M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
-      : '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="6.5" r=".9" fill="currentColor"/><circle cx="6" cy="13.5" r=".9" fill="currentColor"/></svg>';
-    row.append(brandIcon("", { fallbackSvg: iconSvg }));
+    const card = node("article", undefined, "node-card" + (isCur ? " active" : ""));
 
-    const who = node("div", undefined, "who");
-    const tLine = node("div", undefined, "title-line");
-    tLine.append(
-      node("span", n.label || n.name, "name"),
-      node("span", n.is_local ? "local · 本机内核" : (n.name + " · " + (n.ssh_target || n.url || "")), "ag-ver")
+    const head = node("div", undefined, "node-card-head");
+    const idBox = node("div", undefined, "node-card-id");
+    const ic = node("div", undefined, "node-card-ic");
+    ic.innerHTML = n.is_local
+      ? `<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`
+      : `<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M6 6.5h.01M6 13.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+    const titles = node("div", undefined, "node-card-titles");
+    titles.append(
+      node("div", n.label || n.name, "node-card-name"),
+      node("div", n.is_local ? "local · 本机内核" : (n.name + " · " + (n.ssh_target || n.url || "")), "node-card-sub")
     );
-    const st = node("div", undefined, "ag-st " + (n.online ? "on" : n.state === "auth_error" ? "bad" : "wait"));
-    st.append(node("i", undefined, "ag-dot"));
-    const modeDesc = n.mode === "reliable_ssh" ? "Reliable SSH 断网续跑"
-      : n.mode === "ssh" ? "Native SSH 免装直连"
-      : n.mode === "tailscale" ? "远端 Magterm 网关"
-      : "本机直连";
-    const rtDesc = n.runtime ? (" · " + n.runtime.os + "/" + n.runtime.arch + (n.runtime.cpus ? " " + n.runtime.cpus + "核" : "")) : "";
-    st.append(node("span", (n.online ? (connStateText(n.conn_state || "ready") + " " + n.latency_ms + "ms · ") : "离线 · ") + modeDesc + rtDesc, "ag-st-t"));
-    who.append(tLine, st);
-    row.append(who);
+    idBox.append(ic, titles);
 
-    if (!n.is_local) {
-      const pingBtn = node("button", "探测", "ag-link");
-      pingBtn.type = "button";
-      pingBtn.onclick = async () => {
-        try {
-          const v = await api("/nodes/" + encodeURIComponent(n.name) + "/ping", "POST");
-          toast(n.name + ": " + (v.message || v.state));
-          await refreshFleet(false);
-        } catch (e) { showError(e); }
-      };
-      row.append(pingBtn);
-
-      if (me?.admin) {
-        const editBtn = node("button", "编辑", "ag-link");
-        editBtn.type = "button";
-        editBtn.onclick = () => startEditNode(n);
-        const delBtn = node("button", "移除", "ag-link");
-        delBtn.type = "button";
-        delBtn.style.color = "var(--red)";
-        delBtn.onclick = async () => {
-          if (!confirm("确定移除节点「" + n.name + "」吗？")) return;
-          try {
-            await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
-            if (activeNode === n.name) await switchActiveNode("local");
-            await refreshFleet(false);
-            toast("已移除节点：" + n.name);
-          } catch (e) { showError(e); }
-        };
-        row.append(editBtn, delBtn);
-      }
-    }
-
-    const useBtn = node("button", isCur ? "当前节点" : "切换节点", isCur ? "primary" : "secondary");
+    const headRight = node("div", undefined, "node-card-head-right");
+    const conn = node("span", undefined, "node-conn-pill " + (n.online ? "on" : n.state === "auth_error" ? "bad" : ""));
+    conn.append(
+      node("i", undefined, "node-dot " + (n.online ? "online" : "offline")),
+      node("span", n.online ? (connStateText(n.conn_state || "ready") + " " + n.latency_ms + "ms") : "离线")
+    );
+    const useBtn = node("button", isCur ? "当前节点" : "切换", isCur ? "primary" : "secondary");
     useBtn.type = "button";
     useBtn.onclick = () => switchActiveNode(n.name);
-    const dirs=node("button","目录","ag-link");dirs.type="button";
-    dirs.onclick=async()=>{await switchActiveNode(n.name);panel("workspaces","directories")};
-    row.append(dirs,useBtn);
+    headRight.append(conn, useBtn);
+    head.append(idBox, headRight);
+    card.append(head);
 
-    listEl.append(row);
+    const specRow = node("div", undefined, "node-spec-row");
+    const chips = node("div", undefined, "node-spec-chips");
+    const modeLabel = n.mode === "reliable_ssh" ? "Reliable SSH" : n.mode === "ssh" ? "Native SSH" : n.is_local ? "本机直连" : "Magterm 网关";
+    const cpuSummary = tel?.cpu_model
+      ? (tel.cpu_model + (tel.cpu_cores ? " · " + tel.cpu_cores + "核" : ""))
+      : (n.runtime ? (n.runtime.os + "/" + n.runtime.arch + (n.runtime.cpus ? " · " + n.runtime.cpus + "核" : "")) : "等待采样");
+    const osSummary = tel?.os_version || (n.runtime ? (n.runtime.os + "/" + n.runtime.arch) : "");
+    const parts = [cpuSummary, osSummary, modeLabel].filter(Boolean);
+    parts.forEach((p, idx) => {
+      if (idx > 0) chips.append(node("span", "·", "node-spec-sep"));
+      chips.append(node("span", p));
+    });
+    const telCtrl = node("div", undefined, "node-tel-ctrl");
+    telCtrl.append(node("span", isLoading ? "采样中…" : fmtSampleAge(tel?.sampled_at)));
+    const telBtn = node("button", undefined, "node-tel-btn" + (isLoading ? " spinning" : ""));
+    telBtn.type = "button";
+    telBtn.disabled=isLoading;
+    telBtn.title = "刷新该节点硬件与遥测数据";
+    telBtn.innerHTML = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    telBtn.onclick = () => refreshNodeTelemetry(n.name);
+    telCtrl.append(telBtn);
+    specRow.append(chips, telCtrl);
+    card.append(specRow);
+
+    const metrics = node("div", undefined, "node-metrics");
+    if (tel && !tel.error) {
+      const cpuKnown=Number.isFinite(tel.cpu_percent);
+      const cpuVal=cpuKnown?Math.round(tel.cpu_percent)+"%":(tel.load_avg?"负载 "+tel.load_avg:"未知");
+      metrics.append(makeMetricCell("CPU",cpuVal,cpuKnown?tel.cpu_percent:null,!cpuKnown&&!tel.load_avg));
+      const memKnown=Number.isFinite(tel.mem_percent);
+      const memVal=memKnown?fmtMemGB(tel.mem_used_mb)+" / "+fmtMemGB(tel.mem_total_mb)+" · "+Math.round(tel.mem_percent)+"%":tel.mem_total_mb?"总量 "+fmtMemGB(tel.mem_total_mb)+(Number.isFinite(tel.memory_pressure_free)?" · 压力空闲 "+Math.round(tel.memory_pressure_free)+"%":""):"未知";
+      metrics.append(makeMetricCell("内存",memVal,memKnown?tel.mem_percent:null,!tel.mem_total_mb));
+      if(tel.vram_total_mb>0&&!tel.vram_unified&&Number.isFinite(tel.vram_used_mb)){
+       const vPct=Math.round(tel.vram_used_mb/tel.vram_total_mb*100);
+       metrics.append(makeMetricCell("显存",fmtMemGB(tel.vram_used_mb)+" / "+fmtMemGB(tel.vram_total_mb)+" · "+vPct+"%",vPct));
+      }else if(tel.vram_unified){
+       metrics.append(makeMetricCell("统一内存",tel.vram_total_mb?"报告上限 "+fmtMemGB(tel.vram_total_mb):"共享 · 上限未知",null));
+      }else{metrics.append(makeMetricCell("显存","未取得数据",null,true))}
+      const diskKnown=Number.isFinite(tel.disk_percent);
+      const diskVal=diskKnown?fmtDisk(tel.disk_used_gb)+" / "+fmtDisk(tel.disk_total_gb)+" · "+Math.round(tel.disk_percent)+"%":"未知";
+      metrics.append(makeMetricCell("硬盘",diskVal,diskKnown?tel.disk_percent:null,!diskKnown));
+    } else {
+      const msg = isLoading ? "采集中…" : (tel?.error ? "采样不可用" : "点击右上 ↻ 采样");
+      metrics.append(
+        makeMetricCell("CPU", msg, null, true),
+        makeMetricCell("内存", msg, null, true),
+        makeMetricCell("显存", msg, null, true),
+        makeMetricCell("硬盘", msg, null, true)
+      );
+    }
+    card.append(metrics);
+
+    const foot = node("div", undefined, "node-card-foot");
+    if (me?.admin && (n.is_local || ["ssh","reliable_ssh"].includes(n.mode))) {
+      const sudoBtn = node("button", undefined, "sudo-toggle" + (n.sudo_enabled ? " on" : ""));
+      sudoBtn.type = "button";
+      sudoBtn.title = n.sudo_enabled ? "已允许直接 sudo 命令（点击关闭）；非 OS 沙箱" : "验证系统已有非交互 sudo 权限；不保存密码";
+      sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "直接 sudo · 已允许" : "直接 sudo"));
+      sudoBtn.onclick = () => toggleNodeSudo(n, sudoBtn);
+      foot.append(sudoBtn);
+    } else {
+      foot.append(document.createElement("span"));
+    }
+
+    const acts = node("div", undefined, "node-foot-acts");
+    const dirs = node("button", "目录", "ag-link");
+    dirs.type = "button";
+    dirs.onclick = async () => { await switchActiveNode(n.name); panel("workspaces", "directories"); };
+    acts.append(dirs);
+
+    if (!n.is_local && me?.admin) {
+      const editBtn = node("button", "编辑", "ag-link");
+      editBtn.type = "button";
+      editBtn.onclick = () => startEditNode(n);
+      const delBtn = node("button", "移除", "ag-link");
+      delBtn.type = "button";
+      delBtn.style.color = "var(--red)";
+      delBtn.onclick = async () => {
+        if (!confirm("确定移除节点「" + n.name + "」吗？")) return;
+        try {
+          await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
+          if (activeNode === n.name) await switchActiveNode("local");
+          await refreshFleet(false);
+          toast("已移除节点：" + n.name);
+        } catch (e) { showError(e); }
+      };
+      acts.append(editBtn, delBtn);
+    }
+    foot.append(acts);
+    card.append(foot);
+
+    listEl.append(card);
   }
 }
 
@@ -3017,3 +3132,22 @@ try {
     setTimeout(() => toast("已更新至 v" + upgraded), 400);
   }
 } catch {}
+
+/* ==================== NODE SUDO PRIVILEGE TOGGLE ==================== */
+async function toggleNodeSudo(n,btn){
+ const next=!n.sudo_enabled;
+ if(next&&!confirm("允许直接 sudo 命令？仅使用目标系统已有的非交互 sudo 权限，不保存密码，不构成 OS 沙箱。"))return;
+ btn.disabled=true;
+ try{
+  const res=await api("/nodes/"+encodeURIComponent(n.name)+"/sudo","PUT",{enabled:next});
+  n.sudo_enabled=!!res.enabled;renderNodesMatrix();toast(n.sudo_enabled?"已允许直接 sudo 命令":"已关闭直接 sudo 命令");
+ }catch(e){showError(e)}finally{btn.disabled=false}
+}
+
+// Fix ⌘R / Ctrl+R page reload inside native WKWebView desktop window.
+window.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "r") {
+    e.preventDefault();
+    location.reload();
+  }
+});

@@ -1268,3 +1268,204 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 .update-actions-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
 .rpc-result{padding:12px;display:grid;gap:8px;max-height:460px;overflow:auto;overflow-wrap:anywhere}.rpc-result[hidden]{display:none}.rpc-result pre{white-space:pre-wrap;overflow-wrap:anywhere}.rpc-result audio{max-width:100%}#rpc-cancel{margin:8px 12px}
+
+/* ---- Node Sudo Toggle ---- */
+.sudo-toggle {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .14s, border-color .14s, color .14s;
+}
+.sudo-toggle:hover { background: var(--pill); color: var(--fg); }
+.sudo-toggle .sudo-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+.sudo-toggle.on {
+  border-color: color-mix(in srgb, var(--green) 42%, var(--line));
+  background: color-mix(in srgb, var(--green) 11%, var(--card));
+  color: var(--fg);
+}
+.sudo-toggle.on .sudo-dot { background: var(--green); }
+
+/* ---- Terminal Node Cards & On-Demand Telemetry ---- */
+.node-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 12px;
+}
+.node-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color .16s, background .16s;
+}
+.node-card.active {
+  border-color: color-mix(in srgb, var(--fg) 30%, var(--line));
+}
+.node-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.node-card-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.node-card-ic {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--pill);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg);
+  flex: none;
+}
+.node-card-ic svg { width: 16px; height: 16px; }
+.node-card-titles { min-width: 0; }
+.node-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node-card-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node-card-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.node-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.node-conn-pill.on { color: var(--fg-2); }
+.node-conn-pill.bad { color: var(--red); }
+.node-spec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+.node-spec-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.node-spec-sep { color: var(--faint); }
+.node-tel-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.node-tel-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.node-tel-btn:hover { background: var(--pill); color: var(--fg); }
+.node-tel-btn.spinning svg { animation: mt-spin .75s linear infinite; }
+@keyframes mt-spin { to { transform: rotate(360deg); } }
+.node-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.node-metric { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.node-metric-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.node-metric-label { color: var(--muted); flex: none; }
+.node-metric-val {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node-metric-val.muted { color: var(--muted); font-weight: 400; }
+.node-bar {
+  height: 3px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--line) 90%, transparent);
+  overflow: hidden;
+}
+.node-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--fg) 58%, transparent);
+  transition: width .25s ease;
+}
+.node-bar.warn > i { background: var(--amber); }
+.node-bar.crit > i { background: var(--red); }
+.node-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.node-foot-acts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .node-grid { grid-template-columns: 1fr; }
+}

@@ -1,0 +1,221 @@
+//go:build darwin || linux
+
+package engine
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type NodeTelemetry struct {
+	Node               string   `json:"node"`
+	SampledAt          int64    `json:"sampled_at"`
+	CPUModel           string   `json:"cpu_model,omitempty"`
+	CPUCores           int      `json:"cpu_cores,omitempty"`
+	OSVersion          string   `json:"os_version,omitempty"`
+	CPUPercent         *float64 `json:"cpu_percent,omitempty"`
+	LoadAvg            string   `json:"load_avg,omitempty"`
+	MemUsedMB          int64    `json:"mem_used_mb"`
+	MemoryPressureFree *float64 `json:"memory_pressure_free,omitempty"`
+	MemTotalMB         int64    `json:"mem_total_mb"`
+	MemPercent         *float64 `json:"mem_percent,omitempty"`
+	GPUModel           string   `json:"gpu_model,omitempty"`
+	VRAMUsedMB         int64    `json:"vram_used_mb,omitempty"`
+	VRAMTotalMB        int64    `json:"vram_total_mb,omitempty"`
+	VRAMUnified        bool     `json:"vram_unified,omitempty"`
+	DiskUsedGB         float64  `json:"disk_used_gb"`
+	DiskTotalGB        float64  `json:"disk_total_gb"`
+	DiskPercent        *float64 `json:"disk_percent,omitempty"`
+	Error              string   `json:"error,omitempty"`
+}
+
+var telemetryProbeScript = `
+OS=$(uname -s)
+echo "OS=$OS"
+if [ "$OS" = "Darwin" ]; then
+  echo "OS_VER=macOS $(sw_vers -productVersion 2>/dev/null)"
+  echo "CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+  echo "CPU_CORES=$(sysctl -n hw.ncpu 2>/dev/null)"
+  echo "LOAD=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')"
+  echo "MEM_BYTES=$(sysctl -n hw.memsize 2>/dev/null)"
+  echo "MEM_FREE_PCT=$(memory_pressure -Q 2>/dev/null | awk '/free percentage/ {gsub(/%/,"",$NF); print $NF}')"
+  echo "UNIFIED=$(uname -m)"
+  echo "VRAM_LIMIT_MB=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+  df -k / 2>/dev/null | awk 'NR==2 {print "DISK_KB=" $2 " " $3 " " $5}'
+else
+  OSV=$(awk -F= '/^PRETTY_NAME=/ {gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null)
+  echo "OS_VER=${OSV:-Linux}"
+  CPUM=$(awk -F: '/^(model name|Hardware|system type|cpu model)/ {sub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)
+  if [ -z "$CPUM" ]; then CPUM="Linux $(uname -m 2>/dev/null)"; fi
+  echo "CPU_MODEL=${CPUM}"
+  CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)
+  echo "CPU_CORES=${CORES:-1}"
+  echo "LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
+  awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2; ha=1} /^MemFree:/ {f=$2} /^Buffers:/ {b=$2} /^Cached:/ {c=$2} END {if (!ha) a=f+b+c; u=t-a; if (u<0) u=0; printf "MEM_KB=%d %d\n", t, u}' /proc/meminfo 2>/dev/null
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | awk -F',' '{gsub(/^[ \t]+|[ \t]+$/,"",$1); gsub(/^[ \t]+|[ \t]+$/,"",$2); gsub(/^[ \t]+|[ \t]+$/,"",$3); print "GPU=" $1 "|" $2 "|" $3}'
+  fi
+  df -k / 2>/dev/null | awk 'NR==2 {print "DISK_KB=" $2 " " $3 " " $5}'
+fi
+`
+
+func parseTelemetryOutput(node, out string) NodeTelemetry {
+	t := NodeTelemetry{
+		Node:      node,
+		SampledAt: time.Now().UnixMilli(),
+	}
+	kv := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			kv[k] = strings.TrimSpace(v)
+		}
+	}
+	t.OSVersion = kv["OS_VER"]
+	t.CPUModel = kv["CPU_MODEL"]
+	t.CPUCores, _ = strconv.Atoi(kv["CPU_CORES"])
+	if t.CPUCores <= 0 && node == "local" {
+		t.CPUCores = runtime.NumCPU()
+	}
+	t.LoadAvg = kv["LOAD"]
+	// Load average is a count of runnable/waiting work, not CPU utilization.
+	// Leave CPUPercent unknown until an interval-based sampler is available.
+
+	if kv["OS"] == "Darwin" {
+		if memBytes, err := strconv.ParseInt(kv["MEM_BYTES"], 10, 64); err == nil && memBytes > 0 {
+			t.MemTotalMB = memBytes / (1024 * 1024)
+			if freePct, err := strconv.ParseFloat(kv["MEM_FREE_PCT"], 64); err == nil && freePct >= 0 && freePct <= 100 {
+				t.MemoryPressureFree = &freePct
+			}
+			if kv["UNIFIED"] == "arm64" {
+				t.VRAMUnified = true
+				if lim, err := strconv.ParseInt(kv["VRAM_LIMIT_MB"], 10, 64); err == nil && lim > 0 {
+					t.VRAMTotalMB = lim
+				}
+			}
+		}
+	} else {
+		if parts := strings.Fields(kv["MEM_KB"]); len(parts) == 2 {
+			totKB, e1 := strconv.ParseInt(parts[0], 10, 64)
+			usedKB, e2 := strconv.ParseInt(parts[1], 10, 64)
+			if e1 == nil && e2 == nil && totKB > 0 && usedKB >= 0 && usedKB <= totKB {
+				t.MemTotalMB = totKB / 1024
+				t.MemUsedMB = usedKB / 1024
+				pct := math.Round(float64(usedKB)/float64(totKB)*1000) / 10
+				t.MemPercent = &pct
+			}
+		}
+		if g := kv["GPU"]; g != "" {
+			parts := strings.Split(g, "|")
+			if len(parts) == 3 {
+				t.GPUModel = strings.TrimSpace(parts[0])
+				t.VRAMUsedMB, _ = strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+				t.VRAMTotalMB, _ = strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+			}
+		}
+	}
+
+	if parts := strings.Fields(kv["DISK_KB"]); len(parts) >= 2 {
+		totKB, e1 := strconv.ParseFloat(parts[0], 64)
+		usedKB, e2 := strconv.ParseFloat(parts[1], 64)
+		if e1 == nil && e2 == nil && totKB > 0 && usedKB >= 0 && usedKB <= totKB && !math.IsInf(totKB, 0) {
+			t.DiskTotalGB = math.Round((totKB/(1024*1024))*10) / 10
+			t.DiskUsedGB = math.Round((usedKB/(1024*1024))*10) / 10
+			if len(parts) >= 3 {
+				if p, err := strconv.ParseFloat(strings.TrimSuffix(parts[2], "%"), 64); err == nil {
+					if p >= 0 && p <= 100 {
+						t.DiskPercent = &p
+					}
+				}
+			}
+			if t.DiskPercent == nil {
+				pct := math.Round((usedKB/totKB)*1000) / 10
+				t.DiskPercent = &pct
+			}
+		}
+	}
+	return t
+}
+
+func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTelemetry {
+	node = strings.TrimSpace(node)
+	if node == "" {
+		node = "local"
+	}
+	pctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	var out []byte
+	var err error
+	if node == "local" {
+		cmd := exec.CommandContext(pctx, "/bin/sh", "-c", telemetryProbeScript)
+		out, err = cmd.Output()
+	} else {
+		n, nErr := s.Node(node)
+		if nErr != nil {
+			return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: "节点不存在"}
+		}
+		if !n.IsNativeSSH() {
+			return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: "暂不支持此接入模式的遥测"}
+		}
+		sshBin, lErr := exec.LookPath("ssh")
+		if lErr != nil {
+			return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: "未找到 ssh 客户端"}
+		}
+		args := append([]string{"-T", "-n"}, s.Mux.MuxArgs(n, true)...)
+		args = append(args, n.SSHTarget, "sh -c "+shellQuote(telemetryProbeScript))
+		cmd := exec.CommandContext(pctx, sshBin, args...)
+		cmd.Env = cleanEnv()
+		out, err = cmd.Output()
+	}
+	if err != nil {
+		return NodeTelemetry{
+			Node:      node,
+			SampledAt: time.Now().UnixMilli(),
+			Error:     fmt.Sprintf("遥测采样失败: %v", err),
+		}
+	}
+	return parseTelemetryOutput(node, string(out))
+}
+
+func (s *Store) SampleAllTelemetry(ctx context.Context, p Principal) map[string]NodeTelemetry {
+	names := []string{}
+	if p.AllowsNode("local") {
+		names = append(names, "local")
+	}
+	if nodes, err := s.Nodes(); err == nil {
+		for _, n := range nodes {
+			if p.AllowsNode(n.Name) && n.IsNativeSSH() {
+				names = append(names, n.Name)
+			}
+		}
+	}
+	res := make(map[string]NodeTelemetry, len(names))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for _, name := range names {
+		wg.Add(1)
+		go func(nodeName string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			t := s.SampleNodeTelemetry(ctx, nodeName)
+			mu.Lock()
+			res[nodeName] = t
+			mu.Unlock()
+		}(name)
+	}
+	wg.Wait()
+	return res
+}

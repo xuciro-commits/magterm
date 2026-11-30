@@ -645,6 +645,14 @@ func (s *Store) Worker(id string) error {
 		broker.Publish(id)
 	}()
 
+	targetNode := j.Node
+	if targetNode == "" {
+		targetNode = "local"
+	}
+	if CommandUsesSudo(j.Spec) && !s.NodeSudoEnabled(targetNode) {
+		return s.finish(id, "failed", nil, "", "节点 "+targetNode+" 未允许直接 sudo 命令：请在 Magterm「终端」检查系统现有 sudo 权限及开关", false)
+	}
+
 	if j.Node != "" && j.Node != "local" {
 		n, nErr := s.Node(j.Node)
 		if nErr != nil {

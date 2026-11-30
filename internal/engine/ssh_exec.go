@@ -426,7 +426,7 @@ func (p *SSHControlPool) EnsureReady(ctx context.Context, n Node) (latencyMs int
 		wasMuxAlive = false
 	}
 
-	probeCmd := `uname -s; uname -m; hostname; (sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1); printf '%s\n%s\n' "${SHELL:-/bin/sh}" "$HOME"`
+	probeCmd := `uname -s; uname -m; (hostname 2>/dev/null || uname -n 2>/dev/null || echo unknown); (sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1); printf '%s\n%s\n' "${SHELL:-/bin/sh}" "$HOME"`
 	t0 := time.Now()
 	args := append([]string{"-n", "-T"}, p.MuxArgs(n, true)...)
 	args = append(args, n.SSHTarget, probeCmd)
@@ -1173,12 +1173,12 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	}
 	if keepLiveStdin {
 		boot.WriteString("mkfifo \"$d/in.fifo\"\n")
-		boot.WriteString("nohup sh -c 'while [ ! -f \"'\"$d\"'/eof\" ]; do sleep 0.15; done' >\"$d/in.fifo\" </dev/null 2>/dev/null & echo $! > \"$d/keeper.pid\"\n")
+		boot.WriteString("(trap '' HUP; sh -c 'while [ ! -f \"'\"$d\"'/eof\" ]; do (usleep 150000 2>/dev/null || sleep 0.15 2>/dev/null || sleep 1); done' >\"$d/in.fifo\" </dev/null 2>/dev/null) & echo $! > \"$d/keeper.pid\"\n")
 	}
 	boot.WriteString("cat > \"$d/run.sh\" <<'__MT_RUN_SH__'\n")
 	boot.WriteString(runSh.String())
 	boot.WriteString("__MT_RUN_SH__\nchmod 700 \"$d/run.sh\"\n")
-	boot.WriteString("nohup sh \"$d/run.sh\" </dev/null >/dev/null 2>&1 &\nsup=$!\necho \"$sup\" > \"$d/sup.pid\"\n")
+	boot.WriteString("(trap '' HUP; exec sh \"$d/run.sh\" </dev/null >/dev/null 2>&1) &\nsup=$!\necho \"$sup\" > \"$d/sup.pid\"\n")
 	boot.WriteString("printf 'PID=%s\\nCWD=%s\\n' \"$sup\" \"$(cat \"$d/cwd\")\"\n")
 
 	lArgs := []string{"-T"}
@@ -1359,9 +1359,9 @@ tail -c +%d -f "$d/err" >&2 2>/dev/null &
 tp2=$!
 trap 'kill $tp1 $tp2 2>/dev/null' EXIT INT TERM HUP
 while [ ! -f "$d/exit" ]; do
-  sleep 0.04
+  usleep 40000 2>/dev/null || sleep 0.04 2>/dev/null || sleep 1
 done
-sleep 0.05
+usleep 50000 2>/dev/null || sleep 0.05 2>/dev/null || sleep 1
 kill $tp1 $tp2 2>/dev/null || true
 wait $tp1 $tp2 2>/dev/null || true
 exit 0

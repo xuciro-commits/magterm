@@ -312,6 +312,11 @@ func Open(dir string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS jobs_actor_state ON jobs(actor,state);
  CREATE TABLE IF NOT EXISTS idempotency_keys(actor TEXT NOT NULL, request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, created INTEGER NOT NULL, PRIMARY KEY(actor, request_id));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, url TEXT NOT NULL, ssh_target TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 22, remote_port INTEGER NOT NULL DEFAULT 18780, tags TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS node_sudo(node TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
+ CREATE TRIGGER IF NOT EXISTS node_sudo_delete AFTER DELETE ON nodes BEGIN DELETE FROM node_sudo WHERE node=OLD.name; END;
+ CREATE TRIGGER IF NOT EXISTS node_sudo_edit AFTER UPDATE OF mode,ssh_target,ssh_port,ssh_identity,ssh_config,url ON nodes
+ WHEN OLD.mode<>NEW.mode OR OLD.ssh_target<>NEW.ssh_target OR OLD.ssh_port<>NEW.ssh_port OR OLD.ssh_identity<>NEW.ssh_identity OR OLD.ssh_config<>NEW.ssh_config OR OLD.url<>NEW.url
+ BEGIN DELETE FROM node_sudo WHERE node=OLD.name; END;
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS capability_bindings(capability TEXT NOT NULL,node TEXT NOT NULL,enabled INTEGER NOT NULL,state TEXT NOT NULL,version TEXT NOT NULL,checked_at INTEGER NOT NULL,PRIMARY KEY(capability,node));
  CREATE TABLE IF NOT EXISTS capability_grants(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,capability TEXT NOT NULL,node TEXT NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(actor,capability,node));
