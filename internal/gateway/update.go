@@ -101,6 +101,8 @@ func (m *UpdateManager) defaultBusyCounts() (int, int) {
 				jobs++
 			}
 		}
+	} else {
+		jobs++
 	}
 	if list, err := m.store.MCPJobs(engine.Admin, "", true, 200); err == nil {
 		jobs += len(list)
@@ -114,6 +116,8 @@ func (m *UpdateManager) defaultBusyCounts() (int, int) {
 				sessions++
 			}
 		}
+	} else {
+		sessions++
 	}
 	return jobs, sessions
 }

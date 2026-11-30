@@ -27,7 +27,7 @@ type NodeTelemetry struct {
 	MemTotalMB         int64    `json:"mem_total_mb"`
 	MemPercent         *float64 `json:"mem_percent,omitempty"`
 	GPUModel           string   `json:"gpu_model,omitempty"`
-	VRAMUsedMB         int64    `json:"vram_used_mb,omitempty"`
+	VRAMUsedMB         *int64   `json:"vram_used_mb,omitempty"`
 	VRAMTotalMB        int64    `json:"vram_total_mb,omitempty"`
 	VRAMUnified        bool     `json:"vram_unified,omitempty"`
 	DiskUsedGB         float64  `json:"disk_used_gb"`
@@ -44,6 +44,7 @@ if [ "$OS" = "Darwin" ]; then
   echo "CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
   echo "CPU_CORES=$(sysctl -n hw.ncpu 2>/dev/null)"
   echo "LOAD=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')"
+  LC_ALL=C top -l 2 -s 1 -n 0 2>/dev/null | awk '/^CPU usage:/ {if (++n==2) {gsub(/%/,"",$7); if ($7 ~ /^[0-9.]+$/ && $7>=0 && $7<=100) printf "CPU_PCT=%.1f\n",100-$7}}'
   echo "MEM_BYTES=$(sysctl -n hw.memsize 2>/dev/null)"
   echo "MEM_FREE_PCT=$(memory_pressure -Q 2>/dev/null | awk '/free percentage/ {gsub(/%/,"",$NF); print $NF}')"
   echo "UNIFIED=$(uname -m)"
@@ -58,6 +59,11 @@ else
   CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)
   echo "CPU_CORES=${CORES:-1}"
   echo "LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
+  if [ -r /proc/stat ]; then
+    cpu_ticks() { awk '/^cpu / {t=0; for(i=2;i<=9&&i<=NF;i++)t+=$i; print t,$5+$6; exit}' /proc/stat; }
+    a=$(cpu_ticks); sleep 1; b=$(cpu_ticks)
+    printf '%s\n%s\n' "$a" "$b" | awk 'NR==1&&NF==2 {t=$1;idle=$2;ok=1} NR==2&&NF==2&&ok {dt=$1-t;di=$2-idle;if(dt>0&&di>=0&&di<=dt) printf "CPU_PCT=%.1f\n",100*(dt-di)/dt}'
+  fi
   awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2; ha=1} /^MemFree:/ {f=$2} /^Buffers:/ {b=$2} /^Cached:/ {c=$2} END {if (!ha) a=f+b+c; u=t-a; if (u<0) u=0; printf "MEM_KB=%d %d\n", t, u}' /proc/meminfo 2>/dev/null
   if command -v nvidia-smi >/dev/null 2>&1; then
     nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | awk -F',' '{gsub(/^[ \t]+|[ \t]+$/,"",$1); gsub(/^[ \t]+|[ \t]+$/,"",$2); gsub(/^[ \t]+|[ \t]+$/,"",$3); print "GPU=" $1 "|" $2 "|" $3}'
@@ -84,8 +90,10 @@ func parseTelemetryOutput(node, out string) NodeTelemetry {
 		t.CPUCores = runtime.NumCPU()
 	}
 	t.LoadAvg = kv["LOAD"]
-	// Load average is a count of runnable/waiting work, not CPU utilization.
-	// Leave CPUPercent unknown until an interval-based sampler is available.
+	// Only report a measured interval, never derive utilization from load.
+	if pct, e := strconv.ParseFloat(kv["CPU_PCT"], 64); e == nil && pct >= 0 && pct <= 100 {
+		t.CPUPercent = &pct
+	}
 
 	if kv["OS"] == "Darwin" {
 		if memBytes, err := strconv.ParseInt(kv["MEM_BYTES"], 10, 64); err == nil && memBytes > 0 {
@@ -115,8 +123,12 @@ func parseTelemetryOutput(node, out string) NodeTelemetry {
 			parts := strings.Split(g, "|")
 			if len(parts) == 3 {
 				t.GPUModel = strings.TrimSpace(parts[0])
-				t.VRAMUsedMB, _ = strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-				t.VRAMTotalMB, _ = strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+				used, e1 := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+				total, e2 := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+				if e1 == nil && e2 == nil && total > 0 && used >= 0 && used <= total {
+					t.VRAMUsedMB = &used
+					t.VRAMTotalMB = total
+				}
 			}
 		}
 	}

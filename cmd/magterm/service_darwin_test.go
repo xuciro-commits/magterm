@@ -149,3 +149,42 @@ func TestUninstallServiceReportsFailedStop(t *testing.T) {
 		t.Fatal("failed uninstall reenabled self-heal")
 	}
 }
+
+func TestDisconnectLocalIntegrations(t *testing.T) {
+	busy := false
+	revoked := 0
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			w.WriteHeader(403)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/update":
+			n := 0
+			if busy {
+				n = 1
+			}
+			_ = json.NewEncoder(w).Encode(map[string]int{"busy_jobs": n, "busy_sessions": 0})
+		case "/api/v1/clients":
+			_ = json.NewEncoder(w).Encode([]engine.Client{{Name: "one"}, {Name: "two"}})
+		case "/api/v1/clients/one/revoke", "/api/v1/clients/two/revoke":
+			if r.Method != "POST" {
+				t.Error("unexpected method")
+			}
+			revoked++
+			_ = json.NewEncoder(w).Encode(map[string]any{"revoked": true, "wiring_outcomes": []map[string]string{{"state": "conflict"}}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer h.Close()
+	remote := gateway.NewRemote(h.URL, "fixture")
+	busy = true
+	if e := disconnectLocalIntegrations(context.Background(), remote); e == nil || revoked != 0 {
+		t.Fatal("busy service disconnected", e)
+	}
+	busy = false
+	if e := disconnectLocalIntegrations(context.Background(), remote); e != nil || revoked != 2 {
+		t.Fatal(e, revoked)
+	}
+}

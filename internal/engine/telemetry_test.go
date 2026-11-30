@@ -34,18 +34,19 @@ OS_VER=Ubuntu 24.04 LTS
 CPU_MODEL=AMD EPYC 7763
 CPU_CORES=4
 LOAD=0.80
+CPU_PCT=31.5
 MEM_KB=8388608 2097152
 GPU=NVIDIA RTX 4090|4096|24576
 DISK_KB=104857600 26214400 25%
 `
 	got := parseTelemetryOutput("la-server", raw)
-	if got.CPUModel != "AMD EPYC 7763" || got.CPUPercent != nil {
+	if got.CPUModel != "AMD EPYC 7763" || got.CPUPercent == nil || *got.CPUPercent != 31.5 {
 		t.Fatalf("unexpected cpu: %+v", got)
 	}
 	if got.MemTotalMB != 8192 || got.MemUsedMB != 2048 || got.MemPercent == nil || *got.MemPercent != 25 {
 		t.Fatalf("unexpected mem: %+v", got)
 	}
-	if got.GPUModel != "NVIDIA RTX 4090" || got.VRAMUsedMB != 4096 || got.VRAMTotalMB != 24576 || got.VRAMUnified {
+	if got.GPUModel != "NVIDIA RTX 4090" || got.VRAMUsedMB == nil || *got.VRAMUsedMB != 4096 || got.VRAMTotalMB != 24576 || got.VRAMUnified {
 		t.Fatalf("unexpected gpu: %+v", got)
 	}
 	if got.DiskTotalGB != 100 || got.DiskUsedGB != 25 || got.DiskPercent == nil || *got.DiskPercent != 25 {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"magterm/internal/engine"
@@ -156,6 +157,82 @@ func waitLaunchdUnloaded(ctx context.Context, target string) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// Disconnect is explicitly opt-in: it revokes all local gateway clients
+// through the same audited API as the console. Never send the admin token
+// to an arbitrary MAGTERM_URL or overwrite conflicting host config.
+func runUninstall(args []string) error {
+	if len(args) == 0 {
+		return uninstall()
+	}
+	if len(args) != 1 || args[0] != "--disconnect" {
+		return errors.New("uninstall [--disconnect]")
+	}
+	token, e := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token"))
+	if e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	remote := gateway.NewRemote(defaultURL, strings.TrimSpace(string(token)))
+	if e = disconnectLocalIntegrations(ctx, remote); e != nil {
+		return e
+	}
+	if e = uninstall(); e != nil {
+		return e
+	}
+	fmt.Println("已撤销本机网关接入并移除服务；保留数据、历史和有冲突的宿主配置。关闭 Magterm 后可删除 App。")
+	return nil
+}
+
+func disconnectLocalIntegrations(ctx context.Context, remote gateway.Remote) error {
+	raw, e := remote.Request(ctx, http.MethodGet, "/api/v1/update", nil)
+	if e != nil {
+		return e
+	}
+	var busy struct {
+		BusyJobs     int `json:"busy_jobs"`
+		BusySessions int `json:"busy_sessions"`
+	}
+	if e = json.Unmarshal(raw, &busy); e != nil {
+		return e
+	}
+	if busy.BusyJobs > 0 || busy.BusySessions > 0 {
+		return errors.New("仍有执行任务或会话，请先安全结束后再解除接入")
+	}
+	raw, e = remote.Request(ctx, http.MethodGet, "/api/v1/clients", nil)
+	if e != nil {
+		return e
+	}
+	var clients []engine.Client
+	if e = json.Unmarshal(raw, &clients); e != nil {
+		return e
+	}
+	var failed []error
+	for _, c := range clients {
+		raw, e = remote.Request(ctx, http.MethodPost, "/api/v1/clients/"+url.PathEscape(c.Name)+"/revoke", nil)
+		if e != nil {
+			failed = append(failed, fmt.Errorf("撤销 %s: %w", c.Name, e))
+			continue
+		}
+		var result struct {
+			Revoked bool `json:"revoked"`
+			Wiring  []struct {
+				State string `json:"state"`
+			} `json:"wiring_outcomes"`
+		}
+		if e = json.Unmarshal(raw, &result); e != nil || !result.Revoked {
+			failed = append(failed, fmt.Errorf("接入 %s 撤销未确认", c.Name))
+			continue
+		}
+		for _, w := range result.Wiring {
+			if w.State != "restored" {
+				fmt.Printf("接入 %s: 配置 %s，保留原文件供检查\n", c.Name, w.State)
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // The service plist is the explicit installation decision. Removing it first
