@@ -228,6 +228,7 @@ type Store struct {
 	Mux               *SSHControlPool
 	Broker            *StreamBroker
 	ownsMux           bool
+	sudoFileVault     bool
 }
 
 func DefaultDir() string {

@@ -915,7 +915,23 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 
 func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, ws *workerEventState, onPromptMark func(int, string)) error {
 	pidFile := "/tmp/qr-pid-" + id[:16]
+	sudoPass := ""
+	if !j.Persistent && CommandUsesSudo(j.Spec) && s.NodeSudoEnabled(n.Name) {
+		if pw, ok := s.readSudoPassword(n.Name); ok && pw != "" {
+			sudoPass = pw
+		}
+	}
+	hasSudoPass := sudoPass != ""
 	var script strings.Builder
+	if hasSudoPass {
+		script.WriteString("_mt_sd=$(mktemp -d) && chmod 700 \"$_mt_sd\"\n")
+		script.WriteString("trap 'rm -rf \"$_mt_sd\"' EXIT HUP INT TERM\n")
+		script.WriteString("IFS= read -r _mt_sp\n")
+		script.WriteString("printf '#!/bin/sh\\nprintf \x27%%s\\\\n\x27 %s\\n' \"$_mt_sp\" > \"$_mt_sd/askpass\" && chmod 700 \"$_mt_sd/askpass\"\n")
+		script.WriteString("printf '#!/bin/sh\\nexec /usr/bin/sudo -A \"$@\"\\n' > \"$_mt_sd/sudo\" && chmod 700 \"$_mt_sd/sudo\"\n")
+		script.WriteString("unset _mt_sp\n")
+		script.WriteString("export SUDO_ASKPASS=\"$_mt_sd/askpass\" PATH=\"$_mt_sd:$PATH\"\n")
+	}
 	script.WriteString(buildRemoteEnvExports(j.Spec.Env))
 	script.WriteString(buildRemoteCdSnippet(n.DefaultCwd, j.Spec.Cwd) + " || exit 126\n")
 	if j.Persistent {
@@ -936,6 +952,10 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 		script.WriteString("ec=$?; rm -f " + shellQuote(pidFile) + "; exit $ec\n")
 	}
 
+	if hasSudoPass {
+		prefix := append([]byte(shellQuote(sudoPass)), '\n')
+		initStdin = append(prefix, initStdin...)
+	}
 	needStdin := j.Mode == "stream" || j.Persistent || len(initStdin) > 0
 	args := []string{"-T"}
 	if !needStdin {
@@ -1130,10 +1150,20 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	remDirExpr := `"$HOME/.cache/magterm-remote/` + id + `"`
 	keepLiveStdin := (j.Mode == "stream" || j.Persistent) && !j.Spec.StdinEOF
 	hasStaticStdin := !keepLiveStdin && len(initStdin) > 0
+	sudoPass := ""
+	if CommandUsesSudo(j.Spec) && s.NodeSudoEnabled(n.Name) {
+		if pw, ok := s.readSudoPassword(n.Name); ok && pw != "" {
+			sudoPass = pw
+		}
+	}
+	hasSudoPass := sudoPass != ""
 
 	var runSh strings.Builder
 	runSh.WriteString("#!/bin/sh\n")
 	runSh.WriteString("d=" + remDirExpr + "\n")
+	if hasSudoPass {
+		runSh.WriteString("export SUDO_ASKPASS=\"$d/askpass\" PATH=\"$d:$PATH\"\n")
+	}
 	runSh.WriteString(buildRemoteEnvExports(j.Spec.Env))
 	runSh.WriteString(buildRemoteCdSnippet(n.DefaultCwd, j.Spec.Cwd) + " || { echo 126 > \"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"; exit 126; }\n")
 
@@ -1160,6 +1190,9 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	runSh.WriteString("( " + cmdBody + " ) " + stdinRedir + " >\"$d/out\" 2>\"$d/err\" &\n")
 	runSh.WriteString("child=$!\necho \"$child\" > \"$d/child.pid\"\nwait \"$child\"\nec=$?\n")
 	runSh.WriteString("if [ -f \"$d/keeper.pid\" ]; then kill $(cat \"$d/keeper.pid\" 2>/dev/null) 2>/dev/null || true; fi\n")
+	if hasSudoPass {
+		runSh.WriteString("rm -f \"$d/askpass\" \"$d/sudo\"\n")
+	}
 	runSh.WriteString("echo \"$ec\" > \"$d/exit.tmp\" && mv \"$d/exit.tmp\" \"$d/exit\"\n")
 
 	var boot strings.Builder
@@ -1168,6 +1201,12 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	boot.WriteString("mkdir -p \"$d\" && chmod 700 \"$d\"\n")
 	boot.WriteString(": > \"$d/out\"; : > \"$d/err\"\n")
 	boot.WriteString("(" + buildRemoteCdSnippet(n.DefaultCwd, j.Spec.Cwd) + " && pwd -P > \"$d/cwd\") || { rm -rf \"$d\"; echo 'MT_ERR:工作目录不存在'; exit 126; }\n")
+	if hasSudoPass {
+		boot.WriteString("IFS= read -r _mt_sp\n")
+		boot.WriteString("printf '#!/bin/sh\\nprintf \x27%%s\\\\n\x27 %s\\n' \"$_mt_sp\" > \"$d/askpass\" && chmod 700 \"$d/askpass\"\n")
+		boot.WriteString("printf '#!/bin/sh\\nexec /usr/bin/sudo -A \"$@\"\\n' > \"$d/sudo\" && chmod 700 \"$d/sudo\"\n")
+		boot.WriteString("unset _mt_sp\n")
+	}
 	if hasStaticStdin {
 		boot.WriteString("cat > \"$d/in.data\"\n")
 	}
@@ -1181,8 +1220,9 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	boot.WriteString("(trap '' HUP; exec sh \"$d/run.sh\" </dev/null >/dev/null 2>&1) &\nsup=$!\necho \"$sup\" > \"$d/sup.pid\"\n")
 	boot.WriteString("printf 'PID=%s\\nCWD=%s\\n' \"$sup\" \"$(cat \"$d/cwd\")\"\n")
 
+	needLaunchStdin := hasStaticStdin || hasSudoPass
 	lArgs := []string{"-T"}
-	if !hasStaticStdin {
+	if !needLaunchStdin {
 		lArgs = append(lArgs, "-n")
 	}
 	lArgs = append(lArgs, s.Mux.MuxArgs(n, true)...)
@@ -1191,7 +1231,15 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	launchCtx, launchCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	lCmd := exec.CommandContext(launchCtx, sshBin, lArgs...)
 	lCmd.Env = cleanEnv()
-	if hasStaticStdin {
+	if hasSudoPass {
+		var payload bytes.Buffer
+		payload.WriteString(shellQuote(sudoPass))
+		payload.WriteByte('\n')
+		if hasStaticStdin {
+			payload.Write(initStdin)
+		}
+		lCmd.Stdin = &payload
+	} else if hasStaticStdin {
 		lCmd.Stdin = bytes.NewReader(initStdin)
 	}
 	launchOut, launchErr := lCmd.CombinedOutput()

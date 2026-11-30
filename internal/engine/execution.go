@@ -662,6 +662,14 @@ func (s *Store) Worker(id string) error {
 	}
 
 	envBase := mergeEnv(LoginEnv(), j.Spec.Env)
+	if CommandUsesSudo(j.Spec) && s.NodeSudoEnabled("local") {
+		if pw, ok := s.readSudoPassword("local"); ok && pw != "" {
+			if sudoDir, cleanup, err := PrepareLocalSudoShim(pw); err == nil {
+				defer cleanup()
+				envBase = injectLocalSudoEnv(envBase, sudoDir)
+			}
+		}
+	}
 
 	var (
 		cmd         *exec.Cmd

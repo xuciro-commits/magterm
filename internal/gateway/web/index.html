@@ -817,17 +817,25 @@
     </div>
   </div>
 
-  <dialog id="sudo-dialog" class="cmdk-dialog update-dialog" aria-labelledby="sudo-title">
-    <div class="update-head"><strong id="sudo-title">允许直接 sudo</strong></div>
-    <p class="hint" id="sudo-description"></p>
-    <p class="hint" id="sudo-status" role="status" aria-live="polite"></p>
-    <div class="update-actions">
-      <div class="update-actions-right">
-        <button type="button" class="secondary" id="sudo-cancel" autofocus>取消</button>
-        <button type="button" class="primary" id="sudo-confirm">验证并开启</button>
+  <div id="sudo-backdrop" class="cmdk-backdrop" hidden>
+    <div id="sudo-dialog" class="cmdk-dialog update-dialog" role="dialog" aria-modal="true" aria-labelledby="sudo-title">
+      <div class="update-head">
+        <strong id="sudo-title">开启管理员权限</strong>
+        <span class="ag-ver" id="sudo-node"></span>
       </div>
+      <p class="hint" id="sudo-description" style="margin:6px 0 10px">首次开启需验证一次管理员密码，验证通过后自动加密存入系统钥匙串，以后随手开关即可。</p>
+      <form id="sudo-form">
+        <input id="sudo-password" type="password" autocomplete="current-password" required placeholder="输入管理员密码" style="width:100%;margin-bottom:8px">
+        <p class="hint" id="sudo-status" role="status" aria-live="polite" style="margin:0 0 10px"></p>
+        <div class="update-actions">
+          <div class="update-actions-right">
+            <button type="button" class="secondary" id="sudo-cancel">取消</button>
+            <button type="submit" class="primary" id="sudo-confirm">验证并开启</button>
+          </div>
+        </div>
+      </form>
     </div>
-  </dialog>
+  </div>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 </body>

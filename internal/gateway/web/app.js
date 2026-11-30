@@ -818,8 +818,8 @@ function renderNodesMatrix() {
     if (me?.admin && (n.is_local || ["ssh", "reliable_ssh"].includes(n.mode))) {
       const sudoBtn = node("button", undefined, "sudo-toggle" + (n.sudo_enabled ? " on" : ""));
       sudoBtn.type = "button";
-      sudoBtn.title = n.sudo_enabled ? "已允许直接 sudo 命令（点击关闭）；非 OS 沙箱" : "验证系统已有非交互 sudo 权限；不保存密码";
-      sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "直接 sudo · 已开" : "直接 sudo"));
+      sudoBtn.title = n.sudo_enabled ? "已开启管理员权限（点击关闭）" : "点击开启管理员权限（免密直接开，需密码时弹窗验证一次）";
+      sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "管理员权限 · 已开" : "管理员权限"));
       sudoBtn.disabled = sudoRequests.has(n.name);
       if (sudoBtn.disabled) sudoBtn.lastChild.textContent = "验证中…";
       sudoBtn.onclick = () => toggleNodeSudo(n, sudoBtn);
@@ -3211,57 +3211,81 @@ try {
 } catch {}
 
 /* ==================== NODE SUDO PRIVILEGE TOGGLE ==================== */
-function toggleNodeSudo(n,btn) {
-  if (sudoRequests.has(n.name)) return;
-  if (n.sudo_enabled) return changeNodeSudo(n.name, false);
-  const dialog = $("sudo-dialog");
-  if (dialog.open) return;
-  sudoTarget = n.name;
-  $("sudo-title").textContent = "允许「" + (n.label || n.name) + "」直接 sudo";
-  $("sudo-description").textContent = "检查当前执行通道是否已获系统 sudo 授权；不修改系统权限，不保存密码。";
-  $("sudo-status").textContent = "";
-  $("sudo-confirm").disabled = false;
-  $("sudo-cancel").disabled = false;
-  dialog.showModal();
-  $("sudo-cancel").focus();
+function closeSudoModal() {
+  const b = $("sudo-backdrop");
+  if (b) b.hidden = true;
+  sudoTarget = null;
+  if ($("sudo-password")) $("sudo-password").value = "";
+  if ($("sudo-status")) { $("sudo-status").textContent = ""; $("sudo-status").style.color = ""; }
 }
 
-async function changeNodeSudo(name, enabled) {
-  if (sudoRequests.has(name)) return;
-  sudoRequests.add(name);
+function openSudoModal(n) {
+  const b = $("sudo-backdrop");
+  if (!b) return;
+  sudoTarget = n.name;
+  $("sudo-title").textContent = "开启「" + (n.label || n.name) + "」管理员权限";
+  if ($("sudo-node")) $("sudo-node").textContent = n.name;
+  $("sudo-password").value = "";
+  $("sudo-status").textContent = "";
+  $("sudo-status").style.color = "";
+  $("sudo-confirm").disabled = false;
+  $("sudo-cancel").disabled = false;
+  b.hidden = false;
+  setTimeout(() => $("sudo-password")?.focus(), 30);
+}
+
+async function toggleNodeSudo(n) {
+  if (!n || sudoRequests.has(n.name)) return;
+  const next = !n.sudo_enabled;
+  sudoRequests.add(n.name);
   clearError();
   renderNodesMatrix();
   try {
-    const res = await api("/nodes/" + encodeURIComponent(name) + "/sudo", "PUT", {enabled});
-    const current = fleetNodes.find(n => n.name === name);
+    const res = await api("/nodes/" + encodeURIComponent(n.name) + "/sudo", "PUT", { enabled: next });
+    if (res?.needs_password) {
+      openSudoModal(n);
+      return;
+    }
+    const current = fleetNodes.find(x => x.name === n.name);
     if (current) current.sudo_enabled = !!res.enabled;
-    toast(res.enabled ? "已允许直接 sudo 命令" : "已关闭直接 sudo 命令");
-    return true;
+    toast(res.enabled ? ("已开启「" + (n.label || n.name) + "」管理员权限") : ("已关闭「" + (n.label || n.name) + "」管理员权限"));
   } catch (e) {
-    if (enabled && $("sudo-dialog").open && sudoTarget === name) {
-      $("sudo-status").textContent = e.message || "验证失败";
-    } else showError(e);
-    return false;
+    showError(e);
   } finally {
-    sudoRequests.delete(name);
+    sudoRequests.delete(n.name);
     renderNodesMatrix();
   }
 }
 
-$("sudo-cancel").onclick = () => $("sudo-dialog").close();
-$("sudo-dialog").addEventListener("cancel", e => {
-  if (sudoRequests.has(sudoTarget)) e.preventDefault();
-});
-$("sudo-dialog").addEventListener("close", () => { sudoTarget = null; });
-$("sudo-confirm").onclick = async () => {
+$("sudo-cancel").onclick = () => { if (!sudoRequests.has(sudoTarget)) closeSudoModal(); };
+$("sudo-backdrop").onclick = e => { if (e.target === $("sudo-backdrop") && !sudoRequests.has(sudoTarget)) closeSudoModal(); };
+$("sudo-form").onsubmit = async e => {
+  e.preventDefault();
   const name = sudoTarget;
   if (!name || sudoRequests.has(name)) return;
+  const pw = $("sudo-password").value;
+  if (!pw) return;
+  sudoRequests.add(name);
   $("sudo-confirm").disabled = true;
   $("sudo-cancel").disabled = true;
-  $("sudo-status").textContent = "正在验证目标系统权限…";
-  if (await changeNodeSudo(name, true)) $("sudo-dialog").close();
-  $("sudo-confirm").disabled = false;
-  $("sudo-cancel").disabled = false;
+  $("sudo-status").style.color = "";
+  $("sudo-status").textContent = "正在验证管理员密码…";
+  try {
+    const res = await api("/nodes/" + encodeURIComponent(name) + "/sudo", "PUT", { enabled: true, password: pw });
+    const current = fleetNodes.find(x => x.name === name);
+    if (current) current.sudo_enabled = !!res.enabled;
+    closeSudoModal();
+    toast("已验证并开启管理员权限");
+  } catch (err) {
+    $("sudo-status").style.color = "var(--red)";
+    $("sudo-status").textContent = err.message || "验证失败，请重试";
+    $("sudo-password").select();
+  } finally {
+    sudoRequests.delete(name);
+    $("sudo-confirm").disabled = false;
+    $("sudo-cancel").disabled = false;
+    renderNodesMatrix();
+  }
 };
 
 // Fix ⌘R / Ctrl+R page reload inside native WKWebView desktop window.
