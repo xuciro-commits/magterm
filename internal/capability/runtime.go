@@ -97,7 +97,9 @@ func (r *Runtime) WithTransport(ctx context.Context, key string, transport func(
 		if e != nil {
 			return e
 		}
-		c, e := client.Connect(ctx, tr, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
+		connectCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+		c, e := client.Connect(connectCtx, tr, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
+		cancel()
 		if e != nil {
 			return e
 		}

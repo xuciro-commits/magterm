@@ -610,6 +610,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if v.ID == "" {
 				return ToolReply{}, errors.New("请提供目标任务或会话 id")
 			}
+			if strings.HasPrefix(v.ID, "mcpjob-") {
+				return mcpJobIO(ctx, s, p, execNode, v, dispatchStart)
+			}
 			if typedEncoding(v.Encoding) && (v.Stdin != "" || v.StdinBase64 != "" || v.Signal != "" || v.EOF) {
 				return ToolReply{}, errors.New("typed io is read-only")
 			}
@@ -723,7 +726,22 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			now := time.Now().UnixMilli()
 			var lines []string
+			rpcJobs, e := s.MCPJobs(p, nodeFilter, v.State == "active", limit)
+			if e != nil {
+				return ToolReply{}, e
+			}
+			for _, j := range rpcJobs {
+				lines = append(lines, fmt.Sprintf("id=%s kind=mcp state=%s node=%s operation=%q elapsed=%s", j.ID, j.State, j.Node, j.Operation, formatElapsed(func() int64 {
+					if j.Active() {
+						return now - j.Created
+					}
+					return j.Updated - j.Created
+				}())))
+			}
 			for _, j := range list {
+				if len(lines) >= limit {
+					break
+				}
 				if v.State == "active" && !j.Active() {
 					continue
 				}

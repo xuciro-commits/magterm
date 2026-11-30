@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"magterm/internal/mcp/jsonrpc"
 )
@@ -452,6 +453,20 @@ func (s *Server) decodeRequest(ss *ServerSession, method string, raw json.RawMes
 }
 
 func (s *Server) handleNotification(ctx context.Context, ss *ServerSession, msg rpcMessage) {
+	if msg.Method == "notifications/cancelled" && ss.conn != nil {
+		var v struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(msg.Params, &v) == nil {
+			ss.requestMu.Lock()
+			cancel := ss.requests[string(v.RequestID)]
+			ss.requestMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+		}
+		return
+	}
 	if msg.Method == "notifications/initialized" {
 		ss.initialized.Store(true)
 		if s.opts.InitializedHandler != nil {
@@ -500,6 +515,8 @@ type ServerSession struct {
 	done         chan struct{}
 	initialized  atomic.Bool
 	toolsChanged chan struct{}
+	requestMu    sync.Mutex
+	requests     map[string]context.CancelFunc
 }
 
 func (s *Server) Connect(ctx context.Context, t Transport, _ *ServerSessionOptions) (*ServerSession, error) {
@@ -514,6 +531,7 @@ func (s *Server) Connect(ctx context.Context, t Transport, _ *ServerSessionOptio
 		cancel:       cancel,
 		done:         make(chan struct{}),
 		toolsChanged: make(chan struct{}, 1),
+		requests:     map[string]context.CancelFunc{},
 	}
 	s.mu.Lock()
 	s.sessions[ss] = struct{}{}
@@ -556,8 +574,8 @@ func (ss *ServerSession) loop(ctx context.Context) {
 		ss.server.mu.Lock()
 		delete(ss.server.sessions, ss)
 		ss.server.mu.Unlock()
-		wg.Wait()
 		ss.cancel()
+		wg.Wait()
 		_ = ss.conn.Close()
 		close(ss.done)
 	}()
@@ -571,10 +589,25 @@ func (ss *ServerSession) loop(ctx context.Context) {
 			continue
 		}
 		if msg.isRequest() {
+			requestCtx, cancel := context.WithCancel(ctx)
+			key := string(msg.ID)
+			ss.requestMu.Lock()
+			if _, exists := ss.requests[key]; exists {
+				ss.requestMu.Unlock()
+				cancel()
+				continue
+			}
+			ss.requests[key] = cancel
+			ss.requestMu.Unlock()
 			wg.Add(1)
 			go func(m rpcMessage) {
 				defer wg.Done()
-				reply := ss.server.handleRequest(ctx, ss, m)
+				defer cancel()
+				defer func() { ss.requestMu.Lock(); delete(ss.requests, key); ss.requestMu.Unlock() }()
+				reply := ss.server.handleRequest(requestCtx, ss, m)
+				if requestCtx.Err() != nil {
+					return
+				}
 				if err := ss.conn.Write(ctx, reply); err == nil && reply.Error == nil && m.Method == "server/discover" {
 					ss.initialized.Store(true)
 				}
@@ -771,6 +804,23 @@ func (cs *ClientSession) notify(ctx context.Context, method string, params any) 
 	return cs.conn.Write(ctx, rpcMessage{JSONRPC: "2.0", Method: method, Params: raw})
 }
 
+// Cancellation is best effort. A peer may ignore it or have already
+// committed side effects. Bound the notification wait even on a blocked pipe.
+func (cs *ClientSession) cancelRequest(id json.RawMessage) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cs.notify(ctx, "notifications/cancelled", map[string]any{"requestId": id, "reason": "request cancelled"})
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		_ = cs.conn.Close()
+	}
+}
+
 func (cs *ClientSession) call(ctx context.Context, method string, params any, out any) error {
 	id := cs.nextID.Add(1)
 	rawID, _ := json.Marshal(id)
@@ -805,6 +855,9 @@ func (cs *ClientSession) call(ctx context.Context, method string, params any, ou
 	cs.mu.Unlock()
 
 	if err := cs.conn.Write(ctx, rpcMessage{JSONRPC: "2.0", ID: rawID, Method: method, Params: rawParams}); err != nil {
+		if ctx.Err() != nil && method != "initialize" && method != "server/discover" {
+			cs.cancelRequest(rawID)
+		}
 		cs.mu.Lock()
 		delete(cs.pending, key)
 		cs.mu.Unlock()
@@ -815,6 +868,9 @@ func (cs *ClientSession) call(ctx context.Context, method string, params any, ou
 		cs.mu.Lock()
 		delete(cs.pending, key)
 		cs.mu.Unlock()
+		if method != "initialize" && method != "server/discover" {
+			cs.cancelRequest(rawID)
+		}
 		return ctx.Err()
 	case reply, ok := <-ch:
 		if !ok {

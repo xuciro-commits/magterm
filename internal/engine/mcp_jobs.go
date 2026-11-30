@@ -1,0 +1,309 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// MCP calls are RPC jobs, not shell processes. Their result is persisted as
+// the original typed wire payload; an interrupted call is never replayed.
+type MCPJob struct {
+	ID               string
+	Actor            string
+	Node             string
+	Capability       string
+	Operation        string
+	Revision         int64
+	State            string
+	Created, Updated int64
+	Result           []byte
+	Error            string
+}
+
+func (j MCPJob) Active() bool { return j.State == "running" }
+
+type MCPJobRuntime struct {
+	mu      sync.Mutex
+	running map[string]context.CancelFunc
+	closed  bool
+	wg      sync.WaitGroup
+}
+
+const mcpJobCols = "id,actor,node,capability,operation,revision,state,created,updated"
+
+func scanMCPJob(row interface{ Scan(...any) error }, payload bool) (MCPJob, error) {
+	var j MCPJob
+	fields := []any{&j.ID, &j.Actor, &j.Node, &j.Capability, &j.Operation, &j.Revision, &j.State, &j.Created, &j.Updated}
+	if payload {
+		fields = append(fields, &j.Result, &j.Error)
+	}
+	e := row.Scan(fields...)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = ErrNotFound
+	}
+	return j, e
+}
+
+// Only the daemon holding the data-dir lock calls this on startup.
+func (s *Store) RecoverMCPJobs() error {
+	_, e := s.DB.Exec("UPDATE mcp_jobs SET state='interrupted',error='gateway restarted; remote outcome unknown',updated=? WHERE state='running'", time.Now().UnixMilli())
+	return e
+}
+func (s *Store) MCPJob(p Principal, id string) (MCPJob, error) {
+	fresh, e := s.CurrentCapabilityPrincipal(p)
+	if e != nil {
+		return MCPJob{}, e
+	}
+	j, e := scanMCPJob(s.DB.QueryRow("SELECT "+mcpJobCols+",result,error FROM mcp_jobs WHERE id=?", id), true)
+	if e != nil {
+		return j, e
+	}
+	if (!fresh.Admin && j.Actor != fresh.Name) || !fresh.AllowsNode(j.Node) {
+		return MCPJob{}, ErrDenied
+	}
+	return j, nil
+}
+func (s *Store) MCPJobs(p Principal, node string, active bool, limit int) ([]MCPJob, error) {
+	fresh, e := s.CurrentCapabilityPrincipal(p)
+	if e != nil {
+		return nil, e
+	}
+	q := "SELECT " + mcpJobCols + " FROM mcp_jobs WHERE 1=1"
+	var args []any
+	if !fresh.Admin {
+		q += " AND actor=?"
+		args = append(args, fresh.Name)
+	}
+	if node != "" && node != "*" {
+		q += " AND node=?"
+		args = append(args, node)
+	}
+	if active {
+		q += " AND state='running'"
+	}
+	q += " ORDER BY (state='running') DESC,created DESC LIMIT ?"
+	args = append(args, limit)
+	rows, e := s.DB.Query(q, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var out []MCPJob
+	for rows.Next() {
+		j, e := scanMCPJob(rows, false)
+		if e != nil {
+			return nil, e
+		}
+		if fresh.AllowsNode(j.Node) {
+			out = append(out, j)
+		}
+	}
+	return out, rows.Err()
+}
+func (s *Store) StartMCPJob(p Principal, cfg MCPServer, operation, requestID, fingerprint string, timeout time.Duration, authorize func() error, run func(context.Context) ([]byte, bool, error)) (MCPJob, bool, error) {
+	rt := &s.MCPJobRuntime
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.closed {
+		return MCPJob{}, false, errors.New("MCP job runtime closed")
+	}
+	if e := authorize(); e != nil {
+		return MCPJob{}, false, e
+	}
+	if len(requestID) > 256 {
+		return MCPJob{}, false, errors.New("invalid request id")
+	}
+	if requestID != "" {
+		var id, old string
+		e := s.DB.QueryRow("SELECT id,fingerprint FROM mcp_jobs WHERE actor=? AND request_id=?", p.Name, requestID).Scan(&id, &old)
+		if e == nil {
+			if old != fingerprint {
+				return MCPJob{}, false, errors.New("request id reused with different MCP invocation")
+			}
+			j, e := s.MCPJob(p, id)
+			return j, true, e
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return MCPJob{}, false, e
+		}
+	}
+	if len(rt.running) >= MaxActive {
+		return MCPJob{}, false, ErrCapacity
+	}
+	// Bound retained result bytes while keeping request identities as tombstones.
+	// Never replay a completed RPC just because its payload has expired.
+	if _, e := s.DB.Exec("UPDATE mcp_jobs SET result=NULL,error=CASE WHEN result IS NOT NULL THEN 'retained job metadata; result expired' ELSE error END WHERE state<>'running' AND result IS NOT NULL AND id NOT IN (SELECT id FROM mcp_jobs WHERE state<>'running' ORDER BY updated DESC LIMIT 63)"); e != nil {
+		return MCPJob{}, false, e
+	}
+	id, e := Random(16)
+	if e != nil {
+		return MCPJob{}, false, e
+	}
+	j := MCPJob{ID: "mcpjob-" + id, Actor: p.Name, Node: cfg.Node, Capability: cfg.ID, Operation: operation, Revision: cfg.Revision, State: "running", Created: time.Now().UnixMilli()}
+	j.Updated = j.Created
+	if _, e = s.DB.Exec("INSERT INTO mcp_jobs(id,actor,node,capability,operation,revision,request_id,fingerprint,state,created,updated) VALUES(?,?,?,?,?,?,?,?,'running',?,?)", j.ID, j.Actor, j.Node, j.Capability, j.Operation, j.Revision, requestID, fingerprint, j.Created, j.Updated); e != nil {
+		return MCPJob{}, false, e
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if timeout > 0 {
+		var deadlineCancel context.CancelFunc
+		ctx, deadlineCancel = context.WithTimeout(ctx, timeout)
+		baseCancel := cancel
+		cancel = func() { deadlineCancel(); baseCancel() }
+	}
+	if rt.running == nil {
+		rt.running = map[string]context.CancelFunc{}
+	}
+	rt.running[j.ID] = cancel
+	rt.wg.Add(1)
+	go func() {
+		defer rt.wg.Done()
+		defer cancel()
+		stop := make(chan struct{})
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if authorize() != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+		result, failed, err := run(ctx)
+		close(stop)
+		<-watchDone
+		state, msg := "succeeded", ""
+		if err != nil {
+			state = "failed"
+			msg = err.Error()
+		}
+		if failed {
+			state = "failed"
+		}
+		if ctx.Err() != nil {
+			result = nil
+			msg = "RPC cancelled locally; downstream side effects may already have occurred"
+			state = "cancelled"
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				state = "timed_out"
+			}
+		}
+		if e := authorize(); e != nil {
+			result = nil
+			state = "cancelled"
+			msg = "authorization or configuration changed; remote outcome unknown"
+		}
+		if len(result) > 4<<20 {
+			result = nil
+			state = "failed"
+			msg = "MCP result exceeds transport limit"
+		}
+		if len(msg) > 1024 {
+			msg = msg[:1024]
+		}
+		// Persist before releasing the active slot. No result is fabricated on error.
+		_, _ = s.DB.Exec("UPDATE mcp_jobs SET state=?,result=?,error=?,updated=? WHERE id=? AND state='running'", state, result, msg, time.Now().UnixMilli(), j.ID)
+		rt.mu.Lock()
+		delete(rt.running, j.ID)
+		rt.mu.Unlock()
+	}()
+	return j, false, nil
+}
+func (s *Store) CancelMCPJob(p Principal, id string) error {
+	j, e := s.MCPJob(p, id)
+	if e != nil {
+		return e
+	}
+	if !j.Active() {
+		return nil
+	}
+	rt := &s.MCPJobRuntime
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if cancel := rt.running[id]; cancel != nil {
+		cancel()
+		return nil
+	}
+	return fmt.Errorf("MCP job has no active lease; remote outcome unknown")
+}
+func (s *Store) WaitMCPJob(ctx context.Context, p Principal, id string, waitMs int) (MCPJob, error) {
+	j, e := s.MCPJob(p, id)
+	if e != nil || !j.Active() || waitMs <= 0 {
+		return j, e
+	}
+	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+	defer timer.Stop()
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return j, ctx.Err()
+		case <-timer.C:
+			return s.MCPJob(p, id)
+		case <-ticker.C:
+			j, e = s.MCPJob(p, id)
+			if e != nil || !j.Active() {
+				return j, e
+			}
+		}
+	}
+}
+func (r *MCPJobRuntime) Close() {
+	r.mu.Lock()
+	r.closed = true
+	for _, cancel := range r.running {
+		cancel()
+	}
+	r.mu.Unlock()
+	r.wg.Wait()
+}
+
+// Cancel active jobs immediately at explicit grant/revoke/config changes. The
+// periodic live authorization check covers workspace and node policy changes.
+func (s *Store) CancelMCPJobsFor(actor, capability string) {
+	q := "SELECT id FROM mcp_jobs WHERE state='running'"
+	var args []any
+	if actor != "" {
+		q += " AND actor=?"
+		args = append(args, actor)
+	}
+	if capability != "" {
+		q += " AND capability=?"
+		args = append(args, capability)
+	}
+	rows, e := s.DB.Query(q, args...)
+	if e != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	rt := &s.MCPJobRuntime
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, id := range ids {
+		if cancel := rt.running[id]; cancel != nil {
+			cancel()
+		}
+	}
+}

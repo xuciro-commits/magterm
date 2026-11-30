@@ -1663,6 +1663,9 @@ loop:
 // MCPCommand uses the same SSH control socket as terminal execution, without
 // PTY, stdin suppression, login-shell banners, or a remote Magterm install.
 func (s *Store) MCPCommand(n Node, program string, argv []string) (*exec.Cmd, error) {
+	return s.MCPCommandConfig(n, program, argv, "", nil)
+}
+func (s *Store) MCPCommandConfig(n Node, program string, argv []string, cwd string, env map[string]string) (*exec.Cmd, error) {
 	if !n.IsNativeSSH() || s.Mux == nil {
 		return nil, ErrDenied
 	}
@@ -1676,7 +1679,22 @@ func (s *Store) MCPCommand(n Node, program string, argv []string) (*exec.Cmd, er
 	}
 	args := append([]string{"-T"}, s.Mux.MuxArgs(n, true)...)
 	// Use a POSIX shell explicitly for quoting and preserve stdin/stdout as JSON-RPC.
-	remote := "exec " + strings.Join(words, " ")
+	remote := "exec "
+	if cwd != "" {
+		remote = "cd " + shellQuote(cwd) + " && exec "
+	}
+	if len(env) > 0 {
+		remote += "env "
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			remote += shellQuote(k+"="+env[k]) + " "
+		}
+	}
+	remote += strings.Join(words, " ")
 	args = append(args, "--", n.SSHTarget, "/bin/sh -c "+shellQuote(remote))
 	cmd := exec.Command(ssh, args...)
 	cmd.Env = cleanEnv()

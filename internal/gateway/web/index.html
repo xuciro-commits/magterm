@@ -661,11 +661,11 @@
           <div id="mcp-library" hidden>
             <div class="cap-controls lib-filters"><strong>共享服务器</strong><button type="button" class="primary" id="mcp-add">＋ 添加 MCP</button></div>
             <form id="mcp-form" class="editor-card" hidden>
-              <div class="card-head"><h3>添加 MCP 服务器</h3><button class="quiet" type="button" id="mcp-cancel">取消</button></div>
+              <div class="card-head"><h3 id="mcp-form-title">添加 MCP 服务器</h3><button class="quiet" type="button" id="mcp-cancel">取消</button></div>
               <div class="form-row two-col"><label>名称<input id="mcp-name" required maxlength="100" placeholder="我的工具"></label><label>连接方式<select id="mcp-transport"><option value="stdio">本机程序</option><option value="http">HTTP 服务</option><option value="ssh">远端程序（SSH）</option></select></label></div>
               <div id="mcp-ssh-fields" hidden><label>执行终端<select id="mcp-node"></select></label></div>
-              <div id="mcp-stdio-fields"><label>启动程序<input id="mcp-command" required placeholder="/path/to/server"></label><label>启动参数（每行一个）<textarea id="mcp-args" rows="3" placeholder="--stdio"></textarea></label></div>
-              <div id="mcp-http-fields" hidden><label>服务地址<input id="mcp-endpoint" type="url" placeholder="https://example.com/mcp"></label><label>访问令牌（可选）<input id="mcp-bearer" type="password" autocomplete="off"></label></div>
+              <div id="mcp-stdio-fields"><label>启动程序<input id="mcp-command" required placeholder="/path/to/server"></label><label>启动参数（每行一个）<textarea id="mcp-args" rows="3" placeholder="--stdio"></textarea></label><label>工作目录（可选，绝对路径）<input id="mcp-cwd" placeholder="/path/to/project"></label><label>新增或替换环境变量（JSON 对象，不显示已保存值）<textarea id="mcp-env" rows="3" autocomplete="off" placeholder='{"KEY":"value"}'></textarea></label><label id="mcp-env-remove-row" hidden>删除环境变量（每行一个名称）<textarea id="mcp-env-remove" rows="2"></textarea></label></div>
+              <div id="mcp-http-fields" hidden><label>服务地址<input id="mcp-endpoint" type="url" placeholder="https://example.com/mcp"></label><label>访问令牌（可选）<input id="mcp-bearer" type="password" autocomplete="off"></label><label id="mcp-bearer-clear-row" hidden><input id="mcp-bearer-clear" type="checkbox"> 清除已保存令牌</label></div>
               <p class="cap-hint">仅添加可信程序。保存后默认关闭。</p>
               <button type="submit" class="primary">保存</button>
             </form>

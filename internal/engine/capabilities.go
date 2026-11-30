@@ -62,7 +62,13 @@ func (s *Store) SetCapabilityBinding(p Principal, id, node string, enabled bool)
 	if _, e = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "capability.binding", node+"/"+id); e != nil {
 		return e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	if !enabled {
+		s.CancelMCPJobsFor("", id)
+	}
+	return nil
 }
 func (s *Store) UpdateCapabilityProbe(p Principal, id, node, state, version string) error {
 	if !p.Admin {
@@ -124,7 +130,13 @@ func (s *Store) SetCapabilityGrant(p Principal, actor, id, node string, enabled 
 	if _, e = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "capability.grant", actor+"/"+node+"/"+id); e != nil {
 		return e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	if !enabled {
+		s.CancelMCPJobsFor(actor, id)
+	}
+	return nil
 }
 
 type CompatibilityReport struct {

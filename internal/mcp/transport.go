@@ -135,7 +135,7 @@ func (c *ioConn) Read(ctx context.Context) (rpcMessage, error) {
 	}
 }
 
-func (c *ioConn) Write(_ context.Context, msg rpcMessage) error {
+func (c *ioConn) Write(ctx context.Context, msg rpcMessage) error {
 	msg.JSONRPC = "2.0"
 	b, err := json.Marshal(msg)
 	if err != nil {
@@ -144,6 +144,24 @@ func (c *ioConn) Write(_ context.Context, msg rpcMessage) error {
 	b = append(b, '\n')
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// CommandTransport uses an os.File pipe, which supports write deadlines.
+	// Closing/expiring a blocked request must not pin the downstream lease.
+	if f, ok := c.w.(*os.File); ok {
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = f.SetWriteDeadline(deadline)
+		}
+		stopped := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { _ = f.SetWriteDeadline(time.Now()); close(stopped) })
+		defer func() {
+			if !stop() {
+				<-stopped
+			}
+			_ = f.SetWriteDeadline(time.Time{})
+		}()
+	}
 	_, err = c.w.Write(b)
 	return err
 }

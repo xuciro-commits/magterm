@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,10 +57,8 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 	if e != nil {
 		return e
 	}
-	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
-	defer cancel()
 	var target engine.Node
-	key := p.Name + "/library/" + id
+	key := fmt.Sprintf("%s/library/%s/%d", p.Name, id, v.Revision)
 	if v.Transport == "ssh" {
 		target, e = s.Node(v.Node)
 		if e != nil {
@@ -68,7 +68,10 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 		key += fmt.Sprintf("/%x", sha256.Sum256(raw))
 	}
 	authorize := func() error {
-		_, e := mcpServerAccess(s, p, id)
+		fresh, e := mcpServerAccess(s, p, id)
+		if e == nil && fresh.Revision != v.Revision {
+			return engine.ErrDenied
+		}
 		if e != nil {
 			return e
 		}
@@ -87,13 +90,25 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 		}
 		var cmd *exec.Cmd
 		if v.Transport == "ssh" {
-			cmd, e = s.MCPCommand(target, v.Command, v.Args)
+			cmd, e = s.MCPCommandConfig(target, v.Command, v.Args, v.Cwd, v.Env)
 			if e != nil {
 				return nil, e
 			}
 		} else {
 			cmd = exec.Command(v.Command, v.Args...)
-			cmd.Env = engine.LoginEnv()
+			cmd.Dir = v.Cwd
+			env := map[string]string{}
+			for _, entry := range engine.LoginEnv() {
+				if k, val, ok := strings.Cut(entry, "="); ok {
+					env[k] = val
+				}
+			}
+			maps.Copy(env, v.Env)
+			keys := slices.Sorted(maps.Keys(env))
+			cmd.Env = make([]string, 0, len(keys))
+			for _, k := range keys {
+				cmd.Env = append(cmd.Env, k+"="+env[k])
+			}
 		}
 		return &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}, nil
 	}, authorize, func(cs *mcp.ClientSession) error { return fn(ctx, cs) })
@@ -124,6 +139,8 @@ func mcpLibraryDispatch(ctx context.Context, s *engine.Store, p engine.Principal
 	if v.Node != "" && v.Node != cfg.Node {
 		return ToolReply{}, engine.ErrDenied
 	}
+	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	defer cancel()
 	var rep ToolReply
 	e = withMCPServer(ctx, s, p, v.Capability, func(c context.Context, cs *mcp.ClientSession) error {
 		if v.Action == "mcp/tools" {
@@ -172,7 +189,7 @@ func mcpLibraryDispatch(ctx context.Context, s *engine.Store, p engine.Principal
 	return rep, e
 }
 func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs) (ToolReply, error) {
-	if v.Operation == "" || v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Background || v.Encoding != "" || v.Cwd != "" || len(v.Env) > 0 || v.Stdin != "" || v.StdinBase64 != "" || v.RequestID != "" || v.Workspace != "" && !p.Allows(v.Workspace) {
+	if v.Operation == "" || v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Encoding != "" || v.Cwd != "" || len(v.Env) > 0 || v.Stdin != "" || v.StdinBase64 != "" || v.Cols != 0 || v.Rows != 0 || v.Workspace != "" && !p.Allows(v.Workspace) {
 		return ToolReply{}, engine.ErrDenied
 	}
 	cfg, e := mcpServerAccess(s, p, v.Capability)
@@ -182,35 +199,135 @@ func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, 
 	if node != cfg.Node {
 		return ToolReply{}, engine.ErrDenied
 	}
-	var rep ToolReply
-	e = withMCPServer(ctx, s, p, v.Capability, func(c context.Context, cs *mcp.ClientSession) error {
-		if e := s.Audit(p.Name, "mcp.invoke", v.Capability+"/"+v.Operation); e != nil {
-			return e
+	timeout := 600 * time.Second
+	if v.Background {
+		timeout = 0
+	}
+	if v.TimeoutS != nil {
+		if *v.TimeoutS < 0 || *v.TimeoutS > 86400 {
+			return ToolReply{}, errors.New("invalid timeout")
 		}
-		result, e := cs.CallTool(c, &mcp.CallToolParams{Name: v.Operation, Arguments: v.Arguments})
+		timeout = time.Duration(*v.TimeoutS) * time.Second
+	}
+	authorize := func() error {
+		cur, e := mcpServerAccess(s, p, cfg.ID)
 		if e != nil {
 			return e
 		}
-		if result == nil {
-			return errors.New("empty MCP result")
+		if cur.Revision != cfg.Revision || cur.Node != cfg.Node {
+			return engine.ErrDenied
 		}
-		raw, e := json.Marshal(result)
-		if e != nil {
-			return e
-		}
-		if len(raw) > 4<<20 {
-			return errors.New("MCP result exceeds transport limit")
-		}
-		var texts []string
-		for _, x := range result.Content {
-			if t, ok := x.(*mcp.TextContent); ok {
-				texts = append(texts, t.Text)
-			}
-		}
-		rep = ToolReply{Native: result, Text: strings.Join(texts, "\n"), IsError: result.IsError}
 		return nil
+	}
+	fingerprint := resourceHash([]any{cfg.ID, cfg.Revision, node, v.Operation, v.Arguments, timeout})
+	started := time.Now()
+	j, _, e := s.StartMCPJob(p, cfg, v.Operation, v.RequestID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
+		var raw []byte
+		var failed bool
+		e := withMCPServer(c, s, p, v.Capability, func(c context.Context, cs *mcp.ClientSession) error {
+			if e := authorize(); e != nil {
+				return e
+			}
+			if e := s.Audit(p.Name, "mcp.invoke", v.Capability+"/"+v.Operation); e != nil {
+				return e
+			}
+			result, e := cs.CallTool(c, &mcp.CallToolParams{Name: v.Operation, Arguments: v.Arguments})
+			if e != nil {
+				return e
+			}
+			if result == nil {
+				return errors.New("empty MCP result")
+			}
+			raw, e = json.Marshal(result)
+			if e != nil {
+				return e
+			}
+			if len(raw) > 4<<20 {
+				return errors.New("MCP result exceeds transport limit")
+			}
+			failed = result.IsError
+			return nil
+		})
+		return raw, failed, e
 	})
-	return rep, e
+	if e != nil {
+		return ToolReply{}, e
+	}
+	wait := 0
+	if !v.Background {
+		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
+	}
+	j, e = s.WaitMCPJob(ctx, p, j.ID, wait)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	return mcpJobReply(s, p, j, 0)
+}
+func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor int64) (ToolReply, error) {
+	cfg, e := mcpServerAccess(s, p, j.Capability)
+	if e != nil || cfg.Revision != j.Revision || cfg.Node != j.Node {
+		return ToolReply{}, engine.ErrDenied
+	}
+	meta := map[string]any{"id": j.ID, "job": j.ID, "state": j.State, "next_cursor": 0}
+	header := fmt.Sprintf("state=%s kind=mcp node=%s job=%s next_cursor=0", j.State, j.Node, j.ID)
+	if j.Active() {
+		return ToolReply{Text: header, Structured: meta}, nil
+	}
+	meta["next_cursor"] = 1
+	if cursor >= 1 {
+		return ToolReply{Text: strings.Replace(header, "next_cursor=0", "next_cursor=1", 1), Structured: meta, IsError: j.State != "succeeded"}, nil
+	}
+	if len(j.Result) == 0 {
+		return ToolReply{Text: strings.Replace(header, "next_cursor=0", "next_cursor=1", 1) + " error=" + j.Error, Structured: meta, IsError: true}, nil
+	}
+	var result mcp.CallToolResult
+	if e = json.Unmarshal(j.Result, &result); e != nil {
+		return ToolReply{}, e
+	}
+	var texts []string
+	for _, x := range result.Content {
+		if t, ok := x.(*mcp.TextContent); ok {
+			texts = append(texts, t.Text)
+		}
+	}
+	// Preserve the downstream result, including content order and structured fields.
+	if result.Meta == nil {
+		result.Meta = mcp.Meta{}
+	}
+	result.Meta["io.magterm/job"] = meta
+	return ToolReply{Native: &result, Text: strings.Join(texts, "\n"), IsError: result.IsError, Structured: meta}, nil
+}
+func mcpJobIO(ctx context.Context, s *engine.Store, p engine.Principal, node string, v IOArgs, started time.Time) (ToolReply, error) {
+	if v.Stdin != "" || v.StdinBase64 != "" || v.EOF || v.Encoding != "" || v.Stream != "" && v.Stream != "all" {
+		return ToolReply{}, errors.New("MCP jobs support result read and cancellation, not process stdin")
+	}
+	j, e := s.MCPJob(p, v.ID)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	if node != j.Node {
+		return ToolReply{}, engine.ErrDenied
+	}
+	if v.Signal != "" {
+		switch strings.ToUpper(v.Signal) {
+		case "SIGINT", "SIGTERM", "SIGKILL":
+			if e = s.CancelMCPJob(p, j.ID); e != nil {
+				return ToolReply{}, e
+			}
+		default:
+			return ToolReply{}, errors.New("unsupported MCP job signal")
+		}
+	}
+	wait := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
+	j, e = s.WaitMCPJob(ctx, p, j.ID, wait)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	cursor := int64(0)
+	if v.Cursor != nil {
+		cursor = *v.Cursor
+	}
+	return mcpJobReply(s, p, j, cursor)
 }
 func (s Server) registerMCPServers(mux *http.ServeMux) {
 	admin := func(fn func(http.ResponseWriter, *http.Request, engine.Principal)) http.HandlerFunc {
@@ -233,6 +350,15 @@ func (s Server) registerMCPServers(mux *http.ServeMux) {
 			return
 		}
 		v, e := s.Store.AddMCPServer(p, v)
+		respond(w, v, e)
+	}))
+	mux.HandleFunc("PATCH /api/v1/mcp-servers/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var in engine.MCPServerEdit
+		if e := decode(w, r, &in); e != nil {
+			fail(w, e)
+			return
+		}
+		v, e := s.Store.EditMCPServer(p, r.PathValue("id"), in)
 		respond(w, v, e)
 	}))
 	mux.HandleFunc("PUT /api/v1/mcp-servers/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

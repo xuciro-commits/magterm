@@ -99,6 +99,10 @@ Claude / Gemini / ChatGPT / Cursor / Codex
 | **`jobs`** | `jobs -l` | 只读查询当前活跃或近期完成的持久会话与后台进程状态 |
 | **`nodes`** | 节点与资源按需发现 | 列出可用计算节点及复用延迟；按需检索共享 MCP 工具摘要（`mcp/list · mcp/tools · mcp/describe`）与已分配的 `Skills` 技能文件，避免全量工具塞满模型上下文 |
 
+### 共享 MCP 长任务
+
+共享 MCP 使用原有 exec / io / jobs：`exec(capability=ID,operation=NAME,arguments={...},background=true,request_id=...)` 返回任务 ID；`io(id=ID,cursor=0)` 等待并读取完整原生结果；`io(id=ID,signal=SIGINT)` 请求取消。默认同步等待至多 15 秒后让出，缺省执行期限 600 秒，后台或 timeout_s=0 无显式期限。网关重启不重放未完成 RPC，取消不是远端业务回滚。资源详情可先停用再编辑 cwd/env 或 HTTP Bearer，编辑后重新授权。OAuth 及复杂配置自动迁移尚待完善。
+
 ### 主动发现资源
 
 资源库中的「发现资源」可选择本机或已配置 Native SSH 终端，以及 Claude、Codex、Gemini CLI、Cursor、VS Code 或项目目录等来源。扫描只读，预览后选择导入；同一来源重复导入去重，源变化保留旧快照，导入默认关闭且不自动授权。技能保留文件清单与来源，开发工具原地使用。复杂环境、工作目录、鉴权或非支持配置暂标记不可导入。Codex 当前支持常见 TOML 子集，不读取 Gemini Desktop 私有数据库。已通过隔离的真实 SSH 传输与导入测试，实际用户远端环境待验收。

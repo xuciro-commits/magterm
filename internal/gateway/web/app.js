@@ -2445,7 +2445,7 @@ $("skill-import-confirm").onclick=async()=>{
 };
 
 // Shared MCP resources use the same assignment and enable interaction as Skills.
-let sharedMCP=[];
+let sharedMCP=[],mcpEditing=null;
 const mcpExpanded=new Set(), mcpProbes=new Map();
 function renderSharedMCP(){
  const box=$("mcp-list");box.replaceChildren();
@@ -2466,7 +2466,9 @@ function renderSharedMCP(){
     catch(e){mcpProbes.set(s.id,{ok:false,error:e.message})}
     renderSharedMCP()
    });probe.disabled=!s.enabled;
-   buttons.append(probe,capButton("移除",async()=>{if(!confirm("移除此服务器及其分配？不会卸载原程序。"))return;await api("/mcp-servers/"+s.id,"DELETE");mcpProbes.delete(s.id);await refreshCapabilities()}));detail.append(buttons);
+   const edit=capButton("编辑配置",async()=>openMCPForm(s));edit.disabled=s.enabled;
+   if(s.enabled)edit.title="请先停用，编辑后重新授权";
+   buttons.append(probe,edit,capButton("移除",async()=>{if(!confirm("移除此服务器及其分配？不会卸载原程序。"))return;await api("/mcp-servers/"+s.id,"DELETE");mcpProbes.delete(s.id);await refreshCapabilities()}));detail.append(buttons);
    const result=mcpProbes.get(s.id);
    if(result){detail.append(node("span",result.ok?"连接成功 · "+result.tools.length+" 个工具"+(result.more?"（另有更多）":""):"连接失败","cap-muted"));const info=node("details");info.append(node("summary","检查详情"),node("pre",result.ok?result.tools.map(t=>t.name).join("\n"):result.error,"pg-pre"));detail.append(info)}
    detail.append(node("strong","分配给智能体"));
@@ -2474,7 +2476,7 @@ function renderSharedMCP(){
     const r=node("div",undefined,"cap-row"),on=s.agents.includes(c.name),sw=skillSwitch(s.name+" 分配给 "+c.name,on,()=>api("/mcp-servers/"+s.id+"/grant","PUT",{actor:c.name,enabled:!on}));
     sw.disabled=!s.enabled||(!(capData.eligible_nodes?.[c.name]||[]).includes(s.node||"local")&&!on);r.append(node("span",c.label||c.name),sw);detail.append(r)
    }
-   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint}:{node:s.node,command:s.command,args:s.args},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
+   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint,has_bearer:!!s.has_bearer,revision:s.revision}:{node:s.node,command:s.command,args:s.args,cwd:s.cwd,env_keys:s.env_keys,revision:s.revision},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
   }
   box.append(group)
  }
@@ -2488,10 +2490,33 @@ function syncMCPForm(){
  $("mcp-form").querySelector('[type=submit]').disabled=ssh&&!$("mcp-node").value;
 }
 $("mcp-transport").onchange=syncMCPForm;
-$("mcp-add").onclick=()=>{syncMCPForm();$("mcp-form").hidden=false;$("mcp-name").focus()};
-$("mcp-cancel").onclick=()=>{$("mcp-form").hidden=true;$("mcp-form").reset()};
+function openMCPForm(s=null){
+ mcpEditing=s;$("mcp-form").reset();
+ $("mcp-form-title").textContent=s?"编辑 MCP 服务器（保持关闭）":"添加 MCP 服务器";
+ $("mcp-transport").disabled=!!s;$("mcp-node").disabled=!!s;
+ $("mcp-env-remove-row").hidden=!s;$("mcp-bearer-clear-row").hidden=!s;
+ if(s){
+  $("mcp-name").value=s.name;$("mcp-transport").value=s.transport;
+  $("mcp-command").value=s.command||"";$("mcp-args").value=(s.args||[]).join("\n");
+  $("mcp-endpoint").value=s.endpoint||"";$("mcp-cwd").value=s.cwd||"";
+  $("mcp-env-remove").placeholder=(s.env_keys||[]).join("\n");
+  $("mcp-bearer").placeholder=s.has_bearer?"留空保留原令牌":"输入令牌（可选）";
+ }
+ syncMCPForm();if(s&&s.transport==="ssh")$("mcp-node").value=s.node;
+ $("mcp-form").hidden=false;$("mcp-name").focus();
+}
+$("mcp-add").onclick=()=>openMCPForm();
+$("mcp-cancel").onclick=()=>{$("mcp-form").hidden=true;$("mcp-form").reset();mcpEditing=null};
 $("mcp-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('[type=submit]');b.disabled=true;try{
- const v=await api("/mcp-servers","POST",{name:$("mcp-name").value,transport:$("mcp-transport").value,node:$("mcp-transport").value==="ssh"?$("mcp-node").value:"local",...($("mcp-transport").value==="http"?{endpoint:$("mcp-endpoint").value,bearer:$("mcp-bearer").value}:{command:$("mcp-command").value,args:$("mcp-args").value.split(/\r?\n/).filter(a=>a!=="")})});mcpExpanded.add(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;await refreshCapabilities();toast("服务器已添加")
+ const http=$("mcp-transport").value==="http",editing=mcpEditing;
+ const env=JSON.parse($("mcp-env").value||"{}");
+ if(!env||Array.isArray(env)||typeof env!=="object"||Object.values(env).some(x=>typeof x!=="string"))throw Error("环境变量须为字符串 JSON 对象");
+ const payload={name:$("mcp-name").value,command:http?"":$("mcp-command").value,args:http?[]:$("mcp-args").value.split(/\r?\n/).filter(a=>a!==""),endpoint:http?$("mcp-endpoint").value:"",cwd:http?"":$("mcp-cwd").value};
+ if(http){if($("mcp-bearer-clear").checked)payload.bearer="";else if($("mcp-bearer").value)payload.bearer=$("mcp-bearer").value}
+ else {payload.env=env;if(editing)payload.remove_env=$("mcp-env-remove").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)}
+ if(editing)payload.revision=editing.revision;else{payload.transport=$("mcp-transport").value;payload.node=payload.transport==="ssh"?$("mcp-node").value:"local"}
+ const v=await api("/mcp-servers"+(editing?"/"+encodeURIComponent(editing.id):""),editing?"PATCH":"POST",payload);
+ mcpExpanded.add(v.id);mcpProbes.delete(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;mcpEditing=null;await refreshCapabilities();toast(editing?"配置已更新，请重新启用并授权":"服务器已添加")
 }catch(e){showError(e)}finally{b.disabled=false}};
 
 // Discovery stays outside periodic library refresh: explicit scope, reviewed

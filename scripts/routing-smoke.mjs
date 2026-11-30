@@ -112,6 +112,21 @@ try {
   assert.equal(servers.structured.servers[0].name,"Browser MCP fixture");
   await mcpSwitch.click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="Browser MCP fixture 启用"]')?.getAttribute("aria-checked")==="false");
+  // Disabled resource editing is revisioned and does not carry grants forward.
+  await page.locator("#mcp-list .cap-item").filter({hasText:"Browser MCP fixture"}).getByRole("button",{name:"详情 ›"}).click().catch(()=>{});
+  const editRow=page.locator("#mcp-list .cap-item").filter({hasText:"Browser MCP fixture"});
+  await editRow.getByRole("button",{name:"编辑配置",exact:true}).click();
+  await page.locator("#mcp-name").fill("Edited MCP fixture");
+  await page.locator("#mcp-cwd").fill(workspace);
+  await page.locator("#mcp-env").fill(JSON.stringify({FIXTURE_VALUE:"no-return-secret"}));
+  await page.locator("#mcp-form button[type=submit]").click();
+  const editedSwitch=page.getByRole("switch",{name:"Edited MCP fixture 启用",exact:true});
+  await editedSwitch.waitFor();
+  assert.equal(await editedSwitch.getAttribute("aria-checked"),"false");
+  const edited=(await call("/api/v1/mcp-servers")).find(v=>v.name==="Edited MCP fixture");
+  assert.equal(edited.revision,2);assert.equal(edited.cwd,workspace);assert.deepEqual(edited.env_keys,["FIXTURE_VALUE"]);assert.equal(edited.env,undefined);assert.deepEqual(edited.agents,[]);
+  console.log("PASS: MCP configuration edit, revision and redacted environment");
+
   console.log("PASS: MCP registration and assignment through resource library");
   await page.getByRole("tab",{name:"开发工具",exact:true}).click();
   const gitSwitch=page.getByRole("switch",{name:"Git local 能力绑定",exact:true});
