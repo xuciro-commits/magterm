@@ -31,10 +31,10 @@
 | --- | --- | --- |
 | P1 统一执行契约 | 薄 Backend 接口与 Local/SSH 适配；复用现有 worker、PTY、ControlMaster、Reliable SSH、gateway proxy 兼容；先不改 schema | K1/K8/K9、现有权限与幂等回归，公开工具目录不变；真实节点对照 |
 | P2 节点与连接解耦 | 稳定 NodeID、名称映射、连接代次、统一 Registry；临时内存登记与租约；持久历史独立 | K2/K3/K6/K7，SQLite 副本迁移、重复执行、崩溃与回退；旧 wildcard 不扩张 |
-| P3 Endpoint | Controller 内嵌与独立 Endpoint 复用原生执行；接受证据、续读、能力声明、本地所有者约束 | K1/K3/K5–K10；本机/测试网络故障注入，未知结果不重放 |
+| P3 Endpoint | Controller 内嵌与独立 Endpoint（Unix 单二进制 + Android 极薄原生壳设计）复用原生执行；接受证据、续读、能力声明、本地所有者约束 | K1/K3/K5–K10；本机/测试网络故障注入，未知结果不重放 |
 | P4 Relay | 自建中继，可信分发、双向认证 E2EE、出站连接、流控、重连、撤销 | K4/K5/K6/K7/K10；公网跨网、代理失败、篡改/重放、断网租约专项验证；未审计不得生产开放 |
 | P5 统一资源网络 | MCP/Skills/Programs、按需遥测、资源诊断、权限、任务历史经统一路由；不另造业务模型 | 资源与执行归属一致、跨节点隔离、类型化数据完整；真实宿主调用 |
-| P6 产品与跨平台验收 | 一行可信接入、Terminal Card、明确授权/期限、结束协助；macOS/Linux/OpenWrt/容器逐项验证 | 全部 K1–K10、失联/过期/退出/清理、性能实测、端到端 UX、安全审阅与发布升级兼容 |
+| P6 产品与跨平台验收 | 一行可信接入、Terminal Card、明确授权/期限、结束协助；macOS/Linux/OpenWrt/容器及 Android（Termux / 极薄 Endpoint APK / ADB 桥接）逐项验收 | 全部 K1–K10、失联/过期/退出/清理、工业/移动原子能力固化闭环、端到端 UX 与安全审阅 |
 
 实现顺序只在评审后启动；每阶段可独立回退、提交、验收。P1–P2 不为 Relay 预写第二套执行内核。先 Unix-like，Windows、额外协议、多 Relay 和大文件传输另行规划。细化签名、存储与测试矩阵以契约为唯一权威。
 
