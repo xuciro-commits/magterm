@@ -1286,9 +1286,28 @@ function detectIconForClient(c, t, local) {
   return { src: "" };
 }
 
+function reportWiring(result) {
+ const issues=(result?.wiring_outcomes||[]).filter(x=>!["applied","restored","rolled_back"].includes(x.state));
+ if(issues.length)showError(new Error(issues.map(x=>x.target+"： "+(x.message||x.state)).join("\n")));
+ return issues.length===0;
+}
+async function removeLocalOrClient(c) {
+ const path="/clients/"+encodeURIComponent(c.name);
+ const result=await api(path,"DELETE");
+ if(result.deleted===false&&result.revoked){
+  reportWiring(result);
+  if(confirm("令牌已撤销，但宿主配置无法安全恢复。保留宿主配置并移除客户端记录？（取消可保留记录重试）")){
+   const archived=await api(path+"?retain_config=true","DELETE");
+   reportWiring(archived);return archived.deleted!==false;
+  }
+  return false;
+ }
+ reportWiring(result);
+ return result.deleted!==false;
+}
 async function patchClientGrants(c, nextPatch) {
   const g = c.grants || { allow_pty: true, allowed_nodes: ["*"], allow_remote_ingress: false, confirm_before_exec: false };
-  await api("/clients/" + encodeURIComponent(c.name), "PATCH", {
+  const result=await api("/clients/" + encodeURIComponent(c.name), "PATCH", {
     label: nextPatch.label ?? (c.label || c.name),
     workspace: nextPatch.workspace ?? c.workspace,
     grants: {
@@ -1299,6 +1318,7 @@ async function patchClientGrants(c, nextPatch) {
     }
   });
   await refreshClients();
+  reportWiring(result);
 }
 
 function buildAgentRestartButton(local) {
@@ -1432,6 +1452,12 @@ function buildAgentInlineExpansion(c, t, local) {
     b.onclick=()=>{panel("capabilities");selectLibraryTab("agents")};
     v.append(b);
   });
+  if(local?.wiring_outcomes?.length) addKV("接入配置记录",v=>{
+    for(const x of local.wiring_outcomes){
+      const label={applied:"已写入",restored:"已恢复",rolled_back:"已回滚",conflict:"冲突（保留）",error:"失败",untracked:"无可逆记录（保留）"}[x.state]||x.state;
+      v.append(node("div",label+" · "+x.target+(x.message?" · "+x.message:""),"ag-ver"));
+    }
+  });
   if (local && !c.revoked) {
     addKV("手动备用（第二条路）", v => {
       const line = node("div", undefined, "ag-vl");
@@ -1510,7 +1536,7 @@ function buildAgentInlineExpansion(c, t, local) {
       revBtn.type = "button";
       revBtn.onclick = async () => {
         if (!confirm("确定撤销「" + c.name + "」并终止其活跃任务吗？")) return;
-        try { await api("/clients/" + encodeURIComponent(c.name) + "/revoke", "POST"); await refreshClients(); } catch (e) { showError(e); }
+        try { const result=await api("/clients/" + encodeURIComponent(c.name) + "/revoke", "POST"); await refreshClients(); reportWiring(result); } catch (e) { showError(e); }
       };
       line.append(revBtn);
     }
@@ -1520,7 +1546,7 @@ function buildAgentInlineExpansion(c, t, local) {
     delBtn.onclick = async () => {
       if (!confirm("确定删除客户端「" + c.name + "」吗？")) return;
       try {
-        await api("/clients/" + encodeURIComponent(c.name), "DELETE");
+        if(!await removeLocalOrClient(c)){await refreshClients();return;}
         expandedAgents.delete(c.name);
         if (detailName === c.name) { detailName = ""; renderTunnelDetail(); }
         await refreshClients();
@@ -1649,7 +1675,7 @@ function renderClients(clients) {
       } else if (!c.revoked) {
         if (!confirm("关闭开关将撤销「" + c.name + "」的当前接入，确定继续吗？")) return;
         try {
-          await api("/clients/" + encodeURIComponent(c.name), "DELETE");
+          if(!await removeLocalOrClient(c)){await refreshClients();return;}
           expandedAgents.delete(c.name);
           await refreshClients();
         } catch (e) { showError(e); }
@@ -1719,6 +1745,7 @@ function renderClients(clients) {
         if (v.wire_status !== "wired") {
           expandedAgents.add(v.name);
           toast("已启用 " + pr.title + " · 请在详情复制配置完成手动接入");
+          reportWiring(v);
         } else if (v.restart_needed) {
           toast("已自动写入 " + pr.title + " · 点行右侧「重启」立即生效");
         } else {

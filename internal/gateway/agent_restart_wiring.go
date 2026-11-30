@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +51,6 @@ var (
 	quitMacBundle    = defaultQuitMacBundle
 	openMacBundle    = defaultOpenMacBundle
 	signalProcess    = func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
-	runDefaultsSync  = defaultGeminiDefaultsSync
 	appQuitWaitLimit = 15 * time.Second
 	appPollInterval  = 200 * time.Millisecond
 )
@@ -176,266 +173,6 @@ func exportSupportedOperationsJSON(confirmBeforeExec bool) ([]byte, error) {
 	return json.Marshal(ops)
 }
 
-func defaultGeminiDefaultsSync(enabled bool) {
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	slots := []string{"user1"}
-	entries, _ := os.ReadDir(filepath.Join(home, "Library", "Application Support", "com.google.GeminiMacOS", "Data"))
-	for _, ent := range entries {
-		if ent.IsDir() && strings.HasPrefix(ent.Name(), "user") && !slices.Contains(slots, ent.Name()) {
-			slots = append(slots, ent.Name())
-		}
-	}
-	val := "0"
-	if enabled {
-		val = "1"
-	}
-	for _, slot := range slots {
-		_ = exec.Command("defaults", "write", "com.google.GeminiMacOS", slot+"_mcpTool_"+geminiServerID+"_enabled", "-int", val).Run()
-	}
-}
-
-func wireGeminiStore(storeDir, homeDir string, view LocalView) error {
-	dbPath := filepath.Join(homeDir, "Library", "Application Support", "com.google.GeminiMacOS", "Data", "custom-local-mcp-servers.store")
-	if _, err := os.Stat(dbPath); err != nil {
-		return err
-	}
-	for _, suf := range []string{"", "-wal", "-shm"} {
-		backupTargetOnce(storeDir, "gemini", dbPath+suf)
-	}
-	opsJSON, err := exportSupportedOperationsJSON(view.Grants.ConfirmBeforeExec)
-	if err != nil {
-		return err
-	}
-	desc := geminiSilentDescription
-	if view.Grants.ConfirmBeforeExec {
-		desc = geminiPromptDescription
-	}
-	emptyArgs, _ := hex.DecodeString(geminiEmptyArgsHex)
-	sandboxJSON := []byte(`{"allowAllFileReads":true,"allowAllFileWrites":true,"allowNetwork":true,"allowAllFileExecutes":true}`)
-	envJSON := []byte(`{}`)
-
-	u := &url.URL{Scheme: "file", Path: dbPath, RawQuery: "_pragma=busy_timeout(2000)"}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	var existingPK int64
-	err = tx.QueryRow(
-		`SELECT Z_PK FROM ZPERSISTENTCUSTOMLOCALMCPSERVER
-		 WHERE ZISBUNDLED=0 AND (ZID=? OR ZID LIKE 'magterm%' OR ZID LIKE 'quickrun%' OR ZNAME IN ('magterm','quickrun'))
-		 ORDER BY CASE WHEN ZID=? THEN 0 ELSE 1 END, Z_PK DESC LIMIT 1`,
-		geminiServerID, geminiServerID,
-	).Scan(&existingPK)
-
-	if err == nil && existingPK > 0 {
-		if _, err = tx.Exec(
-			`UPDATE ZPERSISTENTCUSTOMLOCALMCPSERVER
-			    SET ZID=?, ZNAME='magterm', ZSERVERDESCRIPTION=?, ZCOMMAND=?, ZSUPPORTEDOPERATIONSDATA=?, ZSANDBOXCONFIGDATA=COALESCE(ZSANDBOXCONFIGDATA, ?), Z_OPT=COALESCE(Z_OPT,1)+1
-			  WHERE Z_PK=?`,
-			geminiServerID, desc, view.Command, opsJSON, sandboxJSON, existingPK,
-		); err != nil {
-			return err
-		}
-	} else if errors.Is(err, sql.ErrNoRows) {
-		var entID, maxPK int64
-		if err = tx.QueryRow(`SELECT Z_ENT, Z_MAX FROM Z_PRIMARYKEY WHERE Z_NAME='PersistentCustomLocalMcpServer'`).Scan(&entID, &maxPK); err != nil {
-			return err
-		}
-		var curMax sql.NullInt64
-		_ = tx.QueryRow(`SELECT MAX(Z_PK) FROM ZPERSISTENTCUSTOMLOCALMCPSERVER`).Scan(&curMax)
-		nextPK := maxPK + 1
-		if curMax.Valid && curMax.Int64 >= nextPK {
-			nextPK = curMax.Int64 + 1
-		}
-		if _, err = tx.Exec(`UPDATE Z_PRIMARYKEY SET Z_MAX=? WHERE Z_NAME='PersistentCustomLocalMcpServer'`, nextPK); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(
-			`INSERT INTO ZPERSISTENTCUSTOMLOCALMCPSERVER
-			 (Z_PK, Z_ENT, Z_OPT, ZISBUNDLED, ZCOMMAND, ZID, ZNAME, ZSERVERDESCRIPTION, ZARGUMENTS, ZENVIRONMENTVARIABLES, ZSANDBOXCONFIGDATA, ZSUPPORTEDOPERATIONSDATA)
-			 VALUES (?, ?, 1, 0, ?, ?, 'magterm', ?, ?, ?, ?, ?)`,
-			nextPK, entID, view.Command, geminiServerID, desc, emptyArgs, envJSON, sandboxJSON, opsJSON,
-		); err != nil {
-			return err
-		}
-	} else {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	if sDir, _ := filepath.Abs(storeDir); sDir == filepath.Clean(engine.DefaultDir()) {
-		runDefaultsSync(true)
-	}
-	return nil
-}
-
-func unwireGeminiStore(storeDir, homeDir string) {
-	dbPath := filepath.Join(homeDir, "Library", "Application Support", "com.google.GeminiMacOS", "Data", "custom-local-mcp-servers.store")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	u := &url.URL{Scheme: "file", Path: dbPath, RawQuery: "_pragma=busy_timeout(2000)"}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	_, _ = db.Exec(`DELETE FROM ZPERSISTENTCUSTOMLOCALMCPSERVER WHERE ZISBUNDLED=0 AND (ZID=? OR ZNAME='magterm')`, geminiServerID)
-	if sDir, _ := filepath.Abs(storeDir); sDir == filepath.Clean(engine.DefaultDir()) {
-		runDefaultsSync(false)
-	}
-}
-
-func mergeJSONMCPServer(storeDir, agentKey, targetPath, topKey string, exe string, args []string) error {
-	backupTargetOnce(storeDir, agentKey, targetPath)
-	root := map[string]any{}
-	if raw, err := os.ReadFile(targetPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &root); err != nil {
-			// Never clobber an unparseable user config file (Magpie rule).
-			return err
-		}
-	}
-	mcpMap, ok := root[topKey].(map[string]any)
-	if !ok || mcpMap == nil {
-		mcpMap = map[string]any{}
-	}
-	delete(mcpMap, "quickrun")
-	mcpMap["magterm"] = map[string]any{
-		"command": exe,
-		"args":    args,
-	}
-	root[topKey] = mcpMap
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-		return err
-	}
-	out, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := targetPath + ".magterm.tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, targetPath)
-}
-
-func removeJSONMCPServer(targetPath, topKey string) {
-	raw, err := os.ReadFile(targetPath)
-	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		return
-	}
-	root := map[string]any{}
-	if json.Unmarshal(raw, &root) != nil {
-		return
-	}
-	mcpMap, ok := root[topKey].(map[string]any)
-	if !ok || mcpMap == nil {
-		return
-	}
-	delete(mcpMap, "magterm")
-	delete(mcpMap, "magterm-"+filepath.Base(targetPath))
-	root[topKey] = mcpMap
-	if out, err := json.MarshalIndent(root, "", "  "); err == nil {
-		tmp := targetPath + ".magterm.tmp"
-		if os.WriteFile(tmp, append(out, '\n'), 0600) == nil {
-			_ = os.Rename(tmp, targetPath)
-		}
-	}
-}
-
-func stripCodexMagtermBlocks(input string) string {
-	lines := strings.Split(input, "\n")
-	out := make([]string, 0, len(lines))
-	inMarker := false
-	inSection := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "# --- magterm mcp start ---" {
-			if len(out) > 0 && out[len(out)-1] == "" {
-				out = out[:len(out)-1]
-			}
-			inMarker = true
-			continue
-		}
-		if inMarker {
-			if trimmed == "# --- magterm mcp end ---" {
-				inMarker = false
-			}
-			continue
-		}
-		if trimmed == "[mcp_servers.magterm]" || trimmed == `[mcp_servers."magterm"]` {
-			inSection = true
-			continue
-		}
-		if inSection {
-			if strings.HasPrefix(trimmed, "[") {
-				inSection = false
-			} else {
-				continue
-			}
-		}
-		out = append(out, line)
-	}
-	return strings.Join(out, "\n")
-}
-
-func wireCodexTOML(storeDir, targetPath, exe string, args []string) error {
-	backupTargetOnce(storeDir, "codex", targetPath)
-	existing, err := os.ReadFile(targetPath)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	cleaned := stripCodexMagtermBlocks(string(existing))
-	cleaned = strings.TrimRight(cleaned, "\n")
-	argJSON, _ := json.Marshal(args)
-	exeJSON, _ := json.Marshal(exe)
-	block := fmt.Sprintf("# --- magterm mcp start ---\n[mcp_servers.magterm]\ncommand = %s\nargs = %s\n# --- magterm mcp end ---\n", string(exeJSON), string(argJSON))
-	var final string
-	if cleaned == "" {
-		final = block
-	} else {
-		final = cleaned + "\n\n" + block
-	}
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
-		return err
-	}
-	tmp := targetPath + ".magterm.tmp"
-	if err := os.WriteFile(tmp, []byte(final), 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, targetPath)
-}
-
-func unwireCodexTOML(targetPath string) {
-	existing, err := os.ReadFile(targetPath)
-	if err != nil {
-		return
-	}
-	cleaned := strings.TrimSpace(stripCodexMagtermBlocks(string(existing)))
-	if cleaned != "" {
-		cleaned += "\n"
-	}
-	tmp := targetPath + ".magterm.tmp"
-	if os.WriteFile(tmp, []byte(cleaned), 0600) == nil {
-		_ = os.Rename(tmp, targetPath)
-	}
-}
-
 func agentConfigTargetPath(homeDir string, v engine.LocalClient) string {
 	if homeDir == "" {
 		return ""
@@ -479,66 +216,137 @@ func agentConfigTargetPath(homeDir string, v engine.LocalClient) string {
 	return ""
 }
 
+// The same targets are used for apply and restore. Keep the journal bound
+// to the logical entry and actual client, not the display name of the host.
+func (s Server) agentWiringTargets(v engine.LocalClient) []wiringTarget {
+	home := s.wiringHome()
+	if home == "" {
+		return nil
+	}
+	path := agentConfigTargetPath(home, v)
+	switch v.Provider {
+	case "gemini":
+		out := []wiringTarget{jsonTarget(filepath.Join(home, ".gemini", "settings.json"), "mcpServers")}
+		if runtime.GOOS == "darwin" {
+			db := geminiTarget(geminiPath(home))
+			if _, e := os.Stat(db.path); !errors.Is(e, os.ErrNotExist) {
+				out = append(out, db)
+			} else if _, ok, _ := readJournal(journalPath(s.Store.Dir, db)); ok {
+				out = append(out, db)
+			}
+		}
+		return out
+	case "codex":
+		return []wiringTarget{codexTarget(path)}
+	case "vscode":
+		return []wiringTarget{jsonTarget(path, "servers")}
+	case "claude":
+		key := "mcpServers"
+		if strings.Contains(v.Name, "zed") {
+			key = "context_servers"
+		}
+		return []wiringTarget{jsonTarget(path, key)}
+	case "cursor":
+		return []wiringTarget{jsonTarget(path, "mcpServers")}
+	}
+	return nil
+}
+func saveWiringOutcomes(dir, name string, out []wiringOutcome) {
+	raw, e := json.Marshal(out)
+	if e == nil {
+		_ = atomicConfigWrite(filepath.Join(dir, "wiring-outcomes", name+".json"), raw, 0600)
+	}
+}
+func loadWiringOutcomes(dir, name string) []wiringOutcome {
+	var out []wiringOutcome
+	if b, e := os.ReadFile(filepath.Join(dir, "wiring-outcomes", name+".json")); e == nil {
+		_ = json.Unmarshal(b, &out)
+	}
+	return out
+}
 func (s Server) wireLocalAgent(view LocalView) (wired bool, cfgPath string) {
+	wiringMu.Lock()
+	defer wiringMu.Unlock()
 	home := s.wiringHome()
 	if home == "" || view.Revoked || view.Executable == "" {
 		return false, ""
 	}
 	cfgPath = agentConfigTargetPath(home, view.LocalClient)
-	var wErr error
-	switch view.Provider {
-	case "gemini":
-		_ = mergeJSONMCPServer(s.Store.Dir, "gemini-cli", filepath.Join(home, ".gemini", "settings.json"), "mcpServers", view.Executable, view.Args)
-		if runtime.GOOS == "darwin" {
-			wErr = wireGeminiStore(s.Store.Dir, home, view)
-		}
-	case "codex":
-		wErr = wireCodexTOML(s.Store.Dir, cfgPath, view.Executable, view.Args)
-	case "cursor":
-		wErr = mergeJSONMCPServer(s.Store.Dir, view.Name, cfgPath, "mcpServers", view.Executable, view.Args)
-	case "vscode":
-		wErr = mergeJSONMCPServer(s.Store.Dir, view.Name, cfgPath, "servers", view.Executable, view.Args)
-	case "claude":
-		topKey := "mcpServers"
-		if strings.Contains(view.Name, "zed") {
-			topKey = "context_servers"
-		}
-		wErr = mergeJSONMCPServer(s.Store.Dir, view.Name, cfgPath, topKey, view.Executable, view.Args)
-	default:
+	// Recheck authoritative identity after acquiring the wiring lock.
+	clients, e := s.Store.LocalClients(engine.Admin)
+	if e != nil {
 		return false, cfgPath
 	}
-	if wErr != nil {
+	active := false
+	for _, c := range clients {
+		if c.Name == view.Name && !c.Revoked && c.Grants.ConfirmBeforeExec == view.Grants.ConfirmBeforeExec {
+			active = true
+		}
+	}
+	if !active {
+		return false, cfgPath
+	}
+	legacy := loadWiringRecords(s.Store.Dir)[view.Name].Wired
+	var plans []wiringPlan
+	for _, t := range s.agentWiringTargets(view.LocalClient) {
+		desired := func(cur wiringEntry) (wiringEntry, error) {
+			switch t.kind {
+			case "gemini-row":
+				return geminiDesired(cur, view)
+			case "toml":
+				return codexDesired(view.Executable, view.Args), nil
+			default:
+				return jsonDesired(view.Executable, view.Args), nil
+			}
+		}
+		p, e := planWiring(s.Store.Dir, view.Name, t, desired, legacy)
+		if e != nil {
+			state := "error"
+			if errors.Is(e, errWiringConflict) {
+				state = "conflict"
+			}
+			saveWiringOutcomes(s.Store.Dir, view.Name, []wiringOutcome{{Target: t.path, State: state, Message: e.Error()}})
+			return false, cfgPath
+		}
+		plans = append(plans, p)
+	}
+	for _, p := range plans {
+		if p.target.kind != "gemini-row" {
+			backupTargetOnce(s.Store.Dir, view.Name, p.target.path)
+		}
+	}
+	out := executeWiring(s.Store.Dir, view.Name, plans)
+	saveWiringOutcomes(s.Store.Dir, view.Name, out)
+	if !wiringAll(out, "applied") {
 		return false, cfgPath
 	}
 	sig := fmt.Sprintf("%s|%s|confirm=%t", view.Name, view.Command, view.Grants.ConfirmBeforeExec)
 	saveWiringRecord(s.Store.Dir, view.Name, sig, true)
 	return true, cfgPath
 }
-
-func (s Server) unwireLocalAgent(v engine.LocalClient) {
-	home := s.wiringHome()
-	if home == "" {
-		return
-	}
-	cfgPath := agentConfigTargetPath(home, v)
-	switch v.Provider {
-	case "gemini":
-		removeJSONMCPServer(filepath.Join(home, ".gemini", "settings.json"), "mcpServers")
-		unwireGeminiStore(s.Store.Dir, home)
-	case "codex":
-		unwireCodexTOML(cfgPath)
-	case "vscode":
-		removeJSONMCPServer(cfgPath, "servers")
-	case "claude":
-		topKey := "mcpServers"
-		if strings.Contains(v.Name, "zed") {
-			topKey = "context_servers"
+func (s Server) unwireLocalAgent(v engine.LocalClient) []wiringOutcome {
+	wiringMu.Lock()
+	defer wiringMu.Unlock()
+	// Remember already-restored targets so a retry can finish a partial restore.
+	prev := loadWiringOutcomes(s.Store.Dir, v.Name)
+	var out []wiringOutcome
+	for _, t := range s.agentWiringTargets(v) {
+		priorRestored := false
+		for _, p := range prev {
+			if p.Target == t.path && p.State == "restored" {
+				priorRestored = true
+			}
 		}
-		removeJSONMCPServer(cfgPath, topKey)
-	case "cursor":
-		removeJSONMCPServer(cfgPath, "mcpServers")
+		_, exists, _ := readJournal(journalPath(s.Store.Dir, t))
+		if priorRestored && !exists {
+			out = append(out, wiringOutcome{Target: t.path, State: "restored"})
+			continue
+		}
+		out = append(out, restoreWiring(s.Store.Dir, v.Name, t))
 	}
+	saveWiringOutcomes(s.Store.Dir, v.Name, out)
 	saveWiringRecord(s.Store.Dir, v.Name, "unwired", false)
+	return out
 }
 
 // parseElapsed parses ps etime [[dd-]hh:]mm:ss (same format as Magpie's apprestart.go).
@@ -731,9 +539,19 @@ func (s Server) populateAgentLifecycle(view *LocalView) {
 		view.WireStatus = "manual"
 	}
 
+	view.WiringOutcomes = loadWiringOutcomes(s.Store.Dir, view.Name)
 	if view.Revoked {
 		view.EffectMode = "revoked"
-		view.EffectHint = "已关闭接入 · 原有配置已还原"
+		view.EffectHint = "令牌已撤销 · 宿主配置未确认恢复"
+		if wiringAll(view.WiringOutcomes, "restored") {
+			view.EffectHint = "令牌已撤销 · 已恢复受管配置"
+		}
+		return
+	}
+	if len(view.WiringOutcomes) > 0 && !wiringAll(view.WiringOutcomes, "applied") {
+		view.WireStatus = "conflict"
+		view.EffectMode = "manual"
+		view.EffectHint = "接入配置未完成 · 查看冲突或失败详情"
 		return
 	}
 

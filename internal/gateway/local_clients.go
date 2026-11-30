@@ -13,17 +13,18 @@ import (
 
 type LocalView struct {
 	engine.LocalClient
-	Command       string   `json:"command"`
-	Executable    string   `json:"executable"`
-	Args          []string `json:"args"`
-	WireStatus    string   `json:"wire_status,omitempty"`
-	ConfigPath    string   `json:"config_path,omitempty"`
-	EffectMode    string   `json:"effect_mode,omitempty"`
-	EffectHint    string   `json:"effect_hint,omitempty"`
-	RestartNeeded bool     `json:"restart_needed,omitempty"`
-	RestartKind   string   `json:"restart_kind,omitempty"`
-	RestartTarget string   `json:"restart_target,omitempty"`
-	RestartSince  int64    `json:"restart_since,omitempty"`
+	WiringOutcomes []wiringOutcome `json:"wiring_outcomes,omitempty"`
+	Command        string          `json:"command"`
+	Executable     string          `json:"executable"`
+	Args           []string        `json:"args"`
+	WireStatus     string          `json:"wire_status,omitempty"`
+	ConfigPath     string          `json:"config_path,omitempty"`
+	EffectMode     string          `json:"effect_mode,omitempty"`
+	EffectHint     string          `json:"effect_hint,omitempty"`
+	RestartNeeded  bool            `json:"restart_needed,omitempty"`
+	RestartKind    string          `json:"restart_kind,omitempty"`
+	RestartTarget  string          `json:"restart_target,omitempty"`
+	RestartSince   int64           `json:"restart_since,omitempty"`
 }
 
 func quoteArg(s string) string {

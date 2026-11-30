@@ -373,10 +373,11 @@ func (s Server) Handler() http.Handler {
 		} else {
 			e = s.Store.Revoke(p, name)
 		}
+		var outcomes []wiringOutcome
 		if e == nil && prevLocal != nil {
-			s.unwireLocalAgent(*prevLocal)
+			outcomes = s.unwireLocalAgent(*prevLocal)
 		}
-		respond(w, map[string]bool{"revoked": e == nil}, e)
+		respond(w, map[string]any{"revoked": e == nil, "wiring_outcomes": outcomes}, e)
 	}))
 	mux.HandleFunc("PATCH /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		name := r.PathValue("name")
@@ -406,17 +407,19 @@ func (s Server) Handler() http.Handler {
 		}
 		// Only re-wire host startup config (and trigger Restart badge) if ConfirmBeforeExec changed!
 		// PTY, AllowedNodes, RemoteIngress, and Workspace changes take effect silently in 0ms on the gateway.
+		var outcomes []wiringOutcome
 		if e == nil && prevLocal != nil && v.Grants != nil && prevLocal.Grants.ConfirmBeforeExec != v.Grants.ConfirmBeforeExec {
 			if ls, err := s.Store.LocalClients(p); err == nil {
 				for _, cur := range ls {
 					if cur.Name == name {
 						s.wireLocalAgent(s.localView(r, cur))
+						outcomes = loadWiringOutcomes(s.Store.Dir, name)
 						break
 					}
 				}
 			}
 		}
-		respond(w, map[string]bool{"updated": e == nil}, e)
+		respond(w, map[string]any{"updated": e == nil, "wiring_outcomes": outcomes}, e)
 	}))
 	mux.HandleFunc("DELETE /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		name := r.PathValue("name")
@@ -430,7 +433,21 @@ func (s Server) Handler() http.Handler {
 			}
 		}
 		var e error
-		if s.Tunnels != nil {
+		var outcomes []wiringOutcome
+		if prevLocal != nil {
+			e = s.Store.Revoke(p, name)
+			if e == nil {
+				outcomes = s.unwireLocalAgent(*prevLocal)
+				// A conflict is not an authentication failure: token is already revoked.
+				// Keep a visible revoked record for retry unless user explicitly chooses
+				// to archive it without touching the conflicting host configuration.
+				if len(outcomes) > 0 && !wiringAll(outcomes, "restored") && r.URL.Query().Get("retain_config") != "true" {
+					write(w, 200, map[string]any{"deleted": false, "revoked": true, "wiring_outcomes": outcomes})
+					return
+				}
+				e = s.Store.ArchiveClient(p, name)
+			}
+		} else if s.Tunnels != nil {
 			e = s.Tunnels.Delete(p, name)
 		} else {
 			e = s.Store.Revoke(p, name)
@@ -438,10 +455,7 @@ func (s Server) Handler() http.Handler {
 				e = s.Store.ArchiveClient(p, name)
 			}
 		}
-		if e == nil && prevLocal != nil {
-			s.unwireLocalAgent(*prevLocal)
-		}
-		respond(w, map[string]bool{"deleted": e == nil}, e)
+		respond(w, map[string]any{"deleted": e == nil, "wiring_outcomes": outcomes}, e)
 	}))
 
 	s.registerTunnels(mux)

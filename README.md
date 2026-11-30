@@ -44,7 +44,7 @@
 | 1 · 智能体零心智接入 | 2 · 本机与免装 SSH 终端 | 3 · 共享 MCP 与 Skills 资源库 |
 | :---: | :---: | :---: |
 | <img src="site/assets/ui-agents.png" alt="智能体视图" /> | <img src="site/assets/ui-terminals.png" alt="终端视图" /> | <img src="site/assets/ui-library.png" alt="资源库视图" /> |
-| 自动发现客户端，拨动开关即写入独立令牌，关闭或卸载时按三态安全还原 | 本机工作区与远端 SSH 同权，复用 `ControlMaster` 长连接与断网续跑 | 集中托管 `stdio`、`HTTP` 与远端 `SSH` MCP 服务及 `SKILL.md` 技能包 |
+| 自动发现客户端，拨动开关即写入独立令牌，新接入关闭时按三态安全还原；历史无记录或冲突时保留宿主配置 | 本机工作区与远端 SSH 同权，复用 `ControlMaster` 长连接与断网续跑 | 集中托管 `stdio`、`HTTP` 与远端 `SSH` MCP 服务及 `SKILL.md` 技能包 |
 
 ## 下载与快速安装
 
