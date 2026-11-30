@@ -441,7 +441,8 @@ func (h *desktopHost) openWindow() {
 		h.window.Send(sel("center"))
 	}
 	// Reload if opening after a previous daemon outage; existing window otherwise keeps UI state.
-	if h.web.Send(sel("URL")) == 0 || !daemonReady() {
+	loaded := h.web.Send(sel("URL")) != 0 && daemonReady()
+	if !loaded {
 		u := cls("NSURL").Send(sel("URLWithString:"), str(localDashboardURL()))
 		req := cls("NSURLRequest").Send(sel("requestWithURL:"), u)
 		h.web.Send(sel("loadRequest:"), req)
@@ -455,6 +456,11 @@ func (h *desktopHost) openWindow() {
 	}
 	h.app.Send(sel("activateIgnoringOtherApps:"), true)
 	h.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
+	// Existing WebViews keep their state when reopened. Ask the console to
+	// check releases once on explicit reopen, not on a timer or every focus.
+	if loaded {
+		h.web.Send(sel("evaluateJavaScript:completionHandler:"), str("document.dispatchEvent(new Event('magterm:console-open'))"), objc.ID(0))
+	}
 }
 
 // A locked PID file identifies a live renderer without probing unrelated apps.

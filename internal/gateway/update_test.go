@@ -220,3 +220,71 @@ func TestUpgradeCountsActiveRPC(t *testing.T) {
 		t.Fatal("RPC still counted", n)
 	}
 }
+
+func TestUpdateCheckCoalescesAndPreservesInstallState(t *testing.T) {
+	var requests atomic.Int32
+	var rejected atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		if n == 1 {
+			close(entered)
+			<-release
+		}
+		if rejected.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if r.Header.Get("If-None-Match") == "fixture" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", "fixture")
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.9.0", "name": "fixture", "assets": []map[string]any{}})
+	}))
+	defer srv.Close()
+	mgr := NewUpdateManager(nil, update.Config{APIBase: srv.URL, WebBase: srv.URL, CurrentVersion: "0.8.9"}, "", false, false, nil)
+	if mgr.checkInterval != 6*time.Hour {
+		t.Fatal("background interval changed")
+	}
+	type outcome struct {
+		snap UpdateSnapshot
+		err  error
+	}
+	done := make(chan outcome, 2)
+	go func() { v, e := mgr.Check(context.Background()); done <- outcome{v, e} }()
+	<-entered
+	if !mgr.Snapshot().Checking {
+		t.Fatal("missing checking status")
+	}
+	// Hold the first network request until a second caller is waiting.
+	secondCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { v, e := mgr.Check(secondCtx); done <- outcome{v, e} }()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	for i := 0; i < 2; i++ {
+		v := <-done
+		if v.err != nil || v.snap.State != "found" || v.snap.Latest != "0.9.0" {
+			t.Fatal(v)
+		}
+	}
+	if requests.Load() != 1 {
+		t.Fatal("duplicate release requests", requests.Load())
+	}
+	if v, e := mgr.Check(context.Background()); e != nil || v.State != "found" || requests.Load() != 2 {
+		t.Fatal(v, e)
+	}
+	rejected.Store(true)
+	if v, e := mgr.Check(context.Background()); e == nil || v.CheckError == "" || v.State != "found" || v.Error != "" {
+		t.Fatal("check failure obscured available release", v, e)
+	}
+	mgr.mu.Lock()
+	mgr.state = "waiting"
+	mgr.stagedVer = "0.9.0"
+	mgr.stagedPath = "/fixture"
+	mgr.mu.Unlock()
+	if v, e := mgr.Check(context.Background()); e != nil || v.State != "waiting" || requests.Load() != 3 {
+		t.Fatal("check disturbed staged upgrade", v, e)
+	}
+}

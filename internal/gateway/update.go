@@ -34,6 +34,8 @@ type UpdateSnapshot struct {
 	SocketActivated bool   `json:"socket_activated"`
 	CanApply        bool   `json:"can_apply"`
 	CheckedAt       int64  `json:"checked_at,omitempty"`
+	Checking        bool   `json:"checking"`
+	CheckError      string `json:"check_error,omitempty"`
 	Error           string `json:"error,omitempty"`
 }
 
@@ -50,16 +52,18 @@ type UpdateManager struct {
 	pollInterval    time.Duration
 	checkInterval   time.Duration
 
-	state      string
-	etag       string
-	release    *update.Release
-	stagedPath string
-	stagedVer  string
-	progress   update.Progress
-	waiting    bool
-	waitCancel context.CancelFunc
-	checkedAt  int64
-	errMsg     string
+	state       string
+	etag        string
+	release     *update.Release
+	stagedPath  string
+	stagedVer   string
+	progress    update.Progress
+	waiting     bool
+	waitCancel  context.CancelFunc
+	checkedAt   int64
+	checkFlight chan struct{}
+	checkErr    string
+	errMsg      string
 }
 
 func NewUpdateManager(store *engine.Store, cfg update.Config, targetPath string, isAppBundle, socketActivated bool, onRestart func(backupPath, targetVersion string) error) *UpdateManager {
@@ -158,6 +162,8 @@ func (m *UpdateManager) snapshotLocked(busyJobs, busySessions int) UpdateSnapsho
 		SocketActivated: m.socketActivated,
 		CanApply:        m.targetPath != "" && m.onRestart != nil,
 		CheckedAt:       m.checkedAt,
+		Checking:        m.checkFlight != nil,
+		CheckError:      m.checkErr,
 		Error:           m.errMsg,
 	}
 	if m.release != nil {
@@ -174,60 +180,65 @@ func (m *UpdateManager) snapshotLocked(busyJobs, busySessions int) UpdateSnapsho
 	return snap
 }
 
+// A manual check and the six-hour background check share one flight. Release
+// discovery is read-only with respect to an active download or switch.
 func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 	m.mu.Lock()
-	if m.state == "downloading" || m.state == "verifying" || m.state == "restarting" {
+	if flight := m.checkFlight; flight != nil {
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return m.Snapshot(), ctx.Err()
+		case <-flight:
+		}
+		snap := m.Snapshot()
+		if snap.CheckError != "" {
+			return snap, errors.New(snap.CheckError)
+		}
+		return snap, nil
+	}
+	if m.state == "downloading" || m.state == "verifying" || m.state == "waiting" || m.state == "restarting" {
 		m.mu.Unlock()
 		return m.Snapshot(), nil
 	}
-	prevState := m.state
+	flight := make(chan struct{})
+	m.checkFlight = flight
 	etag := m.etag
-	if prevState == "idle" || prevState == "error" {
-		m.state = "checking"
-	}
-	m.errMsg = ""
+	m.checkErr = ""
 	m.mu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	rel, newETag, notMod, err := update.CheckLatest(cctx, m.cfg, etag)
-
 	m.mu.Lock()
 	m.checkedAt = time.Now().UnixMilli()
 	if err != nil {
-		m.errMsg = err.Error()
-		if prevState == "found" || prevState == "ready" || prevState == "waiting" {
-			m.state = prevState
-		} else {
-			m.state = "error"
-		}
-		m.mu.Unlock()
-		return m.Snapshot(), err
-	}
-	m.etag = newETag
-	if !notMod && rel != nil {
-		m.release = rel
-		if update.Newer(rel.Version, m.cfg.CurrentVersion) {
-			if m.stagedVer != rel.Version {
-				m.stagedPath = ""
-				m.stagedVer = ""
-				if m.state != "waiting" {
+		m.checkErr = err.Error()
+	} else if m.state != "downloading" && m.state != "verifying" && m.state != "waiting" && m.state != "restarting" {
+		m.etag = newETag
+		if !notMod && rel != nil {
+			previous := m.release
+			m.release = rel
+			if update.Newer(rel.Version, m.cfg.CurrentVersion) {
+				if previous == nil || previous.Version != rel.Version {
+					m.stagedPath = ""
+					m.stagedVer = ""
+					m.errMsg = ""
+					m.state = "found"
+				} else if m.state == "idle" || m.state == "checking" {
 					m.state = "found"
 				}
+			} else {
+				m.state = "idle"
+				m.waiting = false
+				m.errMsg = ""
 			}
-		} else {
-			m.state = "idle"
-			m.waiting = false
-		}
-	} else if m.state == "checking" {
-		if m.release != nil && update.Newer(m.release.Version, m.cfg.CurrentVersion) {
-			m.state = "found"
-		} else {
-			m.state = "idle"
 		}
 	}
+	m.checkFlight = nil
+	close(flight)
 	m.mu.Unlock()
-	return m.Snapshot(), nil
+	return m.Snapshot(), err
 }
 
 func (m *UpdateManager) Apply(when string) (UpdateSnapshot, error) {

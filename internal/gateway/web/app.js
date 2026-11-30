@@ -377,7 +377,7 @@ async function loginWith(value, restoring = false) {
     for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.admin;
     syncActiveNodeChrome();
     panel(me.admin ? "clients" : "overview");
-    if (me.admin) {refreshBrowserConsole(); startConnectionEvents();}
+    if (me.admin) {refreshBrowserConsole(); startConnectionEvents();checkForUpdates(false).catch(()=>{});}
     if (me.admin) window.magterm?.load(api, panel).catch(e => console.error("插件加载失败",e));
   } catch (err) {
     if (!restoring || err.status === 401 || err.status === 403) logout();
@@ -405,7 +405,12 @@ $("stat-session-card").onclick = () => panel("jobs");
 $("stat-client-card").onclick = () => { if (me?.admin) panel("clients"); };
 $("stat-node-card").onclick = () => panel("workspaces");
 $("stat-ingress-card").onclick = () => { if (me?.admin) panel("gateway"); };
-$("refresh").onclick = () => refresh(true).then(() => toast("状态已刷新")).catch(showError);
+$("refresh").onclick = async () => {
+ try {
+  await Promise.all([refresh(true),me?.admin?checkForUpdates(true):Promise.resolve()]);
+  if(!me?.admin)toast("状态已刷新");
+ }catch(e){showError(e)}
+};
 $("refresh-env-btn").onclick = async () => {
   try {
     const r = await api("/env/refresh", "POST");
@@ -2687,6 +2692,8 @@ let updateState = null;
 let updatePollTimer = null;
 let updateWaitingReload = false;
 let updateReloadIssued = false;
+let updateCheckPromise = null;
+let updateSnapshotEpoch=0;
 
 function formatBytesSpeed(bps) {
   if (!bps || bps <= 0) return "";
@@ -2774,6 +2781,7 @@ function waitForUpgradedDaemon(prevVer, expected) {
 }
 
 function triggerUpdateApply(when) {
+  ++updateSnapshotEpoch;
   api("/update/apply", "POST", { when })
     .then(acceptUpdateSnapshot)
     .catch(e => {
@@ -2792,7 +2800,40 @@ function scheduleUpdatePoll(u) {
   }
 }
 
+function renderCheckUpdate(u) {
+ const btn=$("check-update-btn");
+ if(!btn)return;
+ btn.hidden=!me?.admin;
+ const checking=!!updateCheckPromise||!!u?.checking;
+ const upgrading=["downloading","verifying","waiting","restarting"].includes(u?.state);
+ btn.disabled=checking||upgrading;
+ btn.textContent=checking?"检查中…":"检查更新";
+ btn.title=u?.check_error?"检查失败："+u.check_error:u?.checked_at?"上次检查："+new Date(u.checked_at).toLocaleString():"检查 GitHub Release";
+}
+function checkForUpdates(notify=false) {
+ if(!me?.admin)return Promise.resolve(null);
+ if(updateCheckPromise)return updateCheckPromise.then(u=>{if(notify)reportCheck(u);return u});
+ const requestToken=token;
+ const epoch=++updateSnapshotEpoch;
+ updateCheckPromise=api("/update/check","POST",{}).then(u=>{
+  if(token!==requestToken||!me?.admin||epoch!==updateSnapshotEpoch)return null;
+  acceptUpdateSnapshot(u);
+  return u;
+ }).finally(()=>{updateCheckPromise=null;renderCheckUpdate(updateState)});
+ renderCheckUpdate(updateState);
+ return updateCheckPromise.then(u=>{if(notify)reportCheck(u);return u});
+}
+function reportCheck(u){
+ if(!u)return;
+ if(u.check_error){showError(new Error("检查更新失败："+u.check_error));return}
+ if(["downloading","verifying","waiting","restarting"].includes(u.state)){toast("更新正在进行");return}
+ if(u.latest&&u.latest!==u.current&&u.state!=="idle"){toast("发现新版本 v"+u.latest);return}
+ toast("已是最新版本 v"+u.current);
+}
+$("check-update-btn").onclick=()=>checkForUpdates(true).catch(showError);
+document.addEventListener("magterm:console-open",()=>checkForUpdates(false).catch(()=>{}));
 function renderUpdateButton(u) {
+  renderCheckUpdate(u);
   const btn = $("update-btn");
   const label = $("update-btn-label");
   if (!btn || !label) return;
@@ -2839,9 +2880,10 @@ function renderUpdateButton(u) {
 }
 
 function refreshUpdateStatus() {
-  if (!me?.admin) return;
+  if (!me?.admin||updateCheckPromise) return;
+  const epoch=updateSnapshotEpoch;
   api("/update")
-    .then(acceptUpdateSnapshot)
+    .then(u=>{if(epoch===updateSnapshotEpoch&&me?.admin)acceptUpdateSnapshot(u)})
     .catch(() => {
       if(!updateReloadIssued&&["downloading","verifying","waiting","restarting"].includes(updateState?.state)){
         clearTimeout(updatePollTimer);

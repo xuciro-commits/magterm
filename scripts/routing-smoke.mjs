@@ -259,7 +259,13 @@ try {
   console.log("PASS: real agent invocation, selected local terminal, outward bird, waiting packet, returned bird, route ledger, navigation, no page errors");
   // Only the update response sequence is controlled: use the real browser
   // code and verify its request method, body and navigation.
-  let updateFixture={current:"0.8.9",latest:"0.8.10",state:"found",can_apply:true,socket_activated:true};
+  let updateFixture={current:"0.8.9",latest:"0.8.9",state:"idle",can_apply:true,socket_activated:true};
+  let checks=0;
+  await page.route("**/api/v1/update/check",async r=>{
+    assert.equal(r.request().method(),"POST");checks++;
+    if(checks>=2&&updateFixture.current!=="0.8.10")updateFixture={...updateFixture,latest:"0.8.10",state:"found"};
+    await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)});
+  });
   let applied=0;
   await page.route("**/api/v1/update",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)}));
   await page.route("**/api/v1/update/apply",async r=>{
@@ -268,8 +274,15 @@ try {
     await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)});
     setTimeout(()=>{updateFixture={current:"0.8.10",latest:"0.8.10",state:"idle",can_apply:true}},250);
   });
+  await page.locator("#check-update-btn").waitFor({state:"visible"});
+  await page.locator("#check-update-btn").click();
+  await page.waitForFunction(()=>!document.querySelector("#check-update-btn").disabled);
+  assert.equal(checks,1);
+  assert.equal(await page.locator("#update-btn").isHidden(),true);
   await page.locator("#refresh").click();
   await page.locator("#update-btn").waitFor({state:"visible"});
+  assert.equal(checks,2);
+  console.log("PASS: explicit check even when up to date; refresh discovers new release");
   await page.locator("#update-btn").click();
   const reloaded=page.waitForEvent("framenavigated",f=>f===page.mainFrame());
   await page.locator("#update-modal-apply").click();
@@ -277,7 +290,12 @@ try {
   assert.equal(applied,1);
   await page.locator('.nav[data-panel="clients"]').waitFor();
   await page.locator("#update-btn").waitFor({state:"hidden"});
-  console.log("PASS: upgrade button sends POST JSON, fast switch reloads same tab");
+  await page.waitForFunction(()=>!document.querySelector("#check-update-btn").disabled);
+  assert.equal(checks,3);
+  await page.evaluate(()=>document.dispatchEvent(new Event("magterm:console-open")));
+  await page.waitForFunction(()=>!document.querySelector("#check-update-btn").disabled);
+  assert.equal(checks,4);
+  console.log("PASS: upgrade button sends POST JSON, fast switch reloads same tab and checks on open");
 
 } finally {
   if(browser) await browser.close();
