@@ -96,8 +96,8 @@ if [[ -n "$SIGN_LINE" ]]; then
   TEAM_ID="$(security find-certificate -c "$SIGN_CN" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | sed -nE 's/.*OU *= *([A-Z0-9]+).*/\1/p' | head -n 1)"
   if [[ -n "$TEAM_ID" ]]; then
     REQ="designated => identifier \"${BUNDLE_ID}\" and anchor apple generic and certificate leaf[subject.OU] = \"${TEAM_ID}\""
-    codesign --force --sign "$SIGN_HASH" "${SIGN_OPTIONS[@]}" -r="$REQ" "$STAGE_APP"
-    codesign --force --sign "$SIGN_HASH" "${SIGN_OPTIONS[@]}" --identifier "$BUNDLE_ID" -r="$REQ" "$TMP_BIN"
+    codesign --force --sign "$SIGN_HASH" ${SIGN_OPTIONS[@]+"${SIGN_OPTIONS[@]}"} -r="$REQ" "$STAGE_APP"
+    codesign --force --sign "$SIGN_HASH" ${SIGN_OPTIONS[@]+"${SIGN_OPTIONS[@]}"} --identifier "$BUNDLE_ID" -r="$REQ" "$TMP_BIN"
     echo "Signed ${APP_NAME}.app (Team ${TEAM_ID})"
   else
     if [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then echo "Cannot verify distribution team" >&2; exit 1; fi
