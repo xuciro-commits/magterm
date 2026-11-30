@@ -16,6 +16,7 @@ type MCPObservation struct {
 	Payloads          map[string]PayloadObservation `json:"payloads,omitempty"`
 	DiscoveredAt      int64                         `json:"discovered_at,omitempty"`
 	InitializedAt     int64                         `json:"initialized_at,omitempty"`
+	CatalogHash       string                        `json:"catalog_hash,omitempty"`
 	ToolsListedAt     int64                         `json:"tools_listed_at,omitempty"`
 	LastCallAt        int64                         `json:"last_call_at,omitempty"`
 	LastGatewayCallAt int64                         `json:"last_gateway_call_at,omitempty"`
@@ -29,6 +30,10 @@ type MCPObservations struct {
 }
 
 func (o *MCPObservations) Record(actor, method string, failed bool) {
+	o.RecordCatalog(actor, method, failed, "")
+}
+
+func (o *MCPObservations) RecordCatalog(actor, method string, failed bool, catalogHash string) {
 	if actor == "" {
 		return
 	}
@@ -46,6 +51,7 @@ func (o *MCPObservations) Record(actor, method string, failed bool) {
 		v.InitializedAt = now
 	case "tools/list":
 		v.ToolsListedAt = now
+		v.CatalogHash = catalogHash
 	case "tools/call":
 		v.LastCallAt = now
 		v.Calls++

@@ -24,11 +24,12 @@ import (
 )
 
 type Status struct {
-	State    string             `json:"state"`
-	Healthy  bool               `json:"healthy"`
-	Ready    bool               `json:"ready"`
-	Message  string             `json:"message,omitempty"`
-	Evidence ConnectionEvidence `json:"evidence"`
+	RuntimeRevision string             `json:"runtime_revision,omitempty"`
+	State           string             `json:"state"`
+	Healthy         bool               `json:"healthy"`
+	Ready           bool               `json:"ready"`
+	Message         string             `json:"message,omitempty"`
+	Evidence        ConnectionEvidence `json:"evidence"`
 }
 type View struct {
 	engine.Tunnel

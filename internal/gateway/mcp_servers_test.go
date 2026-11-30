@@ -57,6 +57,7 @@ func TestLibraryMCP(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	catalog := mcp.ToolCatalogHash(NewMCP(Local(s, p)).Tools())
 	v, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "fixture", Command: bin, Args: []string{"-test.run=^TestLibraryMCPHelper$", "--", "magterm-mcp-fixture"}})
 	if e != nil {
 		t.Fatal(e)
@@ -121,6 +122,9 @@ func TestLibraryMCP(t *testing.T) {
 		if string(b) != "{\"count\":"+count+"}" {
 			t.Fatal(string(b))
 		}
+	}
+	if got := mcp.ToolCatalogHash(NewMCP(Local(s, p)).Tools()); got != catalog {
+		t.Fatal("shared MCP assignment changed public catalog", got, catalog)
 	}
 	invoke(d, "1")
 	invoke(d, "2")

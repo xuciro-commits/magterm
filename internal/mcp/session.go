@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,7 @@ type Server struct {
 	resourceTemplates []serverResourceTemplate
 	customMethods     map[string]customHandler
 	middlewares       []Middleware
+	sessions          map[*ServerSession]struct{}
 }
 
 func NewServer(impl *Implementation, opts *ServerOptions) *Server {
@@ -71,6 +73,7 @@ func NewServer(impl *Implementation, opts *ServerOptions) *Server {
 		impl:          impl,
 		opts:          o,
 		customMethods: map[string]customHandler{},
+		sessions:      map[*ServerSession]struct{}{},
 	}
 }
 
@@ -123,11 +126,70 @@ func AddTool[In, Out any](s *Server, t *Tool, h ToolHandlerFor[In, Out]) {
 	defer s.mu.Unlock()
 	for i := range s.tools {
 		if s.tools[i].tool.Name == tt.Name {
+			changed := !reflect.DeepEqual(s.tools[i].tool, &tt)
 			s.tools[i] = serverTool{tool: &tt, handler: th}
+			if changed {
+				s.toolsChangedLocked()
+			}
 			return
 		}
 	}
 	s.tools = append(s.tools, serverTool{tool: &tt, handler: th})
+	s.toolsChangedLocked()
+}
+
+// Tools returns a detached snapshot of the actual advertised catalog.
+func (s *Server) Tools() []*Tool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tools := make([]*Tool, 0, len(s.tools))
+	for _, st := range s.tools {
+		raw, err := json.Marshal(st.tool)
+		if err != nil {
+			panic(err)
+		}
+		var tool Tool
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			panic(err)
+		}
+		tools = append(tools, &tool)
+	}
+	return tools
+}
+
+// ToolCatalogHash is independent of list order and includes all advertised metadata.
+func ToolCatalogHash(tools []*Tool) string {
+	ordered := slices.Clone(tools)
+	slices.SortFunc(ordered, func(a, b *Tool) int {
+		if a.Name < b.Name {
+			return -1
+		}
+		if a.Name > b.Name {
+			return 1
+		}
+		return 0
+	})
+	raw, err := json.Marshal(ordered)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+}
+
+// Only a changed public tool catalog emits a notification; changes in a
+// handler or in a capability behind a stable tool do not.
+func (s *Server) toolsChangedLocked() {
+	if s.opts.Capabilities == nil || s.opts.Capabilities.Tools == nil || !s.opts.Capabilities.Tools.ListChanged {
+		return
+	}
+	for ss := range s.sessions {
+		if ss.initialized.Load() {
+			select {
+			case ss.toolsChanged <- struct{}{}:
+			default:
+			}
+		}
+	}
 }
 
 func (s *Server) AddResource(r *Resource, h ResourceHandler) {
@@ -215,6 +277,16 @@ func (s *Server) capabilities() *ServerCapabilities {
 	return caps
 }
 
+func (s *Server) sessionCapabilities(ss *ServerSession) *ServerCapabilities {
+	caps := s.capabilities()
+	if (ss == nil || ss.conn == nil) && caps.Tools != nil {
+		tools := *caps.Tools
+		tools.ListChanged = false
+		caps.Tools = &tools
+	}
+	return caps
+}
+
 func (s *Server) baseHandler(ctx context.Context, method string, req Request) (Result, error) {
 	ss := req.GetSession()
 	switch method {
@@ -224,7 +296,7 @@ func (s *Server) baseHandler(ctx context.Context, method string, req Request) (R
 		return &DiscoverResult{
 			ResultType:        "complete",
 			SupportedVersions: slices.Clone(supportedProtocolVersions),
-			Capabilities:      s.capabilities(),
+			Capabilities:      s.sessionCapabilities(ss),
 			ServerInfo:        s.impl,
 			Instructions:      s.opts.Instructions,
 		}, nil
@@ -238,7 +310,7 @@ func (s *Server) baseHandler(ctx context.Context, method string, req Request) (R
 		}
 		return &InitializeResult{
 			ProtocolVersion: ver,
-			Capabilities:    s.capabilities(),
+			Capabilities:    s.sessionCapabilities(ss),
 			ServerInfo:      s.impl,
 			Instructions:    s.opts.Instructions,
 		}, nil
@@ -380,8 +452,11 @@ func (s *Server) decodeRequest(ss *ServerSession, method string, raw json.RawMes
 }
 
 func (s *Server) handleNotification(ctx context.Context, ss *ServerSession, msg rpcMessage) {
-	if msg.Method == "notifications/initialized" && s.opts.InitializedHandler != nil {
-		s.opts.InitializedHandler(ctx, &InitializedRequest{Session: ss})
+	if msg.Method == "notifications/initialized" {
+		ss.initialized.Store(true)
+		if s.opts.InitializedHandler != nil {
+			s.opts.InitializedHandler(ctx, &InitializedRequest{Session: ss})
+		}
 	}
 }
 
@@ -419,10 +494,12 @@ func errorReply(id json.RawMessage, err error) rpcMessage {
 type ServerSessionOptions struct{}
 
 type ServerSession struct {
-	server *Server
-	conn   Connection
-	cancel context.CancelFunc
-	done   chan struct{}
+	server       *Server
+	conn         Connection
+	cancel       context.CancelFunc
+	done         chan struct{}
+	initialized  atomic.Bool
+	toolsChanged chan struct{}
 }
 
 func (s *Server) Connect(ctx context.Context, t Transport, _ *ServerSessionOptions) (*ServerSession, error) {
@@ -432,11 +509,16 @@ func (s *Server) Connect(ctx context.Context, t Transport, _ *ServerSessionOptio
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	ss := &ServerSession{
-		server: s,
-		conn:   conn,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		server:       s,
+		conn:         conn,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		toolsChanged: make(chan struct{}, 1),
 	}
+	s.mu.Lock()
+	s.sessions[ss] = struct{}{}
+	s.mu.Unlock()
+	go ss.notifyToolChanges(runCtx)
 	go ss.loop(runCtx)
 	return ss, nil
 }
@@ -455,10 +537,27 @@ func (s *Server) Run(ctx context.Context, t Transport) error {
 	}
 }
 
+func (ss *ServerSession) notifyToolChanges(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ss.toolsChanged:
+			if err := ss.conn.Write(ctx, rpcMessage{JSONRPC: "2.0", Method: "notifications/tools/list_changed"}); err != nil {
+				return
+			}
+		}
+	}
+}
+
 func (ss *ServerSession) loop(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer func() {
+		ss.server.mu.Lock()
+		delete(ss.server.sessions, ss)
+		ss.server.mu.Unlock()
 		wg.Wait()
+		ss.cancel()
 		_ = ss.conn.Close()
 		close(ss.done)
 	}()
@@ -476,7 +575,9 @@ func (ss *ServerSession) loop(ctx context.Context) {
 			go func(m rpcMessage) {
 				defer wg.Done()
 				reply := ss.server.handleRequest(ctx, ss, m)
-				_ = ss.conn.Write(ctx, reply)
+				if err := ss.conn.Write(ctx, reply); err == nil && reply.Error == nil && m.Method == "server/discover" {
+					ss.initialized.Store(true)
+				}
 			}(msg)
 		}
 	}

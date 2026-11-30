@@ -11,6 +11,7 @@ import (
 )
 
 type ConnectionSnapshot struct {
+	Protocols    map[string]ProtocolStatus        `json:"protocols"`
 	At           int64                            `json:"at"`
 	Available    bool                             `json:"available"`
 	Tunnels      []tunnel.View                    `json:"tunnels"`
@@ -21,7 +22,7 @@ type ConnectionSnapshot struct {
 }
 
 func (s Server) connections(r *http.Request, p engine.Principal) ConnectionSnapshot {
-	v := ConnectionSnapshot{At: time.Now().UnixMilli(), Tunnels: []tunnel.View{}, Locals: []LocalView{}, Observations: map[string]engine.MCPObservation{}}
+	v := ConnectionSnapshot{At: time.Now().UnixMilli(), Tunnels: []tunnel.View{}, Locals: []LocalView{}, Observations: map[string]engine.MCPObservation{}, Protocols: map[string]ProtocolStatus{}}
 	if s.Tunnels != nil {
 		v.Available = s.Tunnels.Available()
 		ts, e := s.Tunnels.List(p)
@@ -45,6 +46,7 @@ func (s Server) connections(r *http.Request, p engine.Principal) ConnectionSnaps
 		for _, c := range cs {
 			if !c.Revoked {
 				v.Observations[c.Name] = s.Store.MCP.Get(c.Name)
+				v.Protocols[c.Name] = protocolStatus(s.Store, c.Name, c.Grants.ConfirmBeforeExec)
 			}
 		}
 	}

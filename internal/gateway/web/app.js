@@ -6,7 +6,7 @@ const $ = id => document.getElementById(id);
 let token = "", me = null, activeNode = "local";
 let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null, sshHosts = [], desktopInfo = null;
 let clientsCache = [], tunnels = [], locals = [];
-let connectionAbort = null, connectionSeen = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {};
+let connectionAbort = null, connectionSeen = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
 let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
@@ -285,7 +285,7 @@ $("switch-back-local").onclick = () => switchActiveNode("local");
 /* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
   window.magterm?.reset();
-  stopConnectionEvents(); connectionSeen=0; tunnelStale=localStale=true; observations={};
+  stopConnectionEvents(); connectionSeen=0; tunnelStale=localStale=true; observations={}; protocols={};
   rememberToken("");
   closeEditClient();
   closeRotate();
@@ -1470,6 +1470,13 @@ function buildAgentInlineExpansion(c, t, local) {
         ["最近隧道交付",stamp(e.last_delivered_at)]
       ];
       for(const [k,x] of values){const line=node("div",undefined,"ag-vl");line.append(node("span",k+"：","ag-ver"),node("span",x));v.append(line);}
+      const protocol=protocols[t.name];
+      if(protocol){
+        const state={bridge_match:"桥接目录一致 · 宿主缓存未知",bridge_mismatch:"桥接目录不一致 · 检查运行版本",unobserved:"尚未观测带指纹的 tools/list"}[protocol.catalog_state]||"未知";
+        for(const [k,x] of [["协议版本",protocol.protocol_version],["预期目录",protocol.expected_catalog_hash],["桥接目录",protocol.observed_catalog_hash||"未观测"],["目录诊断",state],["运行制品",t.runtime_revision||"未观测"]]){
+          const line=node("div",undefined,"ag-vl");line.append(node("span",k+"：","ag-ver"),node("span",x));v.append(line);
+        }
+      }
       v.append(node("div",t.message||"","ag-ver"));
     });
     addKV("OpenAI 隧道", v => {
@@ -1927,7 +1934,7 @@ function startConnectionEvents(){
           connectionSeen=Date.now();tunnelStale=!!snap.tunnel_error;localStale=!!snap.local_error;
           if(!tunnelStale){tunnels=snap.tunnels;tunnelAvailable=snap.available;}
           if(!localStale)locals=snap.locals;
-          observations=snap.observations||{};
+          observations=snap.observations||{}; protocols=snap.protocols||{};
           document.dispatchEvent(new CustomEvent("magterm:connection-snapshot",{detail:snap}));
           paintConnections();
         }
@@ -2319,7 +2326,11 @@ function renderCapabilityCompatibility(){
    if(report)marker.title=report.note+" · "+report.version+" · "+new Date(report.at).toLocaleString();
    td.append(marker);
    if(prepared?.count)td.append(node("small","网关生成 "+prepared.count+" 次","cap-muted"));
-   else if(kind==="schema"&&observed.tools_listed_at)td.append(node("small","已观测 tools/list","cap-muted"));
+   else if(kind==="schema"){
+    const protocol=protocols[c.name]||capCompat.protocols?.[c.name];
+    if(protocol)td.append(node("small",({bridge_match:"桥接目录一致；宿主缓存未知",bridge_mismatch:"桥接目录不一致",unobserved:"目录指纹未观测"})[protocol.catalog_state]||"未知","cap-muted"));
+    else if(observed.tools_listed_at)td.append(node("small","已观测 tools/list","cap-muted"));
+   }
    r.append(td);
   }body.append(r);
  }table.append(body);box.append(table);

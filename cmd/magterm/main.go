@@ -218,7 +218,19 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
-		return gateway.ObserveMCP(gateway.NewMCPWithOptions(remote.Dispatch, gateway.ObservedMCPOptions(nil, remote.ObserveMCP)), remote.ObserveMCP).Run(context.Background(), &mcp.StdioTransport{})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		raw, e := remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
+		cancel()
+		if e != nil {
+			return e
+		}
+		var me struct {
+			Grants engine.ClientGrants `json:"grants"`
+		}
+		if e = json.Unmarshal(raw, &me); e != nil {
+			return e
+		}
+		return gateway.ObserveMCP(gateway.NewMCPForClient(remote.Dispatch, gateway.ObservedMCPOptions(nil, remote.ObserveMCP), me.Grants.ConfirmBeforeExec), remote.ObserveMCP).Run(context.Background(), &mcp.StdioTransport{})
 	}
 
 	remote, e := localRemote(false)

@@ -198,5 +198,12 @@ func (n *native) Status(t engine.Tunnel) Status {
 	if pid == 0 {
 		return Status{State: "starting", Message: "正在启动或等待重试"}
 	}
-	return n.health(t, pid)
+	st := n.health(t, pid)
+	if raw, err := os.ReadFile(n.revisionFile(t)); err == nil {
+		digest := strings.TrimSpace(string(raw))
+		if b, e := hex.DecodeString(digest); e == nil && len(b) == sha256.Size {
+			st.RuntimeRevision = "sha256:" + digest
+		}
+	}
+	return st
 }

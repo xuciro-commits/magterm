@@ -211,7 +211,7 @@ func (s Server) Handler() http.Handler {
 		}))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		write(w, 200, map[string]string{"status": "ok", "version": engine.Version})
+		write(w, 200, map[string]string{"status": "ok", "version": engine.Version, "protocol_version": ProtocolVersion, "catalog_hash": ProtocolCatalogHash(false)})
 	})
 
 	mux.HandleFunc("GET /api/v1/me", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

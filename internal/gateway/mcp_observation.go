@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -11,6 +12,13 @@ import (
 	"magterm/internal/mcp"
 )
 
+type catalogHashKey struct{}
+
+func observedCatalogHash(ctx context.Context) string {
+	v, _ := ctx.Value(catalogHashKey{}).(string)
+	return v
+}
+
 type MCPObserver func(context.Context, string, bool)
 
 func ObserveMCP(s *mcp.Server, observe MCPObserver) *mcp.Server {
@@ -19,7 +27,12 @@ func ObserveMCP(s *mcp.Server, observe MCPObserver) *mcp.Server {
 			result, err := next(ctx, method, req)
 			if err == nil {
 				switch method {
-				case "server/discover", "tools/list":
+				case "server/discover":
+					observe(ctx, method, false)
+				case "tools/list":
+					if v, ok := result.(*mcp.ListToolsResult); ok {
+						ctx = context.WithValue(ctx, catalogHashKey{}, mcp.ToolCatalogHash(v.Tools))
+					}
 					observe(ctx, method, false)
 				case "tools/call":
 					if v, ok := result.(*mcp.CallToolResult); ok {
@@ -49,9 +62,9 @@ func ObservedMCPOptions(opts *mcp.ServerOptions, observe MCPObserver) *mcp.Serve
 }
 
 func StoreMCP(s *engine.Store, p engine.Principal, d Dispatch) *mcp.Server {
-	observe := func(_ context.Context, method string, failed bool) {
+	observe := func(ctx context.Context, method string, failed bool) {
 		if !p.Admin {
-			s.MCP.Record(p.Name, method, failed)
+			s.MCP.RecordCatalog(p.Name, method, failed, observedCatalogHash(ctx))
 		}
 	}
 	return ObserveMCP(NewMCPForClient(d, ObservedMCPOptions(nil, observe), p.Grants.ConfirmBeforeExec), observe)
@@ -60,7 +73,7 @@ func (r Remote) ObserveMCP(ctx context.Context, method string, failed bool) {
 	// A monitoring failure must not change the tool result.
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	b, _ := json.Marshal(map[string]any{"method": method, "failed": failed})
+	b, _ := json.Marshal(map[string]any{"method": method, "failed": failed, "catalog_hash": observedCatalogHash(ctx)})
 	_, _ = r.Request(c, http.MethodPost, "/api/v1/mcp-observation", strings.NewReader(string(b)))
 }
 func (s Server) registerMCPObservation(mux *http.ServeMux) {
@@ -70,8 +83,9 @@ func (s Server) registerMCPObservation(mux *http.ServeMux) {
 			return
 		}
 		var input struct {
-			Method string `json:"method"`
-			Failed bool   `json:"failed"`
+			Method      string `json:"method"`
+			Failed      bool   `json:"failed"`
+			CatalogHash string `json:"catalog_hash,omitempty"`
 		}
 		if e := decode(w, r, &input); e != nil {
 			fail(w, e)
@@ -83,7 +97,15 @@ func (s Server) registerMCPObservation(mux *http.ServeMux) {
 			fail(w, engine.ErrDenied)
 			return
 		}
-		s.Store.MCP.Record(p.Name, input.Method, input.Failed)
+		if input.CatalogHash != "" {
+			raw, ok := strings.CutPrefix(input.CatalogHash, "sha256:")
+			_, err := hex.DecodeString(raw)
+			if input.Method != "tools/list" || !ok || len(raw) != 64 || err != nil {
+				fail(w, engine.ErrDenied)
+				return
+			}
+		}
+		s.Store.MCP.RecordCatalog(p.Name, input.Method, input.Failed, input.CatalogHash)
 		write(w, 200, map[string]bool{"ok": true})
 	}))
 }

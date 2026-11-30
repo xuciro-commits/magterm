@@ -15,7 +15,7 @@ TMP_BIN="$ROOT_DIR/bin/.magterm.build.$$"
 CGO_ENABLED=0 go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o "$TMP_BIN" ./cmd/magterm
 chmod 0755 "$TMP_BIN"
 
-VERSION="$("$TMP_BIN" --version 2>/dev/null || echo "0.8.4")"
+VERSION="$("$TMP_BIN" --version)"
 
 rm -rf "$STAGE_APP"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"

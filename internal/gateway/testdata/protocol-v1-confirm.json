@@ -1,0 +1,260 @@
+[
+  {
+    "name": "exec",
+    "description": "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；encoding=image/audio/resource/resource_link/json 可将完整 stdout 作为标准 MCP 图片、音频、内嵌资源或 JSON 对象返回（非 PTY，最多 4 MiB，后台任务完成后通过 io 同 encoding 读取）；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。Computer Use: exec argv=[cua-driver,list-tools] / describe TOOL / list_windows / get_window_state, use AX/background only. Approved local Cua MCP: capability=cua-driver, operation, arguments. See nodes(action=discover/describe).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "type": "object"
+        },
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "capability": {
+          "description": "optional approved native MCP binding, e.g. cua-driver; mutually exclusive with command/argv",
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "encoding": {
+          "description": "stdout format: utf8 (default), base64 (lossless slices), image (PNG/JPEG/GIF), audio, resource, resource_link (HTTPS link JSON), json (object). Typed formats require completed non-PTY exec, max 4 MiB; use io with same encoding after yield.",
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "keep_stdin": {
+          "type": "boolean"
+        },
+        "node": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "pty": {
+          "type": "boolean"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "stdin": {
+          "type": "string"
+        },
+        "stdin_base64": {
+          "type": "string"
+        },
+        "timeout_s": {
+          "type": "integer"
+        },
+        "wait_ms": {
+          "type": "integer"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "yield_ms": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session",
+    "description": "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "pty": {
+          "type": "boolean"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "wait_ms": {
+          "type": "integer"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "yield_ms": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "io",
+    "description": "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr；encoding=image/audio/resource/resource_link/json 可读取已完成非 PTY exec 的完整 stdout（最多 4 MiB）(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "integer"
+        },
+        "encoding": {
+          "description": "stdout format: utf8 (default), base64 (lossless slices), image (PNG/JPEG/GIF), audio, resource, resource_link (HTTPS link JSON), json (object). Typed formats require completed non-PTY exec, max 4 MiB; use io with same encoding after yield.",
+          "type": "string"
+        },
+        "eof": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "signal": {
+          "type": "string"
+        },
+        "stdin": {
+          "type": "string"
+        },
+        "stdin_base64": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "wait_ms": {
+          "type": "integer"
+        },
+        "yield_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "jobs",
+    "description": "查看当前活跃或近期的持久化会话与后台进程状态。",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "node": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "nodes",
+    "description": "列出获准访问的计算节点。action=discover: 能力目录；action=describe,node=local,capability=cua-driver,operation=get_window_state: 用法及 Schema。Computer Use 通过 exec 调用 Cua Driver，优先 AX/background。MCP: action=mcp/list, mcp/tools, mcp/describe; exec with capability ID and operation. Skills: action=skills/list 查找分配的技能；skills/get 和 skills/read 带 uri 读取。",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "omit for node status; discover/describe for capabilities; skills/list, skills/get, skills/read for assigned skills",
+          "type": "string"
+        },
+        "capability": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

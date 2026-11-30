@@ -489,12 +489,14 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 			return
 		}
 		obs := map[string]engine.MCPObservation{}
+		protocols := map[string]ProtocolStatus{}
 		for _, c := range cs {
 			if !c.Revoked {
 				obs[c.Name] = s.Store.MCP.Get(c.Name)
+				protocols[c.Name] = protocolStatus(s.Store, c.Name, c.Grants.ConfirmBeforeExec)
 			}
 		}
-		write(w, 200, map[string]any{"reports": reports, "observations": obs, "version": engine.Version})
+		write(w, 200, map[string]any{"reports": reports, "observations": obs, "version": engine.Version, "protocols": protocols})
 	}))
 	mux.HandleFunc("PUT /api/v1/capabilities/compatibility", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var v engine.CompatibilityReport

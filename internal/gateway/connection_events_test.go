@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 func TestConnectionEventStream(t *testing.T) {
@@ -71,6 +72,24 @@ func TestConnectionEventStream(t *testing.T) {
 		t.Fatal("unexpected proof")
 	}
 	r := NewRemote(h.URL, client)
+	srv := ObserveMCP(NewMCP(r.Dispatch), r.ObserveMCP)
+	a, b := mcp.NewInMemoryTransports()
+	ss, e := srv.Connect(ctx, a, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer ss.Close()
+	cs, e := mcp.NewClient(nil, nil).Connect(ctx, b, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer cs.Close()
+	if _, e = cs.ListTools(ctx, nil); e != nil {
+		t.Fatal(e)
+	}
+	if got := s.MCP.Get("observer").CatalogHash; got != ProtocolCatalogHash(false) {
+		t.Fatal("catalog observation mismatch", got)
+	}
 	r.ObserveMCP(ctx, "tools/call", false)
 	if x := next(); x.Observations["observer"].LastCallAt == 0 {
 		t.Fatal("missing change event")
