@@ -153,8 +153,10 @@ func (s *Store) SetNodeSudo(ctx context.Context, p Principal, node string, enabl
 		}
 		original = n
 	}
-	if enabled && !s.probeNodePasswordlessSudo(ctx, node) {
-		return NodeSudoResult{}, errors.New("目标账户未通过非交互 sudo 验证；请由设备所有者在系统端处理")
+	if enabled {
+		if err := s.probeNodePasswordlessSudo(ctx, node); err != nil {
+			return NodeSudoResult{}, err
+		}
 	}
 	tx, e := s.DB.Begin()
 	if e != nil {
@@ -186,23 +188,57 @@ func (s *Store) SetNodeSudo(ctx context.Context, p Principal, node string, enabl
 	return NodeSudoResult{Node: node, Enabled: enabled, Passwordless: enabled}, nil
 }
 
-func (s *Store) probeNodePasswordlessSudo(ctx context.Context, node string) bool {
+// The probe observes existing OS authority only. A successful check is
+// session-specific and is not a promise of persistent passwordless sudo.
+func (s *Store) probeNodePasswordlessSudo(ctx context.Context, node string) error {
 	pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if node == "local" {
-		return exec.CommandContext(pctx, "/usr/bin/sudo", "-n", "true").Run() == nil
+	var cmd *exec.Cmd
+	remote := node != "local"
+	if !remote {
+		cmd = exec.CommandContext(pctx, "/usr/bin/sudo", "-n", "true")
+		cmd.Env = mergeEnv(cleanEnv(), map[string]string{"LC_ALL": "C"})
+	} else {
+		n, err := s.Node(node)
+		if err != nil {
+			return err
+		}
+		if !n.IsNativeSSH() {
+			return errors.New("此接入方式不支持直接 sudo 验证")
+		}
+		sshBin, err := exec.LookPath("ssh")
+		if err != nil {
+			return errors.New("本机 SSH 程序不可用")
+		}
+		args := append([]string{"-T", "-n"}, s.Mux.MuxArgs(n, true)...)
+		args = append(args, n.SSHTarget, "LC_ALL=C sudo -n true")
+		cmd = exec.CommandContext(pctx, sshBin, args...)
+		cmd.Env = cleanEnv()
 	}
-	n, err := s.Node(node)
-	if err != nil || !n.IsNativeSSH() {
-		return false
+	_, err := cmd.Output()
+	if err == nil {
+		return nil
 	}
-	sshBin, err := exec.LookPath("ssh")
-	if err != nil {
-		return false
+	if pctx.Err() != nil {
+		return errors.New("sudo 验证超时或已取消；未开启权限")
 	}
-	args := append([]string{"-T", "-n"}, s.Mux.MuxArgs(n, true)...)
-	args = append(args, n.SSHTarget, `sh -c 'if sudo -n true 2>/dev/null; then exit 0; else exit 1; fi'`)
-	cmd := exec.CommandContext(pctx, sshBin, args...)
-	cmd.Env = cleanEnv()
-	return cmd.Run() == nil
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return nodeSudoProbeFailure(exit.ExitCode(), string(exit.Stderr), remote)
+	}
+	return errors.New("无法启动 sudo 验证；未开启权限")
+}
+
+func nodeSudoProbeFailure(code int, stderr string, remote bool) error {
+	if remote && code == 255 {
+		return errors.New("SSH 连接失败；未能验证目标系统权限")
+	}
+	msg := strings.ToLower(stderr)
+	if strings.Contains(msg, "a password is required") || strings.Contains(msg, "a terminal is required") || strings.Contains(msg, "no tty present") {
+		return errors.New("目标系统要求管理员身份验证。另一个终端的 sudo 认证不会自动共享；本次未开启权限。")
+	}
+	if strings.Contains(msg, "not in the sudoers") || strings.Contains(msg, "not allowed to execute") || strings.Contains(msg, "is not allowed to run") {
+		return errors.New("目标系统未允许此账户执行所请求的管理员操作；本次未开启权限。")
+	}
+	return errors.New("目标系统未通过非交互 sudo 验证；本次未开启权限。")
 }

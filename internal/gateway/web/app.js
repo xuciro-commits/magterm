@@ -3147,7 +3147,7 @@ function toggleNodeSudo(n,btn) {
   if (dialog.open) return;
   sudoTarget = n.name;
   $("sudo-title").textContent = "允许「" + (n.label || n.name) + "」直接 sudo";
-  $("sudo-description").textContent = "仅验证目标系统已有的非交互 sudo 权限，不保存密码。";
+  $("sudo-description").textContent = "检查当前执行通道是否已获系统 sudo 授权；不修改系统权限，不保存密码。";
   $("sudo-status").textContent = "";
   $("sudo-confirm").disabled = false;
   $("sudo-cancel").disabled = false;

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,25 @@ func TestNodeSudoNoCredentialAndIdentityReset(t *testing.T) {
 	}
 	if _, e = s.SetNodeSudo(context.Background(), Admin, "local", false, ""); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestNodeSudoProbeFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		code   int
+		stderr string
+		remote bool
+		want   string
+	}{
+		{1, "sudo: a password is required", true, "要求管理员身份验证"},
+		{1, "sudo: a terminal is required to read the password", false, "要求管理员身份验证"},
+		{1, "user is not in the sudoers file", true, "未允许此账户"},
+		{255, "connection refused", true, "SSH 连接失败"},
+		{1, "unexpected result", true, "未通过非交互 sudo 验证"},
+	} {
+		got := nodeSudoProbeFailure(tc.code, tc.stderr, tc.remote).Error()
+		if !strings.Contains(got, tc.want) {
+			t.Fatalf("got %q, want %q", got, tc.want)
+		}
 	}
 }
