@@ -2524,6 +2524,38 @@ $("skill-import-confirm").onclick=async()=>{
 // Shared MCP resources use the same assignment and enable interaction as Skills.
 let sharedMCP=[],mcpEditing=null;
 const mcpExpanded=new Set(), mcpProbes=new Map();
+function mcpHistoryPanel(s){
+ const box=node("div",undefined,"cap-guide"),list=node("div",undefined,"cap-guide");
+ box.append(capButton("历史配置",async()=>{
+  const vs=await api("/mcp-servers/"+s.id+"/versions");list.replaceChildren();
+  if(!vs.length)list.append(node("div","暂无历史配置","cap-muted"));
+  for(const v of vs){
+   const card=node("div",undefined,"editor-card");
+   card.append(node("strong","r"+v.revision+" · "+v.name),node("div",v.transport+" · "+v.node+" · "+new Date(v.archived_at).toLocaleString(),"cap-muted"));
+   const details=node("details");details.append(node("summary","历史配置结构"),node("pre",JSON.stringify(v,null,2),"pg-pre"));card.append(details);
+   const form=document.createElement("form");form.hidden=true;
+   const field=(label,tag,value)=>{const l=document.createElement("label"),i=document.createElement(tag);l.textContent=label;i.value=value;i.autocomplete="off";l.append(i);form.append(l);return i};
+   const endpoint=v.transport==="http"?field("重新填写完整 HTTP 地址","input",""):null;
+   if(endpoint){endpoint.required=true;endpoint.placeholder=v.endpoint_origin||""}
+   const args=v.arg_count?field("重新填写 "+v.arg_count+" 个启动参数（JSON 数组）","textarea",""):null;
+   const env=v.env_keys?.length?field("重新填写环境变量值（JSON 对象）："+v.env_keys.join(", "),"textarea",""):null;
+   form.append(node("p","不恢复历史凭据、环境变量值或分配；参数和地址由你重新确认。恢复后仍停用。","cap-muted"));
+   const submit=node("button","确认安全回退","primary");submit.type="submit";form.append(submit);
+   const restore=capButton("回退至 r"+v.revision,async()=>{form.hidden=!form.hidden});
+   restore.disabled=s.enabled||!!s.oauth_status;
+   if(restore.disabled)restore.title="先停用并解除 OAuth";
+   form.onsubmit=async e=>{e.preventDefault();submit.disabled=true;try{
+    const a=args?JSON.parse(args.value):[],vars=env?JSON.parse(env.value):{};
+    if(!Array.isArray(a)||a.some(x=>typeof x!=="string")||a.length!==v.arg_count)throw Error("请填写完整字符串参数数组");
+    if(!vars||Array.isArray(vars)||typeof vars!=="object"||Object.values(vars).some(x=>typeof x!=="string"))throw Error("请填写环境变量 JSON 对象");
+    if(!confirm("恢复历史配置结构为新版本？当前 Bearer 与分配会清除，需重新授权。"))return;
+    await api("/mcp-servers/"+s.id+"/rollback","POST",{revision:s.revision,target:v.revision,args:a,env:vars,endpoint:endpoint?.value.trim()||""});
+    mcpProbes.delete(s.id);oauthDrafts.delete(s.id);await refreshCapabilities();toast("已恢复配置结构，请检查并重新授权");
+   }catch(err){showError(err)}finally{submit.disabled=false}};
+   card.append(restore,form);list.append(card);
+  }
+ }),list);return box
+}
 function renderSharedMCP(){
  const box=$("mcp-list");box.replaceChildren();
  const q=$("cap-search").value.trim().toLowerCase();
@@ -2554,7 +2586,7 @@ function renderSharedMCP(){
     const r=node("div",undefined,"cap-row"),on=s.agents.includes(c.name),sw=skillSwitch(s.name+" 分配给 "+c.name,on,()=>api("/mcp-servers/"+s.id+"/grant","PUT",{actor:c.name,enabled:!on}));
     sw.disabled=!s.enabled||(!(capData.eligible_nodes?.[c.name]||[]).includes(s.node||"local")&&!on);r.append(node("span",c.label||c.name),sw);detail.append(r)
    }
-   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint,has_bearer:!!s.has_bearer,revision:s.revision}:{node:s.node,command:s.command,args:s.args,cwd:s.cwd,env_keys:s.env_keys,revision:s.revision},null,2),"pg-pre"));detail.append(advanced);group.append(detail)
+   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint,has_bearer:!!s.has_bearer,revision:s.revision}:{node:s.node,command:s.command,args:s.args,cwd:s.cwd,env_keys:s.env_keys,revision:s.revision},null,2),"pg-pre"));detail.append(advanced,mcpHistoryPanel(s));group.append(detail)
   }
   box.append(group)
  }

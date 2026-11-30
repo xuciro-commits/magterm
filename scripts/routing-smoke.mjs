@@ -107,6 +107,20 @@ try {
   assert.equal(updatedMCP.revision,2);assert.equal(updatedMCP.endpoint,"https://example.invalid/new-mcp");assert.equal(updatedMCP.enabled,false);
   assert.equal(updatedSkill.revision,2);assert.equal(updatedSkill.enabled,false);assert.notEqual(updatedSkill.entry.uri,ds.entry.uri);
   console.log("PASS: reviewed source update for existing MCP and Skills IDs");
+  // History for an imported HTTP MCP retains only origin; rollback requires
+  // the operator to reenter the endpoint and keeps the same resource ID.
+  const importedRow=page.locator("#mcp-list .cap-item").filter({hasText:"discovered-http"});
+  await importedRow.getByRole("button",{name:"详情 ›",exact:true}).click();
+  await importedRow.getByRole("button",{name:"历史配置",exact:true}).click();
+  await importedRow.getByRole("button",{name:"回退至 r1",exact:true}).click();
+  await importedRow.getByLabel("重新填写完整 HTTP 地址").fill("https://example.invalid/mcp");
+  page.once("dialog",d=>d.accept());
+  await importedRow.getByRole("button",{name:"确认安全回退",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector("#mcp-list")?.textContent.includes("discovered-http")&&!document.querySelector("#mcp-list")?.textContent.includes("确认安全回退"));
+  const restored=(await call("/api/v1/mcp-servers")).find(x=>x.id===discovered.id);
+  assert.equal(restored.revision,3);assert.equal(restored.endpoint,"https://example.invalid/mcp");assert.equal(restored.enabled,false);assert.equal(restored.has_bearer,undefined);assert.equal(restored.source.digest,"");
+  console.log("PASS: imported HTTP safe rollback, identity retained, source divergence marked");
+
   // Remove these isolated fixtures so the existing resource-library smoke keeps
   // its original one-server assertions.
   for(const p of ["/api/v1/mcp-servers/"+discovered.id,"/api/v1/skills/"+ds.id]){
@@ -144,6 +158,20 @@ try {
   const edited=(await call("/api/v1/mcp-servers")).find(v=>v.name==="Edited MCP fixture");
   assert.equal(edited.revision,2);assert.equal(edited.cwd,workspace);assert.deepEqual(edited.env_keys,["FIXTURE_VALUE"]);assert.equal(edited.env,undefined);assert.deepEqual(edited.agents,[]);
   console.log("PASS: MCP configuration edit, revision and redacted environment");
+  const history=await call("/api/v1/mcp-servers/"+edited.id+"/versions");
+  assert.equal(history.length,1);assert.equal(history[0].revision,1);assert.equal(history[0].arg_count,0);
+  await page.locator("#mcp-list .cap-item").filter({hasText:"Edited MCP fixture"}).getByRole("button",{name:"历史配置",exact:true}).click();
+  await page.locator("#mcp-list .cap-item").filter({hasText:"Edited MCP fixture"}).getByRole("button",{name:"回退至 r1",exact:true}).click();
+  page.once("dialog",d=>d.accept());
+  await page.locator("#mcp-list .cap-item").filter({hasText:"Edited MCP fixture"}).getByRole("button",{name:"确认安全回退",exact:true}).click();
+  await page.getByRole("switch",{name:"Browser MCP fixture 启用",exact:true}).waitFor();
+  const rolled=(await call("/api/v1/mcp-servers")).find(v=>v.id===edited.id);
+  assert.equal(rolled.revision,3);assert.deepEqual(rolled.agents,[]);assert.equal(rolled.enabled,false);assert.equal(rolled.env_keys,undefined);
+  // Preserve the original fixture name for subsequent smoke assertions.
+  const response=await fetch(base+"/api/v1/mcp-servers/"+rolled.id,{method:"PATCH",headers:{Authorization:"Bearer "+admin,"Content-Type":"application/json"},body:JSON.stringify({revision:3,name:"Edited MCP fixture",command:"/usr/bin/true"})});
+  assert.equal(response.status,200);await page.locator("#cap-refresh").click();
+  console.log("PASS: browser MCP history and rollback, grants cleared");
+
   rpcFixture=createHTTPServer(async(req,res)=>{
     const issuer="http://127.0.0.1:"+rpcFixture.address().port;
     const u=new URL(req.url,issuer);

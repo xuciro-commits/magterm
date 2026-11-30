@@ -30,6 +30,9 @@ func (s *Store) UpdateDiscoveredMCP(p Principal, id string, revision int64, v MC
 		return e
 	}
 	defer tx.Rollback()
+	if e = archiveMCPConfig(tx, id, revision); e != nil {
+		return e
+	}
 	r, e := tx.Exec(`UPDATE mcp_servers SET name=?,command=?,args=?,endpoint=?,cwd=?,env=?,transport=?,source_meta=?,revision=revision+1 WHERE id=? AND revision=? AND source_key=? AND node=? AND bearer='' AND NOT EXISTS(SELECT 1 FROM mcp_oauth o WHERE o.id=mcp_servers.id) AND EXISTS(SELECT 1 FROM capability_bindings b WHERE b.capability=mcp_servers.id AND b.node=mcp_servers.node AND b.enabled=0)`, v.Name, v.Command, string(args), v.Endpoint, v.Cwd, string(env), v.Transport, meta, id, revision, key, v.Node)
 	if e != nil {
 		return e
@@ -38,10 +41,7 @@ func (s *Store) UpdateDiscoveredMCP(p Principal, id string, revision int64, v MC
 	if n != 1 {
 		return errors.New("停用资源、清除凭据并刷新配置后再更新；不能改变所属终端")
 	}
-	if _, e = tx.Exec("DELETE FROM capability_grants WHERE capability=?", id); e != nil {
-		return e
-	}
-	if _, e = tx.Exec("UPDATE capability_bindings SET state='unknown',version='',checked_at=0 WHERE capability=?", id); e != nil {
+	if e = resetMCPConfiguration(tx, id); e != nil {
 		return e
 	}
 	if _, e = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "mcp.source_update", id); e != nil {

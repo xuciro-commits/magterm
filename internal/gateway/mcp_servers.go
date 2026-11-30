@@ -366,6 +366,19 @@ func (s Server) registerMCPServers(mux *http.ServeMux) {
 		v, e := s.Store.AddMCPServer(p, v)
 		respond(w, v, e)
 	}))
+	mux.HandleFunc("GET /api/v1/mcp-servers/{id}/versions", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		v, e := s.Store.MCPHistory(p, r.PathValue("id"))
+		respond(w, v, e)
+	}))
+	mux.HandleFunc("POST /api/v1/mcp-servers/{id}/rollback", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var in engine.MCPRollback
+		if e := decode(w, r, &in); e != nil {
+			fail(w, e)
+			return
+		}
+		e := s.Store.RollbackMCP(p, r.PathValue("id"), in)
+		respond(w, map[string]bool{"ok": e == nil}, e)
+	}))
 	mux.HandleFunc("PATCH /api/v1/mcp-servers/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var in engine.MCPServerEdit
 		if e := decode(w, r, &in); e != nil {

@@ -52,6 +52,9 @@ func (s *Store) ConfigureMCPOAuth(p Principal, v MCPOAuth) error {
 		return e
 	}
 	defer tx.Rollback()
+	if e = archiveMCPConfig(tx, v.ID, v.Revision); e != nil {
+		return e
+	}
 	r, e := tx.Exec("UPDATE mcp_servers SET revision=revision+1,bearer='' WHERE id=? AND revision=? AND transport='http' AND endpoint=? AND EXISTS(SELECT 1 FROM capability_bindings b WHERE b.capability=mcp_servers.id AND b.node=mcp_servers.node AND b.enabled=0)", v.ID, v.Revision, v.Resource)
 	if e != nil {
 		return e
@@ -60,7 +63,7 @@ func (s *Store) ConfigureMCPOAuth(p Principal, v MCPOAuth) error {
 	if n != 1 {
 		return errors.New("先停用资源并刷新配置")
 	}
-	if _, e = tx.Exec("DELETE FROM capability_grants WHERE capability=?", v.ID); e != nil {
+	if e = resetMCPConfiguration(tx, v.ID); e != nil {
 		return e
 	}
 	if _, e = tx.Exec("DELETE FROM mcp_oauth WHERE id=?", v.ID); e != nil {
@@ -112,6 +115,9 @@ func (s *Store) DisconnectMCPOAuth(p Principal, id string, revision int64) error
 		return e
 	}
 	defer tx.Rollback()
+	if e = archiveMCPConfig(tx, id, revision); e != nil {
+		return e
+	}
 	r, e := tx.Exec("UPDATE mcp_servers SET revision=revision+1 WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM mcp_oauth o WHERE o.id=mcp_servers.id)", id, revision)
 	if e != nil {
 		return e
@@ -123,10 +129,7 @@ func (s *Store) DisconnectMCPOAuth(p Principal, id string, revision int64) error
 	if _, e = tx.Exec("DELETE FROM mcp_oauth WHERE id=?", id); e != nil {
 		return e
 	}
-	if _, e = tx.Exec("UPDATE capability_bindings SET enabled=0 WHERE capability=?", id); e != nil {
-		return e
-	}
-	if _, e = tx.Exec("DELETE FROM capability_grants WHERE capability=?", id); e != nil {
+	if e = resetMCPConfiguration(tx, id); e != nil {
 		return e
 	}
 	if e = tx.Commit(); e != nil {

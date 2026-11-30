@@ -319,6 +319,9 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 	if v.Enabled || in.Revision != v.Revision {
 		return MCPServer{}, errors.New("disable server and refresh configuration before editing")
 	}
+	if v.Endpoint != in.Endpoint && v.Bearer != "" && in.Bearer == nil {
+		return MCPServer{}, errors.New("更换 HTTP 地址时必须明确清除或重新填写 Bearer")
+	}
 	v.Name = in.Name
 	v.Command = in.Command
 	v.Args = in.Args
@@ -348,6 +351,9 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 		return MCPServer{}, e
 	}
 	defer tx.Rollback()
+	if e = archiveMCPConfig(tx, id, in.Revision); e != nil {
+		return MCPServer{}, e
+	}
 	r, e := tx.Exec(`UPDATE mcp_servers SET name=?,command=?,args=?,endpoint=?,bearer=?,cwd=?,env=?,revision=revision+1 WHERE id=? AND revision=? AND NOT EXISTS(SELECT 1 FROM mcp_oauth o WHERE o.id=mcp_servers.id) AND EXISTS(SELECT 1 FROM capability_bindings b WHERE b.capability=mcp_servers.id AND b.node=mcp_servers.node AND b.enabled=0)`, v.Name, v.Command, string(args), v.Endpoint, v.Bearer, v.Cwd, string(env), id, in.Revision)
 	if e != nil {
 		return MCPServer{}, e
@@ -356,7 +362,10 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 	if n != 1 {
 		return MCPServer{}, errors.New("configuration changed; refresh before editing")
 	}
-	if _, e = tx.Exec("DELETE FROM capability_grants WHERE capability=?", id); e != nil {
+	if e = markMCPSourceDiverged(tx, id); e != nil {
+		return MCPServer{}, e
+	}
+	if e = resetMCPConfiguration(tx, id); e != nil {
 		return MCPServer{}, e
 	}
 	if _, e = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "mcp.edit", id); e != nil {
@@ -365,6 +374,7 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 	if e = tx.Commit(); e != nil {
 		return MCPServer{}, e
 	}
+	s.CancelMCPJobsFor("", id)
 	v.Revision++
 	return publicMCPConfig(v), nil
 }
