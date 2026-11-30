@@ -1,4 +1,4 @@
-.PHONY: build app test install
+.PHONY: build app test install upgrade
 build:
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
 		./scripts/package-macos-app.sh; \
@@ -11,6 +11,8 @@ test:
 	go test ./...
 install: build
 	./bin/magterm install
+upgrade: build
+	./bin/magterm reload
 
 .PHONY: hooks fast check verify
 hooks:

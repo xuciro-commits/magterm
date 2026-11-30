@@ -58,7 +58,7 @@ Magterm 是 AI 与真实计算环境之间的通用执行资源网关（Agent �
 - 动态能力通过既有 nodes(action=discover/describe/mcp/*/skills/*) 和 exec(capability,operation,arguments) 发现与执行；能力版本、授权及资源生命周期独立于核心目录。资源增减不发送虚假的核心工具变更通知。
 - 目录哈希（SHA-256）由真实序列化的工具元数据计算；产品版本、Protocol 版本、资源版本与隧道运行制品指纹独立。nodes(action=protocol) 及默认 nodes 状态返回诊断；管理端记录桥接实际 tools/list 指纹并与期望配置比较。匹配只能证明桥接准备了对应目录，不能证明 ChatGPT 云端或当前会话缓存已刷新。
 - 持久化 MCP 连接支持 tools.listChanged / notifications/tools/list_changed，仅在公开工具元数据真实改变时通知。无推送能力的无状态 HTTP 不声明支持。宿主是否刷新由宿主决定，不能承诺 OpenAI 自定义插件自动刷新。
-- 隧道现有运行制品指纹驱动升级重载，保留授权和连接身份；普通产品升级不要求宿主重新导入未改变的目录。旧宿主已缓存不同目录时，仍需一次宿主刷新。
+- macOS 的重复 install / make upgrade / reload 原位重载已安装服务，不改 LaunchAgent 配置和授权，等待运行中网关确认版本及契约；隧道现有运行制品指纹驱动升级重载，保留授权和连接身份；普通产品升级不要求宿主重新导入未改变的目录。旧宿主已缓存不同目录时，仍需一次宿主刷新。
 
 - 保留 MCP 原生多类型内容、Schema、错误、会话及取消语义；不把 MCP JSON-RPC 当成普通 Shell 文本处理。
 - Skills 使用 [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) 与标准 Skill 包，旧宿主保留按需读取入口。读取不代表宿主已激活。

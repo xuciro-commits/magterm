@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"time"
+
 	"magterm/internal/engine"
+	"magterm/internal/gateway"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,7 +97,9 @@ func install() error {
 		return e
 	}
 	if _, e = os.Stat(p); e == nil {
-		return errors.New("服务已安装，请先卸载")
+		return reload()
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
 	}
 	raw := renderServicePlist(exe, home)
 	if e = os.WriteFile(p, []byte(raw), 0600); e != nil {
@@ -117,4 +125,61 @@ func uninstall() error {
 		return fmt.Errorf("launchctl: %s: %w", out, e)
 	}
 	return os.Remove(p)
+}
+
+// Reload the installed service without changing its plist, credentials, grants,
+// or state directory. The new daemon reconciles managed tunnels by revision.
+func reload() error {
+	p, err := servicePath()
+	if err != nil {
+		return err
+	}
+	if _, err = os.Stat(p); err != nil {
+		return fmt.Errorf("服务未安装: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	target := domain() + "/" + label
+	if err = exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run(); err != nil {
+		if out, e := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", domain(), p).CombinedOutput(); e != nil {
+			return fmt.Errorf("launchctl bootstrap: %s: %w", out, e)
+		}
+	} else if out, e := exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target).CombinedOutput(); e != nil {
+		return fmt.Errorf("launchctl kickstart: %s: %w", out, e)
+	}
+	if err = waitGatewayVersion(ctx, defaultURL); err != nil {
+		return err
+	}
+	fmt.Printf("reloaded %s | product %s | Protocol %s | %s\n", label, engine.Version, gateway.ProtocolVersion, gateway.ProtocolCatalogHash(false))
+	return nil
+}
+
+func waitGatewayVersion(ctx context.Context, base string) error {
+	client := &http.Client{Timeout: time.Second}
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		req, e := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
+		if e != nil {
+			return e
+		}
+		if r, e := client.Do(req); e == nil {
+			var h struct {
+				Status   string `json:"status"`
+				Version  string `json:"version"`
+				Protocol string `json:"protocol_version"`
+				Catalog  string `json:"catalog_hash"`
+			}
+			err := json.NewDecoder(r.Body).Decode(&h)
+			r.Body.Close()
+			if r.StatusCode == http.StatusOK && err == nil && h.Status == "ok" && h.Version == engine.Version && h.Protocol == gateway.ProtocolVersion && h.Catalog == gateway.ProtocolCatalogHash(false) {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("网关未确认加载预期版本及协议: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }

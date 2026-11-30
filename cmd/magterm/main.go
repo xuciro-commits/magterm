@@ -44,7 +44,7 @@ func usage() {
 	fmt.Print(`Magterm — 透明的本地与跨网络原生执行基础设施
 
   magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web]
-  magterm install | uninstall | status | permissions [--request] | token | dashboard | desktop [--tray]
+  magterm install | reload | uninstall | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   magterm tailscale
@@ -154,6 +154,8 @@ func run(args []string) error {
 		return runPermissions(args[1:])
 	case "install":
 		return install()
+	case "reload":
+		return reload()
 	case "uninstall":
 		return uninstall()
 	case "token":

@@ -96,6 +96,16 @@ try {
   await grant.click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="route-agent Cua Driver 代理授权"]')?.getAttribute("aria-checked")==="true");
   await page.getByRole("tab",{name:"兼容性",exact:true}).click();
+  // Protocol diagnostics are bridge evidence, not proof of the host cache.
+  await page.locator("#cap-compat").getByText("目录指纹未观测",{exact:true}).waitFor();
+  const protocol=(await call("/api/v1/tools/nodes",token,{action:"protocol"})).structured.protocol;
+  assert.equal(protocol.protocol_version,"1.0");
+  assert.match(protocol.expected_catalog_hash,/^sha256:[0-9a-f]{64}$/);
+  await call("/api/v1/mcp-observation",token,{method:"tools/list",failed:false,catalog_hash:"sha256:"+"0".repeat(64)});
+  await page.locator("#cap-compat").getByText("桥接目录不一致",{exact:true}).waitFor();
+  await call("/api/v1/mcp-observation",token,{method:"tools/list",failed:false,catalog_hash:protocol.expected_catalog_hash});
+  await page.locator("#cap-compat").getByText("桥接目录一致；宿主缓存未知",{exact:true}).waitFor();
+  console.log("PASS: live protocol diagnostic transitions, no false host-cache claim");
   await page.locator("#cap-report-state").selectOption("unsupported");
   await page.locator("#cap-report-note").fill("synthetic UI test; not a real model claim");
   await page.locator("#cap-report-save").click();

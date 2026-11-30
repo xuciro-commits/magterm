@@ -61,7 +61,8 @@
 ```sh
 git clone https://github.com/xuciro-commits/magterm.git
 cd magterm
-make install          # 编译并安装常驻网关服务（macOS 自动打包 /Applications/Magterm.app）
+make install          # 首次安装；已有服务则原位重载并验证版本与契约
+make upgrade          # 构建、安装新制品并重载已有 macOS 服务（无需卸载）
 ./bin/magterm desktop # 打开原生菜单栏与管理控制台
 ```
 
@@ -69,6 +70,7 @@ make install          # 编译并安装常驻网关服务（macOS 自动打包 /
 
 ```sh
 magterm status                                            # 检查本机网关健康状态
+magterm reload                                            # 已安装服务原位重载，验证实际版本与契约
 magterm node add studio dev@mac-studio --mode reliable_ssh # 免装远端服务一键挂载 SSH 节点
 magterm desktop --tray                                    # 仅启动轻量菜单栏飞鹊图标
 magterm dashboard                                         # 在系统浏览器中打开 Web 控制台
