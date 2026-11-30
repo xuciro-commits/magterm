@@ -317,6 +317,52 @@ try {
     assert.match(skillBody.result.contents[0].text,/Computer Use/);
     const skillGet=await localRPC(323,"skills/get",{uri:localSkills.result.skills[0].uri});
     assert.equal(skillGet.result.skill.uri,localSkills.result.skills[0].uri);
+    await ok("/api/v1/skills/builtin-agent-browser/grant",{method:"PUT",body:{actor:"gemini-fixture",enabled:true}});
+    const browserSkills=await localRPC(324,"skills/list",{});
+    const bs=browserSkills.result.skills.find(s=>s.frontmatter.name==="agent-browser");
+    assert.ok(bs);
+    const browserManifest=await localRPC(325,"skills/get",{uri:bs.uri});
+    assert.equal(browserManifest.result.skill.uri,bs.uri);
+    const browserBody=await localRPC(326,"resources/read",{uri:bs.uri});
+    assert.match(browserBody.result.contents[0].text,/agent-browser skills get core/);
+    const browserLegacy=await localRPC(327,"tools/call",{name:"nodes",arguments:{action:"skills/read",uri:bs.uri}});
+    assert.equal(browserLegacy.result.content[0].text,browserBody.result.contents[0].text);
+    const legacySummary=await localRPC(328,"tools/call",{name:"nodes",arguments:{}});
+    assert.doesNotMatch(legacySummary.result.content[0].text,/capability=agent-browser/); // alpha is restricted
+    const shellSummary=await mcpRPC({jsonrpc:"2.0",id:328,method:"tools/call",params:{name:"nodes",arguments:{}}},shellLocalOnlyTok);
+    assert.match(shellSummary.result.content[0].text,/capability=agent-browser/);
+    assert.ok(legacySummary.result.content[0].text.includes(bs.uri));
+    assert.ok(!legacySummary.result.content[0].text.includes("# Browser Use"));
+    const browserDiscover=await mcpRPC({jsonrpc:"2.0",id:329,method:"tools/call",params:{name:"nodes",arguments:{action:"describe",capability:"agent-browser",node:"local"}}},shellLocalOnlyTok);
+    assert.match(browserDiscover.result.content[0].text,/agent-browser,skills,get,core/);
+    await ok("/api/v1/skills/builtin-agent-browser/grant",{method:"PUT",body:{actor:"gemini-fixture",enabled:false}});
+    const revokedSkill=await localRPC(330,"resources/read",{uri:bs.uri});
+    assert.ok(revokedSkill.error);
+    if (process.env.MAGTERM_TEST_BROWSER==="1") {
+      const session="magterm-smoke-"+process.pid;
+      let id=340;
+      const run=async (argv,extra={})=>{
+        const reply=await mcpRPC({jsonrpc:"2.0",id:id++,method:"tools/call",params:{name:"exec",arguments:{argv,...extra}}},shellLocalOnlyTok);
+        assert.ok(!reply.error && !reply.result?.isError,JSON.stringify(reply));
+        return reply.result.content;
+      };
+      const browser=async (...args)=>run(["agent-browser","--session",session,...args]);
+      try {
+        const guide=await browser("skills","get","core");
+        assert.match(guide[0].text,/snapshot/i);
+        const html='<input id="name" aria-label="Name"><button onclick="document.getElementById(&quot;result&quot;).textContent=document.getElementById(&quot;name&quot;).value">Submit</button><p id="result"></p>';
+        await browser("--executable-path","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","open","data:text/html,"+encodeURIComponent(html));
+        assert.match((await browser("snapshot","-i"))[0].text,/Name/);
+        await browser("fill","#name","MAGTERM_BROWSER_OK");
+        await browser("click","button");
+        assert.match((await browser("get","text","#result"))[0].text,/MAGTERM_BROWSER_OK/);
+        const shot=join(root,"browser.png");
+        await browser("screenshot",shot);
+        const image=await run(["cat",shot],{encoding:"image"});
+        assert.ok(image.some(x=>x.type==="image"&&x.mimeType==="image/png"&&x.data.length>100));
+        console.log("PASS: live Agent Browser via HTTP MCP, upstream skill, isolated form mutation, PNG result");
+      } finally { await browser("close").catch(()=>{}); }
+    }
     console.log("PASS: real stdio and scoped HTTP skill discovery, manifest and resource read");
     const runRes = await localRPC(33, "tools/call", { name: "exec", arguments: { argv: ["printf", "stdio-local-ok"] } });
     assert.ok(runRes.result.content[0].text.includes("stdio-local-ok"));
@@ -380,7 +426,8 @@ try {
       assert.equal(await page.locator("#identity").textContent(), "本机管理员");
       assert.equal(await page.locator("#crumb-title").textContent(), "智能体");
 
-      // Switch node to mini-edge and back
+      // Switch node to mini-edge and back from the device page.
+      await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
       await page.locator("#active-node-select").selectOption("mini-edge");
       await page.locator("#remote-context-bar").waitFor({ state: "visible" });
       await page.locator("#switch-back-local").click();
@@ -404,9 +451,10 @@ try {
       // Gateway status entry & Devices -> Screen/Desktop Permissions
       await page.locator("#daemon-pill").click();
       await page.locator("#ts-card").waitFor({ state: "visible" });
-      await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
+      if (await page.locator('.nav[data-panel="desktop"]').isHidden()) await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
       await page.locator('.nav[data-panel="desktop"]').click();
-      await page.locator("#desktop-list").getByText("Cua Driver").waitFor();
+      await page.locator("#desktop-list").getByText("Cua Driver",{exact:true}).waitFor();
+      await page.locator("#desktop-list").getByText("Agent Browser",{exact:true}).waitFor();
       await page.locator("#desktop-list").getByText("Magterm.app 原生宿主签名").waitFor();
 
       // Open live interactive PTY session directly from Developer Tools -> Command Console

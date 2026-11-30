@@ -28,8 +28,40 @@ type cuaDriverStatus struct {
 type desktopStatusResponse struct {
 	MagtermTCC tcc.Status      `json:"magterm_tcc"`
 	CuaDriver  cuaDriverStatus `json:"cua_driver"`
+	Browser    browserStatus   `json:"agent_browser"`
 }
 
+type browserStatus struct {
+	Installed bool   `json:"installed"`
+	Binary    string `json:"binary,omitempty"`
+	Version   string `json:"version,omitempty"`
+}
+
+func resolveBrowserBinary() string {
+	for _, p := range []string{"/opt/homebrew/bin/agent-browser", "/usr/local/bin/agent-browser"} {
+		if st, e := os.Stat(p); e == nil && st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0 {
+			return p
+		}
+	}
+	p, _ := exec.LookPath("agent-browser")
+	return p
+}
+func probeBrowser(ctx context.Context) browserStatus {
+	bin := resolveBrowserBinary()
+	if bin == "" {
+		return browserStatus{}
+	}
+	st := browserStatus{Installed: true, Binary: bin}
+	c, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if out, e := exec.CommandContext(c, bin, "--version").Output(); e == nil {
+		st.Version = strings.TrimSpace(string(out))
+		if len(st.Version) > 512 {
+			st.Version = st.Version[:512]
+		}
+	}
+	return st
+}
 func resolveCuaBinary() string {
 	for _, p := range []string{
 		"/opt/homebrew/bin/cua-driver",
@@ -93,6 +125,7 @@ func (s Server) registerDesktop(mux *http.ServeMux) {
 		write(w, 200, desktopStatusResponse{
 			MagtermTCC: tccSt,
 			CuaDriver:  probeCuaDriver(r.Context()),
+			Browser:    probeBrowser(r.Context()),
 		})
 	}))
 

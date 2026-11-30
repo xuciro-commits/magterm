@@ -18,7 +18,7 @@ import (
 	"magterm/internal/mcp"
 )
 
-const capabilityInstructions = "Magterm exposes five execution primitives. Call nodes with action=discover to list enabled node capabilities; nodes(action=describe, capability=ID, node=local, operation=TOOL) returns usage and parameter schemas. When Cua Driver is listed, use exec(capability=\"cua-driver\", operation=TOOL, arguments={...}) if proxy_allowed is true, or exec argv=[\"cua-driver\",\"list-tools\"] / describe TOOL otherwise. Use fresh AX element_token and delivery_mode=background without foreground escalation. Report image content based only on actual ImageContent blocks returned."
+const capabilityInstructions = "Magterm exposes five execution primitives. Call nodes with action=discover to list enabled node capabilities; nodes(action=describe, capability=ID, node=local, operation=TOOL) returns usage and parameter schemas. When Cua Driver is listed, use exec(capability=\"cua-driver\", operation=TOOL, arguments={...}) if proxy_allowed is true, or exec argv=[\"cua-driver\",\"list-tools\"] / describe TOOL otherwise. Use fresh AX element_token and delivery_mode=background without foreground escalation. Report image content based only on actual ImageContent blocks returned. " + browserGuide
 
 type CapabilityDescriptor struct {
 	ID          string `json:"id"`
@@ -29,7 +29,10 @@ type CapabilityDescriptor struct {
 	Guide       string `json:"guide"`
 }
 
+const browserGuide = "Browser Use: on the approved node use exec argv=[agent-browser,skills,get,core] to load the installed CLI guide. Use a dedicated session and authorized browser identity; exec argv=[agent-browser,--session,NAME,snapshot,-i]."
+
 var capabilityCatalog = []CapabilityDescriptor{
+	{"agent-browser", "Agent Browser", "cli", "浏览器操作、网页快照与登录会话", "agent-browser", browserGuide},
 	{"cua-driver", "Cua Driver", "mcp", "后台桌面操控、AX 控件树与单窗口截图", "cua-driver", "Native proxy: exec capability=cua-driver, operation=list_windows|get_window_state|click|type_text|press_key|set_value|invoke_menu|check_permissions|get_guide, arguments=JSON object. CLI fallback: exec argv=[\"cua-driver\",\"list-tools\"]; exec argv=[\"cua-driver\",\"describe\",\"get_window_state\"]; list_windows '{}' finds pid/window_id. get_window_state with include_screenshot=false returns AX tree; include_screenshot=true with screenshot_out_file writes a PNG readable via exec cat encoding=image. Use fresh element_token and delivery_mode=background."},
 	{"git", "Git", "cli", "版本控制", "git", "exec argv=[\"git\",\"status\",\"--short\"]"},
 	{"gh", "GitHub CLI", "cli", "GitHub 仓库与 PR", "gh", "exec argv=[\"gh\",\"--help\"]"},
@@ -90,12 +93,68 @@ func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, err
 		if b.CheckedAt > 0 && time.Now().UnixMilli()-b.CheckedAt > 86400000 {
 			b.State = "stale"
 		}
-		if b.Node == "local" && b.ID == "cua-driver" && resolveCuaBinary() == "" {
+		if b.Node == "local" && ((b.ID == "cua-driver" && resolveCuaBinary() == "") || (b.ID == "agent-browser" && resolveBrowserBinary() == "")) {
 			b.State = "missing"
 		}
 		out = append(out, capabilityView{Descriptor: d, CapabilityBinding: b, ShellAllowed: shell, ProxyAllowed: b.Enabled && b.Node == "local" && b.ID == "cua-driver" && (p.Admin || s.CapabilityGrant(p.Name, b.ID, b.Node))})
 	}
 	return out, nil
+}
+
+// A compact, authorized first-page directory for hosts that expose only nodes().
+// No skill file is read and no upstream MCP process is started here.
+func resourceDiscoverySummary(ctx context.Context, s *engine.Store, p engine.Principal) []string {
+	const maxEntries = 32
+	short := func(v string) string {
+		r := []rune(strings.Join(strings.Fields(v), " "))
+		if len(r) > 180 {
+			return string(r[:180]) + "…"
+		}
+		return string(r)
+	}
+	lines := []string{}
+	if caps, e := capabilityViews(s, p); e == nil {
+		for _, c := range caps {
+			if !c.Enabled || !c.ShellAllowed {
+				continue
+			}
+			switch c.ID {
+			case "agent-browser":
+				lines = append(lines, fmt.Sprintf("browser node=%s state=%s: %s", c.Node, c.State, browserGuide))
+			case "cua-driver":
+				lines = append(lines, fmt.Sprintf("desktop node=%s state=%s: exec argv=[cua-driver,list-tools]; read fresh AX tree and prefer background delivery.", c.Node, c.State))
+			}
+			if len(lines) >= maxEntries {
+				break
+			}
+		}
+	}
+	if skills, e := s.SkillViews(p); e == nil {
+		n := 0
+		for _, x := range skills {
+			if !x.Enabled {
+				continue
+			}
+			if n == maxEntries {
+				lines = append(lines, "More skills: use skills/list or nodes(action=skills/list)")
+				break
+			}
+			lines = append(lines, fmt.Sprintf("skill=%q description=%q uri=%s", short(fmt.Sprint(x.Entry.Frontmatter["name"])), short(fmt.Sprint(x.Entry.Frontmatter["description"])), x.Entry.URI))
+			n++
+		}
+	}
+	if reply, e := mcpLibraryDispatch(ctx, s, p, NodesArgs{Action: "mcp/list"}); e == nil {
+		if servers, ok := reply.Structured["servers"].([]map[string]string); ok {
+			for i, x := range servers {
+				if i == maxEntries {
+					lines = append(lines, "More MCP servers: nodes(action=mcp/list)")
+					break
+				}
+				lines = append(lines, fmt.Sprintf("mcp=%s name=%q node=%s", x["id"], short(x["name"]), x["node"]))
+			}
+		}
+	}
+	return lines
 }
 
 type NodesArgs struct {
@@ -444,6 +503,8 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 			bin := d.Program
 			if d.ID == "cua-driver" {
 				bin = resolveCuaBinary()
+			} else if d.ID == "agent-browser" {
+				bin = resolveBrowserBinary()
 			}
 			if bin == "" {
 				state = "missing"

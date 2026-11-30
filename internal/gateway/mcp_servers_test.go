@@ -100,6 +100,18 @@ func TestLibraryMCP(t *testing.T) {
 	if _, e = call(d2, "nodes", req); e == nil {
 		t.Fatal("unassigned actor reached server")
 	}
+	// A summary must expose only the granted service, not launch its process.
+	summary, e := call(d, "nodes", NodesArgs{})
+	if e != nil || !strings.Contains(summary.Text, "mcp="+v.ID) || strings.Contains(summary.Text, "inputSchema") || strings.Contains(summary.Text, bin) {
+		t.Fatal(summary, e)
+	}
+	hidden, e := call(d2, "nodes", NodesArgs{})
+	if e != nil || strings.Contains(hidden.Text, v.ID) {
+		t.Fatal("unassigned MCP in summary", hidden, e)
+	}
+	if len(s.CapabilityRuntime.Snapshot()) != 0 {
+		t.Fatal("summary started MCP process")
+	}
 	r, e := call(d, "nodes", req)
 	if e != nil || !strings.Contains(r.Text, "echo") || strings.Contains(r.Text, "inputSchema") {
 		t.Fatal(r, e)

@@ -57,21 +57,24 @@ try {
   const sudoCalls=[];
   let sudoFail=true;
   await page.route("**/api/v1/nodes/local/sudo",async route=>{
-    const req=route.request();
-    sudoCalls.push({method:req.method(),body:req.postDataJSON()});
-    if(sudoFail)await route.fulfill({status:400,json:{error:"目标账户未通过非交互 sudo 验证"}});
-    else await route.fulfill({status:200,json:{enabled:req.postDataJSON().enabled}});
+    const req=route.request(),body=req.postDataJSON();
+    sudoCalls.push({method:req.method(),body});
+    if(body.enabled&&!body.password)await route.fulfill({status:200,json:{enabled:false,needs_password:true}});
+    else if(sudoFail)await route.fulfill({status:400,json:{error:"目标账户未通过管理员身份验证"}});
+    else await route.fulfill({status:200,json:{enabled:body.enabled}});
   });
   await sudoButton.click();
   await sudoDialog.waitFor({state:"visible"});
-  assert.equal(sudoCalls.length,0);
+  assert.deepEqual(sudoCalls,[{method:"PUT",body:{enabled:true}}]);
   await page.locator("#sudo-cancel").click();
   assert.equal(await sudoDialog.isVisible(),false);
-  assert.equal(sudoCalls.length,0);
+  assert.equal(sudoCalls.length,1);
   await sudoButton.click();
+  await sudoDialog.waitFor({state:"visible"});
+  await page.locator("#sudo-password").fill("fixture-only");
   await page.locator("#sudo-confirm").click();
-  await page.locator("#sudo-status").getByText("目标账户未通过非交互 sudo 验证").waitFor();
-  assert.deepEqual(sudoCalls,[{method:"PUT",body:{enabled:true}}]);
+  await page.locator("#sudo-status").getByText("目标账户未通过管理员身份验证").waitFor();
+  assert.deepEqual(sudoCalls,[{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:true,password:"fixture-only"}}]);
   assert.equal(await sudoDialog.isVisible(),true);
   sudoFail=false;
   await page.locator("#sudo-confirm").click();
@@ -79,7 +82,7 @@ try {
   await page.locator("#node-cards .sudo-toggle.on").first().waitFor();
   await page.locator("#node-cards .sudo-toggle.on").first().click();
   await page.waitForFunction(()=>!document.querySelector("#node-cards .sudo-toggle.on"));
-  assert.deepEqual(sudoCalls,[{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:false}}]);
+  assert.deepEqual(sudoCalls,[{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:true,password:"fixture-only"}},{method:"PUT",body:{enabled:true,password:"fixture-only"}},{method:"PUT",body:{enabled:false}}]);
   await page.unroute("**/api/v1/nodes/local/sudo");
   console.log("PASS: sudo confirmation dialog, cancel, failure, retry and disable; mocked grant only");
 
@@ -335,7 +338,7 @@ try {
   assert.equal(await page.locator("#crumb-title").textContent(),"Skills");
   assert.equal(await page.locator('.nav[data-view="skills"]').getAttribute("aria-current"),"page");
   await page.getByRole("switch",{name:"computer-use 启用",exact:true}).waitFor();
-  await page.locator("#skill-list").getByRole("button",{name:"详情 ›",exact:true}).click();
+  await page.locator("#skill-list .cap-item").filter({has:page.getByRole("switch",{name:"computer-use 启用",exact:true})}).getByRole("button",{name:"详情 ›",exact:true}).click();
   await page.getByRole("switch",{name:"computer-use 分配给 route-agent",exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="computer-use 分配给 route-agent"]')?.getAttribute("aria-checked")==="true");
   const listed=await call("/api/v1/tools/nodes",token,{action:"skills/list"});

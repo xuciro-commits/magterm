@@ -331,6 +331,7 @@ func Open(dir string) (*Store, error) {
  CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS capability_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM capability_grants WHERE actor=NEW.name; END;
  INSERT OR IGNORE INTO capability_bindings VALUES('cua-driver','local',1,'unknown','',0);
+ INSERT OR IGNORE INTO capability_bindings VALUES('agent-browser','local',1,'unknown','',0);
  CREATE TABLE IF NOT EXISTS skill_entries(id TEXT PRIMARY KEY,uri TEXT UNIQUE NOT NULL,manifest TEXT NOT NULL,enabled INTEGER NOT NULL,builtin INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS skill_history(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,revision INTEGER NOT NULL,manifest TEXT NOT NULL,source_meta TEXT NOT NULL,payload BLOB NOT NULL,archived_at INTEGER NOT NULL,PRIMARY KEY(skill_id,revision));
  CREATE TABLE IF NOT EXISTS skill_files(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,uri TEXT PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL);

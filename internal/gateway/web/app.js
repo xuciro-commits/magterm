@@ -2297,10 +2297,17 @@ async function refreshDesktop() {
 
   const cua = desktopInfo.cua_driver || {};
   const tcc = desktopInfo.magterm_tcc || {};
+  const browser = desktopInfo.agent_browser || {};
 
-  if (cua.installed) {
-    $("cua-strip-summary").textContent = (cua.version || "Cua Driver") + " 已安装 · 辅助功能: " + (cua.accessibility ? "已开" : "待开启") + " · 屏幕录制: " + (cua.screen_recording ? "已开" : "待开启");
-  }
+  $("cua-strip-summary").textContent = "Agent Browser · " + (browser.version || (browser.installed ? "已安装" : "未安装")) + " / Cua Driver · " + (cua.installed ? "已安装" : "未安装");
+  const br = node("div", undefined, "row conn"), bw = node("div", undefined, "who");
+  br.append(brandIcon("", {fallbackSvg:'<svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c-4 4-4 10 0 14M10 3c4 4 4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>'}));
+  const bt = node("div", undefined, "title-line");
+  bt.append(node("span", "Agent Browser", "name"), node("span", browser.version || (browser.installed ? "已安装 · 版本未确认" : "未安装"), "ag-ver"));
+  bw.append(bt,node("div", "原生 CLI · 网页操作 · 原生 Skill", "cap-muted"));
+  br.append(bw,copyControl(browser.installed ? "agent-browser skills get core" : "npm install -g agent-browser", browser.installed ? "复制使用指南命令" : "复制安装命令"));
+  if(browser.installed)br.append(copyControl("npm install -g agent-browser@latest", "复制更新命令"));
+  box.append(br);
 
   /* Row 1: Cua Driver */
   const r1 = node("div", undefined, "row conn");
@@ -2369,7 +2376,7 @@ async function refreshDesktop() {
   box.append(r2);
 }
 
-$("refresh-desktop-btn").onclick = () => refreshDesktop().then(() => toast("已刷新桌面驱动状态")).catch(showError);
+$("refresh-desktop-btn").onclick = () => refreshDesktop().then(() => toast("已刷新内置工具状态")).catch(showError);
 
 /* ==================== MAIN REFRESH LOOP ==================== */
 async function refresh(forceMeta = false) {

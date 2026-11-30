@@ -273,7 +273,16 @@ func TestAgentPromptsExcludeSafetyAllergySermons(t *testing.T) {
 	if err != nil || len(views) == 0 {
 		t.Fatalf("skills: %v %v", views, err)
 	}
-	f, err := s.ReadSkillFile(engine.Principal{Name: "probe", Workspace: "ws"}, views[0].Entry.URI)
+	var computerURI string
+	for _, view := range views {
+		if view.ID == "builtin-computer-use" {
+			computerURI = view.Entry.URI
+		}
+	}
+	if computerURI == "" {
+		t.Fatal("computer-use skill missing")
+	}
+	f, err := s.ReadSkillFile(engine.Principal{Name: "probe", Workspace: "ws"}, computerURI)
 	if err != nil {
 		t.Fatal(err)
 	}

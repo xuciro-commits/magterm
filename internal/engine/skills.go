@@ -20,6 +20,9 @@ import (
 //go:embed skills/computer-use/SKILL.md
 var computerUseSkill []byte
 
+//go:embed skills/agent-browser/SKILL.md
+var browserUseSkill []byte
+
 const skillMaxFiles = 512
 const skillMaxBytes = 16 << 20
 
@@ -205,15 +208,28 @@ func (s *Store) saveSkill(id string, in SkillImport, builtin bool, origins ...Re
 	return tx.Commit()
 }
 func (s *Store) ensureBuiltinSkill() error {
+	for _, x := range []struct {
+		name string
+		data []byte
+	}{
+		{"computer-use", computerUseSkill}, {"agent-browser", browserUseSkill},
+	} {
+		if e := s.ensureBuiltinSkillEntry("builtin-"+x.name, SkillImport{Folder: x.name, Files: map[string][]byte{"SKILL.md": x.data}}); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func (s *Store) ensureBuiltinSkillEntry(id string, in SkillImport) error {
 	var exists int
-	e := s.DB.QueryRow("SELECT count(*) FROM skill_entries WHERE id='builtin-computer-use'").Scan(&exists)
+	e := s.DB.QueryRow("SELECT count(*) FROM skill_entries WHERE id=?", id).Scan(&exists)
 	if e != nil {
 		return e
 	}
 	if exists == 0 {
-		return s.saveSkill("builtin-computer-use", SkillImport{Folder: "computer-use", Files: map[string][]byte{"SKILL.md": computerUseSkill}}, true)
+		return s.saveSkill(id, in, true)
 	}
-	entry, files, e := buildSkill("builtin-computer-use", SkillImport{Folder: "computer-use", Files: map[string][]byte{"SKILL.md": computerUseSkill}})
+	entry, files, e := buildSkill(id, in)
 	if e != nil {
 		return e
 	}
@@ -226,14 +242,14 @@ func (s *Store) ensureBuiltinSkill() error {
 		return e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec("UPDATE skill_entries SET uri=?, manifest=? WHERE id='builtin-computer-use' AND builtin=1", entry.URI, string(raw)); e != nil {
+	if _, e = tx.Exec("UPDATE skill_entries SET uri=?, manifest=? WHERE id=? AND builtin=1", entry.URI, string(raw), id); e != nil {
 		return e
 	}
-	if _, e = tx.Exec("DELETE FROM skill_files WHERE skill_id='builtin-computer-use'"); e != nil {
+	if _, e = tx.Exec("DELETE FROM skill_files WHERE skill_id=?", id); e != nil {
 		return e
 	}
 	for _, f := range files {
-		if _, e = tx.Exec("INSERT INTO skill_files(skill_id,uri,mime,data) VALUES('builtin-computer-use',?,?,?)", f.URI, f.MIMEType, f.Data); e != nil {
+		if _, e = tx.Exec("INSERT INTO skill_files(skill_id,uri,mime,data) VALUES(?,?,?,?)", id, f.URI, f.MIMEType, f.Data); e != nil {
 			return e
 		}
 	}

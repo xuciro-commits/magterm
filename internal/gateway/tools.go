@@ -326,7 +326,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					}
 				}
 			}
-			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text + "\nCapabilities: nodes(action=discover); for a listed Cua Driver use nodes(action=describe,capability=cua-driver,node=local)."}, nil
+			lines = append(lines, resourceDiscoverySummary(ctx, s, p)...)
+			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text + "\nCapabilities: nodes(action=discover); use nodes(action=describe,capability=ID,node=NODE). Skills: skills/list, skills/get, resources/read or nodes(action=skills/list|skills/get|skills/read). Shared MCP: nodes(action=mcp/list|mcp/tools|mcp/describe)."}, nil
 		}
 
 		targetNode, cleanedRaw := stripNodeField(raw)

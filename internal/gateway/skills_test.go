@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,10 +121,46 @@ func TestSkillsExtension(t *testing.T) {
 	if e != nil || res.IsError || res.Content[0].(*mcp.TextContent).Text != string(text) {
 		t.Fatal("legacy fallback", res, e)
 	}
+	// Older hosts can expose nodes() but drop every optional parameter.
+	summary, e := legacy.CallTool(ctx, &mcp.CallToolParams{Name: "nodes", Arguments: map[string]any{}})
+	if e != nil || summary.IsError {
+		t.Fatal(summary, e)
+	}
+	dir := summary.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(dir, entry.URI) || !strings.Contains(dir, "agent-browser") || strings.Contains(dir, "Use the attached file.") {
+		t.Fatal("unexpected summary", dir)
+	}
+	if e = s.SetSkillGrant(engine.Admin, "builtin-agent-browser", "skill-agent", true); e != nil {
+		t.Fatal(e)
+	}
+	builtins, e := mcp.CallCustomMethod[*SkillParams, *SkillListResult](ctx, cs, "skills/list", &SkillParams{})
+	if e != nil || len(builtins.Skills) != 2 {
+		t.Fatal(builtins, e)
+	}
+	var browser engine.SkillEntry
+	for _, item := range builtins.Skills {
+		if item.Frontmatter["name"] == "agent-browser" {
+			browser = item
+		}
+	}
+	if browser.URI == "" {
+		t.Fatal("missing built-in browser skill")
+	}
+	body, e := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: browser.URI})
+	if e != nil || len(body.Contents) != 1 || !strings.Contains(body.Contents[0].Text, "agent-browser skills get core") {
+		t.Fatal(body, e)
+	}
+	if e = s.SetSkillGrant(engine.Admin, "builtin-agent-browser", "skill-agent", false); e != nil {
+		t.Fatal(e)
+	}
 	denied := connect(other, "2026-07-28")
 	x, e := mcp.CallCustomMethod[*SkillParams, *SkillListResult](ctx, denied, "skills/list", &SkillParams{})
 	if e != nil || len(x.Skills) != 0 {
 		t.Fatal("cross actor list", x, e)
+	}
+	hidden, e := denied.CallTool(ctx, &mcp.CallToolParams{Name: "nodes", Arguments: map[string]any{}})
+	if e != nil || hidden.IsError || strings.Contains(hidden.Content[0].(*mcp.TextContent).Text, entry.URI) || strings.Contains(hidden.Content[0].(*mcp.TextContent).Text, browser.URI) {
+		t.Fatal("unassigned skill in summary", hidden, e)
 	}
 	if _, e = denied.ReadResource(ctx, &mcp.ReadResourceParams{URI: entry.URI}); e == nil {
 		t.Fatal("cross actor read")

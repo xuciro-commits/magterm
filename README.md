@@ -105,6 +105,12 @@ Terminal       Shell / Agent Browser / Cua Driver / MCP / Skills
 | **`jobs`** | `jobs -l` | 只读查询当前活跃或近期完成的持久会话与后台进程状态 |
 | **`nodes`** | 节点与资源按需发现 | 列出可用计算节点及复用延迟；按需检索共享 MCP 工具摘要（`mcp/list · mcp/tools · mcp/describe`）与已分配的 `Skills` 技能文件，避免全量工具塞满模型上下文 |
 
+### 内置工具与渐进式发现
+
+Agent Browser 和 Cua Driver 都在本机内置工具入口中显示真实安装与版本状态。浏览器复用上游 CLI，不打包 Chrome，不新增顶层 MCP 工具。通过资源库按需分配内置 agent-browser Skill；已授权 Shell 的客户端也可从默认 nodes() 发现浏览器程序，并执行 `agent-browser skills get core` 获取版本匹配的指南。
+
+标准客户端通过 Skills Extension 的 skills/list、skills/get、resources/read 按需加载；旧客户端通过 nodes(action=skills/list|skills/get|skills/read) 访问同一资源。参数受限的客户端调用 nodes() 可看到授权能力、已分配 Skill 和 MCP 服务的有限摘要；不自动读取正文、不启动 MCP 子进程。共享 MCP 仍按服务、工具摘要、单项 Schema 逐层读取。宿主若不暴露 action/URI 参数或标准扩展，只能使用摘要与已授权的原生 CLI，不能声称任意资源读取可用。
+
 ### 共享 MCP 长任务
 
 共享 MCP 使用原有 exec / io / jobs：`exec(capability=ID,operation=NAME,arguments={...},background=true,request_id=...)` 返回任务 ID；`io(id=ID,cursor=0)` 等待并读取完整原生结果；`io(id=ID,signal=SIGINT)` 请求取消。默认同步等待至多 15 秒后让出，缺省执行期限 600 秒，后台或 timeout_s=0 无显式期限。网关重启不重放未完成 RPC，取消不是远端业务回滚。资源详情可先停用再编辑 cwd/env 或 HTTP Bearer，编辑后重新授权。原任务列表同时展示 RPC 与进程任务，RPC 详情显示原生结果及取消入口，不模拟终端输出流。OAuth 支持已注册 public client：停用 HTTP MCP 后配置可信 issuer、client ID 与 scope，注册页面展示的本机回调 URI，浏览器授权后再启用和分配。验证标准资源与授权服务器元数据、PKCE S256；自动刷新，401 不重放 RPC。解除仅删除本地凭据与分配，服务端授权须另行撤销。动态注册、client secret、非标准元数据与宿主专用鉴权迁移尚待完善。
