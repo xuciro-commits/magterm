@@ -8,13 +8,12 @@
 >
 > *智能在云端推演万象，而真正的创造，终究要落回本机与远端真实的终端里。*
 
-**轻量、透明、零远端预装的通用智能体执行网关（Universal Agent Execution Gateway）**
+**面向 AI 的通用执行资源网关（Universal Execution Gateway for AI）**
 
 [![Latest Release](https://img.shields.io/github/v/release/xuciro-commits/magterm?style=flat-square&label=%E6%9C%80%E6%96%B0%E5%8F%91%E8%A1%8C%E7%89%88&color=8f341e)](https://github.com/xuciro-commits/magterm/releases/latest)
 [![Product Page](https://img.shields.io/badge/%E4%BA%A7%E5%93%81%E4%B8%BB%E9%A1%B5-GitHub%20Pages-265942?style=flat-square)](https://xuciro-commits.github.io/magterm/)
 [![CI](https://img.shields.io/github/actions/workflow/status/xuciro-commits/magterm/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/xuciro-commits/magterm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4b4338?style=flat-square)](LICENSE)
-[![Package Size](https://img.shields.io/badge/macOS%20.zip-3.39%20MiB-5a5042?style=flat-square)](https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip)
 
 [**访问在线产品主页**](https://xuciro-commits.github.io/magterm/) · [**下载最新安装包 (Release)**](https://github.com/xuciro-commits/magterm/releases/latest) · [**架构设计**](docs/design.md) · [**演进路线**](docs/roadmap.md) · [**问题反馈**](https://github.com/xuciro-commits/magterm/issues)
 
@@ -30,8 +29,10 @@
 
 1. **不为命令行工具重造胶水封装**：AI 本就精通原生 Unix / Shell，Magterm 只提供 `exec · session · io · jobs · nodes` 五个正交执行原语，完整保留真实登录环境、独立 `stdout/stderr`、退出码、信号控制与持久化 PTY 伪终端。
 2. **只留三个用户心智视图**：把复杂性全部收敛在网关内部，日常使用只需要理解 **「智能体 · 终端 · 资源库」** 三个页面。
-3. **安全握在用户手里，而非靠提示词说教**：采用类似 Claude Code `Auto` 的顺畅静默默认体验，由用户在网关侧通过目录边界、节点开关与白名单程序掌控真实权限，不在工具描述里塞入引发模型“安全过敏”而拒执命令的说教文案。
-4. **常驻基础设施必须轻若无物**：零 CGO 静态构建（`go.mod` 仅保留 `purego` 与 `x/sys` 两项直接依赖），直接复用系统共享库 `libsqlite3` 与原生 `AppKit / WKWebView`——macOS 完整签名发行压缩包仅 **3.39 MiB**，`serve` 核心守护进程常驻物理内存仅 **8.36 MiB**，窗口关闭后 UI 内存即刻归零。
+3. **权限由用户决定**：默认 Auto 静默仅在已授权范围内生效。节点、资源、目录、OS 权限独立控制，不依赖提示词或假设目录限制就是沙箱。
+4. **轻量、真实、可验证**：复用原生 Shell、PTY、OpenSSH、系统 SQLite 与原生 AppKit/WKWebView；分发体积和内存以候选实测为准。
+
+长期架构方向：**Unified Execution Fabric（统一执行资源网络）**。目标是让用户拥有或明确获准使用的计算设备通过 Local、SSH 或主动接入成为标准执行节点。Relay 是规划中的网络承载，尚未交付；不是 VPN，不提供绕过所有者授权的执行能力。
 
 ## 界面实拍与动态演示
 
@@ -44,7 +45,7 @@
 | 1 · 智能体零心智接入 | 2 · 本机与免装 SSH 终端 | 3 · 共享 MCP 与 Skills 资源库 |
 | :---: | :---: | :---: |
 | <img src="site/assets/ui-agents.png" alt="智能体视图" /> | <img src="site/assets/ui-terminals.png" alt="终端视图" /> | <img src="site/assets/ui-library.png" alt="资源库视图" /> |
-| 自动发现客户端，拨动开关即写入独立令牌，新接入关闭时按三态安全还原；历史无记录或冲突时保留宿主配置 | 本机工作区与远端 SSH 同权，复用 `ControlMaster` 长连接与断网续跑 | 集中托管 `stdio`、`HTTP` 与远端 `SSH` MCP 服务及 `SKILL.md` 技能包 |
+| 自动发现客户端，拨动开关即写入独立令牌，新接入关闭时按三态安全还原；历史无记录或冲突时保留宿主配置 | 本机与远端 SSH 使用统一授权入口，复用 `ControlMaster` 长连接与断网续跑 | 集中托管 `stdio`、`HTTP` 与远端 `SSH` MCP 服务及 `SKILL.md` 技能包 |
 
 ## 下载与快速安装
 
@@ -52,9 +53,9 @@
 
 | 平台与架构 | 最新 Release 直链 | 说明 |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (`arm64`)** | [**下载 `Magterm-macos-arm64.zip`**](https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip) | 原生菜单栏托盘 + 控制台 `.app` 应用包（约 `3.39 MiB`） |
+| **macOS Apple Silicon (`arm64`)** | [**下载 `Magterm-macos-arm64.zip`**](https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip) | 原生菜单栏托盘 + 控制台 `.app` 应用包 |
 | **macOS CLI (`arm64` / `x86_64`)** | [`magterm-darwin-arm64.tar.gz`](https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-darwin-arm64.tar.gz) · [`magterm-darwin-amd64.tar.gz`](https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-darwin-amd64.tar.gz) | 命令行与后台守护进程单文件二进制 |
-| **Linux (`x86_64` / `arm64`)** | [`magterm-linux-amd64.tar.gz`](https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-amd64.tar.gz) · [`magterm-linux-arm64.tar.gz`](https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-arm64.tar.gz) | 服务端与开发机零依赖单二进制（仅依赖系统 `libsqlite3.so`） |
+| **Linux (`x86_64` / `arm64`)** | [`magterm-linux-amd64.tar.gz`](https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-amd64.tar.gz) · [`magterm-linux-arm64.tar.gz`](https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-arm64.tar.gz) | 服务端与开发机单二进制（依赖系统 `libsqlite3.so`） |
 
 ### 从源码编译安装
 
@@ -78,24 +79,26 @@ magterm dashboard                                         # 在系统浏览器�
 
 ## 核心架构与五个执行原语
 
+现有已实现的是 Local、免装 SSH 与远端网关代理；以下是联合评审的四层目标架构，Execution Contract / Endpoint / Relay 尚待分阶段落地：
+
 ```text
-Claude / Gemini / ChatGPT / Cursor / Codex
-                    │
-        (stdio MCP / Streamable HTTP)
-                    ▼
-       ┌─────────────────────────┐
-       │   Magterm Gateway       │  127.0.0.1:18780 · 独立令牌 · SQLite 审计
-       └────────────┬────────────┘
-      ┌─────────────┼─────────────┐
-      ▼             ▼             ▼
- 本机 Shell/PTY   免装 SSH 集群   共享 MCP / Skills / 原生桌面驱动
+Intelligence   ChatGPT / Gemini / Claude / 其他 AI
+                         | MCP Protocol 1.0
+Gateway        Magterm · exec / session / io / jobs / nodes
+               Identity · Policy · Registry · Jobs · Resources · Audit
+                         | Execution Contract v1
+Access         Local | SSH | Endpoint (Relay transport)
+                         |
+Execution      电脑 / 服务器 / 容器 / 边缘设备 / NAS
 ```
+
+Controller 内嵌本机 Endpoint，SSH 保持免安装；Relay 不承担命令、授权或任务管理。节点稳定身份与接入方式分离，临时协助具有独立租约和本地授权，具体能力以实测为准。详见 [产品设计](docs/design.md)、[执行契约](docs/execution-contract.md)、[Relay RFC](docs/relay-architecture.md)、[研发路线](docs/roadmap.md)。
 
 | 原语 | 语义对标 | 能力说明 |
 | :--- | :--- | :--- |
 | **`exec`** | `ssh node "cmd"` | 单次执行原生登录 Shell 或白名单 `argv`；默认 `15s` 自动平滑让出（避开宿主 25s–30s 超时断连），支持 `request_id` 幂等去重、`background` 后台运行、共享 MCP 调用，以及 `encoding="image\|audio\|resource\|json"` 最高 4 MiB 原生多模态返回 |
 | **`session`** | `ssh -tt node` | 管理本机或免装 SSH 远端节点的跨轮次持久化 Shell / PTY 伪终端会话（`open / exec / resize / list / close`），完整保留 `cd`、`export`、REPL 与作业状态 |
-| **`io`** | `read / write / kill` | 按精确字节偏移 `cursor` 零丢失续读 `stdout/stderr`、写入文本或 Base64 `stdin`、关闭 `EOF` 或发送 `SIGINT / SIGTERM / SIGKILL` 信号 |
+| **`io`** | `read / write / kill` | 在输出缓冲保留时按字节偏移 `cursor` 续读 `stdout/stderr`、写入文本或 Base64 `stdin`、关闭 `EOF` 或发送 `SIGINT / SIGTERM / SIGKILL` 信号 |
 | **`jobs`** | `jobs -l` | 只读查询当前活跃或近期完成的持久会话与后台进程状态 |
 | **`nodes`** | 节点与资源按需发现 | 列出可用计算节点及复用延迟；按需检索共享 MCP 工具摘要（`mcp/list · mcp/tools · mcp/describe`）与已分配的 `Skills` 技能文件，避免全量工具塞满模型上下文 |
 
@@ -105,7 +108,7 @@ Claude / Gemini / ChatGPT / Cursor / Codex
 
 ### 主动发现资源
 
-资源库中的「发现资源」可选择本机或已配置 Native SSH 终端，以及 Claude、Codex、Gemini CLI、Cursor、VS Code 或项目目录等来源。扫描只读，预览后选择导入；同一来源重复导入去重，源变化保留旧快照，导入默认关闭且不自动授权。技能保留文件清单与来源，开发工具原地使用。已支持字面量环境变量、明确的项目工作目录及 Codex env 子表；未解析变量、宿主专用鉴权或不支持的配置仍标记不可导入。Codex 当前支持常见 TOML 子集，不读取 Gemini Desktop 私有数据库。已通过隔离的真实 SSH 传输与导入测试，实际用户远端环境待验收。
+资源库中的「发现资源」可选择本机或已配置 Native SSH 终端，以及 Claude、Codex、Gemini CLI、Cursor、VS Code 或项目目录等来源。扫描只读，预览后选择导入；同一来源重复导入去重，源变化可显式审阅更新并清除旧分配，导入默认关闭且不自动授权。主干已支持 Skills 历史快照和 MCP 配置结构安全回退，正式版支持范围以 Release 为准。技能保留文件清单与来源，开发工具原地使用。已支持字面量环境变量、明确的项目工作目录及 Codex env 子表；未解析变量、宿主专用鉴权或不支持的配置仍标记不可导入。Codex 当前支持常见 TOML 子集，不读取 Gemini Desktop 私有数据库。已通过隔离的真实 SSH 传输与导入测试，实际用户远端环境待验收。
 
 ### 稳定协议与升级
 
@@ -114,11 +117,13 @@ Claude / Gemini / ChatGPT / Cursor / Codex
 ## 双层免装 SSH 与共享 MCP / Skills
 
 - **远端零预装**：只要本机能通过 OpenSSH 登录目标主机（Mac mini、Linux GPU 服务器、边缘设备），远端无需安装任何 Agent 或配置令牌。
-  - **Native SSH (`ssh`)**：复用 `ControlMaster` 长连接，跨机持久会话交互延迟低至 **13 ms**。
-  - **Reliable SSH (`reliable_ssh`)**：按需在远端拉起零依赖 POSIX 监督组，即使笔记本合盖或网络闪断，远端构建依然继续运行，重连后按游标无损续读输出。
+  - **Native SSH (`ssh`)**：复用 `ControlMaster` 长连接，跨机持久会话复用延迟取决于实际网络。
+  - **Reliable SSH (`reliable_ssh`)**：按需在远端拉起零依赖 POSIX 监督组，即使笔记本合盖或网络闪断，远端构建依然继续运行，在监督器存活及缓冲保留时按游标续读输出；未知状态与缺失字节明确报告。
 - **统一 MCP 与 Skills 资源库**：支持本地 `stdio`、远程 `Streamable HTTP`（含可选 Bearer 鉴权）与跨机 `SSH stdio` 三种连接适配器，以及标准 MCP Skills 扩展（含 SHA-256 文件完整性清单），按智能体精细勾选分配，空闲会话到期自动回收。
 
-## 体积与常驻内存实测（macOS arm64 · Go 1.27）
+## 历史体积与常驻内存测量（macOS arm64 · Go 1.27）
+
+以下为旧版历史测量，不代表当前候选或所有设备，发布时需重新实测。
 
 | 指标 | 实测数值 | 工程实现手段 |
 | :--- | :--- | :--- |
@@ -128,18 +133,16 @@ Claude / Gemini / ChatGPT / Cursor / Codex
 | **主窗口关闭后 UI 内存** | **0 MB** | 托盘与 WebKit 进程物理隔离，关窗即退、后台隐藏满 2 分钟自动回收 |
 | **CLI 冷启动耗时** | **8.57 ms** | 移除运行期反射 SDK 与全局正则自动机初始化 |
 
-## 版本标签（Tag）与自动化发版规范
+## 版本与正式发布
 
-本项目遵循语义化版本规范（**SemVer**：`vMAJOR.MINOR.PATCH`，例如 `v0.8.4`、`v0.9.0`）：
+研发提交与发布解耦。日常提交不升版，获准发布后统一执行：
 
-1. **日常集成（`ci.yml`）**：每次推送到 `main` 或发起 Pull Request，自动在 `macOS` 与 `Ubuntu` 双平台执行静态编译、`go vet`、`gofmt`、前端语法及全量单元测试。
-2. **版本发布（`release.yml`）**：同步更新 `internal/engine/store.go` 中的 `Version` 常量后，创建并推送 `v*.*.*` 标签：
-   ```sh
-   git tag -a v0.8.4 -m "Release v0.8.4"
-   git push origin v0.8.4
-   ```
-   GitHub Actions 将自动打包 `Magterm-macos-arm64.zip`、四平台 CLI 压缩包与 `SHA256SUMS.txt` 并发布至 GitHub Releases。
-3. **产品主页同步（`pages.yml`）**：`site/` 目录变更推送到 `main` 时自动部署至 GitHub Pages，且页面会自动通过 GitHub API 拉取最新 Release 版本号与下载直链。
+```sh
+make release-plan VERSION=0.8.10  # 示例：审阅变更，准备中文说明
+make release VERSION=0.8.10       # 说明和版本准备提交已同步，CI 通过后打 Tag
+```
+
+不手动绕过发版入口创建 Tag。Release 绑定候选 SHA、双平台 CI、签名与校验、完整草稿制品后公开；客户端保留六小时后台检查、打开与手动检查，支持累计说明和更新历史（新流程首次正式发版仍待验收）。详细规则见 [正式发布](docs/releases/README.md) 与 [在线升级](docs/online-upgrade.md)。
 
 ## 参与贡献与社区交流
 
@@ -149,7 +152,3 @@ Claude / Gemini / ChatGPT / Cursor / Codex
 
 - **作者**：许强 / Xu Qiang (**Ciro**) · GitHub [@xuciro-commits](https://github.com/xuciro-commits) · 邮箱 `ciroxu@icloud.com`
 - **开源协议**：本项目采用对个人与商业使用最友好的 [**MIT License**](LICENSE) 开源协议，自由使用、修改与分发。
-
-### 正式发布
-
-研发提交与发布解耦。使用 `make release-plan VERSION=0.8.10` 审阅候选变更并准备中文说明，获准后使用 `make release VERSION=0.8.10` 进入不可变 Tag、CI 门禁及完整制品发布流程。详见 [正式发布规则](docs/releases/README.md)。版本号仅为示例。
