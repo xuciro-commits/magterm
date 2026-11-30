@@ -435,8 +435,18 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 	return stagedTarget, nil
 }
 
-// Preserve the designated requirement of a locally team-signed app. A
-// public ad-hoc package may be valid but must not replace that identity.
+// Only ad-hoc code is version-bound. Certificate-signed apps, including
+// community identities without an Apple TeamIdentifier, must retain their
+// designated requirement across automatic updates.
+func isAdHocSignature(raw string) bool {
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.TrimSpace(line) == "Signature=adhoc" {
+			return true
+		}
+	}
+	return false
+}
+
 func verifyAppIdentity(ctx context.Context, current, candidate string) error {
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -447,13 +457,7 @@ func verifyAppIdentity(ctx context.Context, current, candidate string) error {
 	if e != nil {
 		return errors.New("无法确认当前应用签名")
 	}
-	team := ""
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.HasPrefix(line, "TeamIdentifier=") {
-			team = strings.TrimPrefix(line, "TeamIdentifier=")
-		}
-	}
-	if team == "" || team == "not set" {
+	if isAdHocSignature(string(raw)) {
 		return nil
 	}
 	raw, e = exec.CommandContext(c, "/usr/bin/codesign", "-d", "-r-", current).CombinedOutput()
@@ -470,7 +474,7 @@ func verifyAppIdentity(ctx context.Context, current, candidate string) error {
 		return errors.New("当前签名缺少 designated requirement")
 	}
 	if _, e = exec.CommandContext(c, "/usr/bin/codesign", "--verify", "--deep", "--strict", "-R="+requirement, candidate).CombinedOutput(); e != nil {
-		return errors.New("发布包与当前应用签名身份不一致；为保护 TCC 权限，拒绝在线替换")
+		return errors.New("发布包与当前应用签名身份不一致；需要一次手动安装迁移，可能需要重新授权辅助功能")
 	}
 	return nil
 }

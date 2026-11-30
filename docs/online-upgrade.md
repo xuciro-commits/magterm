@@ -10,7 +10,7 @@
 
 ## 2. 模块、API 和安全
 
-- internal/update：GitHub Release/资产选择、SemVer/ETag、下载、SHA256SUMS 强制校验、防路径穿越解包、版本预检、原子替换和 .bak 回退；已有团队签名的 App 必须验证候选签名满足当前 designated requirement，不能用 ad-hoc 包降级。Manifest 和说明发布链路见发布规范；未实现的客户端额外 manifest 校验不得宣称已完成。
+- internal/update：GitHub Release/资产选择、SemVer/ETag、下载、SHA256SUMS 强制校验、防路径穿越解包、版本预检、原子替换和 .bak 回退；任何证书签名的 App（包括不含 Apple Team ID 的社区自签名 App）必须验证候选满足当前 designated requirement，不能用 ad-hoc 或另一证书降级。签名不匹配时提示一次手动身份迁移，不重复下载。Manifest 和说明发布链路见发布规范；未实现的客户端额外 manifest 校验不得宣称已完成。
 - internal/gateway/update：管理员 GET /api/v1/update、POST /api/v1/update/check、POST /api/v1/update/apply（when=idle/now）、GET /api/v1/update/history；状态、真实进度、忙碌数与历史说明。等待任务/PTY/RPC 排空；空闲稳定窗口以代码为准。检查错误独立于安装错误。
 - cmd/magterm：macOS launchd Socket Activation 持有监听端口，serve 原位接管，优雅关闭后由 launchd 拉起；无托管的普通监听回退不具备同等连续性。健康检查与版本/契约验证通过后清理备份，失败按 watchdog 证据回退。
 - 控制台：根据实际 current 版本变化同标签页重载，轮询短暂失败续试，不能只依赖 transient restarting；原版成功回退不得显示已升级。稳定工具目录不要求宿主重新导入，旧缓存仍可能需要手动刷新。

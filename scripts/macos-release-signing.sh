@@ -25,6 +25,29 @@ if [[ "$mode" == prepare ]]; then
   if [[ ! "$identity" =~ ^[0-9A-F]{40}$ ]]; then echo "Expected exactly one Developer ID Application signing identity" >&2; exit 1; fi
   rm -f "$dir/distribution.p12"
   printf 'MAGTERM_SIGN_IDENTITY=%s\nMAGTERM_REQUIRE_DEVELOPER_ID=1\nMAGTERM_NOTARY_KEY=%s\n' "$identity" "$dir/notary.p8" >> "$GITHUB_ENV"
+elif [[ "$mode" == prepare-community ]]; then
+  : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
+  : "${MACOS_COMMUNITY_P12:?missing community signing identity}" "${MACOS_COMMUNITY_PASSWORD:?missing community signing password}"
+  # Pin the public certificate committed by the repository owner. No trust
+  # root is added. The temporary signing keychain is not installed globally.
+  cert="scripts/signing/community.pem"
+  test -f "$cert"
+  identity="$(openssl x509 -in "$cert" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)"
+  [[ "$identity" =~ ^[0-9A-F]{40}$ ]]
+  umask 077
+  dir="$RUNNER_TEMP/magterm-signing"
+  mkdir -p "$dir"
+  printf '%s' "$MACOS_COMMUNITY_P12" | /usr/bin/base64 -D > "$dir/community.p12"
+  keychain="$dir/release.keychain-db"
+  password="$(openssl rand -hex 32)"
+  security create-keychain -p "$password" "$keychain"
+  security set-keychain-settings -lut 21600 "$keychain"
+  security unlock-keychain -p "$password" "$keychain"
+  security import "$dir/community.p12" -k "$keychain" -P "$MACOS_COMMUNITY_PASSWORD" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+  security find-identity -p codesigning "$keychain" | grep -F "$identity" >/dev/null
+  rm -f "$dir/community.p12"
+  printf 'MAGTERM_COMMUNITY_KEYCHAIN=%s\nMAGTERM_COMMUNITY_SHA1=%s\n' "$keychain" "$identity" >> "$GITHUB_ENV"
 elif [[ "$mode" == notarize ]]; then
   : "${MAGTERM_NOTARY_KEY:?}" "${MACOS_NOTARY_KEY_ID:?}" "${MACOS_NOTARY_ISSUER_ID:?}"
   file="${2:?archive}"
@@ -40,6 +63,6 @@ elif [[ "$mode" == cleanup ]]; then
   if [[ -e "$dir/release.keychain-db" ]]; then security delete-keychain "$dir/release.keychain-db" || true; fi
   rm -rf "$dir"
 else
-  echo "prepare | notarize ARCHIVE | cleanup" >&2
+  echo "prepare | prepare-community | notarize ARCHIVE | cleanup" >&2
   exit 1
 fi

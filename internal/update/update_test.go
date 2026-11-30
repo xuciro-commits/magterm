@@ -178,3 +178,20 @@ func TestDownloadVerifyAndSwapRollback(t *testing.T) {
 		t.Fatalf("expected restored old binary, got %q err=%v", string(rawOld), err)
 	}
 }
+
+func TestAdHocSignatureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"Identifier=dev.magterm.app\nSignature=adhoc\nTeamIdentifier=not set\n", true},
+		{"Signature size=2345\nTeamIdentifier=not set\n", false},
+		{"Authority=Magterm Community Code Signing\nTeamIdentifier=not set\n", false},
+		{"Authority=Apple Development\nTeamIdentifier=ABCDE\n", false},
+		{"", false},
+	} {
+		if got := isAdHocSignature(tc.raw); got != tc.want {
+			t.Errorf("classification %q: got %v want %v", tc.raw, got, tc.want)
+		}
+	}
+}

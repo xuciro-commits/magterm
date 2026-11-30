@@ -2953,13 +2953,14 @@ function openUpdateModal(u) {
   $("update-modal-ver").textContent = "v" + u.current + " → v" + u.latest;
   const sizeStr = u.asset_size ? ((u.asset_size / 1e6).toFixed(1) + " MB · ") : "";
   const modeStr = u.socket_activated ? "launchd 端口托管已启用，切换期间请求可能等待，窗口原位刷新" : "空闲时自动替换并重载，窗口原位刷新";
-  $("update-modal-meta").textContent = sizeStr + modeStr;
+  const identityChange = u.state === "error" && (u.error || "").includes("签名身份不一致");
+  $("update-modal-meta").textContent = identityChange ? u.error : sizeStr + modeStr;
 
   const link = $("update-modal-link");
   if (u.url) { link.href = u.url; link.hidden = false; } else { link.hidden = true; }
   const applyBtn = $("update-modal-apply");
-  applyBtn.disabled = !u.can_apply;
-  applyBtn.textContent = u.can_apply ? "下载并无缝升级" : "请前往 Release 手动下载";
+  applyBtn.disabled = !u.can_apply || identityChange;
+  applyBtn.textContent = identityChange ? "请前往 Release 手动安装" : u.can_apply ? "下载并无缝升级" : "请前往 Release 手动下载";
   applyBtn.onclick = () => {
     closeUpdateModal();
     triggerUpdateApply("idle");
@@ -3098,9 +3099,10 @@ function renderUpdateButton(u) {
   }
   if (u.state === "error") {
     btn.classList.add("err");
-    label.textContent = "升级失败 · 重试";
-    btn.title = (u.error || "下载或校验失败") + "（点击重试）";
-    btn.onclick = () => triggerUpdateApply("idle");
+    const identityChange = (u.error || "").includes("签名身份不一致");
+    label.textContent = identityChange ? "需要迁移签名" : "升级失败 · 重试";
+    btn.title = (u.error || "下载或校验失败") + (identityChange ? "（查看安装说明）" : "（点击重试）");
+    btn.onclick = () => identityChange ? openUpdateModal(u) : triggerUpdateApply("idle");
     return;
   }
   label.textContent = "更新 v" + u.latest;

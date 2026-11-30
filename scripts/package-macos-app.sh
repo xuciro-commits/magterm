@@ -90,7 +90,16 @@ if [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
   fi
   SIGN_OPTIONS=(--options runtime --timestamp)
 fi
-if [[ -n "$SIGN_LINE" ]]; then
+if [[ -n "${MAGTERM_COMMUNITY_KEYCHAIN:-}" ]]; then
+  : "${MAGTERM_COMMUNITY_SHA1:?}"
+  [[ "$MAGTERM_COMMUNITY_SHA1" =~ ^[0-9A-F]{40}$ ]]
+  [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" != 1 ]]
+  PIN="identifier \"${BUNDLE_ID}\" and certificate leaf = H\"${MAGTERM_COMMUNITY_SHA1}\""
+  codesign --force --keychain "$MAGTERM_COMMUNITY_KEYCHAIN" --sign "$MAGTERM_COMMUNITY_SHA1" --identifier "$BUNDLE_ID" -r="designated => $PIN" "$STAGE_APP"
+  codesign --force --keychain "$MAGTERM_COMMUNITY_KEYCHAIN" --sign "$MAGTERM_COMMUNITY_SHA1" --identifier "$BUNDLE_ID" -r="designated => $PIN" "$TMP_BIN"
+  codesign --verify --deep --strict "-R=$PIN" "$STAGE_APP"
+  echo "Signed with Magterm community identity"
+elif [[ -n "$SIGN_LINE" ]]; then
   SIGN_HASH="$(echo "$SIGN_LINE" | awk '{print $2}')"
   SIGN_CN="$(echo "$SIGN_LINE" | sed -E 's/.*"([^"]+)".*/\1/')"
   TEAM_ID="$(security find-certificate -c "$SIGN_CN" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | sed -nE 's/.*OU *= *([A-Z0-9]+).*/\1/p' | head -n 1)"
@@ -113,6 +122,17 @@ fi
 codesign --verify --deep --strict "$STAGE_APP"
 
 if [[ -w "$(dirname "$DEST_APP")" ]]; then
+  if [[ -d "$DEST_APP" ]]; then
+    OLD_SIG="$(codesign -d --verbose=4 "$DEST_APP" 2>&1)"
+    if ! grep -qx 'Signature=adhoc' <<< "$OLD_SIG"; then
+      OLD_REQ="$(codesign -d -r- "$DEST_APP" 2>&1 | sed -n 's/^designated => //p')"
+      test -n "$OLD_REQ"
+      if ! codesign --verify --deep --strict "-R=$OLD_REQ" "$STAGE_APP"; then
+        echo "Signing identity differs from installed app; use an explicit identity migration, not local build replacement." >&2
+        exit 1
+      fi
+    fi
+  fi
   rm -rf "$DEST_APP"
   mv "$STAGE_APP" "$DEST_APP"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST_APP" >/dev/null 2>&1 || true

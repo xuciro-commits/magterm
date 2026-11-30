@@ -24,6 +24,18 @@ function mainCI(sha,wait=false){
  else if(matching.status!=="completed"||matching.conclusion!=="success")throw Error("对应 main CI 未通过");
  return matching.databaseId;
 }
+function requireDistributionIdentity(){
+ const vars=JSON.parse(gh("variable","list","--json","name,value"));
+ const formal=vars.some(v=>v.name==="MAGTERM_FORMAL_SIGNING"&&v.value==="true");
+ const names=JSON.parse(gh("secret","list","--json","name")).map(v=>v.name);
+ const required=formal?["MACOS_DEVELOPER_ID_P12","MACOS_DEVELOPER_ID_PASSWORD","MACOS_NOTARY_API_KEY_P8","MACOS_NOTARY_KEY_ID","MACOS_NOTARY_ISSUER_ID"]:["MACOS_COMMUNITY_P12","MACOS_COMMUNITY_PASSWORD"];
+ const missing=required.filter(n=>!names.includes(n));
+ if(missing.length)throw Error("签名身份未配置，拒绝创建 tag: "+missing.join(", "));
+ if(!formal){
+  try{if(!git("show","HEAD:scripts/signing/community.pem").includes("-----BEGIN CERTIFICATE-----"))throw Error("invalid");}
+  catch{throw Error("缺少已提交的社区公钥证书 scripts/signing/community.pem");}
+ }
+}
 export const artifacts=["Magterm-macos-arm64.zip","magterm-darwin-arm64.tar.gz","magterm-darwin-amd64.tar.gz","magterm-linux-arm64.tar.gz","magterm-linux-amd64.tar.gz"];
 const run=(cmd,args)=>execFileSync(cmd,args,{encoding:"utf8",maxBuffer:16<<20}).trim();
 const git=(...args)=>run("git",args);
@@ -78,7 +90,7 @@ function manifest(tag,dir,base){
  const raw=Buffer.from(body,"utf8");
  writeFileSync(join(dir,"release-notes.md"),raw);
  const entries=artifacts.map(name=>{const file=join(dir,name);const size=statSync(file).size;if(size<=0)throw Error("空制品 "+name);return {name,size,sha256:digest(readFileSync(file))}});
- const result={schema:1,tag,version:tag.slice(1),commit:sha,previous_tag:base,notes_sha256:digest(raw),artifacts:entries,ci_run:process.env.MAGTERM_CI_RUN||null,release_run:process.env.GITHUB_RUN_ID||null,macos_signing:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"?"developer-id":"ad-hoc",macos_notarized:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"};
+ const result={schema:1,tag,version:tag.slice(1),commit:sha,previous_tag:base,notes_sha256:digest(raw),artifacts:entries,ci_run:process.env.MAGTERM_CI_RUN||null,release_run:process.env.GITHUB_RUN_ID||null,macos_signing:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"?"developer-id":process.env.MAGTERM_COMMUNITY_SHA1?"community":"ad-hoc",macos_signing_certificate:process.env.MAGTERM_COMMUNITY_SHA1||null,macos_notarized:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"};
  writeFileSync(join(dir,"release-manifest.json"),JSON.stringify(result,null,2)+"\n");
 }
 function main(){
@@ -104,6 +116,7 @@ function main(){
   if(git("tag","--list",tag))throw Error("tag 已存在，禁止覆盖");
   // The release workflow independently verifies this exact successful CI
   // run. No duplicate builds/tests or browser installation on tag pushes.
+  requireDistributionIdentity();
   mainCI(sha,true);
   if(git("status","--porcelain")||git("rev-parse","HEAD")!==sha||git("ls-remote","origin","refs/heads/main").split(/\s/)[0]!==sha)throw Error("候选发生变化");
   if(previous(tag,published())!==from)throw Error("上一正式版本已变化，必须重新审阅说明");

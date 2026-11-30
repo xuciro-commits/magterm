@@ -56,6 +56,12 @@ jobs:
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
         run: scripts/macos-release-signing.sh prepare
+      - name: Prepare community signing
+        if: vars.MAGTERM_FORMAL_SIGNING != 'true'
+        env:
+          MACOS_COMMUNITY_P12: ${{ secrets.MACOS_COMMUNITY_P12 }}
+          MACOS_COMMUNITY_PASSWORD: ${{ secrets.MACOS_COMMUNITY_PASSWORD }}
+        run: scripts/macos-release-signing.sh prepare-community
       - name: Package macOS App & Multi-Platform Binaries
         env:
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
@@ -65,6 +71,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$COMMIT"
           test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$COMMIT"
           test "$(uname -m)" = arm64
+          [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 || -n "${MAGTERM_COMMUNITY_KEYCHAIN:-}" ]]
           mkdir -p dist
           MAGTERM_APP_PATH="$PWD/dist/Magterm.app" ./scripts/package-macos-app.sh
           test "$(dist/Magterm.app/Contents/MacOS/magterm --version)" = "${TAG#v}"
@@ -91,6 +98,13 @@ jobs:
               CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o "$stage/magterm" ./cmd/magterm
             fi
             cp LICENSE README.md "$stage/"
+            if [[ "$os" == darwin && -n "${MAGTERM_COMMUNITY_KEYCHAIN:-}" ]]; then
+              pin="identifier \"dev.magterm.app\" and certificate leaf = H\"$MAGTERM_COMMUNITY_SHA1\""
+              if [[ "$arch" != arm64 ]]; then
+                codesign --force --keychain "$MAGTERM_COMMUNITY_KEYCHAIN" --sign "$MAGTERM_COMMUNITY_SHA1" --identifier dev.magterm.app -r="designated => $pin" "$stage/magterm"
+              fi
+              codesign --verify --strict "-R=$pin" "$stage/magterm"
+            fi
             if [[ "$os" == darwin && "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
               codesign --force --sign "$MAGTERM_SIGN_IDENTITY" --options runtime --timestamp --identifier dev.magterm.cli "$stage/magterm"
               codesign --verify --strict "$stage/magterm"
@@ -133,5 +147,5 @@ jobs:
           gh release edit "$TAG" --draft=false --latest
 
       - name: Remove ephemeral signing material
-        if: always() && vars.MAGTERM_FORMAL_SIGNING == 'true'
+        if: always()
         run: scripts/macos-release-signing.sh cleanup

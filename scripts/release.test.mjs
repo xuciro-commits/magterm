@@ -34,8 +34,8 @@ test("release gate and manifest in isolated real git repository",()=>{
  try{
   mkdirSync(shim);
   const fakeGH=join(shim,"gh");
-  writeFileSync(fakeGH,'#!/bin/sh\ncase "$1 $2" in\n "api --paginate") printf "%s\\n" "$FIXTURE_RELEASES";;\n "run list") printf "[{\\"databaseId\\":1,\\"headSha\\":\\"%s\\",\\"headBranch\\":\\"main\\",\\"event\\":\\"push\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"%s\\"}]\\n" "$(git rev-parse HEAD)" "$FIXTURE_CI";;\n *) exit 99;;\nesac\n',{mode:0o755});
-  const env={...process.env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",PATH:shim+":"+process.env.PATH,FIXTURE_RELEASES:JSON.stringify([[{tag_name:"v0.8.9",draft:false,prerelease:false}]]),FIXTURE_CI:"failure"};
+  writeFileSync(fakeGH,'#!/bin/sh\ncase "$1 $2" in\n "api --paginate") printf "%s\\n" "$FIXTURE_RELEASES";;\n "variable list") printf "[]\\n";;\n "secret list") printf "%s\\n" "$FIXTURE_SECRETS";;\n "run list") printf "[{\\"databaseId\\":1,\\"headSha\\":\\"%s\\",\\"headBranch\\":\\"main\\",\\"event\\":\\"push\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"%s\\"}]\\n" "$(git rev-parse HEAD)" "$FIXTURE_CI";;\n *) exit 99;;\nesac\n',{mode:0o755});
+  const env={...process.env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",PATH:shim+":"+process.env.PATH,FIXTURE_RELEASES:JSON.stringify([[{tag_name:"v0.8.9",draft:false,prerelease:false}]]),FIXTURE_CI:"failure",FIXTURE_SECRETS:"[]"};
   const git=(cwd,...args)=>execFileSync("git",args,{cwd,env,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
   git(root,"init","--bare","--initial-branch=main",remote);
   git(root,"clone",remote,repo);
@@ -45,6 +45,7 @@ test("release gate and manifest in isolated real git repository",()=>{
   writeFileSync(store,'package engine\nconst Version = "0.8.9"\n');
   git(repo,"add","internal/engine/store.go");git(repo,"commit","-m","base");git(repo,"tag","v0.8.9");
   writeFileSync(join(repo,"feature.txt"),"reviewed feature");git(repo,"add","feature.txt");git(repo,"commit","-m","feature");
+  mkdirSync(join(repo,"scripts/signing"),{recursive:true});writeFileSync(join(repo,"scripts/signing/community.pem"),"-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n");git(repo,"add","scripts/signing/community.pem");git(repo,"commit","-m","public certificate");
   const reviewed=git(repo,"rev-parse","HEAD");
   const script=fileURLToPath(new URL("./release.mjs",import.meta.url));
   const invoke=(...args)=>execFileSync(process.execPath,[script,...args],{cwd:repo,env,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
@@ -54,6 +55,8 @@ test("release gate and manifest in isolated real git repository",()=>{
   writeFileSync(join(repo,"docs/releases/v0.8.10.md"),"<!-- release-base: v0.8.9; reviewed-source: "+reviewed+" -->\n"+notes);
   git(repo,"add","internal/engine/store.go","docs/releases/v0.8.10.md");git(repo,"commit","-m","prepare release");
   git(repo,"push","origin","main","refs/tags/v0.8.9");
+  assert.throws(()=>invoke("release","0.8.10"),/签名身份未配置/);
+  env.FIXTURE_SECRETS=JSON.stringify([{name:"MACOS_COMMUNITY_P12"},{name:"MACOS_COMMUNITY_PASSWORD"}]);
   assert.throws(()=>invoke("release","0.8.10"),/对应 main CI 未通过/);
   assert.equal(git(repo,"tag","--list","v0.8.10"),"");
   env.FIXTURE_CI="success";
