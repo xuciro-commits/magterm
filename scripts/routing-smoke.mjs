@@ -197,6 +197,17 @@ try {
   await row.getByText("OAuth · 未配置",{exact:true}).waitFor();
   assert.equal(await row.getByRole("switch",{name:"Browser OAuth fixture 启用",exact:true}).getAttribute("aria-checked"),"false");
   console.log("PASS: browser OAuth redirect, explicit grant, authenticated RPC and disconnect");
+  const runtimeRow=page.locator("#mcp-list .cap-item").filter({hasText:"UI RPC"});
+  await runtimeRow.getByRole("button",{name:"详情 ›",exact:true}).click();
+  await runtimeRow.getByRole("button",{name:"检查连接",exact:true}).click();
+  await runtimeRow.getByText(/空闲复用.*browser-rpc.*MCP 2025-06-18.*配置 1/).waitFor();
+  const snapshot=await call("/api/v1/capabilities");
+  assert.ok(snapshot.runtime.some(x=>x.resource===rpc.id&&x.server_name==="browser-rpc"&&x.revision==="1"));
+  assert.ok(snapshot.runtime.every(x=>x.generation===undefined));
+  await runtimeRow.getByRole("switch",{name:"UI RPC 启用",exact:true}).click();
+  await runtimeRow.getByText("运行态 · 无活动连接",{exact:true}).waitFor();
+  console.log("PASS: shared runtime diagnostics, version and lease invalidation");
+
 
 
 

@@ -2336,6 +2336,17 @@ function selectLibraryTab(tab){
  $("cap-advanced").hidden=tab==="compat"||tab==="skills";
  if(capData){renderCapabilityBindings();if(tab==="skills")renderSkillsLibrary();if(tab==="mcp")renderSharedMCP()}
 }
+function resourceRuntimeDetail(resource,target){
+ const box=node("div",undefined,"cap-muted");
+ const leases=(capData?.runtime||[]).filter(x=>x.resource===resource&&x.node===target);
+ if(!leases.length){box.textContent="运行态 · 无活动连接";return box}
+ for(const l of leases){
+  const labels={queued:"排队",connecting:"连接中",active:"调用中",idle:"空闲复用",disconnected:"已断开"};
+  const info=[l.actor,labels[l.state]||l.state,l.queued?"等待 "+l.queued:"",l.server_name,l.server_version,l.protocol?"MCP "+l.protocol:"","配置 "+l.revision,l.last_outcome==="error"?"最近调用失败":""].filter(Boolean).join(" · ");
+  box.append(node("div",info));
+ }
+ return box
+}
 function renderCapabilityBindings(){
  if(!capData)return;
  const target=$("cap-node").value, box=$("cap-list");box.replaceChildren();
@@ -2356,6 +2367,7 @@ function renderCapabilityBindings(){
   if(capExpanded.has(key)){
    const sub=node("div",undefined,"cap-detail"), actions=node("div",undefined,"cap-controls");
    sub.append(node("div","所在机器："+target,"cap-muted"));
+   if(d.kind==="mcp")sub.append(resourceRuntimeDetail(d.id,target));
    if(b?.checked_at)sub.append(node("div","上次检查："+new Date(b.checked_at).toLocaleString(),"cap-muted"));
    const probe=capButton("检查是否可用",async()=>{await api("/capabilities/probe","POST",{id:d.id,node:target});await refreshCapabilities()});probe.disabled=!b?.enabled;
    actions.append(probe);
@@ -2510,11 +2522,11 @@ function renderSharedMCP(){
    const probe=capButton("检查连接",async()=>{
     try{const r=await api("/mcp-servers/"+s.id+"/probe","POST");mcpProbes.set(s.id,{ok:true,tools:r.tools||[],more:!!r.nextCursor})}
     catch(e){mcpProbes.set(s.id,{ok:false,error:e.message})}
-    renderSharedMCP()
+    await refreshCapabilities()
    });probe.disabled=!s.enabled;
    const edit=capButton("编辑配置",async()=>openMCPForm(s));edit.disabled=s.enabled||!!s.oauth_status;
    if(s.enabled||s.oauth_status)edit.title="请先停用并解除 OAuth，编辑后重新授权";
-   buttons.append(probe,edit,capButton("移除",async()=>{if(!confirm("移除此服务器及其分配？不会卸载原程序。"))return;await api("/mcp-servers/"+s.id,"DELETE");mcpProbes.delete(s.id);await refreshCapabilities()}));detail.append(buttons);
+   buttons.append(probe,edit,capButton("移除",async()=>{if(!confirm("移除此服务器及其分配？不会卸载原程序。"))return;await api("/mcp-servers/"+s.id,"DELETE");mcpProbes.delete(s.id);await refreshCapabilities()}));detail.append(buttons,resourceRuntimeDetail(s.id,s.node||"local"));
    if(s.transport==="http")detail.append(oauthPanel(s));
    const result=mcpProbes.get(s.id);
    if(result){detail.append(node("span",result.ok?"连接成功 · "+result.tools.length+" 个工具"+(result.more?"（另有更多）":""):"连接失败","cap-muted"));const info=node("details");info.append(node("summary","检查详情"),node("pre",result.ok?result.tools.map(t=>t.name).join("\n"):result.error,"pg-pre"));detail.append(info)}

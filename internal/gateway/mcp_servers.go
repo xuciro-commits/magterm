@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"magterm/internal/capability"
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
 )
@@ -58,14 +59,14 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 		return e
 	}
 	var target engine.Node
-	key := fmt.Sprintf("%s/library/%s/%d", p.Name, id, v.Revision)
+	key := capability.Identity{Actor: p.Name, Resource: id, Node: v.Node, Transport: v.Transport, Revision: fmt.Sprint(v.Revision)}
 	if v.Transport == "ssh" {
 		target, e = s.Node(v.Node)
 		if e != nil {
 			return e
 		}
 		raw, _ := json.Marshal(target)
-		key += fmt.Sprintf("/%x", sha256.Sum256(raw))
+		key.Generation = fmt.Sprintf("%x", sha256.Sum256(raw))
 	}
 	authorize := func() error {
 		fresh, e := mcpServerAccess(s, p, id)
@@ -124,7 +125,7 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 			}
 		}
 		return &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}, nil
-	}, authorize, func(cs *mcp.ClientSession) error { return fn(ctx, cs) })
+	}, authorize, fn)
 
 }
 func mcpLibraryDispatch(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {

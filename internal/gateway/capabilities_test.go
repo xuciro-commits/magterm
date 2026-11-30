@@ -135,6 +135,10 @@ func TestLiveCuaCapability(t *testing.T) {
 			t.Fatalf("proxy call %d: %v", i, e)
 		}
 	}
+	views := s.CapabilityRuntime.Snapshot()
+	if len(views) != 1 || views[0].Resource != "cua-driver" || views[0].State != "idle" || views[0].Protocol == "" {
+		t.Fatal("CUA runtime diagnostics missing", views)
+	}
 	r, e := Local(s, engine.Admin)(ctx, "nodes", json.RawMessage(`{"action":"describe","node":"local","capability":"cua-driver","operation":"get_window_state"}`))
 	if e != nil || r.Structured["broker_schema"] == nil {
 		t.Fatal("schema missing", e)

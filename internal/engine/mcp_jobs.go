@@ -276,6 +276,7 @@ func (r *MCPJobRuntime) Close() {
 // Cancel active jobs immediately at explicit grant/revoke/config changes. The
 // periodic live authorization check covers workspace and node policy changes.
 func (s *Store) CancelMCPJobsFor(actor, capability string) {
+	s.CapabilityRuntime.Invalidate(actor, capability)
 	q := "SELECT id FROM mcp_jobs WHERE state='running'"
 	var args []any
 	if actor != "" {

@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"magterm/internal/capability"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -190,6 +193,27 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 	}
 	return ToolReply{Text: text, Structured: out}, nil
 }
+
+// Detect executable replacement without starting the driver or reading its
+// contents on each operation. This is a runtime identity, not a code signature.
+func cuaExecutableIdentity(bin string) (string, error) {
+	if bin == "" {
+		return "", engine.ErrNotFound
+	}
+	resolved, e := filepath.EvalSymlinks(bin)
+	if e != nil {
+		return "", e
+	}
+	st, e := os.Stat(resolved)
+	if e != nil {
+		return "", e
+	}
+	if !st.Mode().IsRegular() {
+		return "", engine.ErrDenied
+	}
+	return fmt.Sprintf("%s/%d/%d", resolved, st.Size(), st.ModTime().UnixNano()), nil
+}
+
 func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs) (ToolReply, error) {
 	if node != "local" || v.Capability != "cua-driver" || !p.AllowsNode(node) || !capabilityShell(s, p) || !slices.Contains(cuaOperations, v.Operation) {
 		return ToolReply{}, engine.ErrDenied
@@ -242,18 +266,19 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 			return ToolReply{}, errors.New("fresh AX element_token required")
 		}
 	}
-	// One per-agent downstream lease; let the driver assign its own session.
+	// CUA uses the same typed runtime lease and authorization lifecycle as
+	// library MCP. Keep the stricter background broker contract above.
 	bin := resolveCuaBinary()
 	if bin == "" {
 		return ToolReply{}, engine.ErrNotFound
 	}
-	c, cancel := context.WithTimeout(ctx, 18*time.Second)
-	defer cancel()
-	if e = s.Audit(p.Name, "capability.invoke", node+"/"+v.Capability+"/"+v.Operation); e != nil {
+	identity, e := cuaExecutableIdentity(bin)
+	if e != nil {
 		return ToolReply{}, e
 	}
-	var result *mcp.CallToolResult
-	e = s.CapabilityRuntime.WithSession(c, p.Name+"/local/cua-driver", bin, func(cs *mcp.ClientSession) error {
+	c, cancel := context.WithTimeout(ctx, 18*time.Second)
+	defer cancel()
+	authorize := func() error {
 		fresh, e := s.CurrentCapabilityPrincipal(p)
 		if e != nil {
 			return e
@@ -262,14 +287,23 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 		if e != nil {
 			return e
 		}
-		stillAllowed := false
 		for _, x := range now {
 			if x.ID == v.Capability && x.Node == node && x.ProxyAllowed {
-				stillAllowed = true
+				current, e := cuaExecutableIdentity(resolveCuaBinary())
+				if e != nil || current != identity {
+					return engine.ErrDenied
+				}
+				return nil
 			}
 		}
-		if !stillAllowed {
-			return engine.ErrDenied
+		return engine.ErrDenied
+	}
+	var result *mcp.CallToolResult
+	e = s.CapabilityRuntime.WithTransport(c, capability.Identity{Actor: p.Name, Resource: v.Capability, Node: node, Transport: "stdio", Revision: "builtin", Generation: identity}, func() (mcp.Transport, error) {
+		return &mcp.CommandTransport{Command: exec.Command(bin, "mcp"), TerminateDuration: time.Second}, nil
+	}, authorize, func(c context.Context, cs *mcp.ClientSession) error {
+		if e := s.Audit(p.Name, "capability.invoke", node+"/"+v.Capability+"/"+v.Operation); e != nil {
+			return e
 		}
 		var er error
 		result, er = cs.CallTool(c, &mcp.CallToolParams{Name: v.Operation, Arguments: args})
@@ -364,7 +398,7 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 				}
 			}
 		}
-		write(w, 200, map[string]any{"catalog": capabilityCatalog, "bindings": v, "nodes": names, "clients": cs, "grants": grants, "eligible": eligible, "eligible_nodes": eligibleNodes, "ssh_nodes": sshNames, "instructions": capabilityInstructions})
+		write(w, 200, map[string]any{"catalog": capabilityCatalog, "bindings": v, "nodes": names, "clients": cs, "grants": grants, "eligible": eligible, "eligible_nodes": eligibleNodes, "ssh_nodes": sshNames, "instructions": capabilityInstructions, "runtime": s.Store.CapabilityRuntime.Snapshot()})
 	}))
 	mux.HandleFunc("PUT /api/v1/capabilities/binding", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var x engine.CapabilityBinding
