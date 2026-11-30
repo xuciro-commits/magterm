@@ -32,6 +32,16 @@ try {
   browser=await chromium.launch({...(existsSync(chrome)?{executablePath:chrome}:{}),headless:true});
   const page=await browser.newPage({viewport:{width:1360,height:880}});page.setDefaultTimeout(8000);
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  // Install before login so automatic startup discovery cannot race the
+  // later fixture or depend on live GitHub availability.
+  let updateFixture={current:"0.8.9",latest:"0.8.9",state:"idle",can_apply:true,socket_activated:true};
+  let checks=0,discoverOnCheck=Infinity;
+  await page.route("**/api/v1/update/check",async r=>{
+    assert.equal(r.request().method(),"POST");checks++;
+    if(checks>=discoverOnCheck&&updateFixture.current!=="0.8.11")updateFixture={...updateFixture,latest:"0.8.11",state:"found"};
+    await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)});
+  });
+  await page.route("**/api/v1/update",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)}));
   await page.goto(base);await page.locator("#token").fill(admin);await page.locator("#login-form button").click();
   // Primary destinations remain visible while secondary menus start collapsed.
   await page.locator('.nav[data-panel="clients"]').waitFor();
@@ -365,13 +375,12 @@ try {
   console.log("PASS: real agent invocation, selected local terminal, outward bird, waiting packet, returned bird, route ledger, navigation, no page errors");
   // Only the update response sequence is controlled: use the real browser
   // code and verify its request method, body and navigation.
-  let updateFixture={current:"0.8.9",latest:"0.8.9",state:"idle",can_apply:true,socket_activated:true};
-  let checks=0;
-  await page.route("**/api/v1/update/check",async r=>{
-    assert.equal(r.request().method(),"POST");checks++;
-    if(checks>=2&&updateFixture.current!=="0.8.11")updateFixture={...updateFixture,latest:"0.8.11",state:"found"};
-    await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)});
-  });
+  // Startup checks are counted separately; the manual check sequence begins
+  // only after the initial response has settled.
+  await page.waitForFunction(()=>!document.querySelector("#check-update-btn").disabled);
+  const initialChecks=checks;
+  assert.ok(initialChecks>=1,"startup update discovery");
+  discoverOnCheck=initialChecks+2;
   let historyFailure=false,historyLimit="";
   const historyNotes=[{version:"0.8.11",notes:"## 新增功能\n- 新增发布门禁\n## 技术细节\n- 内部提交信息"},{version:"0.8.10",notes:"## 体验优化\n- 资源版本回退"}];
   await page.route("**/api/v1/update/history?*",async r=>{
@@ -391,7 +400,6 @@ try {
   await page.locator("#release-history-close").click();
   console.log("PASS: settings release history and range selection");
   let applied=0;
-  await page.route("**/api/v1/update",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)}));
   await page.route("**/api/v1/update/apply",async r=>{
     assert.equal(r.request().method(),"POST");assert.deepEqual(r.request().postDataJSON(),{when:"idle"});applied++;
     updateFixture={...updateFixture,state:"waiting",busy_jobs:1};
@@ -401,11 +409,11 @@ try {
   await page.locator("#check-update-btn").waitFor({state:"visible"});
   await page.locator("#check-update-btn").click();
   await page.waitForFunction(()=>!document.querySelector("#check-update-btn").disabled);
-  assert.equal(checks,1);
+  assert.equal(checks,initialChecks+1);
   assert.equal(await page.locator("#update-btn").isHidden(),true);
   await page.locator("#refresh").click();
   await page.locator("#update-btn").waitFor({state:"visible"});
-  assert.equal(checks,2);
+  assert.equal(checks,initialChecks+2);
   console.log("PASS: explicit check even when up to date; refresh discovers new release");
   historyFailure=true;
   await page.locator("#update-btn").click();
@@ -424,10 +432,10 @@ try {
   await page.locator('.nav[data-panel="clients"]').waitFor();
   await page.locator("#update-btn").waitFor({state:"hidden"});
   await page.waitForFunction(()=>!document.querySelector("#check-update-btn").disabled);
-  assert.equal(checks,3);
+  assert.equal(checks,initialChecks+3);
   await page.evaluate(()=>document.dispatchEvent(new Event("magterm:console-open")));
   await page.waitForFunction(()=>!document.querySelector("#check-update-btn").disabled);
-  assert.equal(checks,4);
+  assert.equal(checks,initialChecks+4);
   console.log("PASS: upgrade button sends POST JSON, fast switch reloads same tab and checks on open");
 
 } finally {
