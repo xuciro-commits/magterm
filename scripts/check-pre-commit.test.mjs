@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {mkdtempSync,writeFileSync,mkdirSync,rmSync} from "node:fs";
+import {mkdtempSync,writeFileSync,mkdirSync,rmSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {spawnSync,execFileSync} from "node:child_process";
@@ -27,4 +27,14 @@ test("批量 JS 语法检查正确传递失败",()=>{
    const r=spawnSync("find",[".","-name","*.js","-type","f","-exec","sh","-c",'for f do node --check "$f" || exit 1; done',"sh","{}","+"],{cwd,encoding:"utf8"});
    assert.notEqual(r.status,0);
  }finally{rmSync(cwd,{recursive:true,force:true})}
+});
+
+test("只允许指定路径的纯公开签名证书",()=>{
+ const cert=readFileSync(resolve("scripts/signing/community.pem"),"utf8");
+ assert.equal(check("scripts/signing/community.pem",cert),0);
+ assert.notEqual(check("scripts/signing/community.pem",cert+cert),0);
+ assert.notEqual(check("scripts/signing/community.pem",cert+"unexpected trailing content\n"),0);
+ assert.notEqual(check("other.pem",cert),0);
+ assert.notEqual(check("signing.p12","fixture"),0);
+ assert.notEqual(check("signing.password","fixture"),0);
 });
