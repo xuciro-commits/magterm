@@ -5,22 +5,34 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      use_cloud_macos:
+        description: "Force GitHub-hosted macos-latest instead of local macserver"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   check-and-test:
-    name: Build & Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Build & Test (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        include:
+          - label: macOS
+            runner: ${{ (github.event_name == 'pull_request' || inputs.use_cloud_macos) && 'macos-latest' || 'macserver' }}
+          - label: ubuntu-latest
+            runner: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/go-setup
-      - uses: actions/setup-node@v4
+      - name: Setup Node (GitHub-hosted only)
+        if: runner.environment != 'self-hosted'
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Run static checks

@@ -1,5 +1,5 @@
 name: Go toolchain
-description: Reuse the exact go.mod toolchain, or verify and extract the official archive once.
+description: Reuse the exact go.mod toolchain (or single-source preinstalled Go on self-hosted runners), or verify and extract the official archive once.
 runs:
   using: composite
   steps:
@@ -12,8 +12,13 @@ runs:
         [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
         echo "version=$version" >> "$GITHUB_OUTPUT"
         echo "GOMODCACHE=$HOME/go/pkg/mod" >> "$GITHUB_ENV"
-        echo "GOCACHE=$HOME/.cache/magterm-go-build" >> "$GITHUB_ENV"
+        if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" && -n "${GOCACHE:-}" ]]; then
+          echo "GOCACHE=$GOCACHE" >> "$GITHUB_ENV"
+        else
+          echo "GOCACHE=$HOME/.cache/magterm-go-build" >> "$GITHUB_ENV"
+        fi
     - name: Restore Go toolchain and build cache
+      if: runner.environment != 'self-hosted'
       uses: actions/cache@v4
       with:
         path: |
@@ -21,7 +26,7 @@ runs:
           ~/go/pkg/mod
           ~/.cache/magterm-go-build
         key: magterm-native-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.version }}-${{ hashFiles('go.mod', 'go.sum') }}
-    - name: Select and verify exact Go toolchain
+    - name: Select and verify Go toolchain
       shell: bash
       env:
         EXPECTED_GO: ${{ steps.paths.outputs.version }}
@@ -32,10 +37,15 @@ runs:
         case "$(uname -m)" in arm64|aarch64) arch=arm64;; x86_64) arch=amd64;; *) exit 1;; esac
         expected="go version go$EXPECTED_GO $os/$arch"
         root="$HOME/.cache/magterm-toolchains/go$EXPECTED_GO"
-        # Check the restored exact toolchain first. Hosted images need not
-        # provide a Go executable in PATH (macOS ARM64 sometimes does not).
-        if [[ -x "$root/bin/go" && "$("$root/bin/go" version)" == "$expected" ]]; then
-          echo "Restored exact Go toolchain"
+        if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]] && command -v go >/dev/null; then
+          installed="$(go env GOVERSION | sed 's/^go//')"
+          if [[ "$(printf '%s\n%s\n' "$EXPECTED_GO" "$installed" | sort -V | head -n1)" == "$EXPECTED_GO" ]]; then
+            root="$(go env GOROOT)"
+            echo "Using self-hosted preinstalled Go toolchain ($installed >= $EXPECTED_GO)"
+          fi
+        fi
+        if [[ -x "$root/bin/go" && ( "${RUNNER_ENVIRONMENT:-}" == "self-hosted" || "$("$root/bin/go" version)" == "$expected" ) ]]; then
+          :
         elif command -v go >/dev/null && [[ "$(go version)" == "$expected" ]]; then
           root="$(go env GOROOT)"
           echo "Using preinstalled Go toolchain"
