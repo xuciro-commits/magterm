@@ -1,6 +1,6 @@
 // Isolated browser smoke for the real Agent → Gateway → Terminal route.
 import {spawn, execFileSync} from "node:child_process";
-import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from "node:fs";
+import {mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {createServer} from "node:net";
@@ -28,7 +28,8 @@ try {
   await call("/api/v1/workspaces",admin,{name:"route-demo",root:workspace,shell:true});
   const created=await call("/api/v1/clients",admin,{name:"route-agent",workspace:"route-demo"});
   const token=created.token;assert.ok(token,"client token");
-  browser=await chromium.launch({executablePath:"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",headless:true});
+  const chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  browser=await chromium.launch({...(existsSync(chrome)?{executablePath:chrome}:{}),headless:true});
   const page=await browser.newPage({viewport:{width:1360,height:880}});page.setDefaultTimeout(8000);
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
   await page.goto(base);await page.locator("#token").fill(admin);await page.locator("#login-form button").click();
@@ -336,16 +337,34 @@ try {
   let checks=0;
   await page.route("**/api/v1/update/check",async r=>{
     assert.equal(r.request().method(),"POST");checks++;
-    if(checks>=2&&updateFixture.current!=="0.8.10")updateFixture={...updateFixture,latest:"0.8.10",state:"found"};
+    if(checks>=2&&updateFixture.current!=="0.8.11")updateFixture={...updateFixture,latest:"0.8.11",state:"found"};
     await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)});
   });
+  let historyFailure=false,historyLimit="";
+  const historyNotes=[{version:"0.8.11",notes:"## 新增功能\n- 新增发布门禁\n## 技术细节\n- 内部提交信息"},{version:"0.8.10",notes:"## 体验优化\n- 资源版本回退"}];
+  await page.route("**/api/v1/update/history?*",async r=>{
+   const q=new URL(r.request().url()).searchParams;
+   if(q.get("scope")==="upgrade")assert.equal(q.get("target"),"0.8.11");
+   else historyLimit=q.get("limit");
+   if(historyFailure){await r.fulfill({status:502,contentType:"application/json",body:JSON.stringify({error:"fixture unavailable"})});return}
+   await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify({complete:true,releases:historyNotes})});
+  });
+  await page.locator("#nav-settings summary").click();
+  await page.locator("#release-history-open").click();
+  await page.locator("#release-history-content").getByText("v0.8.10",{exact:true}).waitFor();
+  assert.equal(historyLimit,"10");
+  await page.locator("#release-history-limit").selectOption("50");
+  await page.waitForFunction(()=>document.querySelector("#release-history-status")?.textContent==="正式版本 · 由新到旧");
+  assert.equal(historyLimit,"50");
+  await page.locator("#release-history-close").click();
+  console.log("PASS: settings release history and range selection");
   let applied=0;
   await page.route("**/api/v1/update",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)}));
   await page.route("**/api/v1/update/apply",async r=>{
     assert.equal(r.request().method(),"POST");assert.deepEqual(r.request().postDataJSON(),{when:"idle"});applied++;
     updateFixture={...updateFixture,state:"waiting",busy_jobs:1};
     await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)});
-    setTimeout(()=>{updateFixture={current:"0.8.10",latest:"0.8.10",state:"idle",can_apply:true}},250);
+    setTimeout(()=>{updateFixture={current:"0.8.11",latest:"0.8.11",state:"idle",can_apply:true}},250);
   });
   await page.locator("#check-update-btn").waitFor({state:"visible"});
   await page.locator("#check-update-btn").click();
@@ -356,7 +375,16 @@ try {
   await page.locator("#update-btn").waitFor({state:"visible"});
   assert.equal(checks,2);
   console.log("PASS: explicit check even when up to date; refresh discovers new release");
+  historyFailure=true;
   await page.locator("#update-btn").click();
+  await page.waitForFunction(()=>document.querySelector("#update-history-status")?.textContent==="历史说明暂不可用，已保留目标版本说明。");
+  await page.locator("#update-modal-cancel").click();
+  historyFailure=false;
+  await page.locator("#update-btn").click();
+  await page.locator("#update-modal-notes").getByText("v0.8.10",{exact:true}).waitFor();
+  await page.locator("#update-modal-notes").getByText("新增发布门禁",{exact:true}).waitFor();
+  assert.equal(await page.locator("#update-modal-notes details").getAttribute("open"),null);
+  console.log("PASS: cumulative notes, explicit fallback and collapsed technical detail");
   const reloaded=page.waitForEvent("framenavigated",f=>f===page.mainFrame());
   await page.locator("#update-modal-apply").click();
   await reloaded;

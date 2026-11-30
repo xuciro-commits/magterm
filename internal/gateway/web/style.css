@@ -1256,6 +1256,14 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* Product release notes, plain text only (never remote HTML). */
+.update-notes:has(section){white-space:normal;max-height:360px}
+.update-notes section+section{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.update-notes h4{margin:0 0 5px;font-size:13px}
+.update-notes p,.update-notes ul{margin:4px 0 8px}
+.update-notes ul{padding-left:18px}
+.update-notes strong,.update-notes details{display:block;margin-top:8px}
+
 .update-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .update-actions-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 

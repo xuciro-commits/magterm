@@ -29,10 +29,18 @@ check:
 	@find internal/gateway/web plugins -name '*.js' -type f -exec sh -c 'for f do node --check "$$f" || exit 1; done' sh {} +
 	git diff --check
 	git diff --cached --check
-	node --test scripts/check-commit-msg.test.mjs scripts/check-pre-commit.test.mjs
+	node --test scripts/check-commit-msg.test.mjs scripts/check-pre-commit.test.mjs scripts/release.test.mjs
 
 verify: check test
 	mkdir -p bin
 	CGO_ENABLED=0 go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o bin/magterm ./cmd/magterm
 	node scripts/smoke.mjs
 	@if [ -n "$$MAGTERM_PLAYWRIGHT" ]; then node scripts/routing-smoke.mjs; else echo "缺少 MAGTERM_PLAYWRIGHT，浏览器验收未运行"; exit 1; fi
+
+
+.PHONY: release-plan release
+release-plan release: export VERSION := $(VERSION)
+release-plan:
+	@node scripts/release.mjs plan "$$VERSION"
+release:
+	@node scripts/release.mjs release "$$VERSION"

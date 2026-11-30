@@ -149,3 +149,7 @@ Claude / Gemini / ChatGPT / Cursor / Codex
 
 - **作者**：许强 / Xu Qiang (**Ciro**) · GitHub [@xuciro-commits](https://github.com/xuciro-commits) · 邮箱 `ciroxu@icloud.com`
 - **开源协议**：本项目采用对个人与商业使用最友好的 [**MIT License**](LICENSE) 开源协议，自由使用、修改与分发。
+
+### 正式发布
+
+研发提交与发布解耦。使用 `make release-plan VERSION=0.8.10` 审阅候选变更并准备中文说明，获准后使用 `make release VERSION=0.8.10` 进入不可变 Tag、CI 门禁及完整制品发布流程。详见 [正式发布规则](docs/releases/README.md)。版本号仅为示例。

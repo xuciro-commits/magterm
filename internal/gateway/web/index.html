@@ -103,6 +103,7 @@
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>网关</span>
         </button>
+        <button type="button" class="side-foot-btn admin-only" id="release-history-open"><span>更新历史</span></button>
         <div class="side-web admin-only" id="web-console-control" hidden>
           <button type="button" class="side-foot-btn" id="web-console-toggle" role="switch" aria-checked="false" title="独立浏览器入口，不影响 MCP 网关">
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c4 4 4 10 0 14M10 3c-4 4-4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>
@@ -788,6 +789,15 @@
     </div>
   </div>
 
+  <div id="release-history-backdrop" class="cmdk-backdrop" hidden>
+    <div class="cmdk-dialog update-dialog" role="dialog" aria-modal="true" aria-label="更新历史">
+      <div class="update-head"><strong>更新历史</strong><select id="release-history-limit" aria-label="版本数量"><option value="10">最近 10 个版本</option><option value="20">最近 20 个版本</option><option value="50">最近 50 个版本</option><option value="100">最近 100 个版本</option></select></div>
+      <p class="hint" id="release-history-status"></p>
+      <div class="update-notes" id="release-history-content"></div>
+      <div class="update-actions"><button type="button" class="secondary" id="release-history-close">关闭</button></div>
+    </div>
+  </div>
+
   <div id="update-backdrop" class="cmdk-backdrop" hidden>
     <div class="cmdk-dialog update-dialog" role="dialog" aria-modal="true" aria-label="在线升级 Magterm">
       <div class="update-head">
@@ -795,7 +805,8 @@
         <span class="ag-ver" id="update-modal-ver"></span>
       </div>
       <p class="hint" id="update-modal-meta" style="margin:6px 0 10px"></p>
-      <pre id="update-modal-notes" class="update-notes"></pre>
+      <div id="update-modal-notes" class="update-notes"></div>
+      <p class="hint" id="update-history-status" hidden></p>
       <div class="update-actions">
         <a id="update-modal-link" class="secondary" target="_blank" rel="noopener noreferrer" hidden>查看 Release ↗</a>
         <div class="update-actions-right">

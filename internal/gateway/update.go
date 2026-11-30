@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -437,6 +438,50 @@ func (s Server) registerUpdateRoutes(mux *http.ServeMux) {
 			return
 		}
 		write(w, 200, s.Updater.Snapshot())
+	}))
+	mux.HandleFunc("GET /api/v1/update/history", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		if s.Updater == nil {
+			fail(w, errors.New("当前实例未启用更新历史"))
+			return
+		}
+		q := r.URL.Query()
+		from, to := "", ""
+		limit := 10
+		switch q.Get("scope") {
+		case "upgrade":
+			snap := s.Updater.Snapshot()
+			if snap.Latest == "" || !update.Newer(snap.Latest, snap.Current) {
+				write(w, 200, update.ReleaseHistory{Releases: []update.ReleaseNote{}, Complete: true})
+				return
+			}
+			// Bind the requested range to the candidate currently shown by the UI.
+			if q.Get("target") != snap.Latest {
+				fail(w, errors.New("更新候选已变化，请重新打开更新窗口"))
+				return
+			}
+			from, to, limit = snap.Current, snap.Latest, 1000
+		case "", "recent":
+			if q.Has("limit") {
+				n, e := strconv.Atoi(q.Get("limit"))
+				if e != nil || n != 10 && n != 20 && n != 50 && n != 100 {
+					fail(w, errors.New("历史范围仅支持 10、20、50、100"))
+					return
+				}
+				limit = n
+			}
+		default:
+			fail(w, errors.New("无效历史范围"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		result, e := update.History(ctx, s.Updater.cfg, from, to, limit)
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, result, e)
 	}))
 	mux.HandleFunc("POST /api/v1/update/check", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {

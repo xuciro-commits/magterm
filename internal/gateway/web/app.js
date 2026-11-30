@@ -2778,7 +2778,55 @@ function updateStepText(u) {
   return "下载中…";
 }
 
+let releaseNotesEpoch=0,releaseHistoryEpoch=0;
+function renderReleaseNotes(target,releases){
+ target.replaceChildren();
+ if(!releases.length){target.append(node("p","暂无已公开的更新说明。"));return}
+ for(const r of releases){
+  const section=node("section"),heading=node("h4","v"+r.version);
+  section.append(heading);
+  if(r.published_at)section.append(node("small",new Date(r.published_at).toLocaleDateString()));
+  const body=(r.notes||"").trim();
+  if(!body){section.append(node("p","此版本没有发布更新说明。"));target.append(section);continue}
+  let parent=section,list=null;
+  for(const line of body.split(/\r?\n/)){
+   const h=line.match(/^#{1,6}\s+(.+)$/),item=line.match(/^[-*]\s+(.+)$/);
+   if(h){list=null;parent=section;
+    if(/详细变更|技术细节|提交记录|完整变更|full changelog/i.test(h[1])){
+     const details=node("details");details.append(node("summary",h[1]));section.append(details);parent=details;
+    }else section.append(node("strong",h[1]));
+   }else if(item){if(!list){list=node("ul");parent.append(list)}list.append(node("li",item[1]))}
+   else if(line.trim()){list=null;parent.append(node("p",line))}
+  }
+  target.append(section);
+ }
+}
+async function loadUpgradeNotes(u){
+ const epoch=++releaseNotesEpoch,box=$("update-modal-notes"),status=$("update-history-status");
+ renderReleaseNotes(box,[{version:u.latest,notes:u.notes}]);status.hidden=false;status.textContent="正在读取跨版本说明…";
+ try{
+  const result=await api("/update/history?scope=upgrade&target="+encodeURIComponent(u.latest));
+  if(epoch!==releaseNotesEpoch||$("update-backdrop").hidden)return;
+  const releases=result.releases||[];
+  if(!releases.some(x=>x.version===u.latest))releases.unshift({version:u.latest,notes:u.notes});
+  renderReleaseNotes(box,releases);
+  status.hidden=!!result.complete;status.textContent=result.message||"部分历史说明暂不可用。";
+ }catch(e){if(epoch===releaseNotesEpoch&&!$("update-backdrop").hidden)status.textContent="历史说明暂不可用，已保留目标版本说明。"}
+}
+async function loadReleaseHistory(){
+ const epoch=++releaseHistoryEpoch,box=$("release-history-content"),status=$("release-history-status");
+ box.replaceChildren();status.textContent="正在读取更新历史…";
+ try{
+  const result=await api("/update/history?scope=recent&limit="+encodeURIComponent($("release-history-limit").value));
+  if(epoch!==releaseHistoryEpoch||$("release-history-backdrop").hidden)return;
+  renderReleaseNotes(box,result.releases||[]);status.textContent=result.message||"正式版本 · 由新到旧";
+ }catch(e){if(epoch===releaseHistoryEpoch)status.textContent="更新历史暂不可用，请稍后重试。"}
+}
+$("release-history-open").onclick=()=>{$("release-history-backdrop").hidden=false;loadReleaseHistory()};
+$("release-history-close").onclick=()=>{++releaseHistoryEpoch;$("release-history-backdrop").hidden=true};
+$("release-history-limit").onchange=loadReleaseHistory;
 function closeUpdateModal() {
+  ++releaseNotesEpoch;
   const b = $("update-backdrop");
   if (b) b.hidden = true;
 }
@@ -2791,7 +2839,7 @@ function openUpdateModal(u) {
   const sizeStr = u.asset_size ? ((u.asset_size / 1e6).toFixed(1) + " MB · ") : "";
   const modeStr = u.socket_activated ? "launchd 端口托管已启用，切换期间请求可能等待，窗口原位刷新" : "空闲时自动替换并重载，窗口原位刷新";
   $("update-modal-meta").textContent = sizeStr + modeStr;
-  $("update-modal-notes").textContent = u.notes || "本次更新包含稳定性与性能优化。";
+
   const link = $("update-modal-link");
   if (u.url) { link.href = u.url; link.hidden = false; } else { link.hidden = true; }
   const applyBtn = $("update-modal-apply");
@@ -2802,6 +2850,7 @@ function openUpdateModal(u) {
     triggerUpdateApply("idle");
   };
   b.hidden = false;
+  loadUpgradeNotes(u);
 }
 
 function reloadAfterVersionChange(version, expected) {
