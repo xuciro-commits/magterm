@@ -44,7 +44,7 @@ type UpdateManager struct {
 	targetPath      string
 	isAppBundle     bool
 	socketActivated bool
-	onRestart       func() error
+	onRestart       func(backupPath, targetVersion string) error
 	busyFunc        func() (jobs, sessions int)
 	idleSettle      time.Duration
 	pollInterval    time.Duration
@@ -62,7 +62,7 @@ type UpdateManager struct {
 	errMsg     string
 }
 
-func NewUpdateManager(store *engine.Store, cfg update.Config, targetPath string, isAppBundle, socketActivated bool, onRestart func() error) *UpdateManager {
+func NewUpdateManager(store *engine.Store, cfg update.Config, targetPath string, isAppBundle, socketActivated bool, onRestart func(backupPath, targetVersion string) error) *UpdateManager {
 	if cfg.CurrentVersion == "" {
 		cfg.CurrentVersion = engine.Version
 	}
@@ -397,7 +397,10 @@ func (m *UpdateManager) swapAndRestart(staged string) {
 		m.mu.Unlock()
 		return
 	}
-	if err := m.onRestart(); err != nil {
+	m.mu.Lock()
+	targetVer := m.stagedVer
+	m.mu.Unlock()
+	if err := m.onRestart(bak, targetVer); err != nil {
 		_ = update.Rollback(bak, m.targetPath)
 		m.mu.Lock()
 		m.state = "error"

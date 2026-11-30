@@ -90,7 +90,7 @@ func TestUpdateManagerLifecycleAndBusyWait(t *testing.T) {
 		CurrentVersion: "0.8.5",
 		WorkDir:        workDir,
 	}
-	mgr := NewUpdateManager(nil, cfg, targetApp, true, true, func() error {
+	mgr := NewUpdateManager(nil, cfg, targetApp, true, true, func(string, string) error {
 		restarted.Add(1)
 		return nil
 	})
@@ -157,7 +157,7 @@ func TestUpdateManagerRollbackOnRestartError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mgr := NewUpdateManager(nil, update.Config{CurrentVersion: "0.8.5"}, target, true, false, func() error {
+	mgr := NewUpdateManager(nil, update.Config{CurrentVersion: "0.8.5"}, target, true, false, func(string, string) error {
 		return errors.New("restart failed")
 	})
 	mgr.swapAndRestart(staged)

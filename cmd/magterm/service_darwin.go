@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 )
 
 const (
@@ -106,14 +108,54 @@ func install() error {
 	if e = os.WriteFile(p, []byte(raw), 0600); e != nil {
 		return e
 	}
-	cmd := exec.Command("launchctl", "bootstrap", domain(), p)
-	out, e := cmd.CombinedOutput()
-	if e != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if e = bootstrapWithRetry(ctx, p); e != nil {
 		_ = os.Remove(p)
-		return fmt.Errorf("launchctl: %s: %w", out, e)
+		return e
 	}
 	fmt.Println("installed", label, "->", exe)
 	return nil
+}
+
+func bootstrapWithRetry(ctx context.Context, plistPath string) error {
+	waits := []time.Duration{0, 150 * time.Millisecond, 300 * time.Millisecond, 500 * time.Millisecond, 800 * time.Millisecond}
+	var lastOut []byte
+	var lastErr error
+	for _, d := range waits {
+		if d > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(d):
+			}
+		}
+		cmd := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", domain(), plistPath)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		lastOut, lastErr = out, err
+		// Already bootstrapped by another concurrent caller.
+		if exec.CommandContext(ctx, "/bin/launchctl", "print", domain()+"/"+label).Run() == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("launchctl bootstrap: %s: %w", strings.TrimSpace(string(lastOut)), lastErr)
+}
+
+func waitLaunchdUnloaded(ctx context.Context, target string) {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func uninstall() error {
@@ -121,11 +163,93 @@ func uninstall() error {
 	if e != nil {
 		return e
 	}
-	out, e := exec.Command("launchctl", "bootout", domain()+"/"+label).CombinedOutput()
+	target := domain() + "/" + label
+	out, e := exec.Command("/bin/launchctl", "bootout", target).CombinedOutput()
 	if e != nil {
 		return fmt.Errorf("launchctl: %s: %w", out, e)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	waitLaunchdUnloaded(ctx, target)
 	return os.Remove(p)
+}
+
+// ensureLocalDaemon attempts to self-heal a stopped local gateway so MCP
+// bridges recover transparently instead of failing with connection refused.
+func ensureLocalDaemon(ctx context.Context, base string) error {
+	if healthzOK(ctx, base, "") {
+		return nil
+	}
+	p, err := servicePath()
+	if err != nil {
+		return err
+	}
+	target := domain() + "/" + label
+	if _, statErr := os.Stat(p); statErr == nil {
+		if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() != nil {
+			_ = bootstrapWithRetry(ctx, p)
+		} else {
+			_ = exec.CommandContext(ctx, "/bin/launchctl", "kickstart", target).Run()
+		}
+	} else {
+		_ = install()
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(120 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if healthzOK(waitCtx, base, "") {
+			return nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("自动拉起本机网关超时: %w", waitCtx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func healthzOK(ctx context.Context, base, expectVersion string) bool {
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var h struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil || h.Status != "ok" {
+		return false
+	}
+	if expectVersion != "" && strings.TrimPrefix(h.Version, "v") != strings.TrimPrefix(expectVersion, "v") {
+		return false
+	}
+	return true
+}
+
+func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(exe, "_upgrade-watchdog",
+		"--url", baseURL,
+		"--target", targetPath,
+		"--backup", backupPath,
+		"--expect", expectVersion,
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	_ = cmd.Start()
 }
 
 // Reload the installed service without changing its plist, credentials, grants,

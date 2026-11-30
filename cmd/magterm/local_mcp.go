@@ -41,6 +41,16 @@ func namedMCP(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	raw, e := remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
 	cancel()
+	if e != nil && isLocalUnavailable(u, e) {
+		hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		healErr := ensureLocalDaemon(hctx, u)
+		hcancel()
+		if healErr == nil {
+			rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			raw, e = remote.Request(rctx, http.MethodGet, "/api/v1/me", nil)
+			rcancel()
+		}
+	}
 	if e != nil {
 		return e
 	}
@@ -99,6 +109,14 @@ func namedMCP(args []string) error {
 	}()
 	srv := gateway.NewMCPForClient(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
 		v, e := remote.Dispatch(ctx, name, raw)
+		if e != nil && isLocalUnavailable(u, e) {
+			hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
+			healErr := ensureLocalDaemon(hctx, u)
+			hcancel()
+			if healErr == nil {
+				v, e = remote.Dispatch(ctx, name, raw)
+			}
+		}
 		if e == nil {
 			activate()
 		}
@@ -108,4 +126,17 @@ func namedMCP(args []string) error {
 		activate()
 		remote.ObserveMCP(ctx, method, failed)
 	}).Run(life, &mcp.StdioTransport{})
+}
+
+func isLocalUnavailable(base string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if !strings.Contains(base, "127.0.0.1") && !strings.Contains(base, "localhost") && !strings.Contains(base, "[::1]") {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "服务不可用") ||
+		strings.Contains(msg, "eof")
 }

@@ -24,7 +24,7 @@ func TestResourceDiscoveryImportLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	writeFixture(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"example":{"command":"/usr/bin/true","args":[]},"secret":{"command":"/usr/bin/true","env":{"TOKEN":"PRIVATE_FIXTURE"}},"magterm":{"command":"/usr/bin/true"}}}`)
+	writeFixture(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"example":{"command":"/usr/bin/true","args":[]},"secret":{"command":"/usr/bin/true","env":{"TOKEN":"${PRIVATE_FIXTURE}"}},"magterm":{"command":"/usr/bin/true"}}}`)
 	skill := filepath.Join(home, ".claude", "skills", "sample")
 	writeFixture(t, filepath.Join(skill, "SKILL.md"), "---\nname: sample\ndescription: A sample skill\n---\nhello\n")
 	writeFixture(t, filepath.Join(skill, "guide.txt"), "guide")
@@ -173,8 +173,8 @@ func TestResourceDiscoveryCodexSubset(t *testing.T) {
 	if c := mcpCandidate(resourceScope{Scope: "codex"}, "local", "config.toml", "a", servers["a"], false); c.State != "ready" {
 		t.Fatal(c)
 	}
-	if c := mcpCandidate(resourceScope{Scope: "codex"}, "local", "config.toml", "b", servers["b"], false); c.State != "blocked" {
-		t.Fatal(c)
+	if c := mcpCandidate(resourceScope{Scope: "codex"}, "local", "config.toml", "b", servers["b"], false); c.State != "ready" || c.mcp.Env["TOKEN"] != "secret" {
+		t.Fatal("environment not migrated")
 	}
 }
 
@@ -204,7 +204,7 @@ func TestResourceDiscoveryRealSSH(t *testing.T) {
 		if c.Name == "remote-skill" {
 			skill = c
 		}
-		if c.Name == "remote-config" && c.State != "blocked" {
+		if c.Name == "remote-config" && (c.State != "ready" || c.mcp.Cwd != project) {
 			t.Fatal(c)
 		}
 	}

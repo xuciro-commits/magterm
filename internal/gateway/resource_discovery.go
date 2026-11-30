@@ -381,6 +381,7 @@ func parseJSONServers(raw []byte, key string) (map[string]json.RawMessage, error
 func parseCodexServers(raw []byte) (map[string]json.RawMessage, error) {
 	out := map[string]map[string]any{}
 	current := ""
+	section := ""
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -388,15 +389,28 @@ func parseCodexServers(raw []byte) (map[string]json.RawMessage, error) {
 		}
 		if strings.HasPrefix(line, "[") {
 			current = ""
+			section = ""
 			if strings.HasPrefix(line, "[mcp_servers.") && strings.HasSuffix(line, "]") {
 				name := strings.TrimSuffix(strings.TrimPrefix(line, "[mcp_servers."), "]")
 				if strings.Contains(name, ".") {
-					base := strings.SplitN(name, ".", 2)[0]
-					base = strings.Trim(base, "\"")
+					base, sub, _ := strings.Cut(name, ".")
+					base = strings.Trim(base, string(rune(34)))
 					if out[base] == nil {
 						out[base] = map[string]any{}
 					}
-					out[base]["unsupported_section"] = true
+					if sub == "env" {
+						current = base
+						section = "env"
+						if _, ok := out[base]["env"]; !ok {
+							out[base]["env"] = map[string]any{}
+						}
+						if _, ok := out[base]["env"].(map[string]any); !ok {
+							out[base]["unsupported_syntax"] = true
+							current = ""
+						}
+					} else {
+						out[base]["unsupported_section"] = true
+					}
 					continue
 				}
 				current = strings.Trim(name, "\"")
@@ -424,7 +438,18 @@ func parseCodexServers(raw []byte) (map[string]json.RawMessage, error) {
 			out[current]["unsupported_syntax"] = true
 			continue
 		}
-		out[current][k] = value
+		if section == "env" {
+			m := out[current]["env"].(map[string]any)
+			if _, exists := m[k]; exists {
+				out[current]["unsupported_syntax"] = true
+			}
+			m[k] = value
+		} else {
+			if _, exists := out[current][k]; exists {
+				out[current]["unsupported_syntax"] = true
+			}
+			out[current][k] = value
+		}
 	}
 	result := map[string]json.RawMessage{}
 	for name, v := range out {
@@ -433,7 +458,7 @@ func parseCodexServers(raw []byte) (map[string]json.RawMessage, error) {
 	}
 	return result, nil
 }
-func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessage, project bool) resourceCandidate {
+func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessage, project bool, roots ...string) resourceCandidate {
 	c := candidate(scope, node, "mcp", src, name, json.RawMessage(raw))
 	c.Summary = "MCP 配置"
 	if name == "magterm" || name == "quickrun" {
@@ -447,7 +472,7 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 		c.Message = "无效 MCP 配置"
 		return c
 	}
-	allowed := map[string]bool{"command": true, "args": true, "url": true, "type": true, "transport": true, "disabled": true, "enabled": true}
+	allowed := map[string]bool{"command": true, "args": true, "url": true, "type": true, "transport": true, "disabled": true, "enabled": true, "env": true, "cwd": true}
 	for k := range fields {
 		if !allowed[k] {
 			c.State = "blocked"
@@ -461,6 +486,8 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 		URL       string
 		Type      string
 		Transport string
+		Cwd       string
+		Env       map[string]string
 	}
 	if json.Unmarshal(raw, &conf) != nil {
 		c.State = "blocked"
@@ -474,10 +501,10 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 			return c
 		}
 	}
-	v := engine.MCPServer{Name: name, Node: node, Transport: "stdio", Command: conf.Command, Args: conf.Args}
+	v := engine.MCPServer{Name: name, Node: node, Transport: "stdio", Command: conf.Command, Args: conf.Args, Cwd: conf.Cwd, Env: conf.Env}
 	if conf.URL != "" {
 		u, e := url.Parse(conf.URL)
-		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || conf.Command != "" || len(conf.Args) > 0 || conf.Type == "stdio" || conf.Transport == "stdio" {
+		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || conf.Command != "" || len(conf.Args) > 0 || conf.Cwd != "" || len(conf.Env) > 0 || conf.Type == "stdio" || conf.Transport == "stdio" {
 			c.State = "blocked"
 			c.Message = "不支持的 HTTP 配置或含凭据地址"
 			return c
@@ -499,9 +526,47 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 			c.Message = "启动命令或传输不支持"
 			return c
 		}
-		if project {
+		root := ""
+		if len(roots) > 0 {
+			root = roots[0]
+		}
+		if strings.Contains(conf.Cwd, "${") || strings.ContainsAny(conf.Cwd, "\x00\r\n") {
 			c.State = "blocked"
-			c.Message = "项目命令可能依赖工作目录；待 Runtime 支持后导入"
+			c.Message = "工作目录包含宿主变量或无效字符"
+			return c
+		}
+		if project {
+			if !path.IsAbs(root) {
+				c.State = "blocked"
+				c.Message = "项目根目录尚未解析为绝对路径"
+				return c
+			}
+			if v.Cwd == "" {
+				v.Cwd = root
+			} else if !path.IsAbs(v.Cwd) {
+				v.Cwd = path.Join(root, v.Cwd)
+			}
+			rel := strings.TrimPrefix(v.Cwd, strings.TrimSuffix(root, "/")+"/")
+			if v.Cwd != root && rel == v.Cwd {
+				c.State = "blocked"
+				c.Message = "项目工作目录超出所选范围，请手动配置"
+				return c
+			}
+		} else if v.Cwd != "" && !path.IsAbs(v.Cwd) {
+			c.State = "blocked"
+			c.Message = "宿主相对工作目录无法安全确定"
+			return c
+		}
+		for _, value := range v.Env {
+			if strings.Contains(value, "${") {
+				c.State = "blocked"
+				c.Message = "环境变量包含宿主变量引用，请手动配置"
+				return c
+			}
+		}
+		if strings.Contains(v.Command, "/") && !path.IsAbs(v.Command) && v.Cwd == "" {
+			c.State = "blocked"
+			c.Message = "相对命令需要明确工作目录"
 			return c
 		}
 		for _, a := range conf.Args {
@@ -515,6 +580,31 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 			v.Transport = "ssh"
 		}
 		c.Summary = v.Transport + " · " + path.Base(v.Command) + fmt.Sprintf(" · %d 个参数", len(v.Args))
+		if v.Cwd != "" {
+			c.Summary += " · 工作目录 " + v.Cwd
+		}
+		if len(v.Env) > 0 {
+			c.Summary += fmt.Sprintf(" · %d 个环境变量（值不展示）", len(v.Env))
+		}
+		// Validate local executable and directory existence without executing it.
+		if node == "local" && v.Cwd != "" {
+			if st, e := os.Stat(v.Cwd); e != nil || !st.IsDir() {
+				c.State = "blocked"
+				c.Message = "工作目录不存在"
+				return c
+			}
+			if strings.Contains(v.Command, "/") && !path.IsAbs(v.Command) {
+				p := path.Join(v.Cwd, v.Command)
+				if st, e := os.Stat(p); e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 {
+					c.State = "blocked"
+					c.Message = "相对启动程序不存在或不可执行"
+					return c
+				}
+			}
+		}
+	}
+	if v.Cwd != "" || len(v.Env) > 0 {
+		c.Origin.Digest = resourceHash(v)
 	}
 	c.mcp = &v
 	return c
@@ -613,7 +703,7 @@ func scanResources(ctx context.Context, s Server, req resourceScope) (discoveryR
 						if len(out.Candidates) >= discoveryLimit {
 							break
 						}
-						add(mcpCandidate(req, req.Node, path.Join(root, src.config), n, servers[n], req.Scope == "project"))
+						add(mcpCandidate(req, req.Node, path.Join(root, src.config), n, servers[n], req.Scope == "project", root))
 					}
 				}
 			}

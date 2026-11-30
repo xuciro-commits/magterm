@@ -157,6 +157,8 @@ func run(args []string) error {
 		return install()
 	case "reload":
 		return reload()
+	case "_upgrade-watchdog":
+		return runUpgradeWatchdog(os.Args[2:])
 	case "uninstall":
 		return uninstall()
 	case "token":
@@ -520,9 +522,12 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	updater := gateway.NewUpdateManager(store, update.Config{
 		CurrentVersion: engine.Version,
 		WorkDir:        store.Dir,
-	}, targetPath, isAppBundle, socketActivated, func() error {
-		// Graceful drain & exit; launchd KeepAlive + Socket Activation hands the
-		// listening socket directly to the newly swapped binary with zero downtime.
+	}, targetPath, isAppBundle, socketActivated, func(backupPath, targetVersion string) error {
+		// Spawn an independent watchdog before draining so if the new binary
+		// fails to come up healthy, the backup is rolled back automatically.
+		if backupPath != "" {
+			spawnUpgradeWatchdog(baseURL, targetPath, backupPath, targetVersion)
+		}
 		go func() {
 			time.Sleep(150 * time.Millisecond)
 			cancel()
@@ -610,4 +615,42 @@ func detectUpgradeTarget() (string, bool) {
 		}
 	}
 	return exe, false
+}
+
+func runUpgradeWatchdog(args []string) error {
+	return runUpgradeWatchdogWithTimeout(args, 8*time.Second)
+}
+
+func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
+	f := flag.NewFlagSet("_upgrade-watchdog", flag.ContinueOnError)
+	base := f.String("url", defaultURL, "")
+	target := f.String("target", "", "")
+	backup := f.String("backup", "", "")
+	expect := f.String("expect", "", "")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if healthzOK(ctx, *base, *expect) {
+			if *backup != "" {
+				_ = os.RemoveAll(*backup)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			if *backup != "" && *target != "" {
+				_ = update.Rollback(*backup, *target)
+			}
+			hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = ensureLocalDaemon(hctx, *base)
+			hcancel()
+			return errors.New("新版本未在超时内就绪，已自动回滚")
+		case <-ticker.C:
+		}
+	}
 }
