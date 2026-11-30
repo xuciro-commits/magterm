@@ -1,5 +1,5 @@
 name: Go toolchain
-description: Select the exact go.mod toolchain using Go itself and cache it with dependencies.
+description: Reuse the exact go.mod toolchain, or verify and extract the official archive once.
 runs:
   using: composite
   steps:
@@ -10,7 +10,6 @@ runs:
         set -euo pipefail
         version="$(awk '$1=="go" {print $2; exit}' go.mod)"
         [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-        command -v go >/dev/null
         echo "version=$version" >> "$GITHUB_OUTPUT"
         echo "GOMODCACHE=$HOME/go/pkg/mod" >> "$GITHUB_ENV"
         echo "GOCACHE=$HOME/.cache/magterm-go-build" >> "$GITHUB_ENV"
@@ -18,23 +17,43 @@ runs:
       uses: actions/cache@v4
       with:
         path: |
+          ~/.cache/magterm-toolchains
           ~/go/pkg/mod
           ~/.cache/magterm-go-build
-        key: magterm-native-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.version }}-${{ hashFiles('go.mod', 'go.sum') }}
+        key: magterm-native-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.version }}-${{ hashFiles('go.mod', 'go.sum') }}
     - name: Select and verify exact Go toolchain
       shell: bash
       env:
         EXPECTED_GO: ${{ steps.paths.outputs.version }}
+        GOTOOLCHAIN: local
       run: |
         set -euo pipefail
-        export GOTOOLCHAIN="go$EXPECTED_GO"
-        export GOPROXY=https://proxy.golang.org
-        export GOSUMDB=sum.golang.org
-        # Go's standard launcher downloads and verifies the requested toolchain
-        # only if necessary. Use the resolved binary directly thereafter.
-        root="$(go env GOROOT)"
-        version="$(GOTOOLCHAIN=local "$root/bin/go" version)"
-        [[ "$version" == "go version go$EXPECTED_GO "* ]]
+        case "$(uname -s)" in Darwin) os=darwin;; Linux) os=linux;; *) exit 1;; esac
+        case "$(uname -m)" in arm64|aarch64) arch=arm64;; x86_64) arch=amd64;; *) exit 1;; esac
+        expected="go version go$EXPECTED_GO $os/$arch"
+        root="$HOME/.cache/magterm-toolchains/go$EXPECTED_GO"
+        # Check the restored exact toolchain first. Hosted images need not
+        # provide a Go executable in PATH (macOS ARM64 sometimes does not).
+        if [[ -x "$root/bin/go" && "$("$root/bin/go" version)" == "$expected" ]]; then
+          echo "Restored exact Go toolchain"
+        elif command -v go >/dev/null && [[ "$(go version)" == "$expected" ]]; then
+          root="$(go env GOROOT)"
+          echo "Using preinstalled Go toolchain"
+        else
+          file="go$EXPECTED_GO.$os-$arch.tar.gz"
+          sha="$(curl -fsSL --retry 2 'https://go.dev/dl/?mode=json&include=all' | jq -er --arg f "$file" '[.[].files[] | select(.filename==$f) | .sha256] | if length == 1 then .[0] else error("missing official archive checksum") end')"
+          [[ "$sha" =~ ^[a-f0-9]{64}$ ]]
+          mkdir -p "$(dirname "$root")"
+          tmp="$(mktemp -d "$(dirname "$root")/.go-download.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL --retry 2 "https://go.dev/dl/$file" -o "$tmp/go.tar.gz"
+          (cd "$tmp"; printf '%s  go.tar.gz\n' "$sha" | shasum -a 256 -c -)
+          mkdir "$tmp/extracted"
+          tar -xzf "$tmp/go.tar.gz" --strip-components=1 -C "$tmp/extracted"
+          [[ "$("$tmp/extracted/bin/go" version)" == "$expected" ]]
+          rm -rf "$root"
+          mv "$tmp/extracted" "$root"
+        fi
         echo "$root/bin" >> "$GITHUB_PATH"
         echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
-        echo "$version"
+        "$root/bin/go" version
