@@ -67,6 +67,35 @@ try {
   await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
   await page.getByRole("switch",{name:"Cua Driver local 能力绑定",exact:true}).waitFor();
   assert.equal(await page.locator("#cap-advanced").getAttribute("open"),null);
+  // Discover an isolated project, not the user's real client configs.
+  writeFileSync(join(workspace,".mcp.json"),JSON.stringify({mcpServers:{"discovered-http":{url:"https://example.invalid/mcp"}}}));
+  mkdirSync(join(workspace,"skills","discovered-skill"),{recursive:true});
+  writeFileSync(join(workspace,"skills","discovered-skill","SKILL.md"),"---\nname: discovered-skill\ndescription: Discovery fixture\n---\nfixture\n");
+  await page.locator("#resource-discover-open").click();
+  await page.locator("#resource-discover-scope").selectOption("project");
+  await page.locator("#resource-discover-workspace").selectOption("route-demo");
+  await page.locator("#resource-discover-form button[type=submit]").click();
+  await page.getByRole("checkbox",{name:"选择 discovered-http",exact:true}).check();
+  await page.getByRole("checkbox",{name:"选择 discovered-skill",exact:true}).check();
+  await page.locator("#resource-discover-import").click();
+  await page.locator("#resource-discover-list").getByText("mcp · 已导入",{exact:true}).waitFor();
+  await page.locator("#resource-discover-list").getByText("skill · 已导入",{exact:true}).waitFor();
+  await page.locator("#resource-discover-close").click();
+  await page.getByRole("switch",{name:"discovered-http 启用",exact:true}).waitFor();
+  assert.equal(await page.getByRole("switch",{name:"discovered-http 启用",exact:true}).getAttribute("aria-checked"),"false");
+  const discoveredServers=await call("/api/v1/mcp-servers");
+  const discovered=discoveredServers.find(x=>x.name==="discovered-http");
+  assert.ok(discovered.source);assert.equal(discovered.agents.length,0);
+  const discoveredSkills=await call("/api/v1/skills");
+  const ds=discoveredSkills.find(x=>x.entry.frontmatter.name==="discovered-skill");
+  assert.ok(ds.source);assert.equal(ds.enabled,false);
+  // Remove these isolated fixtures so the existing resource-library smoke keeps
+  // its original one-server assertions.
+  for(const p of ["/api/v1/mcp-servers/"+discovered.id,"/api/v1/skills/"+ds.id]){
+   const r=await fetch(base+p,{method:"DELETE",headers:{Authorization:"Bearer "+admin}});assert.equal(r.status,200);
+  }
+  await page.locator("#cap-refresh").click();
+  console.log("PASS: explicit project discovery, reviewed import, source tracking and disabled defaults");
   await page.locator("#mcp-add").click();
   await page.locator("#mcp-name").fill("Browser MCP fixture");
   await page.locator("#mcp-command").fill("/usr/bin/true");

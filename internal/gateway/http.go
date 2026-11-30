@@ -462,6 +462,7 @@ func (s Server) Handler() http.Handler {
 	s.registerMCPObservation(mux)
 	s.registerCapabilities(mux)
 	s.registerSkills(mux)
+	s.registerResourceDiscovery(mux)
 	s.registerMCPServers(mux)
 	s.registerConnectionEvents(mux)
 	s.registerLocalClients(mux)

@@ -642,7 +642,19 @@
             <button type="button" role="tab" aria-selected="false" data-lib-tab="agents">按智能体</button>
             <button type="button" role="tab" aria-selected="false" data-lib-tab="compat">兼容性</button>
           </div>
-          <div class="cap-controls lib-headacts"><button class="secondary" id="cap-refresh" type="button">刷新</button></div>
+          <div class="cap-controls lib-headacts"><button class="secondary" id="resource-discover-open" type="button">发现资源</button><button class="secondary" id="cap-refresh" type="button">刷新</button></div>
+        </div>
+        <div id="resource-discover-pane" class="editor-card" hidden>
+          <div class="card-head"><h3>发现并导入资源</h3><button type="button" class="quiet" id="resource-discover-close">关闭</button></div>
+          <p class="cap-hint">仅在点击扫描后读取所选来源的已知配置和技能目录；不会启动 MCP、修改源文件或自动授权。</p>
+          <form id="resource-discover-form">
+            <div class="form-row two-col"><label>终端<select id="resource-discover-node"></select></label><label>来源<select id="resource-discover-scope"><option value="terminal">终端</option><option value="project">项目目录</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini CLI</option><option value="cursor">Cursor</option><option value="vscode">VS Code</option></select></label></div>
+            <label id="resource-discover-workspace-row" hidden>项目<select id="resource-discover-workspace"></select></label>
+            <button class="primary" type="submit">扫描所选来源</button>
+          </form>
+          <p id="resource-discover-status" role="status" class="cap-hint"></p>
+          <div id="resource-discover-list" class="list cap-list"></div>
+          <button class="primary" type="button" id="resource-discover-import" disabled>导入所选（默认关闭）</button>
         </div>
         <div class="cap-section" id="cap-library-pane">
           <div class="cap-controls lib-filters"><input type="search" id="cap-search" placeholder="搜索资源" aria-label="搜索资源"><select id="cap-node" aria-label="能力节点"></select><label><input type="checkbox" id="cap-enabled-only"> 只看已启用</label></div>

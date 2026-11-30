@@ -18,7 +18,7 @@ import (
 	_ "magterm/internal/sqlite"
 )
 
-const Version = "0.8.6"
+const Version = "0.8.7"
 const MaxActive = 16
 const MaxLogBytes = 128 << 20
 const InternalSSHWorkspace = "__ssh__"
@@ -332,6 +332,14 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "mcp_servers", "endpoint TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "mcp_servers", "bearer TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "mcp_servers", "node TEXT NOT NULL DEFAULT 'local'")
+	for _, table := range []string{"mcp_servers", "skill_entries"} {
+		ensureColumn(db, table, "source_key TEXT NOT NULL DEFAULT ''")
+		ensureColumn(db, table, "source_meta TEXT NOT NULL DEFAULT ''")
+		if _, err = db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS " + table + "_source_unique ON " + table + "(source_key) WHERE source_key<>''"); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	if _, err = db.Exec("CREATE TRIGGER IF NOT EXISTS mcp_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM mcp_servers WHERE node=OLD.name; END;"); err != nil {
 		db.Close()
 		return nil, err

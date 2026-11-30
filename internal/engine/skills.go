@@ -59,11 +59,12 @@ type SkillEntry struct {
 	Resources   []SkillResource `json:"resources"`
 }
 type SkillView struct {
-	ID      string     `json:"id"`
-	Entry   SkillEntry `json:"entry"`
-	Enabled bool       `json:"enabled"`
-	Builtin bool       `json:"builtin"`
-	Agents  []string   `json:"agents"`
+	Source  *ResourceOrigin `json:"source,omitempty"`
+	ID      string          `json:"id"`
+	Entry   SkillEntry      `json:"entry"`
+	Enabled bool            `json:"enabled"`
+	Builtin bool            `json:"builtin"`
+	Agents  []string        `json:"agents"`
 }
 type SkillFile struct {
 	URI      string `json:"uri"`
@@ -170,7 +171,7 @@ func buildSkill(id string, in SkillImport) (SkillEntry, []SkillFile, error) {
 	}
 	return entry, files, nil
 }
-func (s *Store) saveSkill(id string, in SkillImport, builtin bool) error {
+func (s *Store) saveSkill(id string, in SkillImport, builtin bool, origins ...ResourceOrigin) error {
 	entry, files, e := buildSkill(id, in)
 	if e != nil {
 		return e
@@ -184,7 +185,15 @@ func (s *Store) saveSkill(id string, in SkillImport, builtin bool) error {
 		return e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec("INSERT INTO skill_entries(id,uri,manifest,enabled,builtin) VALUES(?,?,?,?,?)", id, entry.URI, string(raw), builtin, builtin); e != nil {
+	var origin *ResourceOrigin
+	if len(origins) > 0 {
+		origin = &origins[0]
+	}
+	key, meta, e := resourceOriginFields(origin)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.Exec("INSERT INTO skill_entries(id,uri,manifest,enabled,builtin,source_key,source_meta) VALUES(?,?,?,?,?,?,?)", id, entry.URI, string(raw), builtin, builtin, key, meta); e != nil {
 		return e
 	}
 	for _, f := range files {
@@ -242,6 +251,23 @@ func (s *Store) ImportSkill(p Principal, in SkillImport) (string, error) {
 	}
 	return id, s.Audit(p.Name, "skill.import", id)
 }
+func (s *Store) ImportDiscoveredSkill(p Principal, in SkillImport, origin ResourceOrigin) (string, error) {
+	if !p.Admin {
+		return "", ErrDenied
+	}
+	id, e := Random(12)
+	if e != nil {
+		return "", e
+	}
+	if e = s.saveSkill(id, in, false, origin); e != nil {
+		return "", e
+	}
+	return id, s.Audit(p.Name, "skill.import", id)
+}
+func PreviewSkill(in SkillImport) (SkillEntry, error) {
+	e, _, err := buildSkill("preview", in)
+	return e, err
+}
 func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 	// Every non-admin lookup checks live identity; never rely on a session's
 	// old grant after revocation. Built-in guidance grants no execution rights.
@@ -250,7 +276,7 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 			return nil, e
 		}
 	}
-	q := "SELECT id,manifest,enabled,builtin FROM skill_entries"
+	q := "SELECT id,manifest,enabled,builtin,source_meta FROM skill_entries"
 	args := []any{}
 	if !p.Admin {
 		q += " WHERE enabled=1 AND EXISTS(SELECT 1 FROM skill_grants g WHERE g.skill_id=skill_entries.id AND g.actor=?)"
@@ -264,8 +290,8 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 	out := []SkillView{}
 	for rows.Next() {
 		var v SkillView
-		var b string
-		if e = rows.Scan(&v.ID, &b, &v.Enabled, &v.Builtin); e != nil {
+		var b, meta string
+		if e = rows.Scan(&v.ID, &b, &v.Enabled, &v.Builtin, &meta); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -274,6 +300,9 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 		if e = dec.Decode(&v.Entry); e != nil {
 			rows.Close()
 			return nil, e
+		}
+		if p.Admin {
+			v.Source = decodeResourceOrigin(meta)
 		}
 		v.Agents = []string{}
 		out = append(out, v)

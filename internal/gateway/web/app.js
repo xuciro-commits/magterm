@@ -1629,11 +1629,13 @@ function renderClients(clients) {
     const stale = t ? tunnelStale : local ? localStale : Date.now()-connectionSeen>15000;
     const recent = observations[c.name]?.last_call_at || 0;
     const isOnline = !c.revoked && !stale && ((t && t.state === "ready") || (local && ["connected", "running"].includes(local.state)) || (!t && !local && recent>0 && Date.now()-recent<60000));
-    const isErr = c.revoked || (!stale && ((t && ["error", "discovery_failed"].includes(t.state)) || (local && local.state === "error")));
+    const isWiringErr = Boolean(local && local.wire_status === "conflict");
+    const isLocalErr = Boolean(local && !local.restart_needed && local.state === "error");
+    const isErr = c.revoked || (!stale && ((t && ["error", "discovery_failed"].includes(t.state)) || isWiringErr || isLocalErr));
     const st = node("div", undefined, "ag-st " + (isErr ? "bad" : isOnline ? "on" : "wait"));
     st.append(node("i", undefined, "ag-dot"));
-    const statusStr = c.revoked ? "已撤销" : t && !t.enabled ? "已暂停" : stale && (t || local) ? "状态待确认 · 同步中" : local?.restart_needed ? (local.effect_hint || "配置已更新 · 点右侧「重启」生效") : t ? tunnelState(t.state) : local ? (isOnline ? localState(local) : (local.effect_hint || localState(local))) : isOnline ? "最近 MCP 调用成功" : "已签发令牌 · 未验证在线";
-    st.title = local?.effect_hint || t?.message || local?.status_message || "";
+    const statusStr = c.revoked ? "已撤销" : t && !t.enabled ? "已暂停" : stale && (t || local) ? "状态待确认 · 同步中" : isWiringErr ? (local.effect_hint || "接入配置未完成 · 查看冲突或失败详情") : local?.restart_needed ? (local.effect_hint || "配置已更新 · 点右侧「重启」生效") : t ? tunnelState(t.state) : local ? (isOnline || isLocalErr ? localState(local) : (local.effect_hint || localState(local))) : isOnline ? "最近 MCP 调用成功" : "已签发令牌 · 未验证在线";
+    st.title = [local?.status_message, local?.effect_hint, t?.message].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
     const nodeSummary = (g.allowed_nodes || []).includes("*") ? "全部终端" : ("节点: " + (g.allowed_nodes || ["local"]).join(","));
     st.append(
       node("span", statusStr, "ag-st-t"),
@@ -2395,6 +2397,7 @@ function renderSkillsLibrary(){
   const group=node("div",undefined,"cap-item"),r=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
   title.append(node("strong",name),node("span",s.builtin?"内置 · 网关":"网关共享","tag"));
   who.append(title,node("div",description,"cap-muted"),node("div",(s.enabled?"已启用":"未启用")+" · "+s.entry.resources.length+" 个文件 · "+s.agents.length+" 个 Agent","cap-muted"));
+  if(s.source)who.append(node("div","来源 · "+s.source.scope+" · "+s.source.node+" · "+s.source.path,"cap-muted"));
   const actions=node("div",undefined,"cap-controls");
   actions.append(capButton(skillExpanded.has(s.id)?"收起":"详情 ›",async()=>{if(skillExpanded.has(s.id))skillExpanded.delete(s.id);else skillExpanded.add(s.id);renderSkillsLibrary()}),
    skillSwitch(name+" 启用",s.enabled,()=>api("/skills/"+s.id,"PUT",{enabled:!s.enabled})));
@@ -2451,6 +2454,7 @@ function renderSharedMCP(){
   const group=node("div",undefined,"cap-item"),row=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
   title.append(node("strong",s.name),node("span",s.transport==="http"?"网关共享 · HTTP":s.transport==="ssh"?"终端 · "+s.node:"网关共享 · 本机","tag"));
   who.append(title,node("div",(s.enabled?"已启用":"未启用")+" · "+s.agents.length+" 个智能体","cap-muted"));
+  if(s.source)who.append(node("div","来源 · "+s.source.scope+" · "+s.source.node+" · "+s.source.path,"cap-muted"));
   const actions=node("div",undefined,"cap-controls");
   actions.append(capButton(mcpExpanded.has(s.id)?"收起":"详情 ›",async()=>{if(mcpExpanded.has(s.id))mcpExpanded.delete(s.id);else mcpExpanded.add(s.id);renderSharedMCP()}),
    skillSwitch(s.name+" 启用",s.enabled,async()=>{await api("/mcp-servers/"+s.id,"PUT",{enabled:!s.enabled});mcpProbes.delete(s.id)}));
@@ -2489,3 +2493,85 @@ $("mcp-cancel").onclick=()=>{$("mcp-form").hidden=true;$("mcp-form").reset()};
 $("mcp-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('[type=submit]');b.disabled=true;try{
  const v=await api("/mcp-servers","POST",{name:$("mcp-name").value,transport:$("mcp-transport").value,node:$("mcp-transport").value==="ssh"?$("mcp-node").value:"local",...($("mcp-transport").value==="http"?{endpoint:$("mcp-endpoint").value,bearer:$("mcp-bearer").value}:{command:$("mcp-command").value,args:$("mcp-args").value.split(/\r?\n/).filter(a=>a!=="")})});mcpExpanded.add(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;await refreshCapabilities();toast("服务器已添加")
 }catch(e){showError(e)}finally{b.disabled=false}};
+
+// Discovery stays outside periodic library refresh: explicit scope, reviewed
+// candidates, and content fingerprints; no private resource background scan.
+let discoveryScope=null,discoveryItems=[],discoveryEpoch=0;
+const discoverySelected=new Set();
+function resetResourceDiscovery(){
+ discoveryEpoch++;discoveryScope=null;discoveryItems=[];discoverySelected.clear();
+ $("resource-discover-list").replaceChildren();$("resource-discover-status").textContent="";
+ $("resource-discover-import").disabled=true;
+}
+async function syncDiscoveryWorkspace(){
+ resetResourceDiscovery();
+ const project=$("resource-discover-scope").value==="project",target=$("resource-discover-node").value;
+ $("resource-discover-workspace-row").hidden=!project;
+ if(!project)return;
+ const epoch=discoveryEpoch;
+ const ws=target==="local"?await api("/workspaces"):[{name:"remote",root:"远端默认目录"}];
+ if(epoch!==discoveryEpoch)return;
+ capFillSelect($("resource-discover-workspace"),ws.map(w=>[w.name,w.name+" · "+w.root]));
+}
+$("resource-discover-open").onclick=async()=>{
+ try{
+  $("resource-discover-pane").hidden=false;
+  capFillSelect($("resource-discover-node"),[["local","本机"],...(capData?.ssh_nodes||[]).map(n=>[n,n])]);
+  await syncDiscoveryWorkspace();
+ }catch(e){showError(e)}
+};
+$("resource-discover-close").onclick=()=>{resetResourceDiscovery();$("resource-discover-pane").hidden=true};
+$("resource-discover-node").onchange=$("resource-discover-scope").onchange=()=>syncDiscoveryWorkspace().catch(showError);
+$("resource-discover-workspace").onchange=resetResourceDiscovery;
+function renderResourceDiscovery(){
+ const box=$("resource-discover-list");box.replaceChildren();
+ const labels={ready:"可导入",blocked:"暂不支持",available:"已安装",imported:"已导入",changed:"来源已变化"};
+ for(const c of discoveryItems){
+  const row=node("div",undefined,"cap-item"),line=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who");
+  const title=node("div",undefined,"cap-title");
+  title.append(node("strong",c.name),node("span",c.kind+" · "+(labels[c.state]||c.state),"tag"));
+  who.append(title,node("div",c.summary,"cap-muted"),node("div",c.origin.node+" · "+c.origin.path,"cap-muted"));
+  if(c.message)who.append(node("div",c.message,"cap-muted"));
+  if(c.files?.length){
+   const files=node("details");files.append(node("summary","文件清单（"+c.files.length+"）"));
+   files.append(node("pre",c.files.map(f=>decodeURIComponent(f.uri.split("/").slice(5).join("/"))+" · "+f.size+" B").join("\n"),"pg-pre"));who.append(files);
+  }
+  line.append(who);
+  if(c.state==="ready"){
+   const cb=document.createElement("input");cb.type="checkbox";cb.checked=discoverySelected.has(c.origin.key);
+   cb.setAttribute("aria-label","选择 "+c.name);
+   cb.onchange=()=>{if(cb.checked)discoverySelected.add(c.origin.key);else discoverySelected.delete(c.origin.key);$("resource-discover-import").disabled=!discoverySelected.size||discoverySelected.size>20;};
+   line.append(cb);
+  }
+  row.append(line);box.append(row);
+ }
+ $("resource-discover-import").disabled=!discoverySelected.size||discoverySelected.size>20;
+}
+$("resource-discover-form").onsubmit=async e=>{
+ e.preventDefault();resetResourceDiscovery();
+ const epoch=discoveryEpoch,b=e.currentTarget.querySelector('[type=submit]');
+ const scope={scope:$("resource-discover-scope").value,node:$("resource-discover-node").value};
+ if(scope.scope==="project")scope.workspace=$("resource-discover-workspace").value;
+ b.disabled=true;$("resource-discover-status").textContent="读取所选来源…";
+ try{
+  const v=await api("/resources/discover","POST",scope);if(epoch!==discoveryEpoch)return;
+  discoveryScope=scope;discoveryItems=v.candidates||[];
+  $("resource-discover-status").textContent=discoveryItems.length+" 项资源"+(v.warnings?.length?" · "+v.warnings.join("；"):"");
+  renderResourceDiscovery();
+ }catch(e){if(epoch===discoveryEpoch)$("resource-discover-status").textContent=e.message||String(e)}
+ finally{b.disabled=false}
+};
+$("resource-discover-import").onclick=async()=>{
+ const b=$("resource-discover-import"),epoch=discoveryEpoch,scope=discoveryScope;
+ if(!scope||!discoverySelected.size||discoverySelected.size>20)return;
+ b.disabled=true;
+ try{
+  const selected=discoveryItems.filter(c=>discoverySelected.has(c.origin.key)).map(c=>({key:c.origin.key,digest:c.origin.digest}));
+  const res=await api("/resources/import","POST",{...scope,selected});
+  if(epoch!==discoveryEpoch)return;
+  const v=await api("/resources/discover","POST",scope);if(epoch!==discoveryEpoch)return;
+  discoveryItems=v.candidates||[];discoverySelected.clear();renderResourceDiscovery();
+  $("resource-discover-status").textContent=(res.results||[]).map(x=>x.state==="imported"?"已导入":x.state==="already_imported"?"已存在":x.message).join("；")+(v.warnings?.length?" · "+v.warnings.join("；"):"");
+  await refreshCapabilities();
+ }catch(e){showError(e)}finally{if(epoch===discoveryEpoch)b.disabled=!discoverySelected.size||discoverySelected.size>20}
+};

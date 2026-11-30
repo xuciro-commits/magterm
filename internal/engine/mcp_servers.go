@@ -11,19 +11,28 @@ import (
 )
 
 type MCPServer struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Node      string   `json:"node"`
-	Transport string   `json:"transport"`
-	Endpoint  string   `json:"endpoint,omitempty"`
-	Bearer    string   `json:"bearer,omitempty"`
-	Command   string   `json:"command"`
-	Args      []string `json:"args"`
-	Enabled   bool     `json:"enabled"`
-	Agents    []string `json:"agents"`
+	Source    *ResourceOrigin `json:"source,omitempty"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Node      string          `json:"node"`
+	Transport string          `json:"transport"`
+	Endpoint  string          `json:"endpoint,omitempty"`
+	Bearer    string          `json:"bearer,omitempty"`
+	Command   string          `json:"command"`
+	Args      []string        `json:"args"`
+	Enabled   bool            `json:"enabled"`
+	Agents    []string        `json:"agents"`
 }
 
 func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
+	v.Source = nil
+	return s.addMCPServer(p, v)
+}
+func (s *Store) ImportDiscoveredMCP(p Principal, v MCPServer, origin ResourceOrigin) (MCPServer, error) {
+	v.Source = &origin
+	return s.addMCPServer(p, v)
+}
+func (s *Store) addMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 	if !p.Admin {
 		return v, ErrDenied
 	}
@@ -96,7 +105,11 @@ func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 		return v, e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args,transport,endpoint,bearer,node) VALUES(?,?,?,?,?,?,?,?)", v.ID, v.Name, v.Command, string(args), v.Transport, v.Endpoint, v.Bearer, v.Node); e != nil {
+	key, meta, e := resourceOriginFields(v.Source)
+	if e != nil {
+		return v, e
+	}
+	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args,transport,endpoint,bearer,node,source_key,source_meta) VALUES(?,?,?,?,?,?,?,?,?,?)", v.ID, v.Name, v.Command, string(args), v.Transport, v.Endpoint, v.Bearer, v.Node, key, meta); e != nil {
 		return v, e
 	}
 	if _, e = tx.Exec("INSERT INTO capability_bindings VALUES(?,?,0,'unknown','',0)", v.ID, v.Node); e != nil {
@@ -112,15 +125,15 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	if !p.Admin {
 		return nil, ErrDenied
 	}
-	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.node FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node=m.node ORDER BY m.name,m.id")
+	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.node,m.source_meta FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node=m.node ORDER BY m.name,m.id")
 	if e != nil {
 		return nil, e
 	}
 	out := []MCPServer{}
 	for rows.Next() {
 		var v MCPServer
-		var args string
-		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Node); e != nil {
+		var args, meta string
+		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Node, &meta); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -128,6 +141,7 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 			rows.Close()
 			return nil, e
 		}
+		v.Source = decodeResourceOrigin(meta)
 		v.Agents = []string{}
 		out = append(out, v)
 	}
