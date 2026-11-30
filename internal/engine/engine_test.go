@@ -187,11 +187,19 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 	sigJob, err := s.Start(Admin, Spec{
 		Workspace: "dev",
 		Mode:      "stream",
-		Command:   "sleep 30",
+		Command:   "printf 'signal-ready\n'; exec sleep 30",
 		NoTimeout: true,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer s.Cancel(Admin, sigJob.ID)
+	// Start returns once the login shell and control socket exist, not once
+	// the shell has finished startup. Observe readiness before testing
+	// delivery to the running command, rather than racing shell initialization.
+	_, ready, err := s.WaitOutput(ctx, Admin, sigJob.ID, 0, 3000, 65536, "stdout")
+	if err != nil || !strings.Contains(string(ready.Stdout), "signal-ready") {
+		t.Fatalf("signal fixture did not become ready: %q err=%v", ready.Stdout, err)
 	}
 	if _, err := s.SendSignal(ctx, Admin, sigJob.ID, "SIGINT"); err != nil {
 		t.Fatal(err)
