@@ -476,7 +476,7 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 	for k := range fields {
 		if !allowed[k] {
 			c.State = "blocked"
-			c.Message = "包含当前运行时尚未支持的配置（如环境、工作目录或鉴权）"
+			c.Message = "包含当前运行时尚未支持的配置（如宿主专用鉴权或未知字段）"
 			return c
 		}
 	}
@@ -546,6 +546,8 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 			} else if !path.IsAbs(v.Cwd) {
 				v.Cwd = path.Join(root, v.Cwd)
 			}
+			root = path.Clean(root)
+			v.Cwd = path.Clean(v.Cwd)
 			rel := strings.TrimPrefix(v.Cwd, strings.TrimSuffix(root, "/")+"/")
 			if v.Cwd != root && rel == v.Cwd {
 				c.State = "blocked"
@@ -588,6 +590,15 @@ func mcpCandidate(scope resourceScope, node, src, name string, raw json.RawMessa
 		}
 		// Validate local executable and directory existence without executing it.
 		if node == "local" && v.Cwd != "" {
+			if project {
+				actualRoot, err := filepath.EvalSymlinks(root)
+				actualCwd, cwdErr := filepath.EvalSymlinks(v.Cwd)
+				if err != nil || cwdErr != nil || actualCwd != actualRoot && !strings.HasPrefix(actualCwd, strings.TrimSuffix(actualRoot, "/")+"/") {
+					c.State = "blocked"
+					c.Message = "工作目录实际位置超出所选范围或不可用"
+					return c
+				}
+			}
 			if st, e := os.Stat(v.Cwd); e != nil || !st.IsDir() {
 				c.State = "blocked"
 				c.Message = "工作目录不存在"

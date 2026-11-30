@@ -369,7 +369,8 @@
             <button type="button" class="danger push-right" id="stop-job">终止 (SIGTERM)</button>
           </div>
 
-          <pre id="output" aria-live="polite"></pre>
+          <pre id="output" aria-live="polite"></pre><div id="rpc-result" class="rpc-result" hidden></div>
+          <button type="button" class="danger" id="rpc-cancel" hidden>请求取消 MCP 调用</button>
 
           <form id="term-input-form" class="term-input-bar" hidden>
             <span class="term-prompt-glyph" id="term-prompt-cwd">$</span>

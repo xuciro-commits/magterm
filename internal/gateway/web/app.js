@@ -147,7 +147,7 @@ function brandIcon(src, { tile = false, mono = false, fallbackSvg = "" } = {}) {
 const active = j => ["starting", "running"].includes(j.state);
 const stateLabel = s => ({
   starting: "启动中", running: "运行中", succeeded: "已完成",
-  failed: "非零退出", cancelled: "已终止", timed_out: "已超时", lost: "已失联"
+  failed: "非零退出", cancelled: "已终止", timed_out: "已超时", lost: "已失联", interrupted:"已中断（远端结果未知）"
 }[s] || s);
 
 function formatDuration(ms) {
@@ -922,6 +922,7 @@ $("workspace-form").onsubmit = async e => {
 
 /* ==================== LIVE TERMINAL & SESSIONS ==================== */
 function commandLabel(j) {
+ if(j.mode==="mcp")return "MCP · "+(j.operation||"调用");
   if (j.persistent) return "持久会话 (" + (j.mode || "pty").toUpperCase() + ") · " + (j.spec.command || "shell");
   return j.spec.command || j.spec.argv?.join(" ") || "";
 }
@@ -929,8 +930,9 @@ function commandLabel(j) {
 function renderJobs() {
   const activeJobs = jobs.filter(active);
   const activeSessions = activeJobs.filter(j => j.persistent);
+ const rpcActive=activeJobs.filter(j=>j.mode==="mcp").length;
   $("stat-active").textContent = activeJobs.length;
-  $("slot-label").textContent = activeJobs.length + " / 16";
+  $("slot-label").textContent = (activeJobs.length-rpcActive)+" / 16 · MCP "+rpcActive+" / 16";
   $("stat-active-sub").textContent = activeSessions.length + " 个持久会话 · " + (activeJobs.length - activeSessions.length) + " 个运行中任务";
   $("badge-jobs").textContent = activeJobs.length || jobs.length;
 
@@ -943,7 +945,7 @@ function renderJobs() {
     const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
     who.append(
       node("span", commandLabel(j), "name"),
-      node("div", (j.cwd || j.spec.workspace) + (j.pid ? " · PID " + j.pid : "") + (dur ? " · " + dur : ""), "ag-ver")
+      node("div", (j.mode==="mcp"?(j.node+" · "+j.actor):(j.cwd || j.spec.workspace)) + (j.pid ? " · PID " + j.pid : "") + (dur ? " · " + dur : ""), "ag-ver")
     );
     const stText = active(j) && j.persistent ? "会话在线" : stateLabel(j.state);
     r.append(who, node("span", stText, "tag " + j.state));
@@ -987,12 +989,12 @@ function renderJobs() {
     let stMsg = active(j) && j.persistent ? "在线交互" : stateLabel(j.state);
     if (!active(j) && j.exit_code !== undefined) stMsg += " (exit=" + j.exit_code + ")";
     if (j.signal) stMsg += " [" + j.signal + "]";
-    stMsg += " · " + (j.cwd || j.spec.workspace) + (dur ? " · " + dur : "");
+    stMsg += " · " + (j.mode==="mcp"?(j.node+" · "+j.actor):(j.cwd || j.spec.workspace)) + (dur ? " · " + dur : "");
     st.append(node("span", stMsg, "ag-st-t"));
     who.append(tLine, st);
     row.append(who);
 
-    const openBtn = node("button", active(j) ? "接入终端" : "查看输出", active(j) ? "primary" : "secondary");
+    const openBtn = node("button", j.mode==="mcp"?"查看调用":active(j) ? "接入终端" : "查看输出", active(j) ? "primary" : "secondary");
     openBtn.type = "button";
     openBtn.onclick = e => { e.stopPropagation(); openJob(j.id); };
     row.append(openBtn);
@@ -1122,23 +1124,62 @@ async function openJob(id) {
   stopJobSSE();
   panel("jobs");
   selected = id;
+ lastRPCView="";
   offset = 0;
   $("output").textContent = "";
   $("detail").hidden = false;
   renderJobs();
   await loadLog();
   const cur = jobs.find(j => j.id === id);
-  if (!cur || active(cur)) startJobSSE(id);
+ if(!id.startsWith("mcpjob-")&&(!cur || active(cur))) startJobSSE(id);
   if (!$("term-input-form").hidden) $("term-stdin-input").focus();
 }
 
+let lastRPCView="";
+function applyRPCResult(v){
+ const j=v.job;
+ $("detail-title").textContent=commandLabel(j);
+ $("detail-meta").textContent=["id="+j.id,"node="+j.node,"actor="+j.actor,"revision="+j.revision,(j.state==="failed"?"调用失败":stateLabel(j.state))].join(" · ");
+ $("term-signal-bar").hidden=true;$("resize-pty-btn").hidden=true;$("term-input-form").hidden=true;$("stream-filter-tabs").hidden=true;
+ $("rpc-cancel").hidden=!active(j);
+ const box=$("rpc-result");box.hidden=false;$("output").hidden=true;
+ $("toggle-autoscroll").hidden=true;
+ const viewKey=[j.id,j.state,j.updated,v.result_unavailable,!!v.result,v.message].join("|");
+ if(lastRPCView===viewKey)return;
+ lastRPCView=viewKey;box.replaceChildren();
+ if(v.message)box.append(node("p",v.message,"cap-muted"));
+ if(v.result){
+  for(const item of v.result.content||[]){
+   if(item.type==="text"){box.append(node("pre",item.text||"","pg-pre"));continue}
+   if((item.type==="image"&&["image/png","image/jpeg","image/gif","image/webp"].includes(item.mimeType))||(item.type==="audio"&&["audio/wav","audio/mpeg","audio/ogg","audio/mp4"].includes(item.mimeType))){
+    const media=document.createElement(item.type==="image"?"img":"audio");media.src="data:"+item.mimeType+";base64,"+item.data;
+    if(item.type==="image"){media.alt="MCP 图片结果";media.style.maxWidth="100%"}else media.controls=true;
+    box.append(media);continue
+   }
+   box.append(node("pre",JSON.stringify(item,null,2),"pg-pre"));
+  }
+  if(v.result.structuredContent!==undefined)box.append(node("pre",JSON.stringify(v.result.structuredContent,null,2),"pg-pre"));
+ }
+ $("log-note").textContent=active(j)?"RPC 正在运行，等待完整结果（不是终端输出流）":"RPC 调用结果 · 取消不保证撤销远端副作用";
+}
+$("rpc-cancel").onclick=async()=>{
+ if(!selected?.startsWith("mcpjob-"))return;
+ try{await api(nodePath("/jobs/"+encodeURIComponent(selected)+"/stop"),"POST");await loadLog();await refresh()}catch(e){showError(e)}
+};
 async function loadLog() {
   if (!selected || loading) return;
   loading = true;
-  try {
-    const base = "/jobs/" + encodeURIComponent(selected) + "/logs?offset=" + offset + "&stream=" + activeStreamFilter;
+ const id=selected;
+ try {
+  if(id.startsWith("mcpjob-")){
+   const v=await api(nodePath("/jobs/"+encodeURIComponent(id)+"/result"));
+   if(selected===id)applyRPCResult(v);
+   return;
+  }
+  $("rpc-result").hidden=true;$("rpc-cancel").hidden=true;$("output").hidden=false;$("stream-filter-tabs").hidden=false;$("toggle-autoscroll").hidden=false;
+  const base = "/jobs/" + encodeURIComponent(selected) + "/logs?offset=" + offset + "&stream=" + activeStreamFilter;
     const v = await api(nodePath(base));
-    applyStreamChunk(v);
+    if(selected===id)applyStreamChunk(v);
   } finally { loading = false; }
 }
 
@@ -1153,7 +1194,7 @@ for (const b of document.querySelectorAll("#stream-filter-tabs .seg")) {
   };
 }
 $("copy-output").onclick = async () => {
-  try { await navigator.clipboard.writeText($("output").textContent); toast("已复制终端输出"); } catch {}
+  try { await navigator.clipboard.writeText(selected?.startsWith("mcpjob-")?$("rpc-result").textContent:$("output").textContent); toast("已复制输出"); } catch {}
 };
 $("toggle-autoscroll").onclick = () => {
   autoScroll = !autoScroll;

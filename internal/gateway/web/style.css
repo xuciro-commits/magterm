@@ -1258,3 +1258,5 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 }
 .update-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .update-actions-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+
+.rpc-result{padding:12px;display:grid;gap:8px;max-height:460px;overflow:auto;overflow-wrap:anywhere}.rpc-result[hidden]{display:none}.rpc-result pre{white-space:pre-wrap;overflow-wrap:anywhere}.rpc-result audio{max-width:100%}#rpc-cancel{margin:8px 12px}

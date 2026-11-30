@@ -4,6 +4,7 @@ import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {createServer} from "node:net";
+import {createServer as createHTTPServer} from "node:http";
 import {createRequire} from "node:module";
 import assert from "node:assert/strict";
 
@@ -14,7 +15,7 @@ const port=await new Promise((ok,fail)=>{const s=createServer();s.on("error",fai
 const base="http://127.0.0.1:"+port, bin=resolve(process.env.MAGTERM_BIN||"bin/magterm");
 const env={...process.env,MAGTERM_HOME:join(root,"state"),MAGTERM_URL:base};delete env.MAGTERM_TOKEN;
 const workspace=join(root,"workspace");mkdirSync(workspace);
-let daemon,browser;
+let daemon,browser,rpcFixture;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 try {
   daemon=spawn(bin,["serve","--addr","127.0.0.1:"+port,"--web","--web-addr","127.0.0.1:0"],{env,stdio:["ignore","ignore","pipe"]});
@@ -126,6 +127,39 @@ try {
   const edited=(await call("/api/v1/mcp-servers")).find(v=>v.name==="Edited MCP fixture");
   assert.equal(edited.revision,2);assert.equal(edited.cwd,workspace);assert.deepEqual(edited.env_keys,["FIXTURE_VALUE"]);assert.equal(edited.env,undefined);assert.deepEqual(edited.agents,[]);
   console.log("PASS: MCP configuration edit, revision and redacted environment");
+  rpcFixture=createHTTPServer(async(req,res)=>{
+    let raw="";for await(const chunk of req)raw+=chunk;
+    const m=JSON.parse(raw);
+    if(!m.id){res.writeHead(202);res.end();return}
+    const reply=result=>{if(!res.destroyed){res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({jsonrpc:"2.0",id:m.id,result}))}};
+    if(m.method==="initialize")reply({protocolVersion:"2025-06-18",capabilities:{tools:{}},serverInfo:{name:"browser-rpc",version:"1"}});
+    else if(m.method==="tools/call"){
+      if(m.params.name==="slow"){const timer=setTimeout(()=>reply({content:[{type:"text",text:"unexpected completion"}]}),20000);res.on("close",()=>clearTimeout(timer));return}
+      reply({content:[{type:"text",text:"RPC browser result"}],structuredContent:{answer:42}});
+    }else reply({tools:[]});
+  });
+  await new Promise(ok=>rpcFixture.listen(0,"127.0.0.1",ok));
+  const rpc=await call("/api/v1/mcp-servers",admin,{name:"UI RPC",transport:"http",endpoint:"http://127.0.0.1:"+rpcFixture.address().port});
+  async function put(path,body){const r=await fetch(base+path,{method:"PUT",headers:{Authorization:"Bearer "+admin,"Content-Type":"application/json"},body:JSON.stringify(body)});assert.equal(r.status,200)}
+  await put("/api/v1/mcp-servers/"+rpc.id,{enabled:true});await put("/api/v1/mcp-servers/"+rpc.id+"/grant",{actor:"route-agent",enabled:true});
+  const completed=await call("/api/v1/tools/exec",token,{capability:rpc.id,operation:"result"});
+  assert.equal(completed.native.content[0].text,"RPC browser result");
+  const slow=await call("/api/v1/tools/exec",token,{capability:rpc.id,operation:"slow",background:true});
+  assert.equal(slow.structured.state,"running");
+  await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
+  if(await page.locator('.nav[data-panel="jobs"]').isHidden())await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
+  await page.locator('.nav[data-panel="jobs"]').click();
+  await page.locator("#job-list .row").filter({hasText:"MCP · result"}).getByRole("button",{name:"查看调用"}).click();
+  await page.locator("#rpc-result").getByText("RPC browser result",{exact:true}).waitFor();
+  assert.match(await page.locator("#rpc-result").textContent(),/"answer": 42/);
+  assert.equal(await page.locator("#term-signal-bar").isHidden(),true);
+  await page.locator("#job-list .row").filter({hasText:"MCP · slow"}).getByRole("button",{name:"查看调用"}).click();
+  await page.locator("#rpc-cancel").click();
+  await page.waitForFunction(()=>document.querySelector("#detail-meta")?.textContent.includes("已终止"));
+  assert.equal(await page.locator("#rpc-cancel").isHidden(),true);
+  await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
+  console.log("PASS: unified RPC job list, typed result and cancellation controls");
+
 
   console.log("PASS: MCP registration and assignment through resource library");
   await page.getByRole("tab",{name:"开发工具",exact:true}).click();
@@ -186,6 +220,7 @@ try {
   console.log("PASS: real agent invocation, selected local terminal, outward bird, waiting packet, returned bird, route ledger, navigation, no page errors");
 } finally {
   if(browser) await browser.close();
+  if(rpcFixture){rpcFixture.closeAllConnections();await new Promise(ok=>rpcFixture.close(ok));}
   if(daemon && daemon.exitCode===null){daemon.kill("SIGTERM");await Promise.race([new Promise(r=>daemon.once("exit",r)),sleep(2000)]);if(daemon.exitCode===null)daemon.kill("SIGKILL");}
   rmSync(root,{recursive:true,force:true});
 }

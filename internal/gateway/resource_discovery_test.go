@@ -226,3 +226,63 @@ func TestResourceDiscoveryRealSSH(t *testing.T) {
 	}
 	t.Fatal(v)
 }
+
+func TestResourceDiscoveryMigratesRuntimeConfig(t *testing.T) {
+	project := t.TempDir()
+	cwd := filepath.Join(project, "sub")
+	if e := os.Mkdir(cwd, 0700); e != nil {
+		t.Fatal(e)
+	}
+	cwd, _ = filepath.EvalSymlinks(cwd)
+	bin, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "project", Root: project, Shell: true}); e != nil {
+		t.Fatal(e)
+	}
+	cfg := map[string]any{"mcpServers": map[string]any{
+		"project-config": map[string]any{"command": bin, "args": []string{"-test.run=^TestMCPConfigHelper$", "--", "mcp-config-fixture"}, "cwd": "sub", "env": map[string]string{"MAGTERM_FIXTURE": "migration-secret"}},
+		"escaped":        map[string]any{"command": bin, "cwd": project + "/../outside"},
+	}}
+	raw, _ := json.Marshal(cfg)
+	writeFixture(t, filepath.Join(project, ".mcp.json"), string(raw))
+	srv := Server{Store: s}
+	v, e := scanResources(context.Background(), srv, resourceScope{Scope: "project", Node: "local", Workspace: "project"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	var target *resourceCandidate
+	for i := range v.Candidates {
+		c := &v.Candidates[i]
+		if c.Name == "project-config" {
+			target = c
+		}
+		if c.Name == "escaped" && c.State != "blocked" {
+			t.Fatal("escaped directory")
+		}
+	}
+	if target == nil || target.State != "ready" {
+		t.Fatal("configuration not discovered")
+	}
+	preview, _ := json.Marshal(v)
+	if bytes.Contains(preview, []byte("migration-secret")) {
+		t.Fatal("secret exposed in preview")
+	}
+	imported, e := s.ImportDiscoveredMCP(engine.Admin, *target.mcp, target.Origin)
+	if e != nil || imported.Enabled || imported.Env != nil {
+		t.Fatal("unsafe import", e)
+	}
+	if e = s.SetCapabilityBinding(engine.Admin, imported.ID, "local", true); e != nil {
+		t.Fatal(e)
+	}
+	rep, e := invokeLibraryMCP(context.Background(), s, engine.Admin, "local", ExecArgs{Capability: imported.ID, Operation: "config"})
+	if e != nil || rep.Text != cwd+"|migration-secret" {
+		t.Fatal("runtime configuration not preserved", e)
+	}
+}

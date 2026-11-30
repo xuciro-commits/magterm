@@ -99,6 +99,33 @@ func TestLibraryMCPJobs(t *testing.T) {
 	if img, ok := r.Native.Content[0].(*mcp.ImageContent); !ok || len(img.Data) != 3 {
 		t.Fatal("lost typed result")
 	}
+	// The web task surface must retain the same actor and node isolation as io.
+	admin, _ := s.AdminToken()
+	tok1, e := s.NewClient(engine.Admin, "web-other", "test")
+	if e != nil {
+		t.Fatal(e)
+	}
+	web := Server{Store: s, AdminToken: admin}.Handler()
+	check := func(token, method, path string, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		web.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	if raw := check(admin, "GET", "/api/v1/jobs", 200); !strings.Contains(string(raw), id) {
+		t.Fatal("missing RPC job")
+	}
+	if raw := check(admin, "GET", "/api/v1/jobs/"+id+"/result", 200); !strings.Contains(string(raw), `"structuredContent":{"ok":true}`) {
+		t.Fatal("typed result missing", string(raw))
+	}
+	check(tok1, "GET", "/api/v1/jobs/"+id+"/result", 403)
+	check(tok1, "POST", "/api/v1/jobs/"+id+"/stop", 403)
+	check(admin, "GET", "/api/v1/jobs/"+id+"/result?node=wrong", 403)
 	if len(started) != 1 {
 		t.Fatal("invoked duplicate", len(started))
 	}
