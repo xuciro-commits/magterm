@@ -2078,7 +2078,7 @@ async function refresh(forceMeta = false) {
 
   if (needMeta) {
     lastMetaFetch = now;
-    if (me?.admin) {refreshClients(false).catch(showError);refreshBrowserConsole();}
+    if (me?.admin) {refreshClients(false).catch(showError);refreshBrowserConsole();refreshUpdateStatus();}
     Promise.allSettled([api(nodePath("/runtime")), api("/nodes")]).then(([rtRes, ndRes]) => {
       if (rtRes?.status === "fulfilled") runtimeInfo = rtRes.value;
       if (ndRes?.status === "fulfilled") {
@@ -2600,3 +2600,168 @@ $("resource-discover-import").onclick=async()=>{
   await refreshCapabilities();
  }catch(e){showError(e)}finally{if(epoch===discoveryEpoch)b.disabled=!discoverySelected.size||discoverySelected.size>20}
 };
+
+/* ==================== ONLINE ZERO-DOWNTIME UPGRADE ==================== */
+let updateState = null;
+let updatePollTimer = null;
+let updateWaitingReload = false;
+
+function formatBytesSpeed(bps) {
+  if (!bps || bps <= 0) return "";
+  if (bps >= 1e6) return (bps / 1e6).toFixed(1) + " MB/s";
+  if (bps >= 1e3) return Math.round(bps / 1e3) + " KB/s";
+  return bps + " B/s";
+}
+
+function updateStepText(u) {
+  const stepMap = { verifying: "校验签名与哈希…", unpacking: "解压安装包…", preflight: "预检新版本…", swapping: "原子替换中…" };
+  if (u.step && stepMap[u.step]) return stepMap[u.step];
+  if (u.total > 0) {
+    const pct = Math.min(100, Math.max(0, Math.floor(((u.done || 0) / u.total) * 100)));
+    const sp = formatBytesSpeed(u.speed);
+    return "下载中 " + pct + "%" + (sp ? " · " + sp : "");
+  }
+  return "下载中…";
+}
+
+function closeUpdateModal() {
+  const b = $("update-backdrop");
+  if (b) b.hidden = true;
+}
+
+function openUpdateModal(u) {
+  const b = $("update-backdrop");
+  if (!b || !u) return;
+  $("update-modal-title").textContent = u.name || ("发现新版本 v" + u.latest);
+  $("update-modal-ver").textContent = "v" + u.current + " → v" + u.latest;
+  const sizeStr = u.asset_size ? ((u.asset_size / 1e6).toFixed(1) + " MB · ") : "";
+  const modeStr = u.socket_activated ? "launchd 端口托管已启用，切换期间零断连，窗口原位刷新" : "空闲时自动无缝替换并重载，窗口原位刷新";
+  $("update-modal-meta").textContent = sizeStr + modeStr;
+  $("update-modal-notes").textContent = u.notes || "本次更新包含稳定性与性能优化。";
+  const link = $("update-modal-link");
+  if (u.url) { link.href = u.url; link.hidden = false; } else { link.hidden = true; }
+  const applyBtn = $("update-modal-apply");
+  applyBtn.disabled = !u.can_apply;
+  applyBtn.textContent = u.can_apply ? "下载并无缝升级" : "请前往 Release 手动下载";
+  applyBtn.onclick = () => {
+    closeUpdateModal();
+    triggerUpdateApply("idle");
+  };
+  b.hidden = false;
+}
+
+function waitForUpgradedDaemon(prevVer) {
+  if (updateWaitingReload) return;
+  updateWaitingReload = true;
+  const started = Date.now();
+  const poll = () => {
+    fetch("/healthz", { cache: "no-store" })
+      .then(r => (r.ok ? r.json() : null))
+      .then(h => {
+        if (h && h.version && h.version !== prevVer) {
+          try { sessionStorage.setItem("magterm_just_upgraded", h.version); } catch {}
+          location.reload();
+          return;
+        }
+        if (Date.now() - started < 45000) setTimeout(poll, 400);
+        else { updateWaitingReload = false; refreshUpdateStatus(); }
+      })
+      .catch(() => {
+        if (Date.now() - started < 45000) setTimeout(poll, 400);
+        else { updateWaitingReload = false; refreshUpdateStatus(); }
+      });
+  };
+  setTimeout(poll, 300);
+}
+
+function triggerUpdateApply(when) {
+  api("/update/apply", { method: "POST", body: JSON.stringify({ when }) })
+    .then(u => {
+      updateState = u;
+      renderUpdateButton(u);
+      scheduleUpdatePoll(u);
+    })
+    .catch(e => {
+      showError(e);
+      refreshUpdateStatus();
+    });
+}
+
+function scheduleUpdatePoll(u) {
+  clearTimeout(updatePollTimer);
+  if (!u) return;
+  if (["downloading", "verifying", "waiting"].includes(u.state)) {
+    updatePollTimer = setTimeout(refreshUpdateStatus, 700);
+  } else if (u.state === "restarting") {
+    waitForUpgradedDaemon(u.current);
+  }
+}
+
+function renderUpdateButton(u) {
+  const btn = $("update-btn");
+  const label = $("update-btn-label");
+  if (!btn || !label) return;
+  if (!u || !u.latest || u.state === "idle" || u.state === "checking") {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  btn.classList.remove("busy", "waiting", "err");
+
+  if (u.state === "downloading" || u.state === "verifying") {
+    btn.classList.add("busy");
+    label.textContent = updateStepText(u);
+    btn.title = "正在下载并校验 v" + u.latest;
+    btn.onclick = null;
+    return;
+  }
+  if (u.state === "restarting") {
+    btn.classList.add("busy");
+    label.textContent = "正在无缝切换…";
+    btn.title = "新版本 v" + u.latest + " 接管端口后将自动原位刷新";
+    btn.onclick = null;
+    waitForUpgradedDaemon(u.current);
+    return;
+  }
+  if (u.state === "waiting") {
+    btn.classList.add("waiting");
+    const busyCount = (u.busy_jobs || 0) + (u.busy_sessions || 0);
+    label.textContent = "等待空闲升级";
+    btn.title = "当前有 " + busyCount + " 个活跃任务/会话，结束后自动升级到 v" + u.latest + "；点击立即强制切换";
+    btn.onclick = () => triggerUpdateApply("now");
+    return;
+  }
+  if (u.state === "error") {
+    btn.classList.add("err");
+    label.textContent = "升级失败 · 重试";
+    btn.title = (u.error || "下载或校验失败") + "（点击重试）";
+    btn.onclick = () => triggerUpdateApply("idle");
+    return;
+  }
+  label.textContent = "更新 v" + u.latest;
+  btn.title = "发现新版本 v" + u.latest + "（当前 v" + u.current + "），点击查看更新内容并无缝升级";
+  btn.onclick = () => openUpdateModal(u);
+}
+
+function refreshUpdateStatus() {
+  if (!me?.admin) return;
+  api("/update")
+    .then(u => {
+      updateState = u;
+      renderUpdateButton(u);
+      scheduleUpdatePoll(u);
+    })
+    .catch(() => {});
+}
+
+if ($("update-modal-cancel")) $("update-modal-cancel").onclick = closeUpdateModal;
+if ($("update-backdrop")) {
+  $("update-backdrop").onclick = e => { if (e.target === $("update-backdrop")) closeUpdateModal(); };
+}
+try {
+  const upgraded = sessionStorage.getItem("magterm_just_upgraded");
+  if (upgraded) {
+    sessionStorage.removeItem("magterm_just_upgraded");
+    setTimeout(() => toast("已无缝升级至 v" + upgraded), 400);
+  }
+} catch {}

@@ -47,6 +47,7 @@ type Server struct {
 	AllowRemote        bool
 	ScopedMCPPort      int
 	Browser            *BrowserConsole
+	Updater            *UpdateManager
 }
 
 func write(w http.ResponseWriter, code int, value any) {
@@ -466,6 +467,7 @@ func (s Server) Handler() http.Handler {
 	s.registerMCPServers(mux)
 	s.registerConnectionEvents(mux)
 	s.registerLocalClients(mux)
+	s.registerUpdateRoutes(mux)
 	s.registerNodes(mux)
 	s.registerDesktop(mux)
 

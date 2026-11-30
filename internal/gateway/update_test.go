@@ -1,0 +1,197 @@
+package gateway
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"magterm/internal/engine"
+	"magterm/internal/update"
+)
+
+func makeTestZip(t *testing.T, ver string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	hdr := &zip.FileHeader{Name: "Magterm.app/Contents/MacOS/magterm", Method: zip.Deflate}
+	hdr.SetMode(0755)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("#!/bin/sh\necho " + ver + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestUpdateManagerLifecycleAndBusyWait(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("macOS arm64 bundle test")
+	}
+	zipBytes := makeTestZip(t, "0.9.0")
+	sum := sha256.Sum256(zipBytes)
+	sumHex := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/xuciro-commits/magterm/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v0.9.0",
+				"name":     "Magterm v0.9.0",
+				"body":     "- 在线不停机升级\n- 右上角通知按钮",
+				"html_url": srv.URL + "/releases/tag/v0.9.0",
+				"assets": []map[string]any{
+					{"name": "Magterm-macos-arm64.zip", "browser_download_url": srv.URL + "/Magterm-macos-arm64.zip", "size": len(zipBytes)},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/SHA256SUMS.txt", "size": 90},
+				},
+			})
+		case "/Magterm-macos-arm64.zip":
+			_, _ = w.Write(zipBytes)
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumHex + "  Magterm-macos-arm64.zip\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	targetApp := filepath.Join(t.TempDir(), "Magterm.app")
+	if err := os.MkdirAll(filepath.Join(targetApp, "Contents", "MacOS"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetApp, "Contents", "MacOS", "magterm"), []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	var busy atomic.Int32
+	busy.Store(1)
+	var restarted atomic.Int32
+	cfg := update.Config{
+		APIBase:        srv.URL,
+		WebBase:        srv.URL,
+		CurrentVersion: "0.8.5",
+		WorkDir:        workDir,
+	}
+	mgr := NewUpdateManager(nil, cfg, targetApp, true, true, func() error {
+		restarted.Add(1)
+		return nil
+	})
+	mgr.busyFunc = func() (int, int) { return int(busy.Load()), 0 }
+	mgr.idleSettle = 20 * time.Millisecond
+	mgr.pollInterval = 10 * time.Millisecond
+
+	snap, err := mgr.Check(context.Background())
+	if err != nil || snap.State != "found" || snap.Latest != "0.9.0" || !snap.SocketActivated {
+		t.Fatalf("unexpected check snapshot: %+v err=%v", snap, err)
+	}
+
+	if _, err := mgr.Apply("idle"); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.Snapshot().State == "waiting" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if s := mgr.Snapshot(); s.State != "waiting" || !s.Waiting || s.BusyJobs != 1 {
+		t.Fatalf("expected waiting while busy, got %+v", s)
+	}
+	if restarted.Load() != 0 {
+		t.Fatal("restarted while jobs still busy")
+	}
+
+	// Clear busy jobs; manager should settle and switch automatically.
+	busy.Store(0)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if restarted.Load() == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if restarted.Load() != 1 {
+		t.Fatalf("expected automatic restart after idle, snap=%+v", mgr.Snapshot())
+	}
+	raw, err := os.ReadFile(filepath.Join(targetApp, "Contents", "MacOS", "magterm"))
+	if err != nil || !bytes.Contains(raw, []byte("0.9.0")) {
+		t.Fatalf("target app was not atomically swapped: %q err=%v", string(raw), err)
+	}
+}
+
+func TestUpdateManagerRollbackOnRestartError(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("macOS arm64 bundle test")
+	}
+	staged := filepath.Join(t.TempDir(), "Magterm.app")
+	if err := os.MkdirAll(filepath.Join(staged, "Contents", "MacOS"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staged, "Contents", "MacOS", "magterm"), []byte("new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "Magterm.app")
+	if err := os.MkdirAll(filepath.Join(target, "Contents", "MacOS"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "Contents", "MacOS", "magterm"), []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewUpdateManager(nil, update.Config{CurrentVersion: "0.8.5"}, target, true, false, func() error {
+		return errors.New("restart failed")
+	})
+	mgr.swapAndRestart(staged)
+	snap := mgr.Snapshot()
+	if snap.State != "error" || snap.Error == "" {
+		t.Fatalf("expected error state after restart failure, got %+v", snap)
+	}
+	raw, err := os.ReadFile(filepath.Join(target, "Contents", "MacOS", "magterm"))
+	if err != nil || string(raw) != "old" {
+		t.Fatalf("expected rollback to old binary, got %q err=%v", string(raw), err)
+	}
+}
+
+func TestUpdateHTTPHandlers(t *testing.T) {
+	store, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	tok, err := store.AdminToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Server{Store: store, AdminToken: tok}.Handler()
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18780/api/v1/update", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/v1/update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var snap UpdateSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil || snap.State != "idle" {
+		t.Fatalf("unexpected snapshot: %+v err=%v", snap, err)
+	}
+}

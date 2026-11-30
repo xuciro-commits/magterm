@@ -73,6 +73,7 @@ func renderServicePlist(exe, home string) string {
 <key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>AbandonProcessGroup</key><true/>
+<key>Sockets</key><dict><key>Listeners</key><dict><key>SockNodeName</key><string>127.0.0.1</string><key>SockServiceName</key><string>18780</string><key>SockType</key><string>stream</string></dict></dict>
 <key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>
 </dict></plist>`, label, assoc, escaped(exe), escaped(home), escaped(filepath.Join(home, "service.log")), escaped(filepath.Join(home, "service.log")))
 }

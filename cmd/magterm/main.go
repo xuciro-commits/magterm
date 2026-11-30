@@ -23,6 +23,7 @@ import (
 	"magterm/internal/gateway"
 	"magterm/internal/mcp"
 	"magterm/internal/tunnel"
+	"magterm/internal/update"
 	_ "magterm/plugins/all"
 )
 
@@ -446,9 +447,16 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 			return errors.New("非回环或非 Tailscale IP 监听需要显式指定 --allow-remote")
 		}
 	}
-	listener, e := net.Listen("tcp", addr)
-	if e != nil {
-		return e
+	var listener net.Listener
+	var socketActivated bool
+	if addr == defaultAddr {
+		listener, socketActivated, _ = launchdListener("Listeners")
+	}
+	if listener == nil {
+		listener, e = net.Listen("tcp", addr)
+		if e != nil {
+			return e
+		}
 	}
 	defer listener.Close()
 
@@ -505,6 +513,24 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		}
 	}
 
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	targetPath, isAppBundle := detectUpgradeTarget()
+	updater := gateway.NewUpdateManager(store, update.Config{
+		CurrentVersion: engine.Version,
+		WorkDir:        store.Dir,
+	}, targetPath, isAppBundle, socketActivated, func() error {
+		// Graceful drain & exit; launchd KeepAlive + Socket Activation hands the
+		// listening socket directly to the newly swapped binary with zero downtime.
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			cancel()
+		}()
+		return nil
+	})
+	updater.Start(ctx)
+
 	integrations := tunnel.New(store, baseURL)
 	browser := gateway.NewBrowserConsole(webAddr)
 	handler := gateway.Server{
@@ -515,6 +541,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		AllowRemote:   allowRemote,
 		ScopedMCPPort: scopedPort,
 		Browser:       browser,
+		Updater:       updater,
 	}.Handler()
 	browser.Bind(handler)
 	if webEnabled {
@@ -531,8 +558,6 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	go integrations.Reconcile()
 	if scopedSrv != nil && scopedLn != nil {
 		go func() {
@@ -567,4 +592,22 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		return nil
 	}
 	return e
+}
+
+func detectUpgradeTarget() (string, bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	marker := string(os.PathSeparator) + "Contents" + string(os.PathSeparator) + "MacOS" + string(os.PathSeparator)
+	if idx := strings.Index(exe, marker); idx > 0 {
+		bundle := exe[:idx]
+		if strings.HasSuffix(bundle, ".app") {
+			return bundle, true
+		}
+	}
+	return exe, false
 }

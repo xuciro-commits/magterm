@@ -1,0 +1,455 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"magterm/internal/engine"
+	"magterm/internal/update"
+)
+
+type UpdateSnapshot struct {
+	Current         string `json:"current"`
+	Latest          string `json:"latest,omitempty"`
+	Tag             string `json:"tag,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+	URL             string `json:"url,omitempty"`
+	AssetName       string `json:"asset_name,omitempty"`
+	AssetSize       int64  `json:"asset_size,omitempty"`
+	State           string `json:"state"`
+	Step            string `json:"step,omitempty"`
+	Done            int64  `json:"done,omitempty"`
+	Total           int64  `json:"total,omitempty"`
+	Speed           int64  `json:"speed,omitempty"`
+	Waiting         bool   `json:"waiting,omitempty"`
+	BusyJobs        int    `json:"busy_jobs"`
+	BusySessions    int    `json:"busy_sessions"`
+	SocketActivated bool   `json:"socket_activated"`
+	CanApply        bool   `json:"can_apply"`
+	CheckedAt       int64  `json:"checked_at,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+type UpdateManager struct {
+	mu              sync.Mutex
+	cfg             update.Config
+	store           *engine.Store
+	targetPath      string
+	isAppBundle     bool
+	socketActivated bool
+	onRestart       func() error
+	busyFunc        func() (jobs, sessions int)
+	idleSettle      time.Duration
+	pollInterval    time.Duration
+	checkInterval   time.Duration
+
+	state      string
+	etag       string
+	release    *update.Release
+	stagedPath string
+	stagedVer  string
+	progress   update.Progress
+	waiting    bool
+	waitCancel context.CancelFunc
+	checkedAt  int64
+	errMsg     string
+}
+
+func NewUpdateManager(store *engine.Store, cfg update.Config, targetPath string, isAppBundle, socketActivated bool, onRestart func() error) *UpdateManager {
+	if cfg.CurrentVersion == "" {
+		cfg.CurrentVersion = engine.Version
+	}
+	if cfg.WorkDir == "" && store != nil {
+		cfg.WorkDir = store.Dir
+	}
+	m := &UpdateManager{
+		cfg:             cfg,
+		store:           store,
+		targetPath:      targetPath,
+		isAppBundle:     isAppBundle,
+		socketActivated: socketActivated,
+		onRestart:       onRestart,
+		idleSettle:      5 * time.Second,
+		pollInterval:    time.Second,
+		checkInterval:   6 * time.Hour,
+		state:           "idle",
+	}
+	m.busyFunc = m.defaultBusyCounts
+	return m
+}
+
+func (m *UpdateManager) defaultBusyCounts() (int, int) {
+	if m.store == nil {
+		return 0, 0
+	}
+	jobs := 0
+	if list, err := m.store.Jobs(engine.Admin); err == nil {
+		for _, j := range list {
+			if j.State == "starting" || j.State == "running" {
+				jobs++
+			}
+		}
+	}
+	sessions := 0
+	if list, err := m.store.Sessions(engine.Admin); err == nil {
+		for _, s := range list {
+			if s.State == "starting" || s.State == "running" {
+				sessions++
+			}
+		}
+	}
+	return jobs, sessions
+}
+
+func (m *UpdateManager) Start(ctx context.Context) {
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+		_, _ = m.Check(ctx)
+		ticker := time.NewTicker(m.checkInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = m.Check(ctx)
+			}
+		}
+	}()
+}
+
+func (m *UpdateManager) Snapshot() UpdateSnapshot {
+	busyJobs, busySessions := 0, 0
+	if m.busyFunc != nil {
+		busyJobs, busySessions = m.busyFunc()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotLocked(busyJobs, busySessions)
+}
+
+func (m *UpdateManager) snapshotLocked(busyJobs, busySessions int) UpdateSnapshot {
+	snap := UpdateSnapshot{
+		Current:         update.NormalizeVersion(m.cfg.CurrentVersion),
+		State:           m.state,
+		Step:            m.progress.Step,
+		Done:            m.progress.Done,
+		Total:           m.progress.Total,
+		Speed:           m.progress.Speed,
+		Waiting:         m.waiting,
+		BusyJobs:        busyJobs,
+		BusySessions:    busySessions,
+		SocketActivated: m.socketActivated,
+		CanApply:        m.targetPath != "" && m.onRestart != nil,
+		CheckedAt:       m.checkedAt,
+		Error:           m.errMsg,
+	}
+	if m.release != nil {
+		snap.Latest = m.release.Version
+		snap.Tag = m.release.Tag
+		snap.Name = m.release.Name
+		snap.Notes = m.release.Notes
+		snap.URL = m.release.URL
+		if a, ok := update.SelectAsset(m.release, runtime.GOOS, runtime.GOARCH, m.isAppBundle); ok {
+			snap.AssetName = a.Name
+			snap.AssetSize = a.Size
+		}
+	}
+	return snap
+}
+
+func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
+	m.mu.Lock()
+	if m.state == "downloading" || m.state == "verifying" || m.state == "restarting" {
+		m.mu.Unlock()
+		return m.Snapshot(), nil
+	}
+	prevState := m.state
+	etag := m.etag
+	if prevState == "idle" || prevState == "error" {
+		m.state = "checking"
+	}
+	m.errMsg = ""
+	m.mu.Unlock()
+
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	rel, newETag, notMod, err := update.CheckLatest(cctx, m.cfg, etag)
+
+	m.mu.Lock()
+	m.checkedAt = time.Now().UnixMilli()
+	if err != nil {
+		m.errMsg = err.Error()
+		if prevState == "found" || prevState == "ready" || prevState == "waiting" {
+			m.state = prevState
+		} else {
+			m.state = "error"
+		}
+		m.mu.Unlock()
+		return m.Snapshot(), err
+	}
+	m.etag = newETag
+	if !notMod && rel != nil {
+		m.release = rel
+		if update.Newer(rel.Version, m.cfg.CurrentVersion) {
+			if m.stagedVer != rel.Version {
+				m.stagedPath = ""
+				m.stagedVer = ""
+				if m.state != "waiting" {
+					m.state = "found"
+				}
+			}
+		} else {
+			m.state = "idle"
+			m.waiting = false
+		}
+	} else if m.state == "checking" {
+		if m.release != nil && update.Newer(m.release.Version, m.cfg.CurrentVersion) {
+			m.state = "found"
+		} else {
+			m.state = "idle"
+		}
+	}
+	m.mu.Unlock()
+	return m.Snapshot(), nil
+}
+
+func (m *UpdateManager) Apply(when string) (UpdateSnapshot, error) {
+	when = strings.ToLower(strings.TrimSpace(when))
+	if when == "" {
+		when = "idle"
+	}
+	if when != "idle" && when != "now" {
+		return UpdateSnapshot{}, errors.New("when 仅支持 idle 或 now")
+	}
+
+	m.mu.Lock()
+	if m.targetPath == "" || m.onRestart == nil {
+		m.mu.Unlock()
+		return UpdateSnapshot{}, errors.New("当前运行形态不支持在线自动替换，请手动下载更新")
+	}
+	if m.release == nil || !update.Newer(m.release.Version, m.cfg.CurrentVersion) {
+		m.mu.Unlock()
+		return UpdateSnapshot{}, errors.New("当前已是最新版本，无需升级")
+	}
+	if m.state == "restarting" {
+		m.mu.Unlock()
+		return m.Snapshot(), nil
+	}
+	if m.state == "downloading" || m.state == "verifying" {
+		m.mu.Unlock()
+		return m.Snapshot(), nil
+	}
+	if m.state == "waiting" && when == "now" {
+		if m.waitCancel != nil {
+			m.waitCancel()
+			m.waitCancel = nil
+		}
+		staged := m.stagedPath
+		m.waiting = false
+		m.mu.Unlock()
+		go m.swapAndRestart(staged)
+		return m.Snapshot(), nil
+	}
+	if m.stagedPath != "" && m.stagedVer == m.release.Version {
+		if _, err := os.Stat(m.stagedPath); err == nil {
+			staged := m.stagedPath
+			m.errMsg = ""
+			m.mu.Unlock()
+			go m.scheduleSwitch(staged, when)
+			return m.Snapshot(), nil
+		}
+	}
+
+	rel := *m.release
+	m.state = "downloading"
+	m.errMsg = ""
+	m.waiting = false
+	m.progress = update.Progress{Step: "downloading"}
+	m.mu.Unlock()
+
+	go m.downloadThenSwitch(&rel, when)
+	return m.Snapshot(), nil
+}
+
+func (m *UpdateManager) downloadThenSwitch(rel *update.Release, when string) {
+	staged, err := update.DownloadAndVerify(context.Background(), m.cfg, rel, m.isAppBundle, func(p update.Progress) {
+		m.mu.Lock()
+		m.progress = p
+		if p.Step == "verifying" || p.Step == "unpacking" || p.Step == "preflight" {
+			m.state = "verifying"
+		} else {
+			m.state = "downloading"
+		}
+		m.mu.Unlock()
+	})
+	if err != nil {
+		m.mu.Lock()
+		m.state = "error"
+		m.errMsg = err.Error()
+		m.waiting = false
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Lock()
+	m.stagedPath = staged
+	m.stagedVer = rel.Version
+	m.state = "ready"
+	m.mu.Unlock()
+
+	m.scheduleSwitch(staged, when)
+}
+
+func (m *UpdateManager) scheduleSwitch(staged, when string) {
+	if when == "now" {
+		m.swapAndRestart(staged)
+		return
+	}
+	jobs, sessions := 0, 0
+	if m.busyFunc != nil {
+		jobs, sessions = m.busyFunc()
+	}
+	if jobs == 0 && sessions == 0 {
+		m.swapAndRestart(staged)
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.mu.Lock()
+	if m.waitCancel != nil {
+		m.waitCancel()
+	}
+	m.waitCancel = cancel
+	m.state = "waiting"
+	m.waiting = true
+	m.mu.Unlock()
+
+	ticker := time.NewTicker(m.pollInterval)
+	defer ticker.Stop()
+	var idleSince time.Time
+	deadline := time.Now().Add(time.Hour)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			j, s := 0, 0
+			if m.busyFunc != nil {
+				j, s = m.busyFunc()
+			}
+			if j == 0 && s == 0 {
+				if idleSince.IsZero() {
+					idleSince = now
+				}
+				if now.Sub(idleSince) >= m.idleSettle {
+					m.mu.Lock()
+					m.waiting = false
+					m.waitCancel = nil
+					m.mu.Unlock()
+					m.swapAndRestart(staged)
+					return
+				}
+			} else {
+				idleSince = time.Time{}
+			}
+			if now.After(deadline) {
+				m.mu.Lock()
+				m.waiting = false
+				m.waitCancel = nil
+				m.state = "ready"
+				m.errMsg = "活跃任务持续超过 1 小时，已暂停自动切换；空闲后可点击立即升级"
+				m.mu.Unlock()
+				return
+			}
+		}
+	}
+}
+
+func (m *UpdateManager) swapAndRestart(staged string) {
+	m.mu.Lock()
+	if m.state == "restarting" {
+		m.mu.Unlock()
+		return
+	}
+	m.state = "restarting"
+	m.progress = update.Progress{Step: "swapping"}
+	m.waiting = false
+	m.errMsg = ""
+	m.mu.Unlock()
+
+	bak, err := update.SwapAtomic(staged, m.targetPath)
+	if err != nil {
+		m.mu.Lock()
+		m.state = "error"
+		m.errMsg = err.Error()
+		m.mu.Unlock()
+		return
+	}
+	if err := m.onRestart(); err != nil {
+		_ = update.Rollback(bak, m.targetPath)
+		m.mu.Lock()
+		m.state = "error"
+		m.errMsg = "触发无缝切换失败，已自动回滚: " + err.Error()
+		m.mu.Unlock()
+		return
+	}
+}
+
+func (s Server) registerUpdateRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/update", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		if s.Updater == nil {
+			write(w, 200, UpdateSnapshot{Current: update.NormalizeVersion(engine.Version), State: "idle"})
+			return
+		}
+		write(w, 200, s.Updater.Snapshot())
+	}))
+	mux.HandleFunc("POST /api/v1/update/check", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		if s.Updater == nil {
+			write(w, 200, UpdateSnapshot{Current: update.NormalizeVersion(engine.Version), State: "idle"})
+			return
+		}
+		snap, _ := s.Updater.Check(r.Context())
+		write(w, 200, snap)
+	}))
+	mux.HandleFunc("POST /api/v1/update/apply", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		if s.Updater == nil {
+			fail(w, errors.New("当前实例未启用在线升级"))
+			return
+		}
+		var req struct {
+			When string `json:"when"`
+		}
+		if r.ContentLength > 0 {
+			if err := decode(w, r, &req); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+		snap, err := s.Updater.Apply(req.When)
+		respond(w, snap, err)
+	}))
+}

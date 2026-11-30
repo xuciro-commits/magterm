@@ -1210,3 +1210,51 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 .side-settings .nav {margin-top:2px}
 #capabilities .profiles-bar{justify-content:flex-end}
 #capabilities .ag-install-plugins{margin:8px 0}
+
+/* ---- Online Update Pill & Dialog ---- */
+.update-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .14s, border-color .14s, opacity .14s;
+}
+.update-pill[hidden] { display: none; }
+.update-pill:hover { background: color-mix(in srgb, var(--accent) 20%, var(--card)); }
+.update-pill .update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+.update-pill.waiting .update-dot { background: var(--amber); }
+.update-pill.err { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+.update-pill.err .update-dot { background: var(--red); }
+.update-pill.busy { opacity: .85; cursor: progress; }
+.update-dialog { padding: 16px 18px; max-width: 520px; }
+.update-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; }
+.update-notes {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.update-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.update-actions-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }

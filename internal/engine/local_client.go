@@ -160,8 +160,8 @@ func (s *Store) LocalClients(p Principal) ([]LocalClient, error) {
 			v.State = "connected"
 			v.StatusMessage = "MCP 会话在线"
 		case lastClosed == 0:
-			v.State = "error"
-			v.StatusMessage = "MCP 心跳超时，连接已判为离线；可能是退出、休眠或网络中断"
+			v.State = "disconnected"
+			v.StatusMessage = "上次 MCP 会话已离线（心跳超时或宿主已退出），下次调用时会自动重连"
 		case lastClosed > 0 && v.LastSeen > 0:
 			v.State = "disconnected"
 			v.StatusMessage = "MCP 会话已正常关闭"

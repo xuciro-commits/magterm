@@ -96,7 +96,16 @@ func TestLocalSessionLifecycle(t *testing.T) {
 	if _, e = s.DB.Exec("UPDATE local_sessions SET closed_at=1,last_seen=1 WHERE name=? AND id=?", p.Name, a); e != nil {
 		t.Fatal(e)
 	}
-	check("gemini", "error", 0, 0)
+	check("gemini", "disconnected", 0, 0)
+	if cs, e := s.LocalClients(Admin); e != nil {
+		t.Fatal(e)
+	} else {
+		for _, c := range cs {
+			if c.Name == "gemini" && !strings.Contains(c.StatusMessage, "心跳超时") {
+				t.Fatalf("expired lease should report timeout detail, got %q", c.StatusMessage)
+			}
+		}
+	}
 	if e = s.LocalHeartbeat(p, b); e != nil {
 		t.Fatal(e)
 	}
