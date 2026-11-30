@@ -158,20 +158,64 @@ func waitLaunchdUnloaded(ctx context.Context, target string) {
 	}
 }
 
+// The service plist is the explicit installation decision. Removing it first
+// prevents a later MCP self-heal from bootstrapping an intentionally removed
+// service. Data and client configuration are deliberately retained.
 func uninstall() error {
 	p, e := servicePath()
 	if e != nil {
 		return e
 	}
-	target := domain() + "/" + label
-	out, e := exec.Command("/bin/launchctl", "bootout", target).CombinedOutput()
-	if e != nil {
-		return fmt.Errorf("launchctl: %s: %w", out, e)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	waitLaunchdUnloaded(ctx, target)
-	return os.Remove(p)
+	target := domain() + "/" + label
+	return uninstallService(ctx, p, target, func(ctx context.Context, target string) bool {
+		return exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil
+	}, func(ctx context.Context, target string) error {
+		out, e := exec.CommandContext(ctx, "/bin/launchctl", "bootout", target).CombinedOutput()
+		if e != nil {
+			return fmt.Errorf("launchctl bootout: %s: %w", out, e)
+		}
+		return nil
+	})
+}
+
+func uninstallService(ctx context.Context, plist, target string, loaded func(context.Context, string) bool, bootout func(context.Context, string) error) error {
+	if e := os.Remove(plist); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	if loaded(ctx, target) {
+		if e := bootout(ctx, target); e != nil && loaded(ctx, target) {
+			return e
+		}
+	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for loaded(ctx, target) {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("服务停止未确认: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return nil
+}
+
+func requireInstalledService(plist string) error {
+	st, e := os.Stat(plist)
+	if errors.Is(e, os.ErrNotExist) {
+		return errors.New("Magterm 服务未安装或已卸载；请显式执行 magterm install")
+	}
+	if e != nil {
+		return e
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("服务配置不是普通文件")
+	}
+	return nil
 }
 
 // ensureLocalDaemon attempts to self-heal a stopped local gateway so MCP
@@ -185,14 +229,17 @@ func ensureLocalDaemon(ctx context.Context, base string) error {
 		return err
 	}
 	target := domain() + "/" + label
-	if _, statErr := os.Stat(p); statErr == nil {
-		if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() != nil {
-			_ = bootstrapWithRetry(ctx, p)
-		} else {
-			_ = exec.CommandContext(ctx, "/bin/launchctl", "kickstart", target).Run()
+	if err = requireInstalledService(p); err != nil {
+		return err
+	}
+	if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() != nil {
+		if err = bootstrapWithRetry(ctx, p); err != nil {
+			return err
 		}
 	} else {
-		_ = install()
+		if err = exec.CommandContext(ctx, "/bin/launchctl", "kickstart", target).Run(); err != nil {
+			return err
+		}
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()

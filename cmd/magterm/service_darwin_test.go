@@ -99,3 +99,53 @@ func TestUpgradeWatchdogSuccessAndRollback(t *testing.T) {
 		t.Fatalf("expected rollback to old-good, got %q err=%v", string(got), err)
 	}
 }
+
+func TestUninstallServiceRetainsDataAndDisablesSelfHeal(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "service.plist")
+	data := filepath.Join(dir, "data")
+	if e := os.WriteFile(p, []byte("plist"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(data, []byte("retained"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := requireInstalledService(p); e != nil {
+		t.Fatal(e)
+	}
+	live := true
+	stops := 0
+	loaded := func(context.Context, string) bool { return live }
+	stop := func(context.Context, string) error {
+		if requireInstalledService(p) == nil {
+			t.Fatal("self-heal still enabled during stop")
+		}
+		stops++
+		live = false
+		return nil
+	}
+	for i := 0; i < 2; i++ {
+		if e := uninstallService(context.Background(), p, "fixture", loaded, stop); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if stops != 1 || requireInstalledService(p) == nil {
+		t.Fatal("service unexpectedly reinstalled", stops)
+	}
+	if b, e := os.ReadFile(data); e != nil || string(b) != "retained" {
+		t.Fatal("data removed", e)
+	}
+}
+func TestUninstallServiceReportsFailedStop(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "service.plist")
+	if e := os.WriteFile(p, []byte("plist"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	err := errors.New("fixture stop failed")
+	if e := uninstallService(context.Background(), p, "fixture", func(context.Context, string) bool { return true }, func(context.Context, string) error { return err }); !errors.Is(e, err) {
+		t.Fatal(e)
+	}
+	if requireInstalledService(p) == nil {
+		t.Fatal("failed uninstall reenabled self-heal")
+	}
+}
