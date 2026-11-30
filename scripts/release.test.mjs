@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {stableTag,compare,validateNotes,parseNotes,artifacts,missingSigningSecrets,signingSecrets} from "./release.mjs";
+import {stableTag,compare,validateNotes,parseNotes,artifacts,matchingMainCI} from "./release.mjs";
 test("stable release version ordering and invalid refs",()=>{
  for(const s of ["v0.8.9","v0.8.10","v1.0.0"])assert.ok(stableTag(s));
  for(const s of ["v0.08.9","v1.2","v1.2.3-rc.1","v1.2.3;echo","main","v1.2.3\n"])assert.equal(stableTag(s),false);
@@ -34,7 +34,7 @@ test("release gate and manifest in isolated real git repository",()=>{
  try{
   mkdirSync(shim);
   const fakeGH=join(shim,"gh");
-  writeFileSync(fakeGH,'#!/bin/sh\ncase "$1 $2" in\n "api --paginate") printf "%s\\n" "$FIXTURE_RELEASES";;\n "run list") printf "[{\\"databaseId\\":1,\\"headSha\\":\\"%s\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"%s\\"}]\\n" "$(git rev-parse HEAD)" "$FIXTURE_CI";;\n *) exit 99;;\nesac\n',{mode:0o755});
+  writeFileSync(fakeGH,'#!/bin/sh\ncase "$1 $2" in\n "api --paginate") printf "%s\\n" "$FIXTURE_RELEASES";;\n "run list") printf "[{\\"databaseId\\":1,\\"headSha\\":\\"%s\\",\\"headBranch\\":\\"main\\",\\"event\\":\\"push\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"%s\\"}]\\n" "$(git rev-parse HEAD)" "$FIXTURE_CI";;\n *) exit 99;;\nesac\n',{mode:0o755});
   const env={...process.env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",PATH:shim+":"+process.env.PATH,FIXTURE_RELEASES:JSON.stringify([[{tag_name:"v0.8.9",draft:false,prerelease:false}]]),FIXTURE_CI:"failure"};
   const git=(cwd,...args)=>execFileSync("git",args,{cwd,env,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
   git(root,"init","--bare","--initial-branch=main",remote);
@@ -76,9 +76,8 @@ test("release gate and manifest in isolated real git repository",()=>{
  }finally{rmSync(root,{recursive:true,force:true})}
 });
 
-test("v1 formal distribution requires signing and notarization configuration",()=>{
- assert.deepEqual(missingSigningSecrets("v0.8.10",[]),[]);
- assert.deepEqual(missingSigningSecrets("v1.0.0",[]),signingSecrets);
- assert.deepEqual(missingSigningSecrets("v1.0.0",signingSecrets),[]);
- assert.equal(missingSigningSecrets("v1.2.3",signingSecrets.slice(1)).length,1);
+test("only exact main push CI may authorize packaging",()=>{
+ const base={headSha:"abc",headBranch:"main",event:"push",status:"completed",conclusion:"success"};
+ assert.equal(matchingMainCI([{...base,headSha:"other"},{...base,event:"pull_request"},{...base,headBranch:"feature"}],"abc"),undefined);
+ assert.equal(matchingMainCI([base],"abc"),base);
 });

@@ -12,9 +12,17 @@ export function compare(a,b){
  for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]>y[i]?1:-1;
  return 0;
 }
-export const signingSecrets=["MACOS_DEVELOPER_ID_P12","MACOS_DEVELOPER_ID_PASSWORD","MACOS_NOTARY_API_KEY_P8","MACOS_NOTARY_KEY_ID","MACOS_NOTARY_ISSUER_ID"];
-export function missingSigningSecrets(tag,names){
- return compare(tag,"v1.0.0")>=0?signingSecrets.filter(name=>!names.includes(name)):[];
+// Apple distribution is optional, never inferred from a product version.
+export function matchingMainCI(runs,sha){
+ return runs.find(r=>r.headSha===sha&&r.headBranch==="main"&&r.event==="push");
+}
+function mainCI(sha,wait=false){
+ const runs=JSON.parse(gh("run","list","--workflow","ci.yml","--branch","main","--commit",sha,"--event","push","--limit","20","--json","databaseId,status,conclusion,headSha,headBranch,event"));
+ const matching=matchingMainCI(runs,sha);
+ if(!matching)throw Error("对应 main CI 尚未建立，拒绝发布");
+ if(matching.status!=="completed"&&wait)execFileSync("gh",["run","watch",String(matching.databaseId),"--exit-status","--interval","2"],{stdio:"inherit"});
+ else if(matching.status!=="completed"||matching.conclusion!=="success")throw Error("对应 main CI 未通过");
+ return matching.databaseId;
 }
 export const artifacts=["Magterm-macos-arm64.zip","magterm-darwin-arm64.tar.gz","magterm-darwin-amd64.tar.gz","magterm-linux-arm64.tar.gz","magterm-linux-amd64.tar.gz"];
 const run=(cmd,args)=>execFileSync(cmd,args,{encoding:"utf8",maxBuffer:16<<20}).trim();
@@ -70,7 +78,7 @@ function manifest(tag,dir,base){
  const raw=Buffer.from(body,"utf8");
  writeFileSync(join(dir,"release-notes.md"),raw);
  const entries=artifacts.map(name=>{const file=join(dir,name);const size=statSync(file).size;if(size<=0)throw Error("空制品 "+name);return {name,size,sha256:digest(readFileSync(file))}});
- const result={schema:1,tag,version:tag.slice(1),commit:sha,previous_tag:base,notes_sha256:digest(raw),artifacts:entries,ci_run:process.env.GITHUB_RUN_ID||null};
+ const result={schema:1,tag,version:tag.slice(1),commit:sha,previous_tag:base,notes_sha256:digest(raw),artifacts:entries,ci_run:process.env.MAGTERM_CI_RUN||null,release_run:process.env.GITHUB_RUN_ID||null,macos_signing:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"?"developer-id":"ad-hoc",macos_notarized:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"};
  writeFileSync(join(dir,"release-manifest.json"),JSON.stringify(result,null,2)+"\n");
 }
 function main(){
@@ -84,7 +92,7 @@ function main(){
   console.log("说明文件首行：<!-- release-base: "+(from||"none")+"; reviewed-source: "+sha+" -->");
   console.log("审阅完整 git diff "+(from||"<初始版本>")+" "+sha+"；综合归纳最终用户变化，去重，不写未交付功能。提交 "+notes(tag)+" 和程序版本后再 make release VERSION="+tag.slice(1));
  }else if(mode==="validate"){
-  const v=validate(tag);console.log(JSON.stringify(v));
+  const v=validate(tag);console.log(JSON.stringify({...v,ci_run:mainCI(v.sha)}));
  }else if(mode==="manifest"){manifest(tag,dir,base)}
  else if(mode==="publish-check"){
   const v=validate(tag);console.log(JSON.stringify(v));
@@ -94,23 +102,14 @@ function main(){
   if(git("rev-parse","origin/main")!==sha)throw Error("先将已审阅的提交推送 main");
   verifyBase(from,sha);
   if(git("tag","--list",tag))throw Error("tag 已存在，禁止覆盖");
-  if(compare(tag,"v1.0.0")>=0){
-   const names=JSON.parse(gh("secret","list","--json","name")).map(x=>x.name);
-   const missing=missingSigningSecrets(tag,names);
-   if(missing.length)throw Error("正式发行签名/公证门禁缺少 GitHub Secrets: "+missing.join(", "));
-  }
-  // Wait for the ordinary main CI for precisely this commit; Release reruns
-  // the reusable CI gate against the resolved tag as well.
-  const runs=JSON.parse(gh("run","list","--workflow","ci.yml","--commit",sha,"--event","push","--limit","20","--json","databaseId,status,conclusion,headSha"));
-  const matching=runs.find(r=>r.headSha===sha);
-  if(!matching)throw Error("对应 main CI 尚未建立，拒绝打 tag");
-  if(matching.status!=="completed")execFileSync("gh",["run","watch",String(matching.databaseId),"--exit-status"],{stdio:"inherit"});
-  else if(matching.conclusion!=="success")throw Error("对应 main CI 未通过");
+  // The release workflow independently verifies this exact successful CI
+  // run. No duplicate builds/tests or browser installation on tag pushes.
+  mainCI(sha,true);
   if(git("status","--porcelain")||git("rev-parse","HEAD")!==sha||git("ls-remote","origin","refs/heads/main").split(/\s/)[0]!==sha)throw Error("候选发生变化");
   if(previous(tag,published())!==from)throw Error("上一正式版本已变化，必须重新审阅说明");
   git("tag","-a",tag,sha,"-m","Magterm "+tag);
   execFileSync("git",["push","origin","refs/tags/"+tag],{stdio:"inherit"});
-  console.log("已提交不可变 tag，Release 工作流继续执行独立 CI 门禁与制品发布："+tag);
+  console.log("已提交不可变 tag，Release 工作流复用相同提交的 CI 结果并构建制品："+tag);
  }else throw Error("unknown mode")
 }
 if(import.meta.url===pathToFileURL(process.argv[1]||"").href){try{main()}catch(e){console.error(e.message);process.exitCode=1}}
