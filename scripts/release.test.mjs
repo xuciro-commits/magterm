@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {stableTag,compare,validateNotes,parseNotes,artifacts} from "./release.mjs";
+import {stableTag,compare,validateNotes,parseNotes,artifacts,missingSigningSecrets,signingSecrets} from "./release.mjs";
 test("stable release version ordering and invalid refs",()=>{
  for(const s of ["v0.8.9","v0.8.10","v1.0.0"])assert.ok(stableTag(s));
  for(const s of ["v0.08.9","v1.2","v1.2.3-rc.1","v1.2.3;echo","main","v1.2.3\n"])assert.equal(stableTag(s),false);
@@ -74,4 +74,11 @@ test("release gate and manifest in isolated real git repository",()=>{
   env.FIXTURE_RELEASES=JSON.stringify([[{tag_name:"v0.8.11",draft:false,prerelease:false}]]);
   assert.throws(()=>invoke("validate","v0.8.10"),/版本必须高于/);
  }finally{rmSync(root,{recursive:true,force:true})}
+});
+
+test("v1 formal distribution requires signing and notarization configuration",()=>{
+ assert.deepEqual(missingSigningSecrets("v0.8.10",[]),[]);
+ assert.deepEqual(missingSigningSecrets("v1.0.0",[]),signingSecrets);
+ assert.deepEqual(missingSigningSecrets("v1.0.0",signingSecrets),[]);
+ assert.equal(missingSigningSecrets("v1.2.3",signingSecrets.slice(1)).length,1);
 });

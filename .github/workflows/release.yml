@@ -74,7 +74,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Prepare formal Developer ID signing
+        if: "!startsWith(needs.candidate.outputs.tag, 'v0.')"
+        env:
+          MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
+          MACOS_NOTARY_API_KEY_P8: ${{ secrets.MACOS_NOTARY_API_KEY_P8 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: scripts/macos-release-signing.sh prepare
       - name: Package macOS App & Multi-Platform Binaries
+        env:
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$COMMIT"
@@ -85,6 +97,16 @@ jobs:
           test "$(dist/Magterm.app/Contents/MacOS/magterm --version)" = "${TAG#v}"
           codesign --verify --deep --strict dist/Magterm.app
           ditto -c -k --sequesterRsrc --keepParent dist/Magterm.app dist/Magterm-macos-arm64.zip
+          if [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
+            scripts/macos-release-signing.sh notarize dist/Magterm-macos-arm64.zip
+            xcrun stapler staple dist/Magterm.app
+            xcrun stapler validate dist/Magterm.app
+            spctl --assess --type execute dist/Magterm.app
+            rm dist/Magterm-macos-arm64.zip
+            ditto -c -k --sequesterRsrc --keepParent dist/Magterm.app dist/Magterm-macos-arm64.zip
+          elif [[ "$TAG" != v0.* ]]; then
+            echo "Missing formal signing" >&2; exit 1
+          fi
           rm -rf dist/Magterm.app
           for target in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64"; do
             set -- $target
@@ -94,6 +116,13 @@ jobs:
             mkdir -p "$stage"
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o "$stage/magterm" ./cmd/magterm
             cp LICENSE README.md "$stage/"
+            if [[ "$os" == darwin && "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
+              codesign --force --sign "$MAGTERM_SIGN_IDENTITY" --options runtime --timestamp --identifier dev.magterm.cli "$stage/magterm"
+              codesign --verify --strict "$stage/magterm"
+              ditto -c -k --keepParent "$stage" "$RUNNER_TEMP/cli-$arch.zip"
+              scripts/macos-release-signing.sh notarize "$RUNNER_TEMP/cli-$arch.zip"
+              rm "$RUNNER_TEMP/cli-$arch.zip"
+            fi
             tar -C dist -czf "dist/magterm-${os}-${arch}.tar.gz" "magterm-${os}-${arch}"
             rm -rf "$stage"
           done
@@ -127,3 +156,7 @@ jobs:
           git fetch origin --tags
           node scripts/release.mjs publish-check "$TAG"
           gh release edit "$TAG" --draft=false --latest
+
+      - name: Remove ephemeral signing material
+        if: always()
+        run: scripts/macos-release-signing.sh cleanup

@@ -42,7 +42,7 @@ jobs:
       - name: Run unit tests
         run: |
           go test -count=1 ./...
-          node --test scripts/check-commit-msg.test.mjs scripts/check-pre-commit.test.mjs scripts/release.test.mjs
+          node --test scripts/check-commit-msg.test.mjs scripts/check-pre-commit.test.mjs scripts/release.test.mjs scripts/web-api.test.mjs
       - name: Integration smoke (release gate)
         if: inputs.commit != '' && runner.os == 'macOS'
         run: |

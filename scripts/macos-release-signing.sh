@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# CI only. Secret values are supplied by GitHub Actions, not command output or
+# the repository. The ephemeral runner keychain and notarization key are removed
+# by the workflow's always() cleanup.
+mode="${1:-}"
+if [[ "$mode" == prepare ]]; then
+  : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
+  : "${MACOS_DEVELOPER_ID_P12:?missing Developer ID Application certificate}" "${MACOS_DEVELOPER_ID_PASSWORD:?missing certificate password}"
+  : "${MACOS_NOTARY_API_KEY_P8:?missing notarization API key}" "${MACOS_NOTARY_KEY_ID:?missing notarization key ID}" "${MACOS_NOTARY_ISSUER_ID:?missing notarization issuer}"
+  umask 077
+  dir="$RUNNER_TEMP/magterm-signing"
+  mkdir -p "$dir"
+  printf '%s' "$MACOS_DEVELOPER_ID_P12" | /usr/bin/base64 -D > "$dir/distribution.p12"
+  printf '%s' "$MACOS_NOTARY_API_KEY_P8" | /usr/bin/base64 -D > "$dir/notary.p8"
+  keychain="$dir/release.keychain-db"
+  password="$(openssl rand -hex 32)"
+  security create-keychain -p "$password" "$keychain"
+  security set-keychain-settings -lut 21600 "$keychain"
+  security unlock-keychain -p "$password" "$keychain"
+  security import "$dir/distribution.p12" -k "$keychain" -P "$MACOS_DEVELOPER_ID_PASSWORD" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+  security list-keychains -d user -s "$keychain"
+  identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ {print $2}')"
+  if [[ ! "$identity" =~ ^[0-9A-F]{40}$ ]]; then echo "Expected exactly one Developer ID Application signing identity" >&2; exit 1; fi
+  rm -f "$dir/distribution.p12"
+  printf 'MAGTERM_SIGN_IDENTITY=%s\nMAGTERM_REQUIRE_DEVELOPER_ID=1\nMAGTERM_NOTARY_KEY=%s\n' "$identity" "$dir/notary.p8" >> "$GITHUB_ENV"
+elif [[ "$mode" == notarize ]]; then
+  : "${MAGTERM_NOTARY_KEY:?}" "${MACOS_NOTARY_KEY_ID:?}" "${MACOS_NOTARY_ISSUER_ID:?}"
+  file="${2:?archive}"
+  result="$(xcrun notarytool submit "$file" --key "$MAGTERM_NOTARY_KEY" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER_ID" --wait --output-format json)"
+  if [[ "$(jq -r .status <<< "$result")" != Accepted ]]; then
+    echo "Apple notarization was not accepted (submission $(jq -r .id <<< "$result"))" >&2
+    exit 1
+  fi
+  echo "Apple notarization accepted"
+elif [[ "$mode" == cleanup ]]; then
+  : "${RUNNER_TEMP:?}"
+  dir="$RUNNER_TEMP/magterm-signing"
+  if [[ -e "$dir/release.keychain-db" ]]; then security delete-keychain "$dir/release.keychain-db" || true; fi
+  rm -rf "$dir"
+else
+  echo "prepare | notarize ARCHIVE | cleanup" >&2
+  exit 1
+fi

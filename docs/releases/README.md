@@ -11,7 +11,7 @@
 5. Release 工作流固定解析 tag SHA，复用 macOS/Linux CI；release gate 增加真实 CLI/MCP smoke 和浏览器回归，再从相同 SHA 构建 5 个制品。公开前验证版本、macOS 签名完整性、SHA256、manifest、上传清单、大小及 GitHub 资产 SHA256 digest。完整草稿校验后才切换公开 Latest；失败草稿不公开，人工检查或删除后可手动重跑该 tag。不得覆盖公开 Release。工作流全局并发组串行，GitHub Actions 仅保留一个等待中的运行，勿同时发多版。每次公开前再检查版本单调性。
 6. 客户端六小时 ETag 检查、打开控制台或手动检查保持原状。升级弹窗按需读取当前至目标版本的公开正式说明（按版本倒序），设置里的更新历史支持最近 10/20/50/100 个版本；API 查询失败时明确提示，仅保留已知目标说明，不编造优化内容。无说明的历史版本如实显示。查询最多扫描 1000 条发布记录，超出范围明确提示。
 
-发布资产 `release-manifest.json` 记录版本、tag、commit、上一版本、CI run ID、说明 SHA256 及五个制品的大小和 SHA256。 `release-notes.md` 是公开说明原文；`SHA256SUMS.txt` 覆盖制品、说明和 manifest。签名沿用现有打包方式，CI 没有 Apple 证书时仍为 ad-hoc；已有团队签名 App 不会被不匹配签名覆盖。正式 Developer ID 分发与公证需独立配置，不能以此流程宣称已公证。
+发布资产 `release-manifest.json` 记录版本、tag、commit、上一版本、CI run ID、说明 SHA256 及五个制品的大小和 SHA256。 `release-notes.md` 是公开说明原文；`SHA256SUMS.txt` 覆盖制品、说明和 manifest。v0.x 保留原有开发分发渠道。自 v1.0.0 起，正式发布必须使用 Developer ID Application 签名、Hardened Runtime、可信时间戳及 Apple 公证；App 必须 staple/validate 并通过 spctl，两个 macOS CLI 制品也必须签名及公证。缺少配置在打 Tag 前拒绝，实际签名或公证失败在 CI 中拒绝公开。已有团队签名 App 不会被不匹配签名覆盖。
 
 不引入额外 AI API、发布服务器或发布仓库。现有 GitHub 仓库为唯一发布源。任何失败均不应通过重打已发布 tag 或覆盖已发布制品修复。
 
@@ -22,3 +22,13 @@
 - 当 Endpoint/Relay 独立制品进入产品后，先更新发布资产权威清单、目标平台矩阵、签名/校验、可信接入引导及 manifest 测试，再允许公开。当前五个制品及说明/manifest/SHA256 规则不变，不提前宣布新增制品。
 - 新执行契约、连接协商版本、节点身份迁移、双边授权、K1–K10、跨版本兼容、未知结果和升级/回退证据进入发版门禁；公开 MCP Protocol 1.0 目录仍锁定。安全不兼容或迁移不可回退时阻止发布或明确升级限制。
 - 实际 GitHub 新流程首次发版、Apple 正式签名和公证仍待完成；不能用本地模拟代替公开发布。详见 [路线图](../roadmap.md)、[执行契约](../execution-contract.md)、[在线升级](../online-upgrade.md)。
+
+
+## v1 正式分发凭据（仓库 Secrets，不写入源码）
+
+- MACOS_DEVELOPER_ID_P12：Developer ID Application 证书及对应私钥的 PKCS#12 文件，Base64 编码。
+- MACOS_DEVELOPER_ID_PASSWORD：PKCS#12 导出密码。
+- MACOS_NOTARY_API_KEY_P8：Apple 公证 API 私钥文件，Base64 编码。
+- MACOS_NOTARY_KEY_ID 与 MACOS_NOTARY_ISSUER_ID：相应 API Key ID 与 Issuer ID。
+
+由证书所有者通过 GitHub 仓库 Settings → Secrets and variables → Actions 配置，不通过聊天、日志、提交或命令回显传递私钥。CI 使用一次性 keychain 与私有临时文件，始终清理，不上传签名材料。Apple Development 证书不能代替 Developer ID Application；签名配置齐全也不等于实际已公证，必须以 CI 中 Apple Accepted、stapler、spctl 和资产校验的实际证据为准。

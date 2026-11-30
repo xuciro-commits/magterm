@@ -77,6 +77,12 @@ magterm desktop --tray                                    # 仅启动轻量菜�
 magterm dashboard                                         # 在系统浏览器中打开 Web 控制台
 ```
 
+## 停止与解除接入
+
+macOS：先在控制台结束任务、会话，再执行 `magterm uninstall --disconnect`，通过原有授权接口撤销网关客户端、停止受管隧道、恢复能够安全恢复的宿主配置并卸载 LaunchAgent。用户已修改的配置冲突会保留并提示；保留数据与审计。仅停止安装服务可使用 `magterm uninstall`，不解除客户端授权；MCP 不会自动重新安装。关闭桌面应用后可手动删除 App 和自身 CLI 链接；如需保留历史，不删除数据目录。未通过 LaunchAgent 启动的手工 serve 由原启动方或进程管理器停止。Linux 使用现有进程管理器。
+
+终端卡片支持按需遥测，实际指标缺失则显示未知。直接 sudo 开关仅在目标 OS 已允许非交互 sudo 时启用；不接收或保存管理员密码，不限制任意 Shell 的所有提权路径，也不是 OS 沙箱。
+
 ## 核心架构与五个执行原语
 
 现有已实现的是 Local、免装 SSH 与远端网关代理；以下是联合评审的四层目标架构，Execution Contract / Endpoint / Relay 尚待分阶段落地：

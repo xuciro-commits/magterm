@@ -74,26 +74,40 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Discover stable Apple Developer signing identity so TCC grants survive all future rebuilds
-SIGN_LINE="$(security find-identity -v -p codesigning 2>/dev/null | grep -E '"(Developer ID Application|Apple Development):' | head -n 1 || true)"
+# Developer builds may use a local development identity; official builds
+# explicitly pin the imported Developer ID Application certificate.
+IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+if [[ -n "${MAGTERM_SIGN_IDENTITY:-}" ]]; then
+  SIGN_LINE="$(printf '%s\n' "$IDENTITIES" | awk -v id="$MAGTERM_SIGN_IDENTITY" '$2==id {print}')"
+  if [[ -z "$SIGN_LINE" ]]; then echo "Requested signing identity is unavailable" >&2; exit 1; fi
+else
+  SIGN_LINE="$(printf '%s\n' "$IDENTITIES" | grep -E '"(Developer ID Application|Apple Development):' | head -n 1 || true)"
+fi
+SIGN_OPTIONS=()
+if [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
+  if [[ -z "${MAGTERM_SIGN_IDENTITY:-}" || "$SIGN_LINE" != *'"Developer ID Application:'* ]]; then
+    echo "Official distribution requires an explicit Developer ID Application identity" >&2; exit 1
+  fi
+  SIGN_OPTIONS=(--options runtime --timestamp)
+fi
 if [[ -n "$SIGN_LINE" ]]; then
   SIGN_HASH="$(echo "$SIGN_LINE" | awk '{print $2}')"
   SIGN_CN="$(echo "$SIGN_LINE" | sed -E 's/.*"([^"]+)".*/\1/')"
   TEAM_ID="$(security find-certificate -c "$SIGN_CN" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | sed -nE 's/.*OU *= *([A-Z0-9]+).*/\1/p' | head -n 1)"
   if [[ -n "$TEAM_ID" ]]; then
     REQ="designated => identifier \"${BUNDLE_ID}\" and anchor apple generic and certificate leaf[subject.OU] = \"${TEAM_ID}\""
-    codesign --force --sign "$SIGN_HASH" -r="$REQ" "$STAGE_APP"
-    codesign --force --sign "$SIGN_HASH" --identifier "$BUNDLE_ID" -r="$REQ" "$TMP_BIN"
-    echo "Signed ${APP_NAME}.app with ${SIGN_CN} (Team ${TEAM_ID}, persistent TCC requirement)"
+    codesign --force --sign "$SIGN_HASH" "${SIGN_OPTIONS[@]}" -r="$REQ" "$STAGE_APP"
+    codesign --force --sign "$SIGN_HASH" "${SIGN_OPTIONS[@]}" --identifier "$BUNDLE_ID" -r="$REQ" "$TMP_BIN"
+    echo "Signed ${APP_NAME}.app (Team ${TEAM_ID})"
   else
+    if [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then echo "Cannot verify distribution team" >&2; exit 1; fi
     codesign --force --sign "$SIGN_HASH" "$STAGE_APP"
     codesign --force --sign "$SIGN_HASH" --identifier "$BUNDLE_ID" "$TMP_BIN"
-    echo "Signed ${APP_NAME}.app with ${SIGN_CN}"
   fi
 else
   codesign --force --sign - --identifier "$BUNDLE_ID" "$STAGE_APP"
   codesign --force --sign - --identifier "$BUNDLE_ID" "$TMP_BIN"
-  echo "Warning: No Apple Developer identity found; signed ad-hoc (TCC may re-prompt after rebuild)"
+  echo "Warning: local/ad-hoc build (TCC may re-prompt after rebuild)"
 fi
 
 codesign --verify --deep --strict "$STAGE_APP"

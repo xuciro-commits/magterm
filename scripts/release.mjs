@@ -12,6 +12,10 @@ export function compare(a,b){
  for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]>y[i]?1:-1;
  return 0;
 }
+export const signingSecrets=["MACOS_DEVELOPER_ID_P12","MACOS_DEVELOPER_ID_PASSWORD","MACOS_NOTARY_API_KEY_P8","MACOS_NOTARY_KEY_ID","MACOS_NOTARY_ISSUER_ID"];
+export function missingSigningSecrets(tag,names){
+ return compare(tag,"v1.0.0")>=0?signingSecrets.filter(name=>!names.includes(name)):[];
+}
 export const artifacts=["Magterm-macos-arm64.zip","magterm-darwin-arm64.tar.gz","magterm-darwin-amd64.tar.gz","magterm-linux-arm64.tar.gz","magterm-linux-amd64.tar.gz"];
 const run=(cmd,args)=>execFileSync(cmd,args,{encoding:"utf8",maxBuffer:16<<20}).trim();
 const git=(...args)=>run("git",args);
@@ -90,6 +94,11 @@ function main(){
   if(git("rev-parse","origin/main")!==sha)throw Error("先将已审阅的提交推送 main");
   verifyBase(from,sha);
   if(git("tag","--list",tag))throw Error("tag 已存在，禁止覆盖");
+  if(compare(tag,"v1.0.0")>=0){
+   const names=JSON.parse(gh("secret","list","--json","name")).map(x=>x.name);
+   const missing=missingSigningSecrets(tag,names);
+   if(missing.length)throw Error("正式发行签名/公证门禁缺少 GitHub Secrets: "+missing.join(", "));
+  }
   // Wait for the ordinary main CI for precisely this commit; Release reruns
   // the reusable CI gate against the resolved tag as well.
   const runs=JSON.parse(gh("run","list","--workflow","ci.yml","--commit",sha,"--event","push","--limit","20","--json","databaseId,status,conclusion,headSha"));
