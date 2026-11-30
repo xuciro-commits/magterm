@@ -1,76 +1,33 @@
-# Magterm 产品与架构总纲
+# Magterm 个人版 · 产品设计
 
-本文是长期产品定位、边界与设计原则的权威来源。当前实现以代码、候选 SHA 与真实验收为准；下述 Unified Execution Fabric 是评审目标，不是已实现的 Relay。内部契约见 [Execution Contract v1](execution-contract.md)，主动接入见 [Relay RFC](relay-architecture.md)，交付状态见 [roadmap.md](roadmap.md)。
+Magterm 是个人 AI 执行网关：把用户拥有或获准访问的真实机器与工具交给 AI 使用。智能与决策属于 AI 客户端，路由与执行记录属于 Magterm，真实进程、浏览器和桌面属于目标机器。
 
-## 1. 产品定位
-
-**Magterm — Universal Execution Gateway for AI（面向 AI 的通用执行资源网关）。**
-
-Magterm 让用户在自己拥有或获准使用的真实计算环境中执行任意兼容 AI 的工作，不要求把模型、数据、工具和机器绑定到同一厂商。Agent 持有智能与决策；Gateway 持有身份、授权、发现、执行路由和审计；Terminal 持有真实 OS 进程与执行证据。
-
-本轮架构方向称为 **Unified Execution Fabric（统一执行资源网络）**。当电脑、服务器、路由器、Android 手机与工业边缘终端（工业 PDA、AGV 车载机、摄像头网关）全部抽象为统一的执行节点后，大量碎片化的专用 App 可被「AI 编排 + 原子命令固化为 Skill/工具」直接替代。
-
-- 尊重原生 Shell、PTY、字节流、退出码、信号、任务和断线恢复，不假装机器共享文件系统、账户或桌面。
-- 不做聊天宿主、推理网关、IDE、虚拟网络/VPN、通用远程桌面系统或大型计算调度器；不强制容器，也不要求 SSH 节点预装 Magterm。
-- 单仓库、按角色构建，轻量优先，复用成熟 OS/网络标准；不为了零依赖牺牲安全。桌面与 Web 共用管理面，关闭窗口不影响后台执行。
-
-## 2. 四层终态架构
+## 架构
 
 ```text
-Intelligence      ChatGPT / Gemini / Claude / 其他 AI
-                         | stable MCP Protocol 1.0
-Gateway          Controller · Magterm
-                 exec / session / io / jobs / nodes
-                 Identity · Policy · Registry · Jobs · Resources · Audit
-                         | Execution Contract v1
-Access           Local backend | SSH backend | Endpoint backend (含 Android / 边缘端)
-                 IPC            SSH / ADB     Relay / HTTPS
-                         |
-Execution        原生 Executor / 免装 SSH 监督器 / 轻量 Endpoint
-                 电脑、服务器、路由器、容器、Android 手机/工业 PDA、AGV、边缘与集群节点
+ChatGPT / Gemini / Codex / Claude
+        | MCP Protocol 1.0
+Magterm · exec / session / io / jobs / nodes
+        | Local / SSH / Reliable SSH / 远端网关
+目标机器 · Shell / Agent Browser / Cua Driver / MCP / Skills
 ```
 
-部署角色：Controller（AC，控制台）内嵌本机 Endpoint；独立 Endpoint 是轻量执行端（Unix 单二进制或极薄 Android 原生壳）；Relay 只承载不可信网络中的密文字节流，拥有易失路由状态但无持久业务权威。Local、SSH、Endpoint 是后端适配，Relay 是 Transport。保留现有兼容路径，不因目标架构删掉正在使用的能力。
+本机直接执行；能够 SSH 的机器免装接入；无法直接 SSH 时保留已授权的远端网关和转发路径，见 [网关路由](gateway-routing.md)。网关转发是个人版的通信能力，不是企业资源调度器。保留真实字节、退出码、信号、任务与续读；断网不得伪造成功或自动重放未知结果。
 
-五概念正交：Node 是稳定资源身份；Transport 是通信；Executor 是原生执行；Capability 是真实能力；Policy 是有效授权。身份不随接入方式变化；任务不能因换路由被重放。内部操作与 K1–K10 不变量以 [执行契约](execution-contract.md) 为准。
+不做聊天宿主、模型网关、企业组织治理、中央资源池、独立 Endpoint 或工业设备管理。企业版设计不在本仓库维护。五个公开工具及 Protocol 1.0 保持稳定，复用原生 Shell、OpenSSH、SQLite、现有任务与 MCP 生命周期。
 
-## 3. 用户无心智负担
+## 个人使用
 
-| 主视图 | 用户关心什么 | 主要操作 |
-| --- | --- | --- |
-| 智能体 | 谁在使用 | 接入、连接证据、启停、授权、必要时重启 |
-| 终端 | 在哪里执行 | 添加机器、邀请接入（规划）、按需遥测、目录范围、管理员权限开关 |
-| 资源库 | 有什么能力 | MCP、Skills、Programs 的发现、启停、分配、版本、详情 |
+用户管理自己的 AI 客户端、终端、资源库和设置。Workspace 只是路径作用域。默认静默执行仅限已授权的节点和账户；完整 Shell 等价于 OS 账户权限，不是沙箱。保留显式接入、撤销、OS 权限、配置恢复与本地执行记录。
 
-Workspace 是路径/项目作用域，默认 `~`，不是节点或额外主导航。默认 Auto 静默是**授权后的执行体验**，不是授权方式；用户通过确定性控制面配置节点、路径、资源与 OS 权限。
+资源库收录 MCP、Skills 和原生程序。内置工具自动发现、按需检查，使用上游运行时：
 
-- **长期自有设备**：首次显式信任控制台，以后单点管理；每个终端提供单一「管理员权限」开关（首次按需验密，之后随手开关）。
-- **临时协助设备**：首次确认执行范围、期限、账户和退出方式，默认 2 小时、禁止提权、禁止自动授予所有智能体；`Ctrl+C` 或「结束协助」立即撤销。
-- **Terminal Card**：只表达身份、连接/剩余期限、真实延迟、硬件摘要、按需遥测（打开页签采集一次 + 单卡刷新）、管理员权限与必要操作。不展示 NAT/心跳等网络黑话，不以绿色状态掩盖证据不足。
+- Terminal：原生 Shell 与 PTY。
+- Browser：Agent Browser 原生 CLI，使用目标机器的浏览器和独立任务会话；登录状态由浏览器自己管理。
+- Desktop：Cua Driver，优先后台 AX 操控，系统权限由用户授权。
 
-## 4. 接入、授权与安全
+内置能力表示 Magterm 提供发现、使用入口与指南，不表示第三方二进制随安装包分发。未安装时显示实际状态，不隐式安装。不为每个 CLI 复制一套协议，不建立企业浏览器身份库。
 
-节点接入、智能体授权、资源授权、OS 权限是独立事件。**有效权限 = Controller Grant ∩ Endpoint Owner Policy ∩ OS 权限 ∩ 能力**。
+## 工程与发布
 
-- 完整 Shell 等价于 OS 账户权限；非 root 沙箱设备（如 Android 未 Root 终端）天然具备 OS 级最小权限边界，不虚构 `sudo` 能力。
-- 本地宿主接入保持一键写入、三方冲突保护、回滚与手动兜底；不静默覆盖用户配置。
-- 后台桌面操作优先 AX，不抢占鼠标；中继双向身份认证与端到端保密为硬边界，Relay 不具备执行权。
-
-## 5. 统一资源模型
-
-| 类型 | 本质 |
-| --- | --- |
-| MCP | 可调用结构化能力 |
-| Skills | 工作方法及固化命令流（可将现场试通的设备命令一键固化复用） |
-| Programs | 终端实际程序（含工业/移动设备的薄 CLI 硬件桥接） |
-
-三层所有权：Agent 自有、网关共享、终端自有；项目横切。仅用户主动触发时扫描导入，默认关闭、不自动分配；终端资源只经已有权限与执行契约接入。
-
-## 6. 稳定公开协议与现有基线复用
-
-- **五原语锁定**：`exec / session / io / jobs / nodes` 保持 MCP Protocol 1.0；普通升级、节点/资源变化及内部契约重构不破坏公开 Schema。
-- **复用已有稳定子系统**：后续接入新后端（含 Endpoint / Relay / Android）必须直接复用现有的任务与 RPC 生命周期、统一资源运行态（租约与版本历史）、可逆宿主接入与按需遥测，**绝不复制第二套任务、权限或资源模型**。具体实现细节以代码及对应子系统测试为准，不在总纲重复维护。
-
-## 7. 工程、发布与升级
-
-先收口当前修改形成可回退基线，再按阶段推进；第一阶段不动现有 SQLite `nodes` 表，不重写 Shell/PTY/ControlMaster/BusyBox 监督器。一个功能一个可独立验收提交，发布门禁见 [发布规范](releases/README.md)，在线不停机升级见 [在线升级](online-upgrade.md)。
+保持 Go 核心轻量，日常定点测试，真实客户端、跨节点与发版验收按风险扩大。发布见 [发布规范](releases/README.md)，升级见 [在线升级](online-upgrade.md)，当前工作见 [路线](roadmap.md)。

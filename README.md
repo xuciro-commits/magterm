@@ -32,7 +32,7 @@
 3. **权限由用户决定**：默认 Auto 静默仅在已授权范围内生效。节点、资源、目录、OS 权限独立控制，不依赖提示词或假设目录限制就是沙箱。
 4. **轻量、真实、可验证**：复用原生 Shell、PTY、OpenSSH、系统 SQLite 与原生 AppKit/WKWebView；分发体积和内存以候选实测为准。
 
-长期架构方向：**Unified Execution Fabric（统一执行资源网络）**。目标是让用户拥有或明确获准使用的计算设备通过 Local、SSH 或主动接入成为标准执行节点。Relay 是规划中的网络承载，尚未交付；不是 VPN，不提供绕过所有者授权的执行能力。
+Magterm 是个人 AI 执行网关。本机、免装 SSH 与远端网关转发均保留；企业版的组织治理与统一资源网络不在本项目维护。
 
 ## 界面实拍与动态演示
 
@@ -85,20 +85,17 @@ macOS：先在控制台结束任务、会话，再执行 `magterm uninstall --di
 
 ## 核心架构与五个执行原语
 
-现有已实现的是 Local、免装 SSH 与远端网关代理；以下是联合评审的四层目标架构，Execution Contract / Endpoint / Relay 尚待分阶段落地：
+现有执行架构：
 
 ```text
-Intelligence   ChatGPT / Gemini / Claude / 其他 AI
-                         | MCP Protocol 1.0
-Gateway        Magterm · exec / session / io / jobs / nodes
-               Identity · Policy · Registry · Jobs · Resources · Audit
-                         | Execution Contract v1
-Access         Local | SSH | Endpoint (Relay transport)
-                         |
-Execution      电脑 / 服务器 / 容器 / 边缘设备 / NAS
+AI Client      ChatGPT / Gemini / Claude / Codex
+                        | MCP Protocol 1.0
+Magterm        exec / session / io / jobs / nodes
+                        | Local / SSH / Reliable SSH / 远端网关
+Terminal       Shell / Agent Browser / Cua Driver / MCP / Skills
 ```
 
-Controller 内嵌本机 Endpoint，SSH 保持免安装；Relay 不承担命令、授权或任务管理。节点稳定身份与接入方式分离，临时协助具有独立租约和本地授权，具体能力以实测为准。详见 [产品设计](docs/design.md)、[执行契约](docs/execution-contract.md)、[Relay RFC](docs/relay-architecture.md)、[研发路线](docs/roadmap.md)。
+优先免装 SSH；无法直接 SSH 时保留已授权的远端网关、SSH 转发和既有网络路径。详见 [产品设计](docs/design.md)、[网关路由](docs/gateway-routing.md)、[研发路线](docs/roadmap.md)。
 
 | 原语 | 语义对标 | 能力说明 |
 | :--- | :--- | :--- |
