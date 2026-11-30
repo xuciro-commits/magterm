@@ -51,3 +51,9 @@
 5. **阶段 5 — 编译上线与实测闭环**：执行 `make upgrade` 原位上线新版 `Magterm.app`，通过 `magterm` MCP 实测调用 `/healthz`、`GET /api/v1/update`、`POST /api/v1/update/check` 验证线上状态与前端资产生效。
 
 0.8.9 安全收口：发布必须具有 SHA256SUMS.txt；实际 macOS App 升级验证候选完整签名，若当前 App 为团队证书签名，则候选必须满足当前 designated requirement，拒绝签名降级造成 TCC 权限丢失。端口托管不等同于所有请求零延迟；真实换血需持续请求实测。
+
+### 公开 Release 实测与界面修正
+
+在隔离 launchd 服务中使用 GitHub 正式发布的 v0.8.8 App 与 v0.8.9 Release 资产进行真实在线升级。325 次新连接健康探测全部成功（P95 2 ms、最大 33 ms），111 次连续 MCP 调用成功，原 stdio 桥进程 PID 不变、五原语目录相同；运行中 Shell 任务完成后才切换。以上是单机单次实测，不是所有网络/负载场景的保证。
+
+旧版 UI 实测按钮未触发升级请求：调用 api 时误用 fetch options 参数；快速换血时 UI 未观察到 restarting 且未重载。修正 POST JSON 调用、比较实际 current 版本与上次快照、轮询失败续试及同标签页重载。前端单独通过可控快照序列测试；不将它描述为旧版 UI 实测通过。公开包为 ad-hoc 签名，团队签名生产 App 必须使用匹配签名的制品，不为测试而降级用户权限。

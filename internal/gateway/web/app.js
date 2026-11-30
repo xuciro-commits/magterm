@@ -2686,6 +2686,7 @@ $("resource-discover-import").onclick=async()=>{
 let updateState = null;
 let updatePollTimer = null;
 let updateWaitingReload = false;
+let updateReloadIssued = false;
 
 function formatBytesSpeed(bps) {
   if (!bps || bps <= 0) return "";
@@ -2716,7 +2717,7 @@ function openUpdateModal(u) {
   $("update-modal-title").textContent = u.name || ("发现新版本 v" + u.latest);
   $("update-modal-ver").textContent = "v" + u.current + " → v" + u.latest;
   const sizeStr = u.asset_size ? ((u.asset_size / 1e6).toFixed(1) + " MB · ") : "";
-  const modeStr = u.socket_activated ? "launchd 端口托管已启用，切换期间零断连，窗口原位刷新" : "空闲时自动无缝替换并重载，窗口原位刷新";
+  const modeStr = u.socket_activated ? "launchd 端口托管已启用，切换期间请求可能等待，窗口原位刷新" : "空闲时自动替换并重载，窗口原位刷新";
   $("update-modal-meta").textContent = sizeStr + modeStr;
   $("update-modal-notes").textContent = u.notes || "本次更新包含稳定性与性能优化。";
   const link = $("update-modal-link");
@@ -2731,37 +2732,50 @@ function openUpdateModal(u) {
   b.hidden = false;
 }
 
-function waitForUpgradedDaemon(prevVer) {
-  if (updateWaitingReload) return;
+function reloadAfterVersionChange(version, expected) {
+  if (updateReloadIssued) return;
+  updateReloadIssued = true;
+  if (expected && version === expected) {
+    try { sessionStorage.setItem("magterm_just_upgraded", version); } catch {}
+  }
+  location.reload();
+}
+
+function acceptUpdateSnapshot(u) {
+  if (updateReloadIssued || !u) return;
+  const prev = updateState;
+  // The new daemon can already be idle before restarting is observed.
+  if (prev?.current && u.current && prev.current !== u.current) {
+    reloadAfterVersionChange(u.current, prev.latest);
+    return;
+  }
+  updateState = u;
+  renderUpdateButton(u);
+  scheduleUpdatePoll(u);
+}
+
+function waitForUpgradedDaemon(prevVer, expected) {
+  if (updateWaitingReload || updateReloadIssued) return;
   updateWaitingReload = true;
   const started = Date.now();
-  const poll = () => {
-    fetch("/healthz", { cache: "no-store" })
-      .then(r => (r.ok ? r.json() : null))
-      .then(h => {
-        if (h && h.version && h.version !== prevVer) {
-          try { sessionStorage.setItem("magterm_just_upgraded", h.version); } catch {}
-          location.reload();
-          return;
-        }
-        if (Date.now() - started < 45000) setTimeout(poll, 400);
-        else { updateWaitingReload = false; refreshUpdateStatus(); }
-      })
-      .catch(() => {
-        if (Date.now() - started < 45000) setTimeout(poll, 400);
-        else { updateWaitingReload = false; refreshUpdateStatus(); }
-      });
+  const poll = async () => {
+    try {
+      const response=await fetch("/healthz", {cache:"no-store",signal:AbortSignal.timeout(3000)});
+      const h=response.ok?await response.json():null;
+      if(h?.status==="ok"&&h.version&&h.version!==prevVer){
+        reloadAfterVersionChange(h.version,expected);
+        return;
+      }
+    } catch {}
+    if(Date.now()-started<45000&&!updateReloadIssued)setTimeout(poll,400);
+    else {updateWaitingReload=false;if(!updateReloadIssued)refreshUpdateStatus()}
   };
-  setTimeout(poll, 300);
+  setTimeout(poll,300);
 }
 
 function triggerUpdateApply(when) {
-  api("/update/apply", { method: "POST", body: JSON.stringify({ when }) })
-    .then(u => {
-      updateState = u;
-      renderUpdateButton(u);
-      scheduleUpdatePoll(u);
-    })
+  api("/update/apply", "POST", { when })
+    .then(acceptUpdateSnapshot)
     .catch(e => {
       showError(e);
       refreshUpdateStatus();
@@ -2770,11 +2784,11 @@ function triggerUpdateApply(when) {
 
 function scheduleUpdatePoll(u) {
   clearTimeout(updatePollTimer);
-  if (!u) return;
+  if (!u || updateReloadIssued) return;
   if (["downloading", "verifying", "waiting"].includes(u.state)) {
     updatePollTimer = setTimeout(refreshUpdateStatus, 700);
   } else if (u.state === "restarting") {
-    waitForUpgradedDaemon(u.current);
+    waitForUpgradedDaemon(u.current,u.latest);
   }
 }
 
@@ -2801,7 +2815,7 @@ function renderUpdateButton(u) {
     label.textContent = "正在无缝切换…";
     btn.title = "新版本 v" + u.latest + " 接管端口后将自动原位刷新";
     btn.onclick = null;
-    waitForUpgradedDaemon(u.current);
+    waitForUpgradedDaemon(u.current,u.latest);
     return;
   }
   if (u.state === "waiting") {
@@ -2827,12 +2841,13 @@ function renderUpdateButton(u) {
 function refreshUpdateStatus() {
   if (!me?.admin) return;
   api("/update")
-    .then(u => {
-      updateState = u;
-      renderUpdateButton(u);
-      scheduleUpdatePoll(u);
-    })
-    .catch(() => {});
+    .then(acceptUpdateSnapshot)
+    .catch(() => {
+      if(!updateReloadIssued&&["downloading","verifying","waiting","restarting"].includes(updateState?.state)){
+        clearTimeout(updatePollTimer);
+        updatePollTimer=setTimeout(refreshUpdateStatus,700);
+      }
+    });
 }
 
 if ($("update-modal-cancel")) $("update-modal-cancel").onclick = closeUpdateModal;
@@ -2843,6 +2858,6 @@ try {
   const upgraded = sessionStorage.getItem("magterm_just_upgraded");
   if (upgraded) {
     sessionStorage.removeItem("magterm_just_upgraded");
-    setTimeout(() => toast("已无缝升级至 v" + upgraded), 400);
+    setTimeout(() => toast("已更新至 v" + upgraded), 400);
   }
 } catch {}

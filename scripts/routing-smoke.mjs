@@ -257,6 +257,28 @@ try {
   console.log("PASS: Skills tab, per-agent assignment and enable toggle reflected in actual agent discovery");
   console.log("PASS: library tabs, search, binding switches, per-agent assignment, compatibility report, detail actions, no page errors");
   console.log("PASS: real agent invocation, selected local terminal, outward bird, waiting packet, returned bird, route ledger, navigation, no page errors");
+  // Only the update response sequence is controlled: use the real browser
+  // code and verify its request method, body and navigation.
+  let updateFixture={current:"0.8.9",latest:"0.8.10",state:"found",can_apply:true,socket_activated:true};
+  let applied=0;
+  await page.route("**/api/v1/update",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)}));
+  await page.route("**/api/v1/update/apply",async r=>{
+    assert.equal(r.request().method(),"POST");assert.deepEqual(r.request().postDataJSON(),{when:"idle"});applied++;
+    updateFixture={...updateFixture,state:"waiting",busy_jobs:1};
+    await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(updateFixture)});
+    setTimeout(()=>{updateFixture={current:"0.8.10",latest:"0.8.10",state:"idle",can_apply:true}},250);
+  });
+  await page.locator("#refresh").click();
+  await page.locator("#update-btn").waitFor({state:"visible"});
+  await page.locator("#update-btn").click();
+  const reloaded=page.waitForEvent("framenavigated",f=>f===page.mainFrame());
+  await page.locator("#update-modal-apply").click();
+  await reloaded;
+  assert.equal(applied,1);
+  await page.locator('.nav[data-panel="clients"]').waitFor();
+  await page.locator("#update-btn").waitFor({state:"hidden"});
+  console.log("PASS: upgrade button sends POST JSON, fast switch reloads same tab");
+
 } finally {
   if(browser) await browser.close();
   if(rpcFixture){rpcFixture.closeAllConnections();await new Promise(ok=>rpcFixture.close(ok));}
