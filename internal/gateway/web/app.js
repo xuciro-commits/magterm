@@ -195,7 +195,15 @@ let currentPanel = "", currentView = "";
 function setNavDisclosure(button, open) {
   button.setAttribute("aria-expanded", String(open));
   const child = $(button.getAttribute("aria-controls"));
-  if (child) child.hidden = !open;
+  if (!child) return;
+  if (open) {
+    child.hidden = false;
+    void child.offsetHeight;
+    child.classList.add("open");
+  } else {
+    child.classList.remove("open");
+    child.hidden = true;
+  }
 }
 for (const b of document.querySelectorAll(".nav-disclosure")) b.onclick = () => setNavDisclosure(b,b.getAttribute("aria-expanded")!=="true");
 function syncNavigation() {
@@ -221,14 +229,31 @@ function syncNavigation() {
     }
   }
 }
+const NODE_SCOPED_PANELS = new Set(["workspaces", "jobs", "overview", "playground", "desktop"]);
+function triggerEnterMotion(el) {
+  if (!el || el.hidden) return;
+  el.classList.remove("mt-enter");
+  void el.offsetWidth;
+  el.classList.add("mt-enter");
+}
 function panel(name, view="") {
   if (["clients", "gateway", "desktop", "capabilities"].includes(name) && !me?.admin) {name="overview";view="";}
+  const prevPanel = currentPanel;
+  const prevView = currentView;
   currentPanel=name;
   currentView=name==="workspaces"?(view==="directories"?"directories":""):name==="capabilities"?(view||"mcp"):"";
-  for (const el of document.querySelectorAll(".panel")) el.hidden = el.id !== name;
-  $("terminal-nodes").hidden=currentView==="directories"&&name==="workspaces";
-  $("terminal-directories").hidden=!(name==="workspaces"&&currentView==="directories");
+  for (const el of document.querySelectorAll(".panel")) {
+    const show = el.id === name;
+    el.hidden = !show;
+    if (show && (prevPanel !== name || prevView !== currentView)) triggerEnterMotion(el);
+  }
+  const showDirs = name==="workspaces" && currentView==="directories";
+  $("terminal-nodes").hidden = showDirs;
+  $("terminal-directories").hidden = !showDirs;
+  if (name === "workspaces" && prevView !== currentView) triggerEnterMotion(showDirs ? $("terminal-directories") : $("terminal-nodes"));
   if(name==="capabilities")selectLibraryTab(currentView);
+  const sw = $("node-switcher-wrap");
+  if (sw) sw.hidden = !NODE_SCOPED_PANELS.has(name);
   syncNavigation();
   clearError();
   if (name === "workspaces" || name === "gateway") { refreshFleet(true).catch(() => {}); if (name === "workspaces" && currentView !== "directories") refreshNodeTelemetry(); }
@@ -254,8 +279,11 @@ function syncActiveNodeChrome() {
   $("active-node-dot").className = "node-dot " + (!info || info.online ? (isRemote ? "remote" : "online") : "offline");
   $("daemon-pill").classList.toggle("is-remote", isRemote);
   $("daemon-label").textContent = isRemote
-    ? ("远端 " + (info?.ssh_target || info?.url || activeNode))
-    : ("网关 " + (location.host || "127.0.0.1:18780"));
+    ? ("当前设备 · " + (info?.label || activeNode))
+    : "本机服务运行中";
+  $("daemon-pill").title = isRemote
+    ? ("当前操作远端：" + (info?.ssh_target || info?.url || activeNode) + "（点击管理网关）")
+    : ("本机网关 " + (location.host || "127.0.0.1:18780") + "（点击查看远程入口）");
   $("ws-layer-node").textContent = activeNode;
   $("remote-context-bar").hidden = !isRemote;
   if (isRemote) {
@@ -932,7 +960,7 @@ function selectNodeMode(m) {
 
 function resetNodeEditor() {
   $("node-editing-id").value = "";
-  $("node-editor-title").textContent = "挂载远端计算节点";
+  $("node-editor-title").textContent = "添加远端设备";
   $("node-name").disabled = false;
   $("node-form").reset();
   $("node-default-cwd").value = "~";
@@ -2567,6 +2595,7 @@ function selectLibraryTab(tab){
  $("cap-skills-pane").hidden=tab!=="skills";
  $("cap-compat-pane").hidden=tab!=="compat";
  $("cap-advanced").hidden=tab==="compat"||tab==="skills";
+ triggerEnterMotion(tab==="agents"?$("cap-agent-pane"):tab==="skills"?$("cap-skills-pane"):tab==="compat"?$("cap-compat-pane"):$("cap-library-pane"));
  if(capData){renderCapabilityBindings();if(tab==="skills")renderSkillsLibrary();if(tab==="mcp")renderSharedMCP()}
 }
 function resourceRuntimeDetail(resource,target){

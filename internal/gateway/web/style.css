@@ -1191,11 +1191,36 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 .nav-branch { margin-bottom: 2px; }
 .nav-root-row { display:flex; align-items:center; gap:2px; }
 .nav-root-row > .nav { flex:1; min-width:0; }
-.nav-disclosure { flex:0 0 22px; width:22px; height:28px; display:grid; place-items:center; color:var(--muted); border-radius:6px; }
+.nav-disclosure { flex:0 0 22px; width:22px; height:28px; display:grid; place-items:center; color:var(--muted); border-radius:6px; transition:background .15s ease, color .15s ease; }
 .nav-disclosure:hover { background:var(--pill); color:var(--fg); }
-.nav-disclosure svg { width:12px; height:12px; transition:transform .15s; }
+.nav-disclosure svg { width:12px; height:12px; transition:transform .22s cubic-bezier(.34,1.56,.64,1); }
 .nav-disclosure[aria-expanded=true] svg { transform:rotate(90deg); }
-.nav-children { margin-left:15px; padding-left:8px; border-left:1px solid var(--line); }
+.nav-children {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-left: 15px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  transition: grid-template-rows .22s cubic-bezier(.22,1,.36,1), opacity .18s ease;
+}
+.nav-children[hidden] { display: none; }
+.nav-children.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.nav-children-inner {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.nav-children-details {
+  margin-left: 15px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  animation: mt-menu-in .2s cubic-bezier(.22,1,.36,1);
+}
 .nav-child { height:28px; font-size:12px; gap:6px; }
 .nav-parent-active { color:var(--fg); font-weight:600; }
 .nav-section { margin-top:10px; }
@@ -1586,4 +1611,97 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 @media (max-width: 560px) {
   .node-grid { grid-template-columns: 1fr; }
   .node-metrics-row { grid-template-columns: 1fr; gap: 6px; }
+}
+
+
+/* ---- Apple-grade Motion, Desktop Purification & Micro-interactions ---- */
+.native-desktop #logout { display: none; }
+#node-switcher-wrap[hidden] { display: none; }
+
+@keyframes mt-panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes mt-menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes mt-modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes mt-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes mt-pulse-dot {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+
+.mt-enter {
+  animation: mt-panel-in .22s cubic-bezier(.22, 1, .36, 1);
+}
+.editor-card:not([hidden]) {
+  animation: mt-panel-in .2s cubic-bezier(.22, 1, .36, 1);
+}
+.cmdk-backdrop:not([hidden]) {
+  animation: mt-fade-in .16s ease;
+}
+.cmdk-backdrop:not([hidden]) > * {
+  animation: mt-modal-in .22s cubic-bezier(.22, 1, .36, 1);
+}
+
+.nav {
+  position: relative;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease, transform .1s ease;
+}
+.nav::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 99px;
+  background: var(--mark);
+  opacity: 0;
+  transform: scaleY(.4);
+  transition: opacity .18s ease, transform .2s cubic-bezier(.22, 1, .36, 1);
+}
+.nav.selected::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+.nav:active,
+button.primary:active:not(:disabled),
+button.secondary:active:not(:disabled),
+button.quiet:active:not(:disabled),
+.seg:active:not(:disabled) {
+  transform: scale(.985);
+}
+.seg {
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease, transform .1s ease;
+}
+.nav-section summary::after,
+.nav-subgroup summary::after {
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1);
+}
+.node-card {
+  transition: border-color .18s ease, box-shadow .22s ease, transform .18s cubic-bezier(.22, 1, .36, 1);
+}
+.node-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  transform: translateY(-1px);
+}
+.update-pill:not([hidden]) .update-dot {
+  animation: mt-pulse-dot 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }

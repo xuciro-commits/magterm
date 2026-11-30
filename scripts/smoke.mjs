@@ -401,16 +401,16 @@ try {
       await page.locator("#workspace-form button[type=submit]").click();
       await page.locator("#workspace-cards").getByText("web-shell").waitFor();
 
-      // Gateway status entry & Resource Library -> Management -> Desktop Driver
+      // Gateway status entry & Devices -> Screen/Desktop Permissions
       await page.locator("#daemon-pill").click();
       await page.locator("#ts-card").waitFor({ state: "visible" });
-      await page.locator('.nav-disclosure[aria-controls="nav-library"]').click();
-      await page.locator("#nav-library .nav-subgroup summary").click();
+      await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
       await page.locator('.nav[data-panel="desktop"]').click();
       await page.locator("#desktop-list").getByText("Cua Driver").waitFor();
       await page.locator("#desktop-list").getByText("Magterm.app 原生宿主签名").waitFor();
 
-      // Open live interactive PTY session directly from Command Console & interact via stdin
+      // Open live interactive PTY session directly from Developer Tools -> Command Console
+      await page.locator("#nav-observation summary").click();
       await page.locator('.nav[data-panel="overview"]').click();
       await page.locator("#workspace").selectOption("web-shell");
       await page.locator("#quick-new-pty").click();
@@ -420,8 +420,10 @@ try {
       await page.locator("#output").getByText(/WEB_PTY_LIVE_OK/).waitFor();
       await page.locator("#stop-job").click();
 
-      // Observation -> Pure 5-primitive wire inspector
-      await page.locator("#nav-observation summary").click();
+      // Developer Tools -> Pure 5-primitive wire inspector
+      if (await page.locator('.nav[data-panel="playground"]').isHidden()) {
+        await page.locator("#nav-observation summary").click();
+      }
       await page.locator('.nav[data-panel="playground"]').click();
       await page.locator(".tool-item[data-tool=nodes]").click();
       await page.locator("#pg-submit").click();

@@ -58,40 +58,42 @@
       </div>
 
       <nav class="side-scroll" aria-label="主导航">
-        <span class="nav-gl">使用</span>
-        <button type="button" data-panel="clients" data-group="使用" data-crumb="智能体" data-nav-root="true" class="nav admin-only">
+        <span class="nav-gl">工作台</span>
+        <button type="button" data-panel="clients" data-group="工作台" data-crumb="智能体" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>智能体</span>
           <span class="nav-count" id="badge-clients">0</span>
         </button>
-        <div class="nav-branch"><div class="nav-root-row"><button type="button" data-panel="workspaces" data-group="终端" data-crumb="终端" data-nav-root="true" class="nav">
+        <div class="nav-branch"><div class="nav-root-row"><button type="button" data-panel="workspaces" data-group="设备" data-crumb="设备" data-nav-root="true" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M6 6.5h.01M6 13.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          <span>终端</span>
+          <span>设备</span>
           <span class="nav-count" id="badge-infra">1</span>
-        </button><button type="button" class="nav-disclosure" aria-label="展开终端" aria-expanded="false" aria-controls="nav-terminal"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-terminal" hidden><button type="button" data-panel="workspaces" data-group="终端" data-crumb="目录与权限" data-view="directories" class="nav nav-child"><span>目录与权限</span></button><button type="button" data-panel="overview" data-group="终端" data-crumb="命令台" class="nav nav-child">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>命令台</span>
-        </button><button type="button" data-panel="jobs" data-group="终端" data-crumb="任务与会话" class="nav nav-child">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>任务与会话</span>
-          <span class="nav-count" id="badge-jobs">0</span>
-        </button></div></div>
-        <div class="nav-branch admin-only"><div class="nav-root-row"><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="资源库" data-nav-root="true" class="nav admin-only">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3 17 7v6l-7 4-7-4V7zM3 7l7 4 7-4M10 11v6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-          <span>资源库</span><span class="nav-count" id="badge-capabilities"></span>
-        </button><button type="button" class="nav-disclosure" aria-label="展开资源库" aria-expanded="false" aria-controls="nav-library"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-library" hidden><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="Skills" data-view="skills" class="nav nav-child admin-only"><span>Skills</span></button><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><details class="nav-subgroup"><summary>管理与诊断</summary><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="资源库" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button><button type="button" data-panel="desktop" data-group="资源库" data-crumb="桌面驱动" class="nav nav-child admin-only">
+        </button><button type="button" class="nav-disclosure" aria-label="展开设备" aria-expanded="false" aria-controls="nav-terminal"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-terminal" hidden><div class="nav-children-inner"><button type="button" data-panel="workspaces" data-group="设备" data-crumb="目录与权限" data-view="directories" class="nav nav-child"><span>目录与权限</span></button><button type="button" data-panel="desktop" data-group="设备" data-crumb="屏幕与键鼠权限" class="nav nav-child admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>桌面驱动</span>
-        </button></details></div></div>
-        <details class="nav-section" id="nav-observation">
-          <summary>运行观测</summary>
-          <div class="nav-children">
-            <template data-slot="nav"></template>
-            <button type="button" data-panel="playground" data-group="运行观测" data-crumb="原语验证" class="nav nav-child">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-          <span>原语验证</span>
-          <span class="nav-count">5</span>
+          <span>屏幕与键鼠权限</span>
+        </button></div></div></div>
+        <div class="nav-branch admin-only"><div class="nav-root-row"><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="工具箱" data-nav-root="true" class="nav admin-only">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3 17 7v6l-7 4-7-4V7zM3 7l7 4 7-4M10 11v6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span>工具箱</span><span class="nav-count" id="badge-capabilities"></span>
+        </button><button type="button" class="nav-disclosure" aria-label="展开工具箱" aria-expanded="false" aria-controls="nav-library"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-library" hidden><div class="nav-children-inner"><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="Skills" data-view="skills" class="nav nav-child admin-only"><span>Skills</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button></div></div></div>
+        <button type="button" data-panel="jobs" data-group="工作台" data-crumb="动态" data-nav-root="true" class="nav">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>动态</span>
+          <span class="nav-count" id="badge-jobs">0</span>
         </button>
+        <details class="nav-section" id="nav-observation">
+          <summary>开发者工具</summary>
+          <div class="nav-children-details">
+            <template data-slot="nav"></template>
+            <button type="button" data-panel="overview" data-group="开发者工具" data-crumb="原生命令台" class="nav nav-child">
+              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>原生命令台</span>
+            </button>
+            <button type="button" data-panel="playground" data-group="开发者工具" data-crumb="协议调试" class="nav nav-child">
+              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+              <span>协议调试</span>
+              <span class="nav-count">5</span>
+            </button>
           </div>
         </details>
       </nav>
@@ -101,7 +103,7 @@
           <summary>设置</summary>
           <button type="button" data-panel="gateway" data-group="设置" data-crumb="网关" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>网关</span>
+          <span>网关与远程</span>
         </button>
         <button type="button" class="side-foot-btn admin-only" id="release-history-open"><span>更新历史</span></button>
         <div class="side-web admin-only" id="web-console-control" hidden>
@@ -118,7 +120,7 @@
         </details>
         <button type="button" class="side-gw" id="daemon-pill" title="点击查看网关与受限远程入口">
           <i aria-hidden="true"></i>
-          <span id="daemon-label">网关 127.0.0.1:18780</span>
+          <span id="daemon-label">本机服务运行中</span>
         </button>
       </div>
       <div class="side-edge" id="side-edge" role="separator" aria-orientation="vertical" tabindex="-1"></div>
@@ -134,13 +136,13 @@
         </svg>
       </button>
       <div class="crumb" id="crumb">
-        <span id="crumb-group">使用</span>
+        <span id="crumb-group">工作台</span>
         <i>/</i>
         <b id="crumb-title">智能体</b>
       </div>
 
       <div class="top-actions" id="top-omnibox-wrap">
-        <div class="field node-switcher" title="切换当前观测与执行的计算节点">
+        <div class="field node-switcher" id="node-switcher-wrap" title="切换当前查看与操作的设备">
           <i class="node-dot online" id="active-node-dot" aria-hidden="true"></i>
           <select id="active-node-select" aria-label="当前计算节点">
             <option value="local">本机 (local)</option>
@@ -487,14 +489,14 @@
           <span>已连接的终端</span>
           <div class="ag-lead-acts admin-only">
             <button type="button" class="secondary" id="refresh-nodes-btn">刷新连接</button>
-            <button type="button" class="primary" id="open-add-node">＋ 添加终端</button>
+            <button type="button" class="primary" id="open-add-node">＋ 添加设备</button>
           </div>
         </div>
 
         <div id="node-editor-card" class="editor-card" hidden>
           <div class="card-head">
             <div>
-              <h3 id="node-editor-title">挂载远端计算节点</h3>
+              <h3 id="node-editor-title">添加远端设备</h3>
               <p>默认采用稳定直连模式（断网自动续跑），远端无需预装任何软件。</p>
             </div>
             <button type="button" class="quiet" id="cancel-node-edit">收起</button>
@@ -520,7 +522,7 @@
             <input type="hidden" id="node-editing-id" value="">
             <div class="form-row">
               <div>
-                <label for="node-name">节点 ID</label>
+                <label for="node-name">设备标识</label>
                 <input id="node-name" placeholder="macserver" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" required>
               </div>
               <div>
