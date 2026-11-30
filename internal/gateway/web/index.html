@@ -817,6 +817,18 @@
     </div>
   </div>
 
+  <dialog id="sudo-dialog" class="cmdk-dialog update-dialog" aria-labelledby="sudo-title">
+    <div class="update-head"><strong id="sudo-title">允许直接 sudo</strong></div>
+    <p class="hint" id="sudo-description"></p>
+    <p class="hint" id="sudo-status" role="status" aria-live="polite"></p>
+    <div class="update-actions">
+      <div class="update-actions-right">
+        <button type="button" class="secondary" id="sudo-cancel" autofocus>取消</button>
+        <button type="button" class="primary" id="sudo-confirm">验证并开启</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 </body>
 </html>

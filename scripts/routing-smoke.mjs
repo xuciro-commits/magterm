@@ -41,6 +41,38 @@ try {
   assert.equal(await page.locator("#agent-fold-btn").getAttribute("aria-expanded"),"false");
   await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
   assert.equal(await page.locator("#terminal-nodes").isVisible(),true);
+  // Exercise the actual WebView-compatible dialog, with no real privilege grant.
+  const sudoButton=page.locator("#node-cards .sudo-toggle").first();
+  const sudoDialog=page.locator("#sudo-dialog");
+  const sudoCalls=[];
+  let sudoFail=true;
+  await page.route("**/api/v1/nodes/local/sudo",async route=>{
+    const req=route.request();
+    sudoCalls.push({method:req.method(),body:req.postDataJSON()});
+    if(sudoFail)await route.fulfill({status:400,json:{error:"目标账户未通过非交互 sudo 验证"}});
+    else await route.fulfill({status:200,json:{enabled:req.postDataJSON().enabled}});
+  });
+  await sudoButton.click();
+  await sudoDialog.waitFor({state:"visible"});
+  assert.equal(sudoCalls.length,0);
+  await page.locator("#sudo-cancel").click();
+  assert.equal(await sudoDialog.isVisible(),false);
+  assert.equal(sudoCalls.length,0);
+  await sudoButton.click();
+  await page.locator("#sudo-confirm").click();
+  await page.locator("#sudo-status").getByText("目标账户未通过非交互 sudo 验证").waitFor();
+  assert.deepEqual(sudoCalls,[{method:"PUT",body:{enabled:true}}]);
+  assert.equal(await sudoDialog.isVisible(),true);
+  sudoFail=false;
+  await page.locator("#sudo-confirm").click();
+  await sudoDialog.waitFor({state:"hidden"});
+  await page.locator("#node-cards .sudo-toggle.on").first().waitFor();
+  await page.locator("#node-cards .sudo-toggle.on").first().click();
+  await page.waitForFunction(()=>!document.querySelector("#node-cards .sudo-toggle.on"));
+  assert.deepEqual(sudoCalls,[{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:true}},{method:"PUT",body:{enabled:false}}]);
+  await page.unroute("**/api/v1/nodes/local/sudo");
+  console.log("PASS: sudo confirmation dialog, cancel, failure, retry and disable; mocked grant only");
+
   assert.equal(await page.locator("#terminal-directories").isHidden(),true);
   await page.locator('.nav[data-view="directories"]').click();
   assert.equal(await page.locator("#terminal-directories").isVisible(),true);

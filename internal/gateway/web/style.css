@@ -1469,3 +1469,7 @@ label.check { display: flex; align-items: flex-start; gap: 7px; font-size: 12px;
 @media (max-width: 520px) {
   .node-grid { grid-template-columns: 1fr; }
 }
+
+#sudo-dialog { color:var(--fg); margin:auto; width:calc(100% - 32px); }
+#sudo-dialog::backdrop { background:rgba(0,0,0,.45); }
+#sudo-status:empty { display:none; }

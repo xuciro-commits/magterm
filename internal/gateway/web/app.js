@@ -5,6 +5,8 @@ const $ = id => document.getElementById(id);
 
 let token = "", me = null, activeNode = "local";
 let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null, sshHosts = [], desktopInfo = null;
+const sudoRequests = new Set();
+let sudoTarget = null;
 let clientsCache = [], tunnels = [], locals = [];
 let connectionAbort = null, connectionSeen = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
 let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
@@ -747,6 +749,8 @@ function renderNodesMatrix() {
       sudoBtn.type = "button";
       sudoBtn.title = n.sudo_enabled ? "已允许直接 sudo 命令（点击关闭）；非 OS 沙箱" : "验证系统已有非交互 sudo 权限；不保存密码";
       sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "直接 sudo · 已允许" : "直接 sudo"));
+      sudoBtn.disabled = sudoRequests.has(n.name);
+      if (sudoBtn.disabled) sudoBtn.lastChild.textContent = "验证中…";
       sudoBtn.onclick = () => toggleNodeSudo(n, sudoBtn);
       foot.append(sudoBtn);
     } else {
@@ -3136,15 +3140,58 @@ try {
 } catch {}
 
 /* ==================== NODE SUDO PRIVILEGE TOGGLE ==================== */
-async function toggleNodeSudo(n,btn){
- const next=!n.sudo_enabled;
- if(next&&!confirm("允许直接 sudo 命令？仅使用目标系统已有的非交互 sudo 权限，不保存密码，不构成 OS 沙箱。"))return;
- btn.disabled=true;
- try{
-  const res=await api("/nodes/"+encodeURIComponent(n.name)+"/sudo","PUT",{enabled:next});
-  n.sudo_enabled=!!res.enabled;renderNodesMatrix();toast(n.sudo_enabled?"已允许直接 sudo 命令":"已关闭直接 sudo 命令");
- }catch(e){showError(e)}finally{btn.disabled=false}
+function toggleNodeSudo(n,btn) {
+  if (sudoRequests.has(n.name)) return;
+  if (n.sudo_enabled) return changeNodeSudo(n.name, false);
+  const dialog = $("sudo-dialog");
+  if (dialog.open) return;
+  sudoTarget = n.name;
+  $("sudo-title").textContent = "允许「" + (n.label || n.name) + "」直接 sudo";
+  $("sudo-description").textContent = "仅验证目标系统已有的非交互 sudo 权限，不保存密码。";
+  $("sudo-status").textContent = "";
+  $("sudo-confirm").disabled = false;
+  $("sudo-cancel").disabled = false;
+  dialog.showModal();
+  $("sudo-cancel").focus();
 }
+
+async function changeNodeSudo(name, enabled) {
+  if (sudoRequests.has(name)) return;
+  sudoRequests.add(name);
+  clearError();
+  renderNodesMatrix();
+  try {
+    const res = await api("/nodes/" + encodeURIComponent(name) + "/sudo", "PUT", {enabled});
+    const current = fleetNodes.find(n => n.name === name);
+    if (current) current.sudo_enabled = !!res.enabled;
+    toast(res.enabled ? "已允许直接 sudo 命令" : "已关闭直接 sudo 命令");
+    return true;
+  } catch (e) {
+    if (enabled && $("sudo-dialog").open && sudoTarget === name) {
+      $("sudo-status").textContent = e.message || "验证失败";
+    } else showError(e);
+    return false;
+  } finally {
+    sudoRequests.delete(name);
+    renderNodesMatrix();
+  }
+}
+
+$("sudo-cancel").onclick = () => $("sudo-dialog").close();
+$("sudo-dialog").addEventListener("cancel", e => {
+  if (sudoRequests.has(sudoTarget)) e.preventDefault();
+});
+$("sudo-dialog").addEventListener("close", () => { sudoTarget = null; });
+$("sudo-confirm").onclick = async () => {
+  const name = sudoTarget;
+  if (!name || sudoRequests.has(name)) return;
+  $("sudo-confirm").disabled = true;
+  $("sudo-cancel").disabled = true;
+  $("sudo-status").textContent = "正在验证目标系统权限…";
+  if (await changeNodeSudo(name, true)) $("sudo-dialog").close();
+  $("sudo-confirm").disabled = false;
+  $("sudo-cancel").disabled = false;
+};
 
 // Fix ⌘R / Ctrl+R page reload inside native WKWebView desktop window.
 window.addEventListener("keydown", e => {
