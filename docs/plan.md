@@ -5,12 +5,6 @@
 > - 唯一保留的安全是**刀柄认主**（Token 鉴权 + 跨网 Ed25519 TLS 1.3 端到端加密，防外人握刀/窃听）；一旦验明是主人，零说教、零弹窗绑架、零合规假动作。
 > - **执行规则：做完一刀，验过一刀，从本文件中删掉一刀。**
 
-## 第二刀：砍过渡地层——跨网连接收敛为「SSH 直连 + 443 盲中继」双轨
-
-- [ ] **删除被 E2EE Relay 淘汰的旧回连与反代桥**：删除 `internal/engine/callback.go`（HTTP 长轮询回连）与 `callback_peers` 表，删除 `internal/engine/reverse_ssh.go`（自动反向 SSH 端口桥）及节点侧冗余隧道分支（注：保留 `internal/tunnel/` 供 ChatGPT 等云端客户端接入本机 MCP）。
-- [ ] **删除离线吊销退避队列与嵌套子网关账本**：删除 `internal/engine/relay_revocation.go`、`internal/gateway/relay_revocation.go`、`relay_revocations` 表及 `child_grant_identity` 表；撤权回归极简——本地移除节点公钥即刻断绝内层 TLS 1.3 握手，中继附带轻量墓碑通知重连端自清即可。
-- [ ] **删除重型 Root SSH 中继安装器**：删除 `internal/gateway/relay_deploy.go`（及 `_test.go`）与 `internal/gateway/relay_artifact.go`；`magterm relay` 回归零数据库、单命令即跑的纯盲转发哨所（默认适配标准 443 端口 / 反向代理，穿透酒店与跨国防火墙）。
-
 ## 第三刀：真·所有地方都能到——极简配对与零二进制多态直跑
 
 - [ ] **打薄配对状态机**：重写并收敛 `internal/engine/relay_device.go`、`internal/engine/assistance.go`、`internal/gateway/device_setup.go`、`internal/gateway/device_link.go`、`internal/gateway/assistance.go`、`internal/gateway/invitation.go`，砍掉 12 列四表联查的繁琐兑换流程。

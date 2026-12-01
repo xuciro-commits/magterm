@@ -29,7 +29,7 @@ type RouteCall struct {
 func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if node != "local" && !validName.MatchString(node) && !ValidDeviceRoute(node) {
+	if node != "local" && !validName.MatchString(node) {
 		node = "(invalid)"
 	}
 	t.next++

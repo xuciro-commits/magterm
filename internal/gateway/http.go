@@ -166,21 +166,7 @@ func buildStreamChunk(j engine.Job, sl engine.StreamSlice, encoding string) engi
 
 func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	registerDeviceLinkIngress(mux, s.Store)
-	mux.HandleFunc("GET /api/v1/relay-revocations", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		if !p.Admin {
-			fail(w, engine.ErrDenied)
-			return
-		}
-		total, items, e := s.Store.RelayRevocationStatus()
-		respond(w, map[string]any{"total": total, "items": items}, e)
-	}))
-	s.registerDeviceInvites(mux)
-	s.registerDeviceRoutes(mux)
-	s.registerDeviceSetup(mux)
-	s.registerRelaySettings(mux)
-	s.registerTerminalScope(mux)
-	s.registerDelegatedTools(mux)
+	s.registerRelayMesh(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)
@@ -227,7 +213,7 @@ func (s Server) Handler() http.Handler {
 		}))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		write(w, 200, map[string]string{"status": "ok", "version": engine.Version, "protocol_version": ProtocolVersion, "catalog_hash": ProtocolCatalogHash(), "device_link": "1"})
+		write(w, 200, map[string]string{"status": "ok", "version": engine.Version, "protocol_version": ProtocolVersion, "catalog_hash": ProtocolCatalogHash()})
 	})
 
 	mux.HandleFunc("GET /api/v1/me", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -466,7 +452,6 @@ func (s Server) Handler() http.Handler {
 	s.registerMCPObservation(mux)
 	s.registerCapabilities(mux)
 	s.registerSkills(mux)
-	s.registerResourceDiscovery(mux)
 	s.registerMCPServers(mux)
 	s.registerMCPOAuth(mux)
 	s.registerConnectionEvents(mux)

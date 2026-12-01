@@ -214,39 +214,6 @@ func (s Server) registerSkills(mux *http.ServeMux) {
 		id, e := s.Store.ImportSkill(p, in)
 		respond(w, map[string]string{"id": id}, e)
 	}))
-	mux.HandleFunc("GET /api/v1/skills/{id}/versions", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		v, e := s.Store.SkillHistory(p, r.PathValue("id"))
-		respond(w, v, e)
-	}))
-	mux.HandleFunc("POST /api/v1/skills/{id}/update", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 24<<20))
-		if e != nil {
-			fail(w, e)
-			return
-		}
-		var in struct {
-			engine.SkillImport
-			Revision int64 `json:"revision"`
-		}
-		if e = decodeBytes(raw, &in); e != nil {
-			fail(w, e)
-			return
-		}
-		e = s.Store.UpdateSkill(p, r.PathValue("id"), in.Revision, in.SkillImport)
-		respond(w, map[string]bool{"ok": e == nil}, e)
-	}))
-	mux.HandleFunc("POST /api/v1/skills/{id}/rollback", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		var in struct {
-			Revision int64 `json:"revision"`
-			Target   int64 `json:"target"`
-		}
-		if e := decode(w, r, &in); e != nil {
-			fail(w, e)
-			return
-		}
-		e := s.Store.RollbackSkill(p, r.PathValue("id"), in.Revision, in.Target)
-		respond(w, map[string]bool{"ok": e == nil}, e)
-	}))
 	mux.HandleFunc("PUT /api/v1/skills/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var in struct {
 			Enabled bool `json:"enabled"`

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"magterm/internal/capability"
+	"magterm/internal/relay"
 	_ "magterm/internal/sqlite"
 )
 
@@ -105,12 +106,6 @@ func OpenClientGrants() ClientGrants {
 	}
 }
 
-// ValidDeviceRoute identifies one explicitly selected gateway and SSH child.
-func ValidDeviceRoute(v string) bool {
-	parent, child, ok := strings.Cut(v, "/")
-	return ok && validName.MatchString(parent) && validName.MatchString(child) && parent != "local" && child != "local"
-}
-
 func normalizeGrants(g ClientGrants) ClientGrants {
 	nodes := make([]string, 0, len(g.AllowedNodes))
 	for _, n := range g.AllowedNodes {
@@ -122,7 +117,7 @@ func normalizeGrants(g ClientGrants) ClientGrants {
 			nodes = []string{"*"}
 			break
 		}
-		if (n == "local" || validName.MatchString(n) || ValidDeviceRoute(n)) && !slices.Contains(nodes, n) {
+		if (n == "local" || validName.MatchString(n)) && !slices.Contains(nodes, n) {
 			nodes = append(nodes, n)
 		}
 	}
@@ -218,16 +213,12 @@ type Job struct {
 func (j Job) Active() bool { return j.State == "starting" || j.State == "running" }
 
 type Store struct {
-	Callbacks         CallbackBroker
-	FleetStatus       FleetStatusCache
-	RelayStatus       RelayStatusCache
 	Routes            RouteTrace
 	MCP               MCPObservations
 	CapabilityRuntime capability.Runtime
 	MCPJobRuntime     MCPJobRuntime
 	DB                *sql.DB
 	Dir               string
-	SSH               *SSHPool
 	Mux               *SSHControlPool
 	Broker            *StreamBroker
 	ownsMux           bool
@@ -297,7 +288,6 @@ func Open(dir string) (*Store, error) {
 	s := &Store{
 		DB:      db,
 		Dir:     dir,
-		SSH:     NewSSHPool(),
 		Mux:     NewSSHControlPool(dir),
 		Broker:  NewStreamBroker(),
 		ownsMux: true,
@@ -322,35 +312,6 @@ func Open(dir string) (*Store, error) {
  CREATE TRIGGER IF NOT EXISTS node_identity_remove AFTER DELETE ON nodes BEGIN DELETE FROM node_identity WHERE name=OLD.name;
  UPDATE client_grants SET allowed_nodes=(SELECT json_group_array(value) FROM json_each(allowed_nodes) WHERE value<>OLD.name AND substr(value,1,length(OLD.name)+1)<>OLD.name||'/') WHERE EXISTS(SELECT 1 FROM json_each(allowed_nodes) WHERE value=OLD.name OR substr(value,1,length(OLD.name)+1)=OLD.name||'/');
  END;
- CREATE TABLE IF NOT EXISTS child_grant_identity(actor TEXT NOT NULL,route TEXT NOT NULL,parent_id TEXT NOT NULL,child_id TEXT NOT NULL,PRIMARY KEY(actor,route));
- CREATE TRIGGER IF NOT EXISTS child_grant_node_removed AFTER DELETE ON nodes BEGIN DELETE FROM child_grant_identity WHERE substr(route,1,length(OLD.name)+1)=OLD.name||'/'; END;
- CREATE TABLE IF NOT EXISTS device_invites(name TEXT PRIMARY KEY,label TEXT NOT NULL,role TEXT NOT NULL,digest TEXT NOT NULL,expires INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS callback_peers(name TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,role TEXT NOT NULL,digest TEXT UNIQUE NOT NULL);
- CREATE TABLE IF NOT EXISTS topology_cache(gateway TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,views TEXT NOT NULL,created INTEGER NOT NULL);
- CREATE TRIGGER IF NOT EXISTS topology_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM topology_cache WHERE gateway=OLD.name; END;
- CREATE TABLE IF NOT EXISTS relay_devices(name TEXT PRIMARY KEY,role TEXT NOT NULL,address TEXT NOT NULL,controller_seed TEXT NOT NULL,endpoint_id TEXT NOT NULL,endpoint_pin TEXT NOT NULL,binding TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL,next_id TEXT NOT NULL DEFAULT '',next_pin TEXT NOT NULL DEFAULT '',activation_ticket TEXT NOT NULL DEFAULT '',pending_binding TEXT NOT NULL DEFAULT '');
- CREATE TABLE IF NOT EXISTS relay_revocations(controller_seed TEXT NOT NULL,endpoint_id TEXT NOT NULL,endpoint_pin TEXT NOT NULL,address TEXT NOT NULL,name TEXT NOT NULL,created INTEGER NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(controller_seed,endpoint_id));
- CREATE INDEX IF NOT EXISTS relay_revocations_due ON relay_revocations(next_attempt,created);
- CREATE TRIGGER IF NOT EXISTS relay_owned_node_revoked BEFORE DELETE ON nodes
- BEGIN INSERT OR IGNORE INTO relay_revocations(controller_seed,endpoint_id,endpoint_pin,address,name,created)
- SELECT r.controller_seed,r.endpoint_id,r.endpoint_pin,r.address,r.name,CAST(strftime('%s','now') AS INTEGER)*1000
- FROM relay_devices r JOIN callback_peers c ON c.name=r.name AND c.digest=r.binding
- WHERE r.name=OLD.name AND r.binding<>'' AND c.assist_until=0;
- END;
- CREATE TRIGGER IF NOT EXISTS relay_owned_pending_revoked BEFORE DELETE ON device_invites WHEN OLD.lifetime='persistent'
- BEGIN INSERT OR IGNORE INTO relay_revocations(controller_seed,endpoint_id,endpoint_pin,address,name,created)
- SELECT controller_seed,next_id,next_pin,address,name,CAST(strftime('%s','now') AS INTEGER)*1000
- FROM relay_devices WHERE name=OLD.name AND binding='' AND next_pin<>'';
- END;
- CREATE TRIGGER IF NOT EXISTS relay_owned_pending_reissued BEFORE UPDATE OF digest ON device_invites WHEN OLD.lifetime='persistent'
- BEGIN INSERT OR IGNORE INTO relay_revocations(controller_seed,endpoint_id,endpoint_pin,address,name,created)
- SELECT controller_seed,next_id,next_pin,address,name,CAST(strftime('%s','now') AS INTEGER)*1000
- FROM relay_devices WHERE name=OLD.name AND binding='' AND next_pin<>'';
- END;
- CREATE TRIGGER IF NOT EXISTS relay_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM relay_devices WHERE name=OLD.name; END;
- CREATE TRIGGER IF NOT EXISTS relay_invite_reissued AFTER UPDATE OF digest ON device_invites BEGIN DELETE FROM relay_devices WHERE name=OLD.name AND binding=''; END;
- CREATE TRIGGER IF NOT EXISTS relay_invite_deleted AFTER DELETE ON device_invites BEGIN DELETE FROM relay_devices WHERE name=OLD.name AND binding=''; END;
- CREATE TRIGGER IF NOT EXISTS callback_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM callback_peers WHERE name=OLD.name; END;
  CREATE TABLE IF NOT EXISTS node_sudo(node TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
  CREATE TRIGGER IF NOT EXISTS node_sudo_delete AFTER DELETE ON nodes BEGIN DELETE FROM node_sudo WHERE node=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS node_sudo_edit AFTER UPDATE OF mode,ssh_target,ssh_port,ssh_identity,ssh_config,url ON nodes
@@ -362,7 +323,6 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS mcp_jobs(id TEXT PRIMARY KEY,actor TEXT NOT NULL,node TEXT NOT NULL,capability TEXT NOT NULL,operation TEXT NOT NULL,revision INTEGER NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,result BLOB,error TEXT NOT NULL DEFAULT '');
  CREATE UNIQUE INDEX IF NOT EXISTS mcp_jobs_request ON mcp_jobs(actor,request_id) WHERE request_id<>'';
  CREATE TABLE IF NOT EXISTS mcp_servers(id TEXT PRIMARY KEY,name TEXT NOT NULL,command TEXT NOT NULL,args TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS mcp_history(server_id TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,revision INTEGER NOT NULL,snapshot BLOB NOT NULL,PRIMARY KEY(server_id,revision));
  CREATE TABLE IF NOT EXISTS mcp_oauth(id TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,revision INTEGER NOT NULL,issuer TEXT NOT NULL,authorization_url TEXT NOT NULL,token_url TEXT NOT NULL,client_id TEXT NOT NULL,scope TEXT NOT NULL,resource TEXT NOT NULL,redirect TEXT NOT NULL,state_hash TEXT NOT NULL DEFAULT '',verifier TEXT NOT NULL DEFAULT '',deadline INTEGER NOT NULL DEFAULT 0,access TEXT NOT NULL DEFAULT '',refresh TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,require_issuer INTEGER NOT NULL DEFAULT 0);
  CREATE UNIQUE INDEX IF NOT EXISTS mcp_oauth_state ON mcp_oauth(state_hash) WHERE state_hash<>'';
  CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;
@@ -370,7 +330,6 @@ func Open(dir string) (*Store, error) {
  INSERT OR IGNORE INTO capability_bindings VALUES('cua-driver','local',1,'unknown','',0);
  INSERT OR IGNORE INTO capability_bindings VALUES('agent-browser','local',1,'unknown','',0);
  CREATE TABLE IF NOT EXISTS skill_entries(id TEXT PRIMARY KEY,uri TEXT UNIQUE NOT NULL,manifest TEXT NOT NULL,enabled INTEGER NOT NULL,builtin INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS skill_history(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,revision INTEGER NOT NULL,manifest TEXT NOT NULL,source_meta TEXT NOT NULL,payload BLOB NOT NULL,archived_at INTEGER NOT NULL,PRIMARY KEY(skill_id,revision));
  CREATE TABLE IF NOT EXISTS skill_files(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,uri TEXT PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS skill_grants(skill_id TEXT NOT NULL REFERENCES skill_entries(id) ON DELETE CASCADE,actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,PRIMARY KEY(skill_id,actor));
  CREATE TRIGGER IF NOT EXISTS skill_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM skill_grants WHERE actor=NEW.name; END;
@@ -379,12 +338,6 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	ensureColumn(db, "device_invites", "lifetime TEXT NOT NULL DEFAULT 'persistent'")
-	ensureColumn(db, "device_invites", "duration_sec INTEGER NOT NULL DEFAULT 0")
-	ensureColumn(db, "callback_peers", "lifetime TEXT NOT NULL DEFAULT 'persistent'")
-	ensureColumn(db, "callback_peers", "assist_until INTEGER NOT NULL DEFAULT 0")
-	ensureColumn(db, "callback_peers", "duration_sec INTEGER NOT NULL DEFAULT 0")
-	ensureColumn(db, "callback_peers", "last_seen INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "mcp_servers", "transport TEXT NOT NULL DEFAULT 'stdio'")
 	ensureColumn(db, "mcp_servers", "endpoint TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "mcp_servers", "bearer TEXT NOT NULL DEFAULT ''")
@@ -393,14 +346,6 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "mcp_servers", "env TEXT NOT NULL DEFAULT '{}'")
 	ensureColumn(db, "mcp_servers", "revision INTEGER NOT NULL DEFAULT 1")
 	ensureColumn(db, "skill_entries", "revision INTEGER NOT NULL DEFAULT 1")
-	for _, table := range []string{"mcp_servers", "skill_entries"} {
-		ensureColumn(db, table, "source_key TEXT NOT NULL DEFAULT ''")
-		ensureColumn(db, table, "source_meta TEXT NOT NULL DEFAULT ''")
-		if _, err = db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS " + table + "_source_unique ON " + table + "(source_key) WHERE source_key<>''"); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
 	if _, err = db.Exec("CREATE TRIGGER IF NOT EXISTS mcp_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM mcp_servers WHERE node=OLD.name; END;"); err != nil {
 		db.Close()
 		return nil, err
@@ -419,9 +364,22 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "jobs", "request_id TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_identity TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
-	ensureColumn(db, "topology_cache", "observed_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
-	_, _ = db.Exec("DROP TABLE IF EXISTS compatibility_reports")
+	for _, trig := range []string{
+		"relay_owned_node_revoked", "relay_owned_pending_revoked", "relay_owned_pending_reissued",
+		"relay_node_deleted", "relay_invite_reissued", "relay_invite_deleted", "callback_node_deleted",
+		"child_grant_node_removed", "topology_node_deleted", "node_identity_changed",
+	} {
+		_, _ = db.Exec("DROP TRIGGER IF EXISTS " + trig)
+	}
+	for _, tbl := range []string{
+		"compatibility_reports", "relay_revocations", "relay_devices", "callback_peers",
+		"device_invites", "topology_cache", "child_grant_identity", "mcp_history", "skill_history",
+	} {
+		_, _ = db.Exec("DROP TABLE IF EXISTS " + tbl)
+	}
+	_, _ = db.Exec("DROP INDEX IF EXISTS mcp_servers_source_unique")
+	_, _ = db.Exec("DROP INDEX IF EXISTS skill_entries_source_unique")
 	_, _ = db.Exec("ALTER TABLE workspaces DROP COLUMN shell")
 	_, _ = db.Exec("ALTER TABLE workspaces DROP COLUMN programs")
 	_, _ = db.Exec("ALTER TABLE client_grants DROP COLUMN confirm_before_exec")
@@ -429,9 +387,7 @@ func Open(dir string) (*Store, error) {
 	if _, err = db.Exec(`CREATE TRIGGER IF NOT EXISTS node_identity_changed AFTER UPDATE OF mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,remote_port ON nodes
  WHEN OLD.mode<>NEW.mode OR OLD.url<>NEW.url OR OLD.ssh_target<>NEW.ssh_target OR OLD.ssh_port<>NEW.ssh_port OR OLD.ssh_identity<>NEW.ssh_identity OR OLD.ssh_config<>NEW.ssh_config OR OLD.remote_port<>NEW.remote_port
  BEGIN UPDATE node_identity SET id=lower(hex(randomblob(16))) WHERE name=NEW.name;
- DELETE FROM topology_cache WHERE gateway=NEW.name;
- DELETE FROM child_grant_identity WHERE substr(route,1,length(NEW.name)+1)=NEW.name||'/';
- UPDATE client_grants SET allowed_nodes=(SELECT json_group_array(value) FROM json_each(allowed_nodes) WHERE value<>NEW.name AND substr(value,1,length(NEW.name)+1)<>NEW.name||'/') WHERE EXISTS(SELECT 1 FROM json_each(allowed_nodes) WHERE value=NEW.name OR substr(value,1,length(NEW.name)+1)=NEW.name||'/'); END;`); err != nil {
+ UPDATE client_grants SET allowed_nodes=(SELECT json_group_array(value) FROM json_each(allowed_nodes) WHERE value<>NEW.name) WHERE EXISTS(SELECT 1 FROM json_each(allowed_nodes) WHERE value=NEW.name); END;`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -473,9 +429,6 @@ func OpenWorker(dir string) (*Store, error) {
 func (s *Store) Close() error {
 	s.MCPJobRuntime.Close()
 	s.CapabilityRuntime.Close()
-	if s.SSH != nil {
-		s.SSH.CloseAll()
-	}
 	if s.Mux != nil && s.ownsMux {
 		s.Mux.CloseAll()
 	}
@@ -694,23 +647,6 @@ func saveGrantsTx(tx *sql.Tx, name string, g ClientGrants) error {
 	)
 	if err != nil {
 		return err
-	}
-	if _, err = tx.Exec("DELETE FROM child_grant_identity WHERE actor=?", name); err != nil {
-		return err
-	}
-	for _, route := range g.AllowedNodes {
-		parent, _, ok := strings.Cut(route, "/")
-		if !ok {
-			continue
-		}
-		var parentID, childID string
-		e := tx.QueryRow(`SELECT ni.id,json_extract(j.value,'$.identity') FROM topology_cache t JOIN node_identity ni ON ni.name=t.gateway JOIN json_each(t.views) j WHERE t.gateway=? AND json_extract(j.value,'$.name')=?`, parent, route).Scan(&parentID, &childID)
-		if e != nil || parentID == "" || childID == "" {
-			return errors.New("请先刷新设备目录，再授权下属终端：" + route)
-		}
-		if _, err = tx.Exec("INSERT INTO child_grant_identity(actor,route,parent_id,child_id) VALUES(?,?,?,?)", name, route, parentID, childID); err != nil {
-			return err
-		}
 	}
 	return err
 }
@@ -982,12 +918,6 @@ func (s *Store) Sweep() error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.DB.Exec("DELETE FROM device_invites WHERE expires<=?", now); err != nil {
-		return err
-	}
-	if err = s.SweepAssistance(now); err != nil {
-		return err
-	}
 	return s.pruneLocalSessions(now)
 }
 
@@ -1054,4 +984,30 @@ func (s *Store) ReadJobStream(p Principal, id string, cursor int64, maxBytes int
 		TotalSize:  size,
 		More:       cursor+int64(n) < size,
 	}, nil
+}
+
+func (s *Store) FabricKey() (relay.FabricKey, error) {
+	return relay.LoadOrCreateFabricKey(filepath.Join(s.Dir, "fabric.key"))
+}
+
+func (s *Store) RelayAddress() string {
+	b, err := os.ReadFile(filepath.Join(s.Dir, "relay.url"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func (s *Store) SetRelayAddress(addr string) error {
+	addr = strings.TrimSpace(addr)
+	p := filepath.Join(s.Dir, "relay.url")
+	if addr == "" {
+		_ = os.Remove(p)
+		return nil
+	}
+	norm, err := relay.ValidateAddress(addr)
+	if err != nil {
+		return err
+	}
+	return privateFile(p, []byte(norm+"\n"))
 }

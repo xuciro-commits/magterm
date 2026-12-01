@@ -1,15 +1,11 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -93,106 +89,7 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 	return true
 }
 
-// Child management is administrative, not an implicit grant to route MCP calls.
-func (s Server) childGateway(p engine.Principal, name string) (Remote, error) {
-	if !p.Admin {
-		return Remote{}, engine.ErrDenied
-	}
-	n, err := s.Store.Node(name)
-	if err != nil {
-		return Remote{}, err
-	}
-	if !n.IsGateway() {
-		return Remote{}, errors.New("此设备是终端，不是网关")
-	}
-	return s.remoteForNode(p, name)
-}
-
-func (s Server) registerGatewayChildren(mux *http.ServeMux) {
-	handler := func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		rem, err := s.childGateway(p, r.PathValue("name"))
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		path := "/api/v1/nodes"
-		var body io.Reader
-		if r.Method != http.MethodGet {
-			child := r.PathValue("child")
-			if child != "" {
-				if child == "local" {
-					fail(w, engine.ErrDenied)
-					return
-				}
-				// Only manage SSH terminals in this one-level tree.
-				raw, e := rem.Request(r.Context(), http.MethodGet, path, nil)
-				if e != nil {
-					fail(w, e)
-					return
-				}
-				var views []engine.NodeView
-				if e = json.Unmarshal(raw, &views); e != nil {
-					fail(w, e)
-					return
-				}
-				found := false
-				for _, n := range views {
-					if n.Name == child && (n.IsNativeSSH() || n.Mode == "callback_terminal") {
-						found = true
-						break
-					}
-				}
-				if !found {
-					fail(w, engine.ErrNotFound)
-					return
-				}
-				path += "/" + url.PathEscape(child)
-			}
-			if r.Method == http.MethodPost || r.Method == http.MethodPatch {
-				var v engine.NodeCreate
-				if e := decode(w, r, &v); e != nil {
-					fail(w, e)
-					return
-				}
-				if v.Mode != "ssh" && v.Mode != "reliable_ssh" && !(r.Method == http.MethodPatch && v.Mode == "callback_terminal") {
-					fail(w, errors.New("网关下仅支持添加 SSH 终端"))
-					return
-				}
-				if v.Token != "" || v.URL != "" {
-					fail(w, errors.New("终端不需要网关令牌或地址"))
-					return
-				}
-				raw, e := json.Marshal(v)
-				if e != nil {
-					fail(w, e)
-					return
-				}
-				body = bytes.NewReader(raw)
-			}
-		}
-		raw, err := rem.Request(r.Context(), r.Method, path, body)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		if n, e := s.Store.Node(r.PathValue("name")); e == nil {
-			refreshGatewayDirectory(r.Context(), s.Store, n)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(raw)
-	}
-	for _, pattern := range []string{
-		"GET /api/v1/nodes/{name}/children",
-		"POST /api/v1/nodes/{name}/children",
-		"PATCH /api/v1/nodes/{name}/children/{child}",
-		"DELETE /api/v1/nodes/{name}/children/{child}",
-	} {
-		mux.HandleFunc(pattern, s.auth(handler))
-	}
-}
-
 func (s Server) registerNodes(mux *http.ServeMux) {
-	s.registerGatewayChildren(mux)
 	mux.HandleFunc("GET /api/v1/runtime", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/runtime") {
@@ -292,54 +189,6 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 		write(w, 200, s.Store.ProbeOneNode(ctx, n))
 	}))
 
-	mux.HandleFunc("GET /api/v1/tailscale", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		if !p.Admin {
-			fail(w, engine.ErrDenied)
-			return
-		}
-		write(w, 200, engine.InspectTailscale(s.ScopedMCPPort))
-	}))
-
-	mux.HandleFunc("POST /api/v1/tailscale/expose", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		if !p.Admin {
-			fail(w, engine.ErrDenied)
-			return
-		}
-		var req struct {
-			Mode string `json:"mode"`
-		}
-		if err := decode(w, r, &req); err != nil {
-			fail(w, err)
-			return
-		}
-		ts := engine.InspectTailscale(s.ScopedMCPPort)
-		if !ts.Installed {
-			fail(w, errors.New("未检测到本机 Tailscale 客户端，请先安装 Tailscale"))
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-		defer cancel()
-		var args []string
-		target := fmt.Sprintf("http://127.0.0.1:%d", ts.ScopedMCPPort)
-		switch req.Mode {
-		case "serve":
-			args = []string{"serve", "--bg", target}
-		case "funnel":
-			args = []string{"funnel", "--bg", target}
-		case "off":
-			args = []string{"serve", "reset"}
-		default:
-			fail(w, errors.New("mode 须为 serve、funnel 或 off"))
-			return
-		}
-		out, err := exec.CommandContext(ctx, ts.BinaryPath, args...).CombinedOutput()
-		if err != nil {
-			fail(w, fmt.Errorf("Tailscale 执行返回：%s (%w)", strings.TrimSpace(string(out)), err))
-			return
-		}
-		write(w, 200, map[string]any{"ok": true, "output": strings.TrimSpace(string(out)), "status": engine.InspectTailscale(s.ScopedMCPPort)})
-	}))
-
 	mux.HandleFunc("GET /api/v1/nodes/telemetry", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		nodeName := strings.TrimSpace(r.URL.Query().Get("node"))
 		if nodeName != "" {
@@ -365,7 +214,7 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 				}
 				t, ok := data["local"]
 				if !ok {
-					fail(w, errors.New("网关未返回本机遥测"))
+					fail(w, errors.New("远端未返回遥测数据"))
 					return
 				}
 				t.Node = nodeName
@@ -399,7 +248,6 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 
 func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 	mux := http.NewServeMux()
-	registerDeviceLinkIngress(mux, store)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status": "ok", "mode": "scoped-mcp", "version": engine.Version})
 	})
@@ -422,24 +270,11 @@ func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 			return
 		}
 		p, err := store.Auth(tok, "")
-		if err != nil || p.Admin {
-			write(w, 403, map[string]string{"error": "受限远程 MCP 入口拒绝管理员令牌或无效令牌"})
-			return
-		}
-		if !p.Grants.AllowRemoteIngress {
-			write(w, 403, map[string]string{"error": "该客户端未开启「远程网络入口权限」，无法通过受限网关接入"})
+		if err != nil || p.Admin || !p.Grants.AllowRemoteIngress {
+			write(w, 403, map[string]string{"error": "拒绝未授权或未开启远程入口权限的令牌"})
 			return
 		}
 		mcpHTTP.ServeHTTP(w, r)
 	})
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			http.Error(w, "已拒绝跨站请求", 403)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
-	})
+	return mux
 }

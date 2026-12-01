@@ -16,7 +16,6 @@ import (
 )
 
 type MCPServer struct {
-	Source      *ResourceOrigin   `json:"source,omitempty"`
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
 	Node        string            `json:"node"`
@@ -36,11 +35,6 @@ type MCPServer struct {
 }
 
 func (s *Store) AddMCPServer(p Principal, v MCPServer) (MCPServer, error) {
-	v.Source = nil
-	return s.addMCPServer(p, v)
-}
-func (s *Store) ImportDiscoveredMCP(p Principal, v MCPServer, origin ResourceOrigin) (MCPServer, error) {
-	v.Source = &origin
 	return s.addMCPServer(p, v)
 }
 
@@ -151,11 +145,7 @@ func (s *Store) addMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 		return v, e
 	}
 	defer tx.Rollback()
-	key, meta, e := resourceOriginFields(v.Source)
-	if e != nil {
-		return v, e
-	}
-	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args,transport,endpoint,bearer,node,source_key,source_meta,cwd,env,revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", v.ID, v.Name, v.Command, string(args), v.Transport, v.Endpoint, v.Bearer, v.Node, key, meta, v.Cwd, string(env), v.Revision); e != nil {
+	if _, e = tx.Exec("INSERT INTO mcp_servers(id,name,command,args,transport,endpoint,bearer,node,cwd,env,revision) VALUES(?,?,?,?,?,?,?,?,?,?,?)", v.ID, v.Name, v.Command, string(args), v.Transport, v.Endpoint, v.Bearer, v.Node, v.Cwd, string(env), v.Revision); e != nil {
 		return v, e
 	}
 	if _, e = tx.Exec("INSERT INTO capability_bindings VALUES(?,?,0,'unknown','',0)", v.ID, v.Node); e != nil {
@@ -170,15 +160,15 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	if !p.Admin {
 		return nil, ErrDenied
 	}
-	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.node,m.source_meta,m.cwd,m.env,m.bearer,m.revision FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node=m.node ORDER BY m.name,m.id")
+	rows, e := s.DB.Query("SELECT m.id,m.name,m.command,m.args,b.enabled,m.transport,m.endpoint,m.node,m.cwd,m.env,m.bearer,m.revision FROM mcp_servers m JOIN capability_bindings b ON b.capability=m.id AND b.node=m.node ORDER BY m.name,m.id")
 	if e != nil {
 		return nil, e
 	}
 	out := []MCPServer{}
 	for rows.Next() {
 		var v MCPServer
-		var args, meta, env string
-		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Node, &meta, &v.Cwd, &env, &v.Bearer, &v.Revision); e != nil {
+		var args, env string
+		if e = rows.Scan(&v.ID, &v.Name, &v.Command, &args, &v.Enabled, &v.Transport, &v.Endpoint, &v.Node, &v.Cwd, &env, &v.Bearer, &v.Revision); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -191,7 +181,6 @@ func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 			return nil, e
 		}
 		v = publicMCPConfig(v)
-		v.Source = decodeResourceOrigin(meta)
 		v.Agents = []string{}
 		out = append(out, v)
 	}
@@ -351,9 +340,6 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 		return MCPServer{}, e
 	}
 	defer tx.Rollback()
-	if e = archiveMCPConfig(tx, id, in.Revision); e != nil {
-		return MCPServer{}, e
-	}
 	r, e := tx.Exec(`UPDATE mcp_servers SET name=?,command=?,args=?,endpoint=?,bearer=?,cwd=?,env=?,revision=revision+1 WHERE id=? AND revision=? AND NOT EXISTS(SELECT 1 FROM mcp_oauth o WHERE o.id=mcp_servers.id) AND EXISTS(SELECT 1 FROM capability_bindings b WHERE b.capability=mcp_servers.id AND b.node=mcp_servers.node AND b.enabled=0)`, v.Name, v.Command, string(args), v.Endpoint, v.Bearer, v.Cwd, string(env), id, in.Revision)
 	if e != nil {
 		return MCPServer{}, e
@@ -361,9 +347,6 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 	n, _ := r.RowsAffected()
 	if n != 1 {
 		return MCPServer{}, errors.New("configuration changed; refresh before editing")
-	}
-	if e = markMCPSourceDiverged(tx, id); e != nil {
-		return MCPServer{}, e
 	}
 	if e = resetMCPConfiguration(tx, id); e != nil {
 		return MCPServer{}, e
@@ -377,4 +360,12 @@ func (s *Store) EditMCPServer(p Principal, id string, in MCPServerEdit) (MCPServ
 	s.CancelMCPJobsFor("", id)
 	v.Revision++
 	return publicMCPConfig(v), nil
+}
+
+func resetMCPConfiguration(tx *sql.Tx, id string) error {
+	if _, e := tx.Exec("DELETE FROM capability_grants WHERE capability=?", id); e != nil {
+		return e
+	}
+	_, e := tx.Exec("UPDATE capability_bindings SET enabled=0,state='unknown',version='',checked_at=0 WHERE capability=?", id)
+	return e
 }

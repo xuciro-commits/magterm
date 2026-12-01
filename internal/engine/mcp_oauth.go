@@ -52,9 +52,6 @@ func (s *Store) ConfigureMCPOAuth(p Principal, v MCPOAuth) error {
 		return e
 	}
 	defer tx.Rollback()
-	if e = archiveMCPConfig(tx, v.ID, v.Revision); e != nil {
-		return e
-	}
 	r, e := tx.Exec("UPDATE mcp_servers SET revision=revision+1,bearer='' WHERE id=? AND revision=? AND transport='http' AND endpoint=? AND EXISTS(SELECT 1 FROM capability_bindings b WHERE b.capability=mcp_servers.id AND b.node=mcp_servers.node AND b.enabled=0)", v.ID, v.Revision, v.Resource)
 	if e != nil {
 		return e
@@ -115,9 +112,6 @@ func (s *Store) DisconnectMCPOAuth(p Principal, id string, revision int64) error
 		return e
 	}
 	defer tx.Rollback()
-	if e = archiveMCPConfig(tx, id, revision); e != nil {
-		return e
-	}
 	r, e := tx.Exec("UPDATE mcp_servers SET revision=revision+1 WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM mcp_oauth o WHERE o.id=mcp_servers.id)", id, revision)
 	if e != nil {
 		return e

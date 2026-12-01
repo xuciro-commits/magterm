@@ -89,16 +89,12 @@ func usage() {
 	fmt.Print(`Magterm — 透明的本地与跨网络原生执行基础设施
 
   magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web]
-  magterm server-service-config --user USER --binary /absolute/path/magterm [--state /absolute/path]
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR]
-  magterm join --invite TOKEN [--background] [--autostart]
-  magterm join --invite-stdin [--background] [--autostart]
-  magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE [--background] [--autostart]
-  magterm leave NAME
-  magterm tailscale
+  magterm join BUNDLE [--background] [--autostart]
+  magterm leave
   magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
   magterm exec WORKSPACE -- PROGRAM [ARGS...]
   magterm shell WORKSPACE "COMMAND"
@@ -242,118 +238,45 @@ func run(args []string) error {
 		return srv.ListenAndServe()
 	case "join":
 		f := flag.NewFlagSet("join", flag.ContinueOnError)
-		invitation := f.String("invite", "", "统一邀请令牌")
-		inviteStdin := f.Bool("invite-stdin", false, "从标准输入读取统一邀请令牌")
-		hub := f.String("hub", "", "邀请方 HTTPS 入口")
-		name := f.String("name", "", "设备标识")
-		role := f.String("role", "terminal", "设备类型")
-		code := f.String("code", "", "一次性邀请码")
 		background := f.Bool("background", false, "登记后启动后台服务")
-		autostart := f.Bool("autostart", false, "显式登记为当前用户的系统服务，支持登录后自动恢复")
+		autostart := f.Bool("autostart", false, "注册为用户级自启动服务")
+		invite := f.String("invite", "", "跨网接入凭证")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
-		if *invitation != "" || *inviteStdin {
-			if (*invitation != "" && *inviteStdin) || *hub != "" || *name != "" || *code != "" || *role != "terminal" {
-				return errors.New("统一邀请不能与旧式连接参数混用")
-			}
-			if *inviteStdin {
-				raw, e := io.ReadAll(io.LimitReader(os.Stdin, 8193))
-				if e != nil || len(raw) > 8192 {
-					return errors.New("邀请输入无效或超长")
-				}
-				*invitation = string(raw)
-			}
-			v, e := gateway.DecodeInvitation(*invitation, time.Now())
-			if e != nil {
-				return e
-			}
-			if v.Temporary() {
-				if *background || *autostart {
-					return errors.New("临时协助只允许前台运行，不安装后台或自启动服务")
-				}
-				ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-				defer stop()
-				return gateway.RunAssistance(ctx, v)
-			}
-			*hub, *name, *role, *code = v.Hub, v.Name, v.Role, v.Code
+		raw := strings.TrimSpace(*invite)
+		if raw == "" && f.NArg() == 1 {
+			raw = strings.TrimSpace(f.Arg(0))
 		}
-		if *name == "" || *code == "" {
-			return errors.New("缺少设备标识或邀请码")
+		if raw == "" {
+			return errors.New("用法：magterm join mtjoin1_... [--background] [--autostart]")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		// Running this command explicitly grants the inviting hub access under this OS account.
-		fmt.Fprintln(os.Stderr, "正在连接已授权网关；执行权限为当前系统账户，停止连接使用 magterm leave "+*name)
-		base, e := parseBase()
+		jb, e := gateway.SaveJoinedBundle(engine.DefaultDir(), raw)
 		if e != nil {
 			return e
 		}
-		local := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		u, _ := url.Parse(base)
-		if u.Hostname() != "localhost" && (net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsLoopback()) {
-			return errors.New("本机服务地址必须是回环地址")
-		}
-		active := false
-		if resp, er := local.Get(base + "/healthz"); er == nil {
-			if resp.StatusCode == 200 {
-				var status map[string]string
-				e = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&status)
-				if e != nil || status["device_link"] != "1" {
-					resp.Body.Close()
-					return errors.New("本机 Magterm 不支持邀请接入，请先升级")
-				}
-				// Verify the local state directory really belongs to this daemon.
-				localToken, err := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token"))
-				if err != nil {
-					resp.Body.Close()
-					return errors.New("本机服务与数据目录不匹配")
-				}
-				rr := gateway.NewRemote(base, strings.TrimSpace(string(localToken)))
-				raw, err := rr.Request(ctx, "GET", "/api/v1/me", nil)
-				var who struct{ Admin bool }
-				if err != nil || json.Unmarshal(raw, &who) != nil || !who.Admin {
-					resp.Body.Close()
-					return errors.New("本机服务与数据目录不匹配")
-				}
-				active = true
+		if *autostart {
+			if e = installJoinedService(); e != nil {
+				return e
 			}
-			resp.Body.Close()
-		}
-		if !active && base != defaultURL {
-			return errors.New("自定义本机服务地址尚未启动，请先运行 magterm serve")
-		}
-		if e = gateway.EnrollDeviceLink(ctx, engine.DefaultDir(), *hub, *name, *role, *code); e != nil {
-			return e
-		}
-		if active {
-			fmt.Println("接入配置已保存；本机 Magterm 服务将自动连接")
+			fmt.Println("已绑定节点 " + jb.Name + " 并注册系统自启动服务")
 			return nil
 		}
-		if *autostart {
-			if e = installJoinedService(); e == nil {
-				fmt.Println("已登记为当前用户的系统服务；重新登录后自动恢复")
-				return nil
-			}
-			return fmt.Errorf("设备登记已保存，但系统服务安装失败；请检查服务管理器并显式运行 magterm install: %w", e)
-		}
 		if *background {
-			return startJoinedDaemon(ctx)
+			return startJoinedDaemon(context.Background())
 		}
-		fmt.Println("已注册；正在前台启动本机服务，保持运行以继续连接")
+		if healthzOK(context.Background(), defaultURL, "") {
+			fmt.Println("已保存接入凭证，本机运行中的 Magterm 将自动建立连接")
+			return nil
+		}
 		return serve(defaultAddr, false, "", "", false)
 	case "leave":
-		if len(args) != 2 {
-			return errors.New("用法：magterm leave NAME")
-		}
-		return gateway.RemoveDeviceLink(engine.DefaultDir(), args[1])
+		return gateway.RemoveJoinedBundle(engine.DefaultDir())
 	case "permissions":
 		return runPermissions(args[1:])
-	case "server-service-config":
-		return runServerServiceConfig(args[1:], os.Stdout)
 	case "install":
 		if len(args) != 1 {
-			return errors.New("桌面安装：magterm install；无头服务器：magterm server-service-config --help")
+			return errors.New("用法：magterm install")
 		}
 		return install()
 	case "reload":
@@ -517,8 +440,6 @@ func run(args []string) error {
 			})
 		}
 		return errors.New("node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME | node list")
-	case "tailscale":
-		return request("GET", "/api/v1/tailscale", nil)
 	case "client":
 		if len(args) == 2 && args[1] == "list" {
 			return request("GET", "/api/v1/clients", nil)
@@ -628,7 +549,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	ip := net.ParseIP(host)
 	isLoop := ip != nil && ip.IsLoopback()
 	if !isLoop {
-		if ip != nil && engine.IsTailscaleIP(ip) {
+		if ip != nil && ip.IsPrivate() {
 			allowRemote = true
 		} else if !allowRemote {
 			return errors.New("非回环或非 Tailscale IP 监听需要显式指定 --allow-remote")
@@ -739,12 +660,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		Updater:       updater,
 	}.Handler()
 	browser.Bind(handler)
-	go gateway.RunDeviceLinks(ctx, store, baseURL, token)
-	go gateway.RunTopologyRefresh(ctx, store, baseURL)
-	go gateway.RunRelayEnrollment(ctx, store)
-	go gateway.RunRelayRevocations(ctx, store)
-	go gateway.RunAssistanceHeartbeat(ctx, store)
-	go store.RunReverseSSHLinks(ctx)
+	go gateway.RunJoinedRelayAgent(ctx, store)
 	if webEnabled {
 		if _, err := browser.SetEnabled(true); err != nil {
 			return err

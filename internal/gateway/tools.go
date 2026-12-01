@@ -295,11 +295,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return discoverCapabilities(ctx, s, p, v)
 			}
 
-			tree, err := (Server{Store: s, BaseURL: baseURL}).topology(ctx, p)
+			views, err := s.FleetViews(ctx, p, baseURL)
 			if err != nil {
 				return ToolReply{}, err
 			}
-			views := append(tree.Devices, tree.Routed...)
 			var lines []string
 			for _, v := range views {
 				st := "offline"
@@ -343,9 +342,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if !p.AllowsNode(targetNode) {
 			return ToolReply{}, engine.ErrDenied
 		}
-		if strings.Contains(targetNode, "/") {
-			return dispatchDeviceRoute(ctx, s, p, targetNode, name, cleanedRaw, traceID)
-		}
 		if name == "exec" {
 			var v ExecArgs
 			if e := json.Unmarshal(raw, &v); e != nil {
@@ -367,35 +363,14 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
-			if n.IsCallback() {
-				// A device invitation is not a bypass around the local client's
-				// existing workspace and PTY restrictions.
-				if !p.Admin {
-					if _, e := s.Workspace(p, p.Workspace); e != nil {
-						return ToolReply{}, engine.ErrDenied
-					}
-					if name == "exec" {
-						var v ExecArgs
-						if json.Unmarshal(cleanedRaw, &v) != nil {
-							return ToolReply{}, engine.ErrDenied
-						}
-						if v.PTY && !p.Grants.AllowPTY {
-							return ToolReply{}, engine.ErrDenied
-						}
-					}
-					if name == "session" && !p.Grants.AllowPTY {
-						return ToolReply{}, engine.ErrDenied
-					}
-				}
-				if name == "exec" || name == "session" {
-					var v map[string]json.RawMessage
-					if json.Unmarshal(cleanedRaw, &v) == nil && v != nil {
-						var ws string
-						_ = json.Unmarshal(v["workspace"], &ws)
-						if ws == "" {
-							v["workspace"] = json.RawMessage(`"remote"`)
-							cleanedRaw, _ = json.Marshal(v)
-						}
+			if n.IsRelay() && (name == "exec" || name == "session") {
+				var v map[string]json.RawMessage
+				if json.Unmarshal(cleanedRaw, &v) == nil && v != nil {
+					var ws string
+					_ = json.Unmarshal(v["workspace"], &ws)
+					if ws == "" {
+						v["workspace"] = json.RawMessage(`"remote"`)
+						cleanedRaw, _ = json.Marshal(v)
 					}
 				}
 			}
@@ -405,18 +380,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, rErr
 				}
 				if traceID != 0 {
-					s.Routes.Route(traceID, routeCarrierHops(s, n)...)
+					s.Routes.Route(traceID)
 				}
-
 				remote := NewRemote(base, tok)
 				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
-				var rep ToolReply
-				var dErr error
-				if !p.Admin || p.Delegated {
-					rep, dErr = dispatchDelegated(ctx, s, p, remote, targetNode+":"+n.Identity, "local", "", name, cleanedRaw)
-				} else {
-					rep, dErr = remote.Dispatch(ctx, name, cleanedRaw)
-				}
+				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {
 					return ToolReply{}, dErr
 				}
@@ -637,7 +605,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 
 			case "list":
 				nodeFilter := ""
-				if execNode != "local" || terminalOnly(ctx) {
+				if execNode != "local" {
 					nodeFilter = execNode
 				}
 				list, err := s.SessionsByNode(p, nodeFilter)
@@ -771,7 +739,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				_ = json.Unmarshal(raw, &v)
 			}
 			nodeFilter := ""
-			if execNode != "local" || terminalOnly(ctx) {
+			if execNode != "local" {
 				nodeFilter = execNode
 			}
 			list, err := s.JobsByNode(p, nodeFilter)

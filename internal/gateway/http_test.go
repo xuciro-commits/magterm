@@ -128,7 +128,7 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 	addBody, _ := json.Marshal(engine.NodeCreate{
 		Name:  "mac-mini",
 		Label: "Mac mini Node",
-		Mode:  "tailscale",
+		Mode:  "direct",
 		URL:   remSrv.URL,
 		Token: remAdmin,
 	})

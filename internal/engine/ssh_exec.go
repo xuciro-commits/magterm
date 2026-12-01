@@ -60,30 +60,6 @@ func DiscoverSSHConfigHosts(scopedPort int) []SSHHostCandidate {
 		}
 	}
 
-	ts := InspectTailscale(scopedPort)
-	for _, peer := range ts.Peers {
-		host := strings.TrimSpace(peer.HostName)
-		if host == "" || seen[host] {
-			continue
-		}
-		ip := ""
-		if len(peer.TailscaleIPs) > 0 {
-			ip = peer.TailscaleIPs[0]
-		} else {
-			ip = peer.DNSName
-		}
-		if ip == "" {
-			continue
-		}
-		seen[host] = true
-		out = append(out, SSHHostCandidate{
-			Alias:    host,
-			HostName: ip,
-			Source:   "tailscale",
-			OS:       peer.OS,
-			Online:   peer.Online,
-		})
-	}
 	return out
 }
 
