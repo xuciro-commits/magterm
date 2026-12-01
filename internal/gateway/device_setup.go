@@ -353,7 +353,7 @@ func (s Server) setupDevice(ctx context.Context, p engine.Principal, v deviceSet
 				return nil, e
 			}
 			if e = runSSHSetup(ctx, v.NodeCreate, v.Password, deviceBootstrap(bundle, inv)); e != nil {
-				_ = s.Store.RevokeDeviceInvite(p, inv.Name)
+				_, _ = s.Store.CancelPendingInvite(p, inv.Name, inv.Code)
 				return nil, e
 			}
 			// Do not report online before the pinned handshake actually registered it.
@@ -394,7 +394,7 @@ func (s Server) setupDevice(ctx context.Context, p engine.Principal, v deviceSet
 			return nil, e
 		}
 		if e = runSSHSetup(ctx, v.NodeCreate, v.Password, deviceBootstrap(hub, inv)); e != nil {
-			_ = s.Store.RevokeDeviceInvite(p, inv.Name)
+			_, _ = s.Store.CancelPendingInvite(p, inv.Name, inv.Code)
 			return nil, e
 		}
 		n, e := s.Store.Node(inv.Name)

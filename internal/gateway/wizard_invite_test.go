@@ -62,6 +62,13 @@ func TestWizardInvitePathAndCancellation(t *testing.T) {
 	if status != 200 || strings.Contains(created["command"].(string), "mtr_") {
 		t.Fatal(status)
 	}
+	if created["revision"] == nil || created["revision"] == created["code"] {
+		t.Fatal("missing independent invite revision")
+	}
+	pending, e := store.DeviceInvites(engine.Admin)
+	if e != nil || len(pending) != 1 || pending[0].Revision != created["revision"] || pending[0].Code != "" {
+		t.Fatal("pending revision mismatch", e)
+	}
 	body, _ := json.Marshal(map[string]any{"code": created["code"]})
 	status, cancelled := request("DELETE", "/api/v1/device-invites/wizard-direct", string(body))
 	if status != 200 || cancelled["revoked"] != true || cancelled["registered"] != false {
@@ -79,6 +86,9 @@ func TestWizardInvitePathAndCancellation(t *testing.T) {
 	renewed, e := store.CreateDeviceInvite(engine.Admin, old.Name, "fixture", "terminal")
 	if e != nil {
 		t.Fatal(e)
+	}
+	if old.Revision == renewed.Revision {
+		t.Fatal("renewal retains revision")
 	}
 	if _, e = store.CancelPendingInvite(engine.Admin, old.Name, old.Code); e == nil {
 		t.Fatal("cancelled replacement invitation")

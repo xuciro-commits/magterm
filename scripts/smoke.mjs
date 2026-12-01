@@ -560,6 +560,26 @@ try {
       await page.locator("#invite-hub").fill(scopedBase);
       await page.locator("#create-invite-btn").click();
       await page.locator("#invite-result").waitFor({state:"visible"});
+      // Reissuing from a second administrator invalidates the original UI.
+      const renewed=await ok("/api/v1/device-invites",{method:"POST",body:{name:"callback-ui",label:"新邀请",role:"terminal",hub:scopedBase,transport:"direct"}});
+      await page.locator("#invite-result-title").getByText("邀请已被重新生成",{exact:true}).waitFor();
+      assert.equal(await page.locator("#copy-invite-command").isHidden(),true);
+      await page.locator("#cancel-node-edit").click();
+      assert.ok((await ok("/api/v1/device-invites")).some(v=>v.revision===renewed.revision));
+      await ok("/api/v1/device-invites/callback-ui",{method:"DELETE",body:{code:renewed.code}});
+      await page.locator("#open-add-node").click();
+      await page.locator("#wizard-next").click();
+      await page.locator("#wizard-next").click();
+      await page.locator('[data-device-method="invite"]').click();
+      await page.locator("#wizard-next").click();
+      await page.locator("#invite-identity-options summary").click();
+      await page.locator("#invite-name").fill("callback-ui");
+      await page.locator("#invite-label").fill("邀请终端");
+      await page.locator("#device-hub-options summary").click();
+      await page.locator("#invite-hub").fill(scopedBase);
+      await page.locator("#create-invite-btn").click();
+      await page.locator("#invite-result").waitFor({state:"visible"});
+      console.log("PASS: renewed invitation invalidates stale wizard without revoking the replacement");
       console.log("PASS: wizard cancellation revokes actual invitation");
       const command=await page.locator("#invite-command").textContent();
       const code=command.match(/'([a-f0-9]{48})'$/)?.[1];assert.ok(code);

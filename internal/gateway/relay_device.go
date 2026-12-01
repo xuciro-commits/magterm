@@ -130,7 +130,7 @@ func (s Server) makeRelayInvite(ctx context.Context, p engine.Principal, name, l
 	}
 	v := engine.RelayDevice{Name: name, Role: role, Address: addr, ControllerSeed: hex.EncodeToString(ctrl.Seed), EndpointID: ep.NodeID, EndpointPin: ep.PublicKeyID, Expires: inv.Expires}
 	if e = s.Store.SaveRelayDevice(v, inv.Code); e != nil {
-		_ = s.Store.RevokeDeviceInvite(p, name)
+		_, _ = s.Store.CancelPendingInvite(p, name, inv.Code)
 		return inv, "", e
 	}
 	raw, e := json.Marshal(relayBundle{Ticket: ticket, Seed: hex.EncodeToString(ep.Seed)})

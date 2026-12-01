@@ -382,6 +382,9 @@ func (s Server) registerDeviceRoutes(mux *http.ServeMux) {
 				raw, e = rem.Request(r.Context(), r.Method, path, body)
 			}
 			if e != nil {
+				if strings.Contains(e.Error(), "unknown field") && (strings.Contains(e.Error(), "Transport") || strings.Contains(e.Error(), "Code")) {
+					e = errors.New("所选执行网关版本较旧，请先更新该网关再使用新的邀请流程")
+				}
 				fail(w, e)
 				return
 			}

@@ -1258,7 +1258,7 @@ $("wizard-back").onclick=()=>showWizardStep(wizardStep===4&&wizardRoute==="regis
 $("wizard-next").onclick=()=>{
  if(wizardStep===2){
   try{validateWizardRoute()}catch(e){wizardError(e);return}
-  if(wizardRoute==="register-relay"){$("wizard-relay-url").value=configuredRelay;showWizardStep(4);return}
+  if(wizardRoute==="register-relay"){if(!$("wizard-relay-url").value)$("wizard-relay-url").value=configuredRelay;showWizardStep(4);return}
  }
  showWizardStep(wizardStep+1);
 };
@@ -1271,6 +1271,10 @@ async function cancelDeviceWizard(){
  if(wizardBusy)return;
  if(!currentInvite){closeDeviceWizard();return}
  const inv=currentInvite;
+ if(inv.invalid){closeDeviceWizard();return}
+ if(!inv.code){
+  closeDeviceWizard();deviceSelection=inv.parent||"local";renderNodesMatrix();toast("请在待连接列表确认该邀请，再选择撤销。");await refreshPendingInvites().catch(()=>{});return
+ }
  wizardBusy=true;showWizardStep(5);
  try{
   const res=await api(inviteEndpoint(inv.parent)+"/"+encodeURIComponent(inv.name),"DELETE",inv.code?{code:inv.code}:undefined);
@@ -1351,11 +1355,29 @@ for(const b of wizardDialog.querySelectorAll("[data-device-role]"))b.onclick=()=
 for(const b of wizardDialog.querySelectorAll("[data-gateway-kind]"))b.onclick=()=>{wizardGatewayKind=b.dataset.gatewayKind;setWizardRoute(wizardRoute)};
 for(const b of wizardDialog.querySelectorAll("[data-device-method]"))b.onclick=()=>{setDeviceChoice(deviceRole,b.dataset.deviceMethod);showWizardStep(wizardStep)};
 function shellArg(s){return "'"+String(s).replace(/'/g,"'\"'\"'")+"'"}
+function updateInviteCountdown(){
+ const inv=currentInvite;if(!inv||inv.invalid||inv.registered||!inv.code)return;
+ const seconds=Math.max(0,Math.ceil((inv.expires-Date.now())/1000));
+ if(!seconds){
+  $("invite-command").textContent="";$("copy-invite-command").hidden=true;
+  $("invite-result-title").textContent="邀请有效期已结束";
+  $("invite-result-status").textContent="正在确认设备是否已登记。";
+ }else if(!inv.unconfirmed)$("invite-result-status").textContent="剩余 "+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+" · 等待目标执行命令";
+}
+function invalidateWizardInvite(inv,reason){
+ inv.invalid=true;
+ $("invite-result-title").textContent=reason;
+ $("invite-result-status").textContent="请关闭窗口，再从设备列表确认或重新生成邀请。";
+ $("invite-command").textContent="";$("copy-invite-command").hidden=true;
+ $("cancel-node-edit").textContent="关闭";
+ if(inviteTimer){clearInterval(inviteTimer);inviteTimer=null}
+}
 async function refreshPendingInvites(){
  const active=currentInvite;
  const parent=active?active.parent:(fleetNodes.some(n=>n.name===deviceSelection&&isGateway(n)&&n.online)?deviceSelection:"");
  const endpoint=inviteEndpoint(parent);
- const data=await api(endpoint),box=$("pending-invites");
+ const data=await api(endpoint);if(active!==currentInvite)return;
+ const box=$("pending-invites");
  box.replaceChildren();box.hidden=!data.length;
  if(data.length)box.append(node("div","待连接 · "+data.length,"device-section-head"));
  for(const v of data){
@@ -1364,22 +1386,30 @@ async function refreshPendingInvites(){
   const del=node("button","撤销","ag-link");del.type="button";del.onclick=async()=>{try{if(currentInvite?.name===v.name&&currentInvite.parent===parent){await cancelDeviceWizard();return}const result=await api(endpoint+"/"+encodeURIComponent(v.name),"DELETE");toast(result.registered?"设备已登记，已保留":"邀请已撤销");await refreshPendingInvites()}catch(e){showError(e)}};
   r.append(w,del);box.append(r);
  }
- if(!active||active!==currentInvite||wizardBusy)return;
+ if(!active||active!==currentInvite||wizardBusy||active.invalid)return;
  const seen=[...fleetNodes,...routedDevices].find(n=>n.name===(parent?parent+"/"+active.name:active.name)&&isCallback(n));
  if(seen){
   if(seen.online){closeDeviceWizard();deviceSelection=seen.name;renderNodesMatrix();toast("设备已连接："+seen.label);return}
+  active.registered=true;
   $("cancel-node-edit").textContent="关闭";
   $("invite-result-title").textContent="设备已登记，等待在线";
   $("invite-result-status").textContent="目标服务启动后将自动连接。";
   $("invite-command").textContent="";$("copy-invite-command").hidden=true;
- }else if(!data.some(v=>v.name===active.name)&&Date.now()>=active.expires){
-  $("invite-result-title").textContent="邀请已过期或撤销";
-  $("invite-result-status").textContent="请关闭后重新生成邀请。";
-  $("invite-command").textContent="";$("copy-invite-command").hidden=true;
-  if(inviteTimer){clearInterval(inviteTimer);inviteTimer=null}
  }else{
-  const seconds=Math.max(0,Math.ceil((active.expires-Date.now())/1000));
-  $("invite-result-status").textContent="剩余 "+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+" · 等待目标执行命令";
+  const pending=data.find(v=>v.name===active.name);
+  if(pending&&active.revision&&pending.revision&&active.revision!==pending.revision){
+   invalidateWizardInvite(active,"邀请已被重新生成");return;
+  }
+  if(!pending&&Date.now()>=active.expires){invalidateWizardInvite(active,"邀请已过期或撤销");return;}
+  if(!pending){
+   active.unconfirmed=true;
+   $("invite-command").textContent="";$("copy-invite-command").hidden=true;
+   $("invite-result-title").textContent="邀请已消费或撤销";
+   $("invite-result-status").textContent="正在确认设备登记状态。";
+   return;
+  }
+  if(active.unconfirmed&&Date.now()<active.expires){active.unconfirmed=false;$("invite-result-title").textContent="等待设备回连";$("invite-command").textContent=active.command;$("copy-invite-command").hidden=false}
+  updateInviteCountdown();
  }
 }
 $("device-invite-form").onsubmit=async e=>{
@@ -1400,9 +1430,9 @@ $("device-invite-form").onsubmit=async e=>{
   $("invite-result-status").textContent="有效至 "+new Date(v.expires).toLocaleTimeString();
   $("invite-command").textContent=v.command;$("invite-result").hidden=false;$("copy-invite-command").hidden=false;
   showWizardStep(5);
-  let busy=false;inviteTimer=setInterval(async()=>{if(busy||!me?.admin||!currentInvite)return;busy=true;try{await refreshFleet(false)}catch{}finally{busy=false}},1500);
+  let busy=false;inviteTimer=setInterval(async()=>{updateInviteCountdown();if(busy||!me?.admin||!currentInvite)return;busy=true;try{await refreshFleet(false)}catch{}finally{busy=false}},1000);
   await refreshPendingInvites();
- }catch(e){if(attempt!==wizardAttempt)return;wizardBusy=false;if(currentInvite){wizardError(e)}else if(!e.status){currentInvite={name:payload.name,parent,expires:Date.now()+600000};$("invite-result").hidden=true;$("wizard-progress-title").textContent="邀请结果未知";$("wizard-progress-note").textContent="服务请求没有返回结果，点击取消以撤销可能已创建的邀请。";$("wizard-progress").classList.add("settled");showWizardStep(5);wizardError(e)}else{showWizardStep(4);wizardError(e)}}
+ }catch(e){if(attempt!==wizardAttempt)return;wizardBusy=false;if(currentInvite){wizardError(e)}else if(!e.status){currentInvite={name:payload.name,parent,expires:Date.now()+600000};$("invite-result").hidden=true;$("wizard-progress-title").textContent="邀请结果未知";$("wizard-progress-note").textContent="服务请求没有返回结果。关闭后请在待连接列表中核对可能已创建的邀请。";$("wizard-progress").classList.add("settled");showWizardStep(5);wizardError(e)}else{showWizardStep(4);wizardError(e)}}
 };
 $("copy-invite-command").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-command").textContent);toast("已复制邀请命令")}catch(e){wizardError(e)}};
 $("cancel-node-edit").onclick=cancelDeviceWizard;
@@ -1455,6 +1485,7 @@ $("node-form").onsubmit = async e => {
     payload.token=$("node-token").value.trim();
   }
   if(!payload.label){btn.disabled=false;wizardError("请输入设备名称");return}
+  if(!editing)$("node-name").value=payload.name;
   if(!editing)wizardProgress(setup?"正在部署网关…":"正在连接设备…","正在验证目标身份与连接状态，请勿重复提交。");else{wizardBusy=true;$("cancel-node-edit").disabled=true;$("wizard-close").disabled=true}
   try {
     const path=parent?gatewayPath(parent):"/nodes";

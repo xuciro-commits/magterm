@@ -17,11 +17,12 @@ import (
 const CallbackBodyLimit = 8 << 20
 
 type DeviceInvite struct {
-	Name    string `json:"name"`
-	Label   string `json:"label"`
-	Role    string `json:"role"`
-	Code    string `json:"code,omitempty"`
-	Expires int64  `json:"expires"`
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	Role     string `json:"role"`
+	Code     string `json:"code,omitempty"`
+	Expires  int64  `json:"expires"`
+	Revision string `json:"revision,omitempty"`
 }
 
 func (s *Store) CreateDeviceInvite(p Principal, name, label, role string) (DeviceInvite, error) {
@@ -44,7 +45,7 @@ func (s *Store) CreateDeviceInvite(p Principal, name, label, role string) (Devic
 	if e != nil {
 		return DeviceInvite{}, e
 	}
-	v := DeviceInvite{Name: name, Label: label, Role: role, Code: code, Expires: time.Now().Add(10 * time.Minute).UnixMilli()}
+	v := DeviceInvite{Name: name, Label: label, Role: role, Code: code, Revision: digest(code), Expires: time.Now().Add(10 * time.Minute).UnixMilli()}
 	res, e := s.DB.Exec(`INSERT INTO device_invites(name,label,role,digest,expires) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM nodes WHERE name=?) ON CONFLICT(name) DO UPDATE SET label=excluded.label,role=excluded.role,digest=excluded.digest,expires=excluded.expires`, name, label, role, digest(code), v.Expires, name)
 	if e != nil {
 		return DeviceInvite{}, e
@@ -61,7 +62,7 @@ func (s *Store) DeviceInvites(p Principal) ([]DeviceInvite, error) {
 	if !p.Admin {
 		return nil, ErrDenied
 	}
-	rows, e := s.DB.Query("SELECT name,label,role,expires FROM device_invites WHERE expires>? ORDER BY expires", time.Now().UnixMilli())
+	rows, e := s.DB.Query("SELECT name,label,role,expires,digest FROM device_invites WHERE expires>? ORDER BY expires", time.Now().UnixMilli())
 	if e != nil {
 		return nil, e
 	}
@@ -69,7 +70,7 @@ func (s *Store) DeviceInvites(p Principal) ([]DeviceInvite, error) {
 	out := []DeviceInvite{}
 	for rows.Next() {
 		var v DeviceInvite
-		if e = rows.Scan(&v.Name, &v.Label, &v.Role, &v.Expires); e != nil {
+		if e = rows.Scan(&v.Name, &v.Label, &v.Role, &v.Expires, &v.Revision); e != nil {
 			return nil, e
 		}
 		out = append(out, v)
