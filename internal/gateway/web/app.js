@@ -569,7 +569,7 @@ function renderTailscaleCard() {
     badge.textContent = "未安装 Tailscale";
     badge.className = "tag";
   } else if (tsInfo.backend_state === "Running") {
-    badge.textContent = "Tailnet 在线 · " + (tsInfo.self_dns || tsInfo.self_ips?.[0] || "");
+    badge.textContent = "Tailnet 在线 · " + (tsInfo.self_dns_name || tsInfo.self_ips?.[0] || "");
     badge.className = "tag active";
   } else {
     badge.textContent = tsInfo.backend_state || "未连接";
@@ -1068,6 +1068,7 @@ function resetNodeEditor() {
   $("device-add-choices").hidden=false;
   $("node-connection-options").open=false;
   $("node-identity-options").open=false;
+  $("invite-hub").value="";
   $("invite-identity-options").open=false;
   setDeviceChoice("terminal","direct");
   $("node-editor-hint").textContent="默认采用稳定直连模式，远端无需预装任何软件。";
@@ -1141,6 +1142,20 @@ function setDeviceVia(name){
  renderSSHHostCandidates();
 }
 $("device-via").onchange=()=>setDeviceVia($("device-via").value);
+function renderDeviceIngress(v){
+ $("device-ingress-badge").textContent=v.online?"· 本机可达":"· 未就绪";
+ $("device-ingress-status").textContent=(v.address?v.address+" · ":"")+(v.source==="saved"?"已保存 · ":"")+(v.online?"本机探测 "+v.latency_ms+"ms；远端连通性以接入时验证为准。":v.error||"未配置");
+}
+async function refreshDeviceIngress(){
+ if(!me?.admin)return;
+ try{renderDeviceIngress(await api("/device-ingress"))}catch(e){$("device-ingress-status").textContent=e.message}
+}
+$("device-ingress-check").onclick=refreshDeviceIngress;
+$("device-ingress-save").onclick=async()=>{
+ const b=$("device-ingress-save");b.disabled=true;
+ try{const v=await api("/device-ingress","PUT",{address:$("invite-hub").value.trim()});$("invite-hub").value="";renderDeviceIngress(v);toast("默认回连入口已更新")}catch(e){showError(e)}finally{b.disabled=false}
+};
+$("device-hub-options").ontoggle=()=>{if($("device-hub-options").open)refreshDeviceIngress()};
 function setDeviceChoice(role,method){
   deviceRole=role;deviceMethod=method;clearInviteResult();
   for(const b of document.querySelectorAll("[data-device-role]"))b.setAttribute("aria-pressed",String(b.dataset.deviceRole===role));

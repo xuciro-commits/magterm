@@ -515,9 +515,9 @@
           <div id="device-via-row" class="form-row" style="margin-bottom:12px">
             <div><label for="device-via">经由</label><select id="device-via" class="std-select"><option value="">本机（直接连接）</option></select><p id="device-via-hint" class="ag-ver">由本机发起 SSH，无需中间网关。</p></div>
           </div>
-          <details id="device-hub-options" class="device-advanced" hidden><summary>回连入口设置</summary>
+          <details id="device-hub-options" class="device-advanced" hidden><summary>回连入口设置 <span id="device-ingress-badge" class="ag-ver"></span></summary>
             <label for="invite-hub">可达 HTTPS 入口（留空自动发现）</label><input id="invite-hub" type="url" placeholder="https://你的网关.ts.net">
-            <p class="ag-ver">通过已配置的 Tailnet Serve 或可信 HTTPS 代理回连。<button type="button" class="ag-link" id="invite-gateway-settings">配置本机远程接入 ›</button></p>
+            <div class="cap-controls"><button type="button" class="secondary" id="device-ingress-save">保存为默认入口</button><button type="button" class="quiet" id="device-ingress-check">检测默认入口</button></div><p id="device-ingress-status" class="ag-ver" role="status"></p><p class="ag-ver">入口仅需配置一次。留空保存恢复自动发现；新网关还可通过 SSH 反向转发。<button type="button" class="ag-link" id="invite-gateway-settings">配置本机远程接入 ›</button></p>
           </details>
           <form id="device-invite-form" hidden>
             <label for="invite-label">设备名称</label><input id="invite-label" maxlength="80" placeholder="我的服务器">

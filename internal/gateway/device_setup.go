@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -73,22 +74,103 @@ func checkLinkHub(hub string) error {
 	}
 	return nil
 }
-func (s Server) inviteHub(raw string) (string, error) {
-	if strings.TrimSpace(raw) == "" {
-		ts := engine.InspectTailscale(s.ScopedMCPPort)
-		if ts.SelfDNSName == "" || ts.BackendState != "Running" {
-			return "", errors.New("未发现可达的回连入口，请先在设置配置本机远程接入")
-		}
-		raw = "https://" + ts.SelfDNSName
+
+// The personal controller has one default ingress, not a per-device URL.
+type deviceIngressStatus struct {
+	Address   string `json:"address"`
+	Source    string `json:"source"`
+	Online    bool   `json:"online"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
+func (s Server) savedIngress() (string, error) {
+	b, e := os.ReadFile(filepath.Join(s.Store.Dir, "device-ingress"))
+	if errors.Is(e, os.ErrNotExist) {
+		return "", nil
 	}
-	hub, e := ValidateLinkHub(raw)
 	if e != nil {
 		return "", e
 	}
-	if e = checkLinkHub(hub); e != nil {
-		return "", e
+	return ValidateLinkHub(strings.TrimSpace(string(b)))
+}
+func (s Server) resolveIngress(raw string) (string, string, error) {
+	if strings.TrimSpace(raw) != "" {
+		hub, e := ValidateLinkHub(raw)
+		return hub, "override", e
 	}
-	return hub, nil
+	saved, e := s.savedIngress()
+	if e != nil {
+		return "", "saved", e
+	}
+	if saved != "" {
+		return saved, "saved", nil
+	}
+	ts := engine.InspectTailscale(s.ScopedMCPPort)
+	if ts.SelfDNSName == "" || ts.BackendState != "Running" {
+		return "", "auto", errors.New("未发现可达的回连入口，请先配置本机远程接入")
+	}
+	hub, e := ValidateLinkHub("https://" + ts.SelfDNSName)
+	return hub, "auto", e
+}
+func (s Server) ingressStatus(raw string) deviceIngressStatus {
+	hub, source, e := s.resolveIngress(raw)
+	v := deviceIngressStatus{Address: hub, Source: source}
+	if e != nil {
+		v.Error = e.Error()
+		return v
+	}
+	start := time.Now()
+	e = checkLinkHub(hub)
+	v.LatencyMS = time.Since(start).Milliseconds()
+	if e != nil {
+		v.Error = e.Error()
+	} else {
+		v.Online = true
+	}
+	return v
+}
+func (s Server) inviteHub(raw string) (string, error) {
+	v := s.ingressStatus(raw)
+	if !v.Online {
+		return "", errors.New(v.Error)
+	}
+	return v.Address, nil
+}
+func (s Server) saveIngress(raw string) error {
+	file := filepath.Join(s.Store.Dir, "device-ingress")
+	if strings.TrimSpace(raw) == "" {
+		e := os.Remove(file)
+		if errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+		return e
+	}
+	hub, e := ValidateLinkHub(raw)
+	if e != nil {
+		return e
+	}
+	// Save a verified address; never retain passwords or URL query tokens.
+	if e = checkLinkHub(hub); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(s.Store.Dir, ".device-ingress-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	_, e = io.WriteString(f, hub+"\n")
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e == nil {
+		e = ce
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), file)
 }
 
 type deviceSetupInput struct {
@@ -312,6 +394,32 @@ func (s Server) setupDevice(ctx context.Context, p engine.Principal, v deviceSet
 }
 
 func (s Server) registerDeviceSetup(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/device-ingress", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		write(w, 200, s.ingressStatus(""))
+	}))
+	mux.HandleFunc("PUT /api/v1/device-ingress", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var v struct {
+			Address string `json:"address"`
+		}
+		if e := decode(w, r, &v); e != nil {
+			fail(w, e)
+			return
+		}
+		if e := s.saveIngress(v.Address); e != nil {
+			fail(w, e)
+			return
+		}
+		write(w, 200, s.ingressStatus(""))
+	}))
+
 	mux.HandleFunc("POST /api/v1/device-setup", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
 			fail(w, engine.ErrDenied)

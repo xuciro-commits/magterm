@@ -146,3 +146,38 @@ func TestActiveGatewayBootstrapRealCLI(t *testing.T) {
 		t.Fatal(rep, e)
 	}
 }
+
+func TestDefaultIngressPersistence(t *testing.T) {
+	store, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer store.Close()
+	srv := httptest.NewServer(NewScopedMCPHandler(store, "http://127.0.0.1"))
+	defer srv.Close()
+	s := Server{Store: store}
+	if e = s.saveIngress(srv.URL); e != nil {
+		t.Fatal(e)
+	}
+	// A fresh handler resolves the same default without per-device input.
+	fresh := Server{Store: store}
+	v := fresh.ingressStatus("")
+	if !v.Online || v.Address != srv.URL || v.Source != "saved" {
+		t.Fatal(v)
+	}
+	if e = fresh.saveIngress("http://example.com"); e == nil {
+		t.Fatal("accepted unsafe address")
+	}
+	if e = fresh.saveIngress(srv.URL + "?token=secret"); e == nil {
+		t.Fatal("accepted query token")
+	}
+	if got, e := fresh.savedIngress(); e != nil || got != srv.URL {
+		t.Fatal(got, e)
+	}
+	if e = fresh.saveIngress(""); e != nil {
+		t.Fatal(e)
+	}
+	if got, e := fresh.savedIngress(); e != nil || got != "" {
+		t.Fatal(got, e)
+	}
+}
