@@ -36,16 +36,22 @@ type Hub struct {
 	agents         map[string]map[string]*liveAgent
 	activeSessions atomic.Int64
 	totalRelayed   atomic.Int64
+	connections    chan struct{}
 
 	// OnRawBytes is an optional test/audit hook called with raw relayed bytes.
 	// In production this is nil; security tests use it to prove K4 zero-plaintext.
 	OnRawBytes func(sessionID, dir string, raw []byte)
 }
 
-func NewHub() *Hub {
+func NewHub() *Hub { return NewHubWithCapacity(DefaultConnectionLimit) }
+func NewHubWithCapacity(limit int) *Hub {
+	if limit < 1 {
+		limit = DefaultConnectionLimit
+	}
 	return &Hub{
-		waiting: make(map[string]*pendingPeer),
-		agents:  make(map[string]map[string]*liveAgent),
+		connections: make(chan struct{}, limit),
+		waiting:     make(map[string]*pendingPeer),
+		agents:      make(map[string]map[string]*liveAgent),
 	}
 }
 
@@ -111,6 +117,7 @@ func (h *Hub) pumpBidirectional(sessionID string, a, b net.Conn) error {
 	copyDir := func(dir string, dst, src net.Conn) {
 		buf := make([]byte, 32*1024)
 		for {
+			setBridgeReadDeadline(src)
 			n, rErr := src.Read(buf)
 			if n > 0 {
 				h.totalRelayed.Add(int64(n))
@@ -119,6 +126,7 @@ func (h *Hub) pumpBidirectional(sessionID string, a, b net.Conn) error {
 					copy(cp, buf[:n])
 					h.OnRawBytes(sessionID, dir, cp)
 				}
+				setBridgeWriteDeadline(dst)
 				if _, wErr := dst.Write(buf[:n]); wErr != nil {
 					return
 				}
@@ -152,11 +160,13 @@ func (h *Hub) HTTPHandler(version string) http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"role":            "magterm-relay",
-			"status":          "ok",
-			"version":         version,
-			"active_sessions": h.ActiveSessions(),
-			"online_agents":   h.TotalOnlineAgents(),
+			"role":             "magterm-relay",
+			"status":           "ok",
+			"version":          version,
+			"active_sessions":  h.ActiveSessions(),
+			"online_agents":    h.TotalOnlineAgents(),
+			"connections":      h.ConnectionCount(),
+			"connection_limit": cap(h.connections),
 		})
 	})
 	mux.HandleFunc("/v1/rendezvous", func(w http.ResponseWriter, r *http.Request) {
@@ -176,13 +186,16 @@ func (h *Hub) HTTPHandler(version string) http.Handler {
 			return
 		}
 		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-relay\r\nConnection: Upgrade\r\n\r\n")
-		_ = rw.Flush()
+		if rw.Flush() != nil {
+			_ = conn.Close()
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = h.Pair(ctx, sessionID, role, conn)
 	})
 	h.mountV2Routes(mux)
-	return mux
+	return h.limitUpgrades(mux)
 }
 
 // Compile-time check that io.EOF is referenced cleanly if extended.

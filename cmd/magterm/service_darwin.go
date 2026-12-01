@@ -82,11 +82,25 @@ func renderServicePlist(exe, home string) string {
 }
 
 func install() error {
-	p, e := servicePath()
+	exe, e := preferredServiceExecutable()
 	if e != nil {
 		return e
 	}
-	exe, e := preferredServiceExecutable()
+	return installServiceExecutable(exe, false)
+}
+func installJoinedService() error {
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	exe, e = filepath.EvalSymlinks(exe)
+	if e != nil {
+		return e
+	}
+	return installServiceExecutable(exe, true)
+}
+func installServiceExecutable(exe string, strict bool) error {
+	p, e := servicePath()
 	if e != nil {
 		return e
 	}
@@ -101,6 +115,12 @@ func install() error {
 		return e
 	}
 	if _, e = os.Stat(p); e == nil {
+		if strict {
+			raw, e := os.ReadFile(p)
+			if e != nil || string(raw) != renderServicePlist(exe, home) {
+				return errors.New("已有不同的 Magterm 服务配置；不自动覆盖")
+			}
+		}
 		return reload()
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
@@ -332,33 +352,6 @@ func ensureLocalDaemon(ctx context.Context, base string) error {
 		case <-ticker.C:
 		}
 	}
-}
-
-func healthzOK(ctx context.Context, base, expectVersion string) bool {
-	client := &http.Client{Timeout: 800 * time.Millisecond}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/healthz", nil)
-	if err != nil {
-		return false
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-	var h struct {
-		Status  string `json:"status"`
-		Version string `json:"version"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil || h.Status != "ok" {
-		return false
-	}
-	if expectVersion != "" && strings.TrimPrefix(h.Version, "v") != strings.TrimPrefix(expectVersion, "v") {
-		return false
-	}
-	return true
 }
 
 func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string) {

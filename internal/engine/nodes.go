@@ -520,6 +520,7 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
 	}
+	s.FleetStatus.Forget(name)
 	s.RemoveReverseSSHLink(name)
 	s.RemoveGeneratedSSHIdentity(existing.SSHIdentity)
 	_ = os.RemoveAll(filepath.Dir(s.nodeTokenPath(name)))
@@ -598,7 +599,8 @@ func (s *Store) ResolveNodeEndpoint(name string) (string, string, error) {
 	return strings.TrimRight(n.URL, "/"), tok, nil
 }
 
-func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
+func (s *Store) ProbeOneNode(ctx context.Context, n Node) (result NodeView) {
+	defer func() { s.FleetStatus.Remember(result) }()
 	if n.IsNativeSSH() {
 		sudoEn := s.NodeSudoEnabled(n.Name)
 		view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline, SudoEnabled: sudoEn}
@@ -674,7 +676,7 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 	return view
 }
 
-func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string) ([]NodeView, error) {
+func (s *Store) localFleetView(p Principal, localBaseURL string) []NodeView {
 	out := []NodeView{}
 	if p.AllowsNode("local") {
 		rt := s.RuntimeInfo()
@@ -698,6 +700,10 @@ func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string
 			SudoEnabled: s.NodeSudoEnabled("local"),
 		})
 	}
+	return out
+}
+func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string) ([]NodeView, error) {
+	out := s.localFleetView(p, localBaseURL)
 	list, err := s.Nodes()
 	if err != nil || len(list) == 0 {
 		return out, err
@@ -713,10 +719,18 @@ func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string
 	}
 	remoteViews := make([]NodeView, len(filtered))
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
 	for i, item := range filtered {
 		wg.Add(1)
 		go func(idx int, node Node) {
 			defer wg.Done()
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				remoteViews[idx] = NodeView{Node: node, State: "unknown", Message: "探测已取消"}
+				return
+			}
 			cctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 			defer cancel()
 			remoteViews[idx] = s.ProbeOneNode(cctx, node)

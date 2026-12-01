@@ -176,10 +176,7 @@ func (s Server) registerGatewayChildren(mux *http.ServeMux) {
 			return
 		}
 		if n, e := s.Store.Node(r.PathValue("name")); e == nil {
-			if views, e := readGatewayDirectory(r.Context(), s.Store, n); e == nil {
-				b, _ := json.Marshal(views)
-				_, _ = s.Store.DB.Exec("INSERT INTO topology_cache(gateway,views,created) VALUES(?,?,?) ON CONFLICT(gateway) DO UPDATE SET views=excluded.views,created=excluded.created", n.Name, string(b), n.Created)
-			}
+			refreshGatewayDirectory(r.Context(), s.Store, n)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(raw)

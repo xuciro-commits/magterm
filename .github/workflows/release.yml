@@ -117,6 +117,11 @@ jobs:
           done
           node scripts/release.mjs manifest "$TAG" dist "$PREVIOUS"
           (cd dist && shasum -a 256 *.zip *.tar.gz release-notes.md release-manifest.json > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+      - name: Sign and verify the release manifest
+        env:
+          MACOS_COMMUNITY_P12: ${{ secrets.MACOS_COMMUNITY_P12 }}
+          MACOS_COMMUNITY_PASSWORD: ${{ secrets.MACOS_COMMUNITY_PASSWORD }}
+        run: scripts/macos-release-signing.sh sign-manifest "$TAG" dist
       - name: Stage complete release then publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -129,7 +134,7 @@ jobs:
           # Never modify an existing public release or silently replace assets.
           # A failed draft remains hidden for an operator to inspect/delete.
           if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists; inspect the draft, never overwrite"; exit 1; fi
-          gh release create "$TAG" --verify-tag --draft --title "Magterm $TAG" --notes-file dist/release-notes.md dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt dist/release-notes.md dist/release-manifest.json
+          gh release create "$TAG" --verify-tag --draft --title "Magterm $TAG" --notes-file dist/release-notes.md dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt dist/SHA256SUMS.sig dist/release-notes.md dist/release-manifest.json
           gh release view "$TAG" --json isDraft,assets > "$RUNNER_TEMP/release-assets.json"
           node --input-type=module -e '
             import {readFileSync,readdirSync,statSync} from "node:fs";

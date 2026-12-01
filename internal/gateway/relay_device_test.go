@@ -203,6 +203,7 @@ func TestRelayChildTopology(t *testing.T) {
 	}
 	grants := engine.DefaultClientGrants()
 	grants.AllowedNodes = []string{"factory/leaf"}
+	RefreshTopology(ctx, root, rootHTTP.URL)
 	if _, e = (Server{Store: root}).topology(ctx, engine.Admin); e != nil {
 		t.Fatal(e)
 	}
@@ -232,6 +233,7 @@ func TestRelayChildTopology(t *testing.T) {
 	}
 	stopEdge()
 	time.Sleep(200 * time.Millisecond)
+	RefreshTopology(ctx, root, rootHTTP.URL)
 	topology, e = (Server{Store: root}).topology(ctx, p)
 	if e != nil || len(topology.Routed) != 1 || topology.Routed[0].Online {
 		t.Fatal("offline child cache", topology, e)

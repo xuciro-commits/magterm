@@ -227,6 +227,7 @@ func (j Job) Active() bool { return j.State == "starting" || j.State == "running
 
 type Store struct {
 	Callbacks         CallbackBroker
+	FleetStatus       FleetStatusCache
 	Routes            RouteTrace
 	MCP               MCPObservations
 	CapabilityRuntime capability.Runtime
@@ -402,6 +403,7 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "jobs", "request_id TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_identity TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "topology_cache", "observed_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
 	ensureColumn(db, "client_grants", "confirm_before_exec INTEGER NOT NULL DEFAULT 0")
 

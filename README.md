@@ -49,7 +49,7 @@ Magterm 是个人 AI 执行网关。本机、免装 SSH 与远端网关转发均
 
 ## 下载与快速安装
 
-所有预编译制品均由 GitHub Actions 自动构建并附带 `SHA256SUMS.txt` 校验清单（`site/` 静态产品页仅用于 GitHub Pages 独立部署，**绝不打包进软件二进制或 `.app` 包体**）：
+所有预编译制品均由 GitHub Actions 自动构建并附带 `SHA256SUMS.txt` 校验清单（v1.0.12 起另附独立签名 `SHA256SUMS.sig`）（`site/` 静态产品页仅用于 GitHub Pages 独立部署，**绝不打包进软件二进制或 `.app` 包体**）：
 
 | 平台与架构 | 最新 Release 直链 | 说明 |
 | :--- | :--- | :--- |

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"magterm/scripts/signing"
 	"net/http"
 	"os"
 	"os/exec"
@@ -266,6 +267,7 @@ func checkLatestFallback(ctx context.Context, cfg Config, origErr error) (*Relea
 			{Name: "Magterm-macos-arm64.zip", URL: dlBase + "/Magterm-macos-arm64.zip"},
 			{Name: fmt.Sprintf("magterm-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH), URL: fmt.Sprintf("%s/magterm-%s-%s.tar.gz", dlBase, runtime.GOOS, runtime.GOARCH)},
 			{Name: "SHA256SUMS.txt", URL: dlBase + "/SHA256SUMS.txt"},
+			{Name: "SHA256SUMS.sig", URL: dlBase + "/SHA256SUMS.sig"},
 		},
 	}
 	return rel, "", false, nil
@@ -364,11 +366,45 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 		if err != nil {
 			return "", fmt.Errorf("下载 SHA256SUMS.txt 失败: %w", err)
 		}
-		sums := ParseSHA256Sums(io.LimitReader(resp.Body, 256<<10))
+		manifest, readErr := io.ReadAll(io.LimitReader(resp.Body, (256<<10)+1))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			return "", fmt.Errorf("获取 SHA256SUMS.txt 失败: HTTP %d", resp.StatusCode)
 		}
+		if readErr != nil || len(manifest) > 256<<10 {
+			return "", errors.New("无效发布校验清单")
+		}
+		var signature Asset
+		for _, a := range rel.Assets {
+			if a.Name == "SHA256SUMS.sig" {
+				signature = a
+				break
+			}
+		}
+		// Historical public releases predate the detached signature. New releases
+		// must not silently downgrade verification to unsigned checksums.
+		if Newer(rel.Version, "1.0.11") {
+			if signature.URL == "" {
+				return "", errors.New("发布缺少独立签名，拒绝升级")
+			}
+			req, e := http.NewRequestWithContext(ctx, http.MethodGet, signature.URL, nil)
+			if e != nil {
+				return "", e
+			}
+			sr, e := cfg.Client.Do(req)
+			if e != nil {
+				return "", e
+			}
+			sig, e := io.ReadAll(io.LimitReader(sr.Body, 4097))
+			sr.Body.Close()
+			if e != nil || sr.StatusCode != 200 || len(sig) > 4096 {
+				return "", errors.New("无法读取发布签名")
+			}
+			if e = signing.Verify(manifest, sig, rel.Version); e != nil {
+				return "", fmt.Errorf("发布签名校验失败: %w", e)
+			}
+		}
+		sums := ParseSHA256Sums(strings.NewReader(string(manifest)))
 		wantHash, found := sums[asset.Name]
 		if !found {
 			return "", fmt.Errorf("SHA256SUMS.txt 中缺少 %s 的校验值", asset.Name)

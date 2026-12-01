@@ -118,6 +118,10 @@ func TestGatewayChildDirectoryRealSSH(t *testing.T) {
 	if e != nil || rep.IsError || !strings.Contains(rep.Text, "ROUTED_OK") {
 		t.Fatal(rep, e)
 	}
+	traces := hub.Routes.Snapshot()
+	if len(traces) == 0 || len(traces[len(traces)-1].Hops) != 1 || traces[len(traces)-1].Hops[0] != "edge-gateway" {
+		t.Fatal("missing selected hop", traces)
+	}
 	jobID := regexp.MustCompile(`job=([0-9a-f]{32})`).FindStringSubmatch(rep.Text)
 	if len(jobID) != 2 {
 		t.Fatal(rep.Text)

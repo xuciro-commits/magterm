@@ -344,10 +344,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return ToolReply{}, engine.ErrDenied
 		}
 		if strings.Contains(targetNode, "/") {
-			if traceID != 0 {
-				s.Routes.Route(traceID)
-			}
-			return dispatchDeviceRoute(ctx, s, p, targetNode, name, cleanedRaw)
+			return dispatchDeviceRoute(ctx, s, p, targetNode, name, cleanedRaw, traceID)
 		}
 		if name == "exec" {
 			var v ExecArgs
@@ -409,8 +406,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, rErr
 				}
 				if traceID != 0 {
-					s.Routes.Route(traceID)
+					s.Routes.Route(traceID, routeCarrierHops(s, n)...)
 				}
+
 				remote := NewRemote(base, tok)
 				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
 				var rep ToolReply

@@ -70,15 +70,85 @@ func readGatewayDirectory(ctx context.Context, s *engine.Store, n engine.Node) (
 	}
 	return out, nil
 }
-func routedDirectory(ctx context.Context, s *engine.Store, p engine.Principal) ([]engine.NodeView, map[string]string) {
+
+// Network I/O is performed only by refresh workers or explicit connection
+// actions. A topology read is a local, permission-filtered projection.
+func saveGatewayDirectory(s *engine.Store, n engine.Node, views []engine.NodeView, observed int64) {
+	raw, e := json.Marshal(views)
+	if e != nil {
+		return
+	}
+	_, _ = s.DB.Exec(`INSERT INTO topology_cache(gateway,views,created,observed_at)
+ SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?)
+ ON CONFLICT(gateway) DO UPDATE SET views=excluded.views,created=excluded.created,observed_at=excluded.observed_at WHERE abs(topology_cache.observed_at)<=abs(excluded.observed_at)`, n.Name, string(raw), n.Created, observed, n.Name, n.Identity)
+}
+func refreshGatewayDirectory(ctx context.Context, s *engine.Store, n engine.Node) {
+	at := time.Now().UnixMilli()
+	c, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	views, e := readGatewayDirectory(c, s, n)
+	if e == nil {
+		saveGatewayDirectory(s, n, views, at)
+		return
+	}
+	// Retain last-known directory but immediately invalidate its online state.
+	_, _ = s.DB.Exec("UPDATE topology_cache SET observed_at=? WHERE gateway=? AND abs(observed_at)<=? AND EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?)", -at, n.Name, at, n.Name, n.Identity)
+}
+func RefreshTopology(ctx context.Context, s *engine.Store, base string) {
+	list, e := s.Nodes()
+	if e != nil {
+		return
+	}
+	slots := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for _, n := range list {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
+		wg.Add(1)
+		go func(n engine.Node) {
+			defer wg.Done()
+			defer func() { <-slots }()
+			at := time.Now().UnixMilli()
+			c, stop := context.WithTimeout(ctx, 3500*time.Millisecond)
+			v := s.ProbeOneNode(c, n)
+			stop()
+			if n.IsGateway() {
+				if v.Online {
+					refreshGatewayDirectory(ctx, s, n)
+				} else {
+					_, _ = s.DB.Exec("UPDATE topology_cache SET observed_at=? WHERE gateway=? AND abs(observed_at)<=? AND EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?)", -at, n.Name, at, n.Name, n.Identity)
+				}
+			}
+		}(n)
+	}
+	wg.Wait()
+}
+func RunTopologyRefresh(ctx context.Context, s *engine.Store, base string) {
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		RefreshTopology(ctx, s, base)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+func routedDirectory(_ context.Context, s *engine.Store, p engine.Principal) ([]engine.NodeView, map[string]string) {
 	list, e := s.Nodes()
 	out := []engine.NodeView{}
 	errs := map[string]string{}
 	if e != nil {
 		return out, errs
 	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
 	for _, n := range list {
 		if !n.IsGateway() {
 			continue
@@ -93,45 +163,33 @@ func routedDirectory(ctx context.Context, s *engine.Store, p engine.Principal) (
 		if !eligible {
 			continue
 		}
-		wg.Add(1)
-		go func(n engine.Node) {
-			defer wg.Done()
-			c, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
-			views, e := readGatewayDirectory(c, s, n)
-			if e == nil {
-				// This is an offline display cache, never an authorization or routing source.
-				raw, _ := json.Marshal(views)
-				_, _ = s.DB.Exec("INSERT INTO topology_cache(gateway,views,created) VALUES(?,?,?) ON CONFLICT(gateway) DO UPDATE SET views=excluded.views,created=excluded.created WHERE topology_cache.created=excluded.created", n.Name, string(raw), n.Created)
-			} else {
-				var raw string
-				if s.DB.QueryRow("SELECT views FROM topology_cache WHERE gateway=? AND created=?", n.Name, n.Created).Scan(&raw) == nil {
-					_ = json.Unmarshal([]byte(raw), &views)
-				}
-				for i := range views {
-					views[i].Online = false
-					views[i].State = "offline"
-					views[i].ConnState = "offline"
-					views[i].Message = "上游网关不可达"
-				}
+		var raw string
+		var at int64
+		var views []engine.NodeView
+		if s.DB.QueryRow("SELECT views,observed_at FROM topology_cache WHERE gateway=? AND created=?", n.Name, n.Created).Scan(&raw, &at) == nil {
+			_ = json.Unmarshal([]byte(raw), &views)
+		}
+		stale := at <= 0 || time.Since(time.UnixMilli(at)) > engine.FleetStatusTTL
+		if stale && p.Admin {
+			errs[n.Name] = "下属设备状态待刷新，显示最近目录"
+		}
+		for _, v := range views {
+			if !p.AllowsNode(v.Name) {
+				continue
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if e != nil && p.Admin {
-				errs[n.Name] = "无法读取下属设备，显示最近目录"
+			pin, pe := childGrantPin(s, p, v.Name, n.Identity)
+			if pe != nil || (pin != "" && pin != v.Identity) {
+				continue
 			}
-			for _, v := range views {
-				if p.AllowsNode(v.Name) {
-					pin, pe := childGrantPin(s, p, v.Name, n.Identity)
-					if pe != nil || (pin != "" && pin != v.Identity) {
-						continue
-					}
-					out = append(out, v)
-				}
+			if stale {
+				v.Online = false
+				v.State = "offline"
+				v.ConnState = "offline"
+				v.Message = "上游状态待刷新"
 			}
-		}(n)
+			out = append(out, v)
+		}
 	}
-	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, errs
 }
@@ -142,11 +200,8 @@ func routedViews(ctx context.Context, s *engine.Store, p engine.Principal) []eng
 func (s Server) topology(ctx context.Context, p engine.Principal) (topologyDirectory, error) {
 	var v topologyDirectory
 	var e error
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); v.Routed, v.Errors = routedDirectory(ctx, s.Store, p) }()
-	v.Devices, e = s.Store.FleetViews(ctx, p, s.BaseURL)
-	wg.Wait()
+	v.Routed, v.Errors = routedDirectory(ctx, s.Store, p)
+	v.Devices, e = s.Store.CachedFleetViews(p, s.BaseURL)
 	v.RelayByNode = map[string]string{}
 	for _, n := range v.Devices {
 		if rd, err := s.Store.RelayDevice(n.Name); err == nil && rd.Binding != "" {
@@ -173,7 +228,16 @@ func validRoutedArguments(args map[string]json.RawMessage) bool {
 
 // A child grant does not grant the gateway's own shell. Never accept a
 // caller-controlled second target or route a native capability call here.
-func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principal, route, tool string, raw json.RawMessage) (ToolReply, error) {
+func routeCarrierHops(s *engine.Store, n engine.Node) []string {
+	if rd, e := s.RelayDevice(n.Name); e == nil && rd.Binding != "" {
+		return []string{"中继"}
+	}
+	if n.Mode == "ssh_tunnel" {
+		return []string{"SSH 隧道"}
+	}
+	return nil
+}
+func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principal, route, tool string, raw json.RawMessage, traceID uint64) (ToolReply, error) {
 	parent, child, ok := splitDeviceRoute(route)
 	if !ok || !p.AllowsNode(route) {
 		return ToolReply{}, engine.ErrDenied
@@ -205,6 +269,9 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 		}
 		if pin == "" {
 			return ToolReply{}, engine.ErrDenied
+		}
+		if traceID != 0 {
+			s.Routes.Route(traceID, append(routeCarrierHops(s, n), parent)...)
 		}
 		rep, e := dispatchDelegated(ctx, s, p, remote, route, child, pin, tool, raw)
 		if e == nil {
@@ -240,6 +307,9 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 	remote, e := (Server{Store: s}).remoteForNode(engine.Admin, parent)
 	if e != nil {
 		return ToolReply{}, e
+	}
+	if traceID != 0 {
+		s.Routes.Route(traceID, append(routeCarrierHops(s, n), parent)...)
 	}
 	data, e := remote.Request(ctx, "POST", "/api/v1/routed-tools/"+url.PathEscape(child)+"/"+tool, bytes.NewReader(payload))
 	if e != nil {

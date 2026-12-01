@@ -57,6 +57,24 @@ elif [[ "$mode" == prepare-community ]]; then
   codesign --verify --strict "-R=$pin" "$dir/signing-probe"
   rm "$dir/signing-probe"
   printf 'MAGTERM_COMMUNITY_KEYCHAIN=%s\nMAGTERM_COMMUNITY_SHA1=%s\n' "$keychain" "$identity" >> "$GITHUB_ENV"
+elif [[ "$mode" == sign-manifest ]]; then
+  : "${RUNNER_TEMP:?}" "${MACOS_COMMUNITY_P12:?}" "${MACOS_COMMUNITY_PASSWORD:?}"
+  tag="${2:?tag}"
+  dist="${3:?dist}"
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  umask 077
+  dir="$(mktemp -d "$RUNNER_TEMP/magterm-manifest.XXXXXXXX")"
+  trap 'rm -rf "$dir"' EXIT
+  printf '%s' "$MACOS_COMMUNITY_P12" | /usr/bin/base64 -D > "$dir/identity.p12"
+  cert="scripts/signing/community.pem"
+  # Pipe the signing key directly to OpenSSL; never write a plaintext key
+  # into the worktree or dist. The encrypted identity stays in runner temp.
+  { printf '# magterm release %s\n' "$tag"; cat "$dist/SHA256SUMS.txt"; } > "$dir/sums"
+  mv "$dir/sums" "$dist/SHA256SUMS.txt"
+  openssl pkcs12 -in "$dir/identity.p12" -passin env:MACOS_COMMUNITY_PASSWORD -nocerts -nodes |
+    openssl dgst -sha256 -sign /dev/stdin -out "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS.txt"
+  openssl x509 -in "$cert" -pubkey -noout > "$dir/public.pem"
+  openssl dgst -sha256 -verify "$dir/public.pem" -signature "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS.txt"
 elif [[ "$mode" == notarize ]]; then
   : "${MAGTERM_NOTARY_KEY:?}" "${MACOS_NOTARY_KEY_ID:?}" "${MACOS_NOTARY_ISSUER_ID:?}"
   file="${2:?archive}"

@@ -168,7 +168,10 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 			return
 		}
 		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-agent\r\nConnection: Upgrade\r\n\r\n")
-		_ = rw.Flush()
+		if rw.Flush() != nil {
+			_ = conn.Close()
+			return
+		}
 		go h.serveAgentControl(conn, rw.Reader)
 	})
 
@@ -244,7 +247,10 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 				return
 			}
 			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-bridge\r\nConnection: Upgrade\r\n\r\n")
-			_ = rw.Flush()
+			if rw.Flush() != nil {
+				_ = conn.Close()
+				return
+			}
 			var wrapped net.Conn = conn
 			if rw.Reader.Buffered() > 0 {
 				wrapped = &bufferedConn{Conn: conn, r: rw.Reader}
@@ -269,7 +275,10 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 				return
 			}
 			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-bridge\r\nConnection: Upgrade\r\n\r\n")
-			_ = rw.Flush()
+			if rw.Flush() != nil {
+				_ = conn.Close()
+				return
+			}
 			var wrapped net.Conn = conn
 			if rw.Reader.Buffered() > 0 {
 				wrapped = &bufferedConn{Conn: conn, r: rw.Reader}

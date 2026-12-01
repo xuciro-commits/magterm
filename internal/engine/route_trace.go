@@ -14,15 +14,16 @@ type RouteTrace struct {
 }
 
 type RouteCall struct {
-	ID       uint64 `json:"id"`
-	Actor    string `json:"actor"`
-	Node     string `json:"node"`
-	Tool     string `json:"tool"`
-	Phase    string `json:"phase"`
-	Routed   bool   `json:"routed"`
-	Started  int64  `json:"started"`
-	RoutedAt int64  `json:"routed_at,omitempty"`
-	Ended    int64  `json:"ended,omitempty"`
+	ID       uint64   `json:"id"`
+	Actor    string   `json:"actor"`
+	Node     string   `json:"node"`
+	Tool     string   `json:"tool"`
+	Phase    string   `json:"phase"`
+	Routed   bool     `json:"routed"`
+	Hops     []string `json:"hops,omitempty"`
+	Started  int64    `json:"started"`
+	RoutedAt int64    `json:"routed_at,omitempty"`
+	Ended    int64    `json:"ended,omitempty"`
 }
 
 func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
@@ -39,12 +40,13 @@ func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
 	t.rows = append(t.rows, RouteCall{ID: t.next, Actor: actor, Node: node, Tool: tool, Phase: "received", Started: time.Now().UnixMilli()})
 	return t.next
 }
-func (t *RouteTrace) Route(id uint64) {
+func (t *RouteTrace) Route(id uint64, hops ...string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for i := len(t.rows) - 1; i >= 0; i-- {
 		if t.rows[i].ID == id {
 			t.rows[i].Routed = true
+			t.rows[i].Hops = append([]string(nil), hops...)
 			t.rows[i].RoutedAt = time.Now().UnixMilli()
 			t.rows[i].Phase = "routed"
 			return

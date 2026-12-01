@@ -1252,7 +1252,7 @@ $("revoke-invite-command").onclick=async()=>{if(!currentInvite)return;try{await 
 $("invite-gateway-settings").onclick=()=>panel("gateway");
 $("cancel-node-edit").onclick = () => { resetNodeEditor(); $("node-editor-card").hidden = true; };
 $("node-remote-port").oninput=()=>{if(nodeFormMode==="ssh_tunnel")selectNodeMode("ssh_tunnel")};
-$("refresh-nodes-btn").onclick = () => refreshFleet(true).then(()=>toast("已完成设备探测")).catch(showError);
+$("refresh-nodes-btn").onclick = () => refreshFleet(true).then(()=>toast("已刷新设备状态")).catch(showError);
 for (const b of document.querySelectorAll("#node-mode-tabs .seg")) b.onclick = () => selectNodeMode(b.dataset.nmode);
 
 $("copy-remote-boot").onclick = async () => {

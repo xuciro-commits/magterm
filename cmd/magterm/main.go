@@ -93,7 +93,7 @@ func usage() {
   magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE]
-  magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE
+  magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE [--background] [--autostart]
   magterm leave NAME
   magterm tailscale
   magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
@@ -228,6 +228,7 @@ func run(args []string) error {
 		role := f.String("role", "terminal", "设备类型")
 		code := f.String("code", "", "一次性邀请码")
 		background := f.Bool("background", false, "登记后启动后台服务")
+		autostart := f.Bool("autostart", false, "显式登记为当前用户的系统服务，支持登录后自动恢复")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -282,6 +283,13 @@ func run(args []string) error {
 		if active {
 			fmt.Println("接入配置已保存；本机 Magterm 服务将自动连接")
 			return nil
+		}
+		if *autostart {
+			if e = installJoinedService(); e == nil {
+				fmt.Println("已登记为当前用户的系统服务；重新登录后自动恢复")
+				return nil
+			}
+			return fmt.Errorf("设备登记已保存，但系统服务安装失败；请检查服务管理器并显式运行 magterm install: %w", e)
 		}
 		if *background {
 			return startJoinedDaemon(ctx)
@@ -697,6 +705,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	}.Handler()
 	browser.Bind(handler)
 	go gateway.RunDeviceLinks(ctx, store, baseURL, token)
+	go gateway.RunTopologyRefresh(ctx, store, baseURL)
 	go gateway.RunRelayEnrollment(ctx, store)
 	go store.RunReverseSSHLinks(ctx)
 	if webEnabled {

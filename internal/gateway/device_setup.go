@@ -19,21 +19,26 @@ import (
 	"time"
 
 	"magterm/internal/engine"
+	"magterm/scripts/signing"
 )
 
 func shellWord(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
 
 // One version-pinned bootstrap, used verbatim by both SSH and copy/paste.
-// The release checksum manifest comes from the same authenticated HTTPS release;
-// it is not an independent signing root.
+// The signed manifest is verified against the embedded public release root before extraction.
 func deviceBootstrap(hub string, v engine.DeviceInvite) string {
+	pub, e := signing.PublicKeyPEM()
+	if e != nil {
+		panic(e)
+	}
 	return "sh -c " + shellWord(`set -eu
 umask 077
 version="$1"
 hub="$2"
 name="$3"
 role="$4"
-code="$5"
+release_key="$5"
+code="$6"
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$(uname -m)" in arm64|aarch64) arch=arm64;; x86_64|amd64) arch=amd64;; *) echo "Unsupported CPU architecture" >&2; exit 1;; esac
 case "$os" in darwin|linux) ;; *) echo "Unsupported operating system" >&2; exit 1;; esac
@@ -47,18 +52,22 @@ if [ -z "$bin" ] || [ "$("$bin" --version 2>/dev/null || true)" != "$version" ];
   asset="magterm-$os-$arch.tar.gz"
   curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 "$base/$asset" -o "$tmp/$asset"
   curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig"
+  printf '%s\n' "$release_key" > "$tmp/release.pub"
+  openssl dgst -sha256 -verify "$tmp/release.pub" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS.txt" >/dev/null
+  [ "$(head -n 1 "$tmp/SHA256SUMS.txt")" = "# magterm release v$version" ] || { echo "Signed release version mismatch" >&2; exit 1; }
   expected=$(awk -v a="$asset" '$2==a || $2=="*"a {print $1}' "$tmp/SHA256SUMS.txt")
   [ "${#expected}" -eq 64 ] || { echo "Missing release checksum" >&2; exit 1; }
   if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/$asset" | awk '{print $1}'); else actual=$(shasum -a 256 "$tmp/$asset" | awk '{print $1}'); fi
   [ "$actual" = "$expected" ] || { echo "Release checksum mismatch" >&2; exit 1; }
-  tar -xzf "$tmp/$asset" -C "$tmp" "magterm-$os-$arch"
-  [ "$("$tmp/magterm-$os-$arch" --version)" = "$version" ] || exit 1
+  tar -xzf "$tmp/$asset" -C "$tmp" "magterm-$os-$arch/magterm"
+  [ "$("$tmp/magterm-$os-$arch/magterm" --version)" = "$version" ] || exit 1
   mkdir -p "$HOME/.local/bin"
-  install -m 700 "$tmp/magterm-$os-$arch" "$HOME/.local/bin/magterm"
+  install -m 700 "$tmp/magterm-$os-$arch/magterm" "$HOME/.local/bin/magterm"
   bin="$HOME/.local/bin/magterm"
 fi
 "$bin" join --background --hub "$hub" --name "$name" --role "$role" --code "$code"
-`) + " magterm-bootstrap " + shellWord(engine.Version) + " " + shellWord(hub) + " " + shellWord(v.Name) + " " + shellWord(v.Role) + " " + shellWord(v.Code)
+`) + " magterm-bootstrap " + shellWord(engine.Version) + " " + shellWord(hub) + " " + shellWord(v.Name) + " " + shellWord(v.Role) + " " + shellWord(pub) + " " + shellWord(v.Code)
 }
 
 func checkLinkHub(hub string) error {
@@ -493,6 +502,10 @@ func (s Server) registerDeviceSetup(mux *http.ServeMux) {
 			fail(w, e)
 			return
 		}
+		if n, e := s.Store.Node(r.PathValue("name")); e == nil {
+			refreshGatewayDirectory(r.Context(), s.Store, n)
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(data)
 	}))

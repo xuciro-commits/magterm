@@ -28,10 +28,10 @@ function requireDistributionIdentity(){
  const vars=JSON.parse(gh("variable","list","--json","name,value"));
  const formal=vars.some(v=>v.name==="MAGTERM_FORMAL_SIGNING"&&v.value==="true");
  const names=JSON.parse(gh("secret","list","--json","name")).map(v=>v.name);
- const required=formal?["MACOS_DEVELOPER_ID_P12","MACOS_DEVELOPER_ID_PASSWORD","MACOS_NOTARY_API_KEY_P8","MACOS_NOTARY_KEY_ID","MACOS_NOTARY_ISSUER_ID"]:["MACOS_COMMUNITY_P12","MACOS_COMMUNITY_PASSWORD"];
+ const required=["MACOS_COMMUNITY_P12","MACOS_COMMUNITY_PASSWORD",...(formal?["MACOS_DEVELOPER_ID_P12","MACOS_DEVELOPER_ID_PASSWORD","MACOS_NOTARY_API_KEY_P8","MACOS_NOTARY_KEY_ID","MACOS_NOTARY_ISSUER_ID"]:[])];
  const missing=required.filter(n=>!names.includes(n));
  if(missing.length)throw Error("签名身份未配置，拒绝创建 tag: "+missing.join(", "));
- if(!formal){
+ {
   try{if(!git("show","HEAD:scripts/signing/community.pem").includes("-----BEGIN CERTIFICATE-----"))throw Error("invalid");}
   catch{throw Error("缺少已提交的社区公钥证书 scripts/signing/community.pem");}
  }

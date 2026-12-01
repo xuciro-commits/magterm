@@ -458,6 +458,16 @@ try {
       assert.equal((await ok("/api/v1/nodes")).some(n=>n.name==="tree-edge"),false);
       const refused=await request("/api/v1/nodes/mini-edge/children",{token:fleetIngressTok});
       assert.equal(refused.status,403);
+      // Route to the real gateway's deliberately offline SSH child: the
+      // chosen hop must appear, and a failed execution must not be shown as success.
+      await page.locator('#activity-nav[data-panel="routing"]').click();
+      await page.locator("#routing .rt-live").getByText("实时").waitFor();
+      await request("/api/v1/tools/exec",{method:"POST",body:{node:"mini-edge/tree-edge",argv:["pwd"]}});
+      await page.locator('#routing .rt-gateways [data-name="mini-edge"]').waitFor();
+      await page.locator('#routing .rt-dsts [data-name="mini-edge/tree-edge"]').waitFor();
+      await page.locator("#routing .rt-ledger").getByText(/mini-edge  ?→  ?mini-edge\/tree-edge/).first().waitFor();
+      console.log("PASS: real selected gateway hop rendered in bird routing view");
+      await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
       await child.click();
       await page.locator("#routed-device-detail").getByRole("button",{name:"编辑",exact:true}).click();
       await page.locator("#node-label").fill("已编辑终端");

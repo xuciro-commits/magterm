@@ -3,23 +3,135 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"magterm/internal/engine"
 )
 
-func install() error {
-	return errors.New("暂不支持 Linux 自动安装服务，请使用进程管理器运行 magterm serve")
+const linuxUnit = "magterm.service"
+
+func linuxUnitPath() (string, error) {
+	dir, e := os.UserConfigDir()
+	if e != nil {
+		return "", e
+	}
+	return filepath.Join(dir, "systemd", "user", linuxUnit), nil
 }
-func runUninstall(_ []string) error { return uninstall() }
-
-func uninstall() error { return errors.New("暂不支持 Linux 自动卸载服务") }
-
+func systemdUser(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, e := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+	if e != nil {
+		return fmt.Errorf("systemctl --user: %s: %w", strings.TrimSpace(string(out)), e)
+	}
+	return nil
+}
+func install() error { return installJoinedService() }
+func installJoinedService() error {
+	p, e := linuxUnitPath()
+	if e != nil {
+		return e
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	exe, e = filepath.EvalSymlinks(exe)
+	if e != nil {
+		return e
+	}
+	home, e := filepath.Abs(engine.DefaultDir())
+	if e != nil {
+		return e
+	}
+	unit, e := renderUserUnit(exe, home)
+	if e != nil {
+		return e
+	}
+	if e = os.MkdirAll(filepath.Dir(p), 0700); e != nil {
+		return e
+	}
+	if b, err := os.ReadFile(p); err == nil {
+		if string(b) != unit {
+			return errors.New("已有不同的 Magterm 用户服务配置；不自动覆盖")
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		_, err = f.WriteString(unit)
+		ce := f.Close()
+		if err == nil {
+			err = ce
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		return err
+	}
+	if e = systemdUser("daemon-reload"); e != nil {
+		return e
+	}
+	if e = systemdUser("enable", "--now", linuxUnit); e != nil {
+		return e
+	}
+	fmt.Println("已安装 Magterm 用户服务；无人登录时是否随系统启动取决于管理员配置的 systemd linger")
+	return nil
+}
+func ownedLinuxUnit() (string, error) {
+	p, e := linuxUnitPath()
+	if e != nil {
+		return "", e
+	}
+	b, e := os.ReadFile(p)
+	if e != nil {
+		return "", e
+	}
+	if !strings.HasPrefix(string(b), userUnitMarker) {
+		return "", errors.New("不是 Magterm 生成的服务；不修改")
+	}
+	return p, nil
+}
+func runUninstall(args []string) error {
+	if len(args) != 0 {
+		return errors.New("Linux 仅支持卸载用户服务，保留设备与数据")
+	}
+	return uninstall()
+}
+func uninstall() error {
+	p, e := ownedLinuxUnit()
+	if e != nil {
+		return e
+	}
+	if e = systemdUser("disable", "--now", linuxUnit); e != nil {
+		return e
+	}
+	if e = os.Remove(p); e != nil {
+		return e
+	}
+	return systemdUser("daemon-reload")
+}
 func reload() error {
-	return errors.New("请使用当前 Linux 进程管理器重启 magterm serve；无需重新接入 MCP")
+	if _, e := ownedLinuxUnit(); e != nil {
+		return e
+	}
+	return systemdUser("restart", linuxUnit)
 }
-
-func ensureLocalDaemon(context.Context, string) error {
-	return errors.New("本机网关未运行，请启动 magterm serve")
+func ensureLocalDaemon(ctx context.Context, base string) error {
+	if base != defaultURL {
+		return errors.New("只恢复默认本机服务")
+	}
+	if _, e := ownedLinuxUnit(); e != nil {
+		return e
+	}
+	return systemdUser("start", linuxUnit)
 }
-
-func healthzOK(context.Context, string, string) bool { return false }
 
 func spawnUpgradeWatchdog(string, string, string, string) {}
