@@ -166,6 +166,8 @@ func buildStreamChunk(j engine.Job, sl engine.StreamSlice, encoding string) engi
 
 func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	registerDeviceLinkIngress(mux, s.Store)
+	s.registerDeviceInvites(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)
@@ -212,7 +214,7 @@ func (s Server) Handler() http.Handler {
 		}))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		write(w, 200, map[string]string{"status": "ok", "version": engine.Version, "protocol_version": ProtocolVersion, "catalog_hash": ProtocolCatalogHash(false)})
+		write(w, 200, map[string]string{"status": "ok", "version": engine.Version, "protocol_version": ProtocolVersion, "catalog_hash": ProtocolCatalogHash(false), "device_link": "1"})
 	})
 
 	mux.HandleFunc("GET /api/v1/me", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

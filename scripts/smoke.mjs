@@ -464,13 +464,71 @@ try {
       await child.getByRole("button",{name:"移除",exact:true}).click();
       await child.waitFor({state:"detached"});
       assert.equal((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="tree-edge"),false);
-      await page.locator("#open-add-gateway").click();
+      await page.locator("#open-add-node").click();
+      await page.locator('[data-device-role="gateway"]').click();
       assert.equal(await page.locator('[data-nmode="direct"]').isVisible(),true);
       assert.equal(await page.locator('[data-nmode="ssh"]').isHidden(),true);
       await page.locator('[data-nmode="ssh_tunnel"]').click();
       assert.equal(await page.locator("#node-remote-port-row").isVisible(),true);
       assert.equal(await page.locator("#node-url-row").isHidden(),true);
       await page.locator("#cancel-node-edit").click();
+      // The device is registered by an actual CLI command against the
+      // restricted ingress, and its service polls out without an inbound port.
+      await page.locator("#open-add-node").click();
+      await page.locator('[data-device-method="invite"]').click();
+      assert.equal(await page.locator("#device-direct-form").isHidden(),true);
+      await page.locator("#invite-name").fill("callback-ui");
+      await page.locator("#invite-label").fill("邀请终端");
+      await page.locator("#invite-hub").fill(scopedBase);
+      await page.locator("#create-invite-btn").click();
+      await page.locator("#invite-result").waitFor({state:"visible"});
+      const command=await page.locator("#invite-command").textContent();
+      const code=command.match(/--code '([a-f0-9]{48})'/)?.[1];assert.ok(code);
+      execFileSync(bin,["join","--hub",scopedBase,"--name","callback-ui","--role","terminal","--code",code],{env:remEnv,timeout:15000,stdio:"pipe"});
+      const linked=page.locator("#node-cards .node-card").filter({hasText:"邀请终端"});
+      await linked.waitFor({timeout:15000});
+      await linked.locator(".node-conn-pill.on").waitFor({timeout:15000});
+      const roundtrip=await ok("/api/v1/tools/exec",{method:"POST",body:{node:"callback-ui",argv:["printf","INVITE_CLI_OK"]}});
+      assert.match(roundtrip.text,/INVITE_CLI_OK/);
+      const replay=await request("/api/v1/device-link/claim",{baseUrl:scopedBase,method:"POST",body:{name:"callback-ui",role:"terminal",code,secret:"b".repeat(64)}});
+      assert.equal(replay.status,403);
+      const unauthorized=await request("/api/v1/tools/exec",{token:shellLocalOnlyTok,method:"POST",body:{node:"callback-ui",argv:["printf","bad"]}});
+      assert.equal(unauthorized.status,403);
+      // Service restart reloads the persisted device credential, without
+      // consuming another invitation or replaying a command.
+      await stopProc(remDaemon,"callback device daemon");
+      await startRemoteDaemon();
+      for(let i=0;i<20;i++){
+        const views=await ok("/api/v1/nodes");
+        if(views.some(n=>n.name==="callback-ui"&&n.online))break;
+        if(i===19)throw Error("callback did not reconnect after service restart");
+        await sleep(200);
+      }
+      assert.match((await ok("/api/v1/tools/exec",{method:"POST",body:{node:"callback-ui",argv:["printf","RECONNECTED_OK"]}})).text,/RECONNECTED_OK/);
+      const gatewayInvite=await ok("/api/v1/device-invites",{method:"POST",body:{name:"callback-gateway",label:"回连网关",role:"gateway",hub:scopedBase}});
+      execFileSync(bin,["join","--hub",scopedBase,"--name","callback-gateway","--role","gateway","--code",gatewayInvite.code],{env:remEnv,timeout:15000,stdio:"pipe"});
+      for(let i=0;i<20;i++){
+        const views=await ok("/api/v1/nodes");
+        if(views.some(n=>n.name==="callback-gateway"&&n.online))break;
+        if(i===19)throw Error("callback gateway not online");
+        await sleep(200);
+      }
+      const tree=await ok("/api/v1/nodes/callback-gateway/children");
+      assert.ok(tree.some(n=>n.is_local));
+      const childView=await ok("/api/v1/nodes/callback-gateway/children",{method:"POST",body:{name:"via-callback",mode:"ssh",ssh_target:"127.0.0.1",ssh_port:1}});
+      assert.equal(childView.name,"via-callback");
+      assert.ok((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="via-callback"));
+      await ok("/api/v1/nodes/callback-gateway/children/via-callback",{method:"DELETE"});
+      execFileSync(bin,["leave","callback-gateway"],{env:remEnv,timeout:10000,stdio:"pipe"});
+      await ok("/api/v1/nodes/callback-gateway",{method:"DELETE"});
+      console.log("PASS: durable callback reconnect, gateway role and real remote directory");
+      execFileSync(bin,["leave","callback-ui"],{env:remEnv,timeout:10000,stdio:"pipe"});
+      await ok("/api/v1/nodes/callback-ui",{method:"DELETE"});
+      await page.locator("#cancel-node-edit").click();
+      await page.locator("#refresh-nodes-btn").click();
+      await linked.waitFor({state:"detached"});
+      console.log("PASS: one add-device flow, real CLI invitation, outbound registration and actual execution");
+
       console.log("PASS: real gateway tree, remote child create/edit/delete, permission isolation, new gateway modes");
 
       await page.locator('.nav[data-view="directories"]').click();

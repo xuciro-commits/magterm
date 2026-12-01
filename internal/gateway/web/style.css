@@ -1727,3 +1727,22 @@ button.quiet:active:not(:disabled),
 #node-ssh-advanced{margin-bottom:8px}
 #node-ssh-advanced summary{font-size:12px;color:var(--muted);cursor:pointer;margin-bottom:6px}
 @media(max-width:620px){.gateway-grid,.node-grid{grid-template-columns:minmax(0,1fr)}.gateway-child{flex-wrap:wrap}}
+
+
+/* A single add-device workflow. Technical transport settings stay secondary. */
+.device-add-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:8px 0 18px}
+.device-choice-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:6px}
+.device-choice-row button{display:flex;flex-direction:column;text-align:left;gap:4px;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;min-width:0;color:var(--fg)}
+.device-choice-row button[aria-pressed=true]{background:var(--pill);border-color:var(--fg-2)}
+.device-choice-row button small{font-size:11px;line-height:1.35;color:var(--muted);white-space:normal}
+.device-advanced{margin:4px 0 12px}.device-advanced summary,.device-metrics-details summary{cursor:pointer;font-size:11px;color:var(--muted)}
+.device-invite-result{padding:14px;border:1px solid var(--line);border-radius:9px;margin-top:14px}
+.device-invite-result pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.device-pending-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.device-pending-row .who{flex:1;min-width:0}
+.device-metrics-details summary{padding:2px 0}
+.device-metrics-details .sub{margin-top:5px}
+.device-add-choices[hidden],#device-direct-form[hidden],#device-invite-form[hidden],#invite-result[hidden],#node-connection-options[hidden],#node-tags-field[hidden],.cap-tabs[hidden]{display:none!important}
+.node-badge{background:transparent!important;border:0;padding:0 5px 0 0;color:var(--muted)!important}
+.node-metrics-box{border:0;padding:4px 0;background:transparent}
+@media(max-width:780px){.device-add-choices{grid-template-columns:minmax(0,1fr)}}

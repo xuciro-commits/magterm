@@ -355,6 +355,39 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
+			if n.IsCallback() {
+				// A device invitation is not a bypass around the local client's
+				// existing workspace and PTY restrictions.
+				if !p.Admin {
+					w, e := s.Workspace(p, p.Workspace)
+					if e != nil || !w.Shell {
+						return ToolReply{}, engine.ErrDenied
+					}
+					if name == "exec" {
+						var v ExecArgs
+						if json.Unmarshal(cleanedRaw, &v) != nil {
+							return ToolReply{}, engine.ErrDenied
+						}
+						if v.PTY && !p.Grants.AllowPTY {
+							return ToolReply{}, engine.ErrDenied
+						}
+					}
+					if name == "session" && !p.Grants.AllowPTY {
+						return ToolReply{}, engine.ErrDenied
+					}
+				}
+				if name == "exec" || name == "session" {
+					var v map[string]json.RawMessage
+					if json.Unmarshal(cleanedRaw, &v) == nil && v != nil {
+						var ws string
+						_ = json.Unmarshal(v["workspace"], &ws)
+						if ws == "" {
+							v["workspace"] = json.RawMessage(`"remote"`)
+							cleanedRaw, _ = json.Marshal(v)
+						}
+					}
+				}
+			}
 			if !n.IsNativeSSH() {
 				base, tok, rErr := s.ResolveNodeEndpoint(targetNode)
 				if rErr != nil {
@@ -363,7 +396,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if traceID != 0 {
 					s.Routes.Route(traceID)
 				}
-				rep, dErr := NewRemote(base, tok).Dispatch(ctx, name, cleanedRaw)
+				remote := NewRemote(base, tok)
+				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
+				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {
 					return ToolReply{}, dErr
 				}

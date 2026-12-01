@@ -218,6 +218,7 @@ type Job struct {
 func (j Job) Active() bool { return j.State == "starting" || j.State == "running" }
 
 type Store struct {
+	Callbacks         CallbackBroker
 	Routes            RouteTrace
 	MCP               MCPObservations
 	CapabilityRuntime capability.Runtime
@@ -313,6 +314,9 @@ func Open(dir string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS jobs_actor_state ON jobs(actor,state);
  CREATE TABLE IF NOT EXISTS idempotency_keys(actor TEXT NOT NULL, request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, created INTEGER NOT NULL, PRIMARY KEY(actor, request_id));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, url TEXT NOT NULL, ssh_target TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 22, remote_port INTEGER NOT NULL DEFAULT 18780, tags TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS device_invites(name TEXT PRIMARY KEY,label TEXT NOT NULL,role TEXT NOT NULL,digest TEXT NOT NULL,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS callback_peers(name TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,role TEXT NOT NULL,digest TEXT UNIQUE NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS callback_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM callback_peers WHERE name=OLD.name; END;
  CREATE TABLE IF NOT EXISTS node_sudo(node TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
  CREATE TRIGGER IF NOT EXISTS node_sudo_delete AFTER DELETE ON nodes BEGIN DELETE FROM node_sudo WHERE node=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS node_sudo_edit AFTER UPDATE OF mode,ssh_target,ssh_port,ssh_identity,ssh_config,url ON nodes
@@ -920,6 +924,9 @@ func (s *Store) Sweep() error {
 	now := time.Now().UnixMilli()
 	_, err := s.DB.Exec("UPDATE jobs SET state='lost',error='Supervisor heartbeat expired; process outcome unknown',updated=? WHERE state IN ('starting','running') AND updated<?", now, now-30000)
 	if err != nil {
+		return err
+	}
+	if _, err = s.DB.Exec("DELETE FROM device_invites WHERE expires<=?", now); err != nil {
 		return err
 	}
 	return s.pruneLocalSessions(now)

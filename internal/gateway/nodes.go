@@ -48,7 +48,13 @@ func (s Server) remoteForNode(p engine.Principal, node string) (Remote, error) {
 	if err != nil {
 		return Remote{}, err
 	}
-	return NewRemote(base, tok), nil
+	n, e := s.Store.Node(node)
+	if e != nil {
+		return Remote{}, e
+	}
+	r := NewRemote(base, tok)
+	r.HTTP = s.Store.NodeHTTPClient(n, 35*time.Second)
+	return r, nil
 }
 
 func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.Principal, node, remotePath string) bool {
@@ -92,8 +98,8 @@ func (s Server) childGateway(p engine.Principal, name string) (Remote, error) {
 	if err != nil {
 		return Remote{}, err
 	}
-	if n.IsNativeSSH() {
-		return Remote{}, errors.New("此设备是直连终端，不是网关")
+	if !n.IsGateway() {
+		return Remote{}, errors.New("此设备是终端，不是网关")
 	}
 	return s.remoteForNode(p, name)
 }
@@ -386,6 +392,7 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 
 func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 	mux := http.NewServeMux()
+	registerDeviceLinkIngress(mux, store)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status": "ok", "mode": "scoped-mcp", "version": engine.Version})
 	})

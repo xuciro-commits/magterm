@@ -75,7 +75,7 @@
         </button><button type="button" class="nav-disclosure" aria-label="展开工具箱" aria-expanded="false" aria-controls="nav-library"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-library" hidden><div class="nav-children-inner"><button type="button" data-panel="desktop" data-group="工具箱" data-crumb="内置工具" class="nav nav-child admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>内置工具</span>
-        </button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="Skills" data-view="skills" class="nav nav-child admin-only"><span>Skills</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button></div></div></div>
+        </button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="技能" data-view="skills" class="nav nav-child admin-only"><span>技能</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button></div></div></div>
         <button type="button" data-panel="jobs" data-group="工作台" data-crumb="动态" data-nav-root="true" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>动态</span>
@@ -486,11 +486,10 @@
       <section id="workspaces" class="panel" hidden>
         <div id="terminal-nodes">
         <div class="ag-lead">
-          <span>设备与连接</span>
+          <span>我的设备</span>
           <div class="ag-lead-acts admin-only">
-            <button type="button" class="secondary" id="refresh-nodes-btn">刷新连接</button>
-            <button type="button" class="primary" id="open-add-node">＋ 添加终端</button>
-            <button type="button" class="secondary" id="open-add-gateway">＋ 添加网关</button>
+            <button type="button" class="quiet" id="refresh-nodes-btn">刷新</button>
+            <button type="button" class="primary" id="open-add-node">＋ 添加设备</button>
           </div>
         </div>
 
@@ -503,12 +502,39 @@
             <button type="button" class="quiet" id="cancel-node-edit">收起</button>
           </div>
 
+          <div id="device-add-choices" class="device-add-choices">
+            <div><label>设备类型</label><div class="device-choice-row">
+              <button type="button" data-device-role="terminal" aria-pressed="true"><b>终端</b><small>直接执行命令</small></button>
+              <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接本机和下属设备</small></button>
+            </div></div>
+            <div><label>接入方式</label><div class="device-choice-row">
+              <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>已有 SSH 或网关地址</small></button>
+              <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连</b><small>复制命令到远端执行</small></button>
+            </div></div>
+          </div>
+          <form id="device-invite-form" hidden>
+            <div class="form-row two-col">
+              <div><label for="invite-name">设备标识</label><input id="invite-name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="my-server"></div>
+              <div><label for="invite-label">显示名称（可选）</label><input id="invite-label" maxlength="80" placeholder="我的服务器"></div>
+            </div>
+            <label for="invite-hub">本机的可达 HTTPS 入口</label><input id="invite-hub" type="url" required placeholder="https://你的网关.ts.net">
+            <p class="ag-ver">使用已配置的 Tailnet Serve 或其他可信 HTTPS 反向代理，指向受限入口；远端只需出站连接。<button type="button" class="ag-link" id="invite-gateway-settings">配置本机远程接入 ›</button></p>
+            <p class="ag-ver">仅邀请自己拥有或获准操作的设备。命令会授权当前系统账户的执行能力；远端需要 Magterm 程序。</p>
+            <button type="submit" class="primary" id="create-invite-btn">生成邀请命令</button>
+          </form>
+          <div id="invite-result" class="device-invite-result" hidden>
+            <b id="invite-result-title">等待设备回连</b><p id="invite-result-status" role="status"></p>
+            <pre class="pg-pre" id="invite-command"></pre>
+            <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制命令</button><button class="secondary" type="button" id="revoke-invite-command">撤销邀请</button></div>
+            <p class="ag-ver">请在目标设备的终端中执行。邀请码十分钟有效、仅可登记一次。</p>
+          </div>
+          <div id="device-direct-form">
           <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
             <div class="ag-ver" style="margin-bottom:5px">从本机 <code>~/.ssh/config</code> 与 Tailscale 自动发现的主机（点击填入）：</div>
             <div id="ssh-hosts-list" class="chip-row"></div>
           </div>
 
-          <div class="seg-tabs" id="node-mode-tabs" style="margin-bottom:10px">
+          <details id="node-connection-options" class="device-advanced"><summary>高级连接选项</summary><div class="seg-tabs" id="node-mode-tabs" style="margin:8px 0 10px">
             <button type="button" class="seg active" data-nmode="reliable_ssh">稳定直连（推荐 · 断网续跑）</button>
             <button type="button" class="seg" data-nmode="ssh">极速直连（普通 SSH）</button>
             <button type="button" class="seg" data-nmode="direct" hidden>HTTP / HTTPS</button>
@@ -516,10 +542,12 @@
             <button type="button" class="seg" data-nmode="ssh_tunnel" hidden>SSH 隧道</button>
           </div>
 
+          </details>
           <div id="remote-boot-bar" class="token-tools" hidden>
             <code id="remote-boot-hint">magterm serve --addr 127.0.0.1:18780</code>
             <button type="button" class="chip-btn" id="copy-remote-boot">复制启动命令</button>
             <button type="button" class="chip-btn" id="copy-remote-token">复制取令牌命令</button>
+            <p id="remote-boot-note" class="ag-ver"></p>
           </div>
 
           <form id="node-form">
@@ -534,7 +562,7 @@
                 <label for="node-label">显示名称</label>
                 <input id="node-label" placeholder="M6 MacServer">
               </div>
-              <div>
+              <div id="node-tags-field">
                 <label for="node-tags">标签（可选）</label>
                 <input id="node-tags" placeholder="m6, lan">
               </div>
@@ -565,11 +593,13 @@
             </div>
             <button class="primary" type="submit" id="node-submit-btn">连接并保存</button>
           </form>
+          </div>
         </div>
+        <div id="pending-invites" class="device-invites" hidden></div>
 
-        <div class="device-section-head"><h3>直连终端</h3><span id="terminal-count" class="ag-ver"></span></div>
+        <div class="device-section-head"><h3>终端</h3><span id="terminal-count" class="ag-ver"></span></div>
         <div class="node-grid" id="node-cards"></div>
-        <div class="device-section-head"><h3>远端网关</h3><span id="gateway-count" class="ag-ver"></span></div>
+        <div class="device-section-head"><h3>网关</h3><span id="gateway-count" class="ag-ver"></span></div>
         <div id="gateway-cards" class="gateway-grid"></div>
         </div>
         <div id="terminal-directories" hidden>
@@ -654,13 +684,6 @@
       <!-- ==================== VIEW 6: CUA DRIVER & MACOS TCC ==================== -->
       <section id="capabilities" class="panel" hidden>
         <div class="lib-head">
-          <div class="cap-tabs" role="tablist" aria-label="资源库分类">
-            <button type="button" role="tab" aria-selected="true" data-lib-tab="mcp">MCP 服务器</button>
-            <button type="button" role="tab" aria-selected="false" data-lib-tab="skills">Skills</button>
-            <button type="button" role="tab" aria-selected="false" data-lib-tab="cli">开发工具</button>
-            <button type="button" role="tab" aria-selected="false" data-lib-tab="agents">按智能体</button>
-            <button type="button" role="tab" aria-selected="false" data-lib-tab="compat">兼容性</button>
-          </div>
           <div class="cap-controls lib-headacts"><button class="secondary" id="resource-discover-open" type="button">发现资源</button><button class="secondary" id="cap-refresh" type="button">刷新</button></div>
         </div>
         <div id="resource-discover-pane" class="editor-card" hidden>

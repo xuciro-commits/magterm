@@ -72,6 +72,11 @@ type Node struct {
 	Created     int64    `json:"created"`
 }
 
+func (n Node) IsCallback() bool { return n.Mode == "callback_terminal" || n.Mode == "callback_gateway" }
+func (n Node) IsGateway() bool {
+	return !n.IsNativeSSH() && n.Mode != "callback_terminal" && n.Mode != "local"
+}
+
 func (n Node) IsNativeSSH() bool {
 	return n.Mode == "ssh" || n.Mode == "reliable_ssh"
 }
@@ -437,6 +442,23 @@ func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error)
 	if err != nil {
 		return Node{}, err
 	}
+	if existing.IsCallback() {
+		if v.Mode != existing.Mode {
+			return Node{}, errors.New("回连设备不可修改连接类型")
+		}
+		label := strings.TrimSpace(v.Label)
+		if label == "" {
+			label = name
+		}
+		if utf8.RuneCountInString(label) > 80 {
+			return Node{}, errors.New("名称过长")
+		}
+		if _, err = s.DB.Exec("UPDATE nodes SET label=? WHERE name=?", label, name); err != nil {
+			return Node{}, err
+		}
+		existing.Label = label
+		return existing, nil
+	}
 	v.Name = name
 	n, tok, err := normalizeNodeInput(v, false)
 	if err != nil {
@@ -540,6 +562,9 @@ func (s *Store) ResolveNodeEndpoint(name string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	if n.IsCallback() {
+		return "http://callback.invalid", "", nil
+	}
 	if n.IsNativeSSH() {
 		return "", "", errors.New("原生 SSH 节点由本机引擎直接执行，无需 HTTP 网关转发")
 	}
@@ -591,7 +616,7 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 		view.Message = err.Error()
 		return view
 	}
-	client := &http.Client{Timeout: 1800 * time.Millisecond}
+	client := s.NodeHTTPClient(n, 1800*time.Millisecond)
 	doGet := func(path string, target any) (int, error) {
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if e != nil {

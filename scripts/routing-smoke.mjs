@@ -303,18 +303,18 @@ try {
 
 
   console.log("PASS: MCP registration and assignment through resource library");
-  await page.getByRole("tab",{name:"开发工具",exact:true}).click();
+  await page.locator('.nav[data-panel="capabilities"][data-view="cli"]').click();
   const gitSwitch=page.getByRole("switch",{name:"Git local 能力绑定",exact:true});
   await gitSwitch.click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="Git local 能力绑定"]')?.getAttribute("aria-checked")==="true");
   await page.locator("#cap-search").fill("Git");
   assert.equal(await page.locator("#cap-list .cap-item").count(),2);
   await page.locator("#cap-search").fill("");
-  await page.getByRole("tab",{name:"按智能体",exact:true}).click();
+  await page.locator('.nav[data-panel="capabilities"][data-view="agents"]').click();
   const grant=page.getByRole("switch",{name:"route-agent Cua Driver 代理授权",exact:true});
   await grant.click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="route-agent Cua Driver 代理授权"]')?.getAttribute("aria-checked")==="true");
-  await page.getByRole("tab",{name:"兼容性",exact:true}).click();
+  await page.locator('.nav[data-panel="capabilities"][data-view="compat"]').click();
   // Protocol diagnostics are bridge evidence, not proof of the host cache.
   await page.locator("#cap-compat").getByText("目录指纹未观测",{exact:true}).waitFor();
   const protocol=(await call("/api/v1/tools/nodes",token,{action:"protocol"})).structured.protocol;
@@ -329,13 +329,13 @@ try {
   await page.locator("#cap-report-note").fill("synthetic UI test; not a real model claim");
   await page.locator("#cap-report-save").click();
   await page.locator("#cap-compat").getByText("未透传 / 不支持",{exact:true}).waitFor();
-  await page.getByRole("tab",{name:"MCP 服务器",exact:true}).click();
+  await page.locator('.nav[data-panel="capabilities"][data-view="mcp"]').click();
   await page.locator("#cap-list").getByRole("button",{name:"详情 ›",exact:true}).click();
   await page.getByRole("button",{name:"分配给 Agent",exact:true}).click();
   assert.equal(await page.locator("#cap-agent-pane").isVisible(),true);
   assert.equal(errors.length,0,errors.join("\n"));
   await page.locator('.nav[data-view="skills"]').click();
-  assert.equal(await page.locator("#crumb-title").textContent(),"Skills");
+  assert.equal(await page.locator("#crumb-title").textContent(),"技能");
   assert.equal(await page.locator('.nav[data-view="skills"]').getAttribute("aria-current"),"page");
   await page.getByRole("switch",{name:"computer-use 启用",exact:true}).waitFor();
   await page.locator("#skill-list .cap-item").filter({has:page.getByRole("switch",{name:"computer-use 启用",exact:true})}).getByRole("button",{name:"详情 ›",exact:true}).click();
