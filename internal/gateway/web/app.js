@@ -1616,7 +1616,6 @@ function renderClients(clients) {
   const unwiredBox = $("agents-unwired");
   wiredBox.replaceChildren();
   unwiredBox.replaceChildren();
-  $("client-rows").replaceChildren();
   $("clients-empty").hidden = clients.length > 0;
 
   const activePresetKeys = new Set();
@@ -1703,20 +1702,6 @@ function renderClients(clients) {
     if (isExp) row.append(buildAgentInlineExpansion(c, t, local));
     wiredBox.append(row);
 
-    /* Keep hidden #client-rows mirror for programmatic compatibility */
-    const tr = node("tr");
-    tr.append(
-      node("td", c.label || c.name),
-      node("td", g.allow_pty ? "PTY ✓" : "无 PTY"),
-      node("td", g.allow_remote_ingress ? ":18781 已开" : "仅本机口")
-    );
-    const editMirror = node("button", "编辑", "secondary");
-    editMirror.type = "button";
-    editMirror.onclick = () => openEditClientModal(c);
-    const tdAct = node("td");
-    tdAct.append(editMirror);
-    tr.append(tdAct);
-    $("client-rows").append(tr);
   }
 
   /* Render Unconfigured Preset Agents in Magpie's Folded Section */
@@ -1933,8 +1918,6 @@ function paintConnections() {
   const activeClients = clientsCache.filter(c => !c.revoked);
   const onlineSessions = (localStale?0:locals.filter(l => ["connected", "running"].includes(l.state)).length) + (tunnelStale?0:tunnels.filter(t => t.state === "ready").length);
   $("badge-clients").textContent = activeClients.length;
-  $("stat-clients").textContent = onlineSessions + " / " + activeClients.length;
-  $("stat-clients-sub").textContent = onlineSessions ? onlineSessions + " 个 Agent 接入已验证" : activeClients.length + " 个已配置 Agent";
   renderClients(clientsCache); renderTunnelDetail();
 }
 async function refreshClients(force=true) {

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 var (
@@ -153,8 +152,7 @@ func (h *Hub) pumpBidirectional(sessionID string, a, b net.Conn) error {
 	return nil
 }
 
-// HTTPHandler exposes /healthz and /v1/rendezvous (HTTP Hijack byte stream).
-// Session ID and role are passed via headers (never URL query parameters).
+// HTTPHandler exposes /healthz and /v2/* E2EE blind-relay streams.
 func (h *Hub) HTTPHandler(version string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -168,31 +166,6 @@ func (h *Hub) HTTPHandler(version string) http.Handler {
 			"connections":      h.ConnectionCount(),
 			"connection_limit": cap(h.connections),
 		})
-	})
-	mux.HandleFunc("/v1/rendezvous", func(w http.ResponseWriter, r *http.Request) {
-		sessionID := strings.TrimSpace(r.Header.Get("X-Magterm-Session"))
-		role := strings.TrimSpace(r.Header.Get("X-Magterm-Role"))
-		if sessionID == "" || (role != "controller" && role != "endpoint") {
-			http.Error(w, "invalid relay headers", http.StatusBadRequest)
-			return
-		}
-		hijacker, ok := w.(http.Hijacker)
-		if !ok {
-			http.Error(w, "hijacking unsupported", http.StatusInternalServerError)
-			return
-		}
-		conn, rw, err := hijacker.Hijack()
-		if err != nil {
-			return
-		}
-		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-relay\r\nConnection: Upgrade\r\n\r\n")
-		if rw.Flush() != nil {
-			_ = conn.Close()
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = h.Pair(ctx, sessionID, role, conn)
 	})
 	h.mountV2Routes(mux)
 	return h.limitUpgrades(mux)
