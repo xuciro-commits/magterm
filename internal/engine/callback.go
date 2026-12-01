@@ -17,6 +17,7 @@ import (
 const CallbackBodyLimit = 8 << 20
 
 type DeviceInvite struct {
+	AssistancePolicy
 	Name     string `json:"name"`
 	Label    string `json:"label"`
 	Role     string `json:"role"`
@@ -26,6 +27,9 @@ type DeviceInvite struct {
 }
 
 func (s *Store) CreateDeviceInvite(p Principal, name, label, role string) (DeviceInvite, error) {
+	return s.CreateDeviceInvitePolicy(p, name, label, role, AssistancePolicy{})
+}
+func (s *Store) CreateDeviceInvitePolicy(p Principal, name, label, role string, policy AssistancePolicy) (DeviceInvite, error) {
 	if !p.Admin {
 		return DeviceInvite{}, ErrDenied
 	}
@@ -41,12 +45,16 @@ func (s *Store) CreateDeviceInvite(p Principal, name, label, role string) (Devic
 	if len([]rune(label)) > 80 {
 		return DeviceInvite{}, errors.New("设备名称过长")
 	}
+	policy, e := policy.Normalize(role)
+	if e != nil {
+		return DeviceInvite{}, e
+	}
 	code, e := Random(24)
 	if e != nil {
 		return DeviceInvite{}, e
 	}
-	v := DeviceInvite{Name: name, Label: label, Role: role, Code: code, Revision: digest(code), Expires: time.Now().Add(10 * time.Minute).UnixMilli()}
-	res, e := s.DB.Exec(`INSERT INTO device_invites(name,label,role,digest,expires) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM nodes WHERE name=?) ON CONFLICT(name) DO UPDATE SET label=excluded.label,role=excluded.role,digest=excluded.digest,expires=excluded.expires`, name, label, role, digest(code), v.Expires, name)
+	v := DeviceInvite{AssistancePolicy: policy, Name: name, Label: label, Role: role, Code: code, Revision: digest(code), Expires: time.Now().Add(10 * time.Minute).UnixMilli()}
+	res, e := s.DB.Exec(`INSERT INTO device_invites(name,label,role,digest,expires,lifetime,duration_sec) SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM nodes WHERE name=?) ON CONFLICT(name) DO UPDATE SET label=excluded.label,role=excluded.role,digest=excluded.digest,expires=excluded.expires,lifetime=excluded.lifetime,duration_sec=excluded.duration_sec`, name, label, role, digest(code), v.Expires, policy.Lifetime, policy.DurationSec, name)
 	if e != nil {
 		return DeviceInvite{}, e
 	}
@@ -62,7 +70,7 @@ func (s *Store) DeviceInvites(p Principal) ([]DeviceInvite, error) {
 	if !p.Admin {
 		return nil, ErrDenied
 	}
-	rows, e := s.DB.Query("SELECT name,label,role,expires,digest FROM device_invites WHERE expires>? ORDER BY expires", time.Now().UnixMilli())
+	rows, e := s.DB.Query("SELECT name,label,role,expires,digest,lifetime,duration_sec FROM device_invites WHERE expires>? ORDER BY expires", time.Now().UnixMilli())
 	if e != nil {
 		return nil, e
 	}
@@ -70,7 +78,7 @@ func (s *Store) DeviceInvites(p Principal) ([]DeviceInvite, error) {
 	out := []DeviceInvite{}
 	for rows.Next() {
 		var v DeviceInvite
-		if e = rows.Scan(&v.Name, &v.Label, &v.Role, &v.Expires, &v.Revision); e != nil {
+		if e = rows.Scan(&v.Name, &v.Label, &v.Role, &v.Expires, &v.Revision, &v.Lifetime, &v.DurationSec); e != nil {
 			return nil, e
 		}
 		out = append(out, v)
@@ -130,7 +138,14 @@ func (s *Store) CancelPendingInvite(p Principal, name, code string) (bool, error
 	return registered, nil
 }
 func (s *Store) ClaimDevice(name, code, secret, expectedRole string) (string, error) {
+	return s.ClaimDevicePolicy(name, code, secret, expectedRole, AssistancePolicy{})
+}
+func (s *Store) ClaimDevicePolicy(name, code, secret, expectedRole string, policy AssistancePolicy) (string, error) {
 	if !validName.MatchString(name) || len(secret) != 64 || len(code) != 48 || (expectedRole != "terminal" && expectedRole != "gateway") {
+		return "", ErrDenied
+	}
+	policy, e := policy.Normalize(expectedRole)
+	if e != nil {
 		return "", ErrDenied
 	}
 	tx, e := s.DB.Begin()
@@ -138,11 +153,12 @@ func (s *Store) ClaimDevice(name, code, secret, expectedRole string) (string, er
 		return "", e
 	}
 	defer tx.Rollback()
-	var role, label string
+	var role, label, lifetime string
+	var until, duration int64
 	// Retry of the same enrollment after a lost response is idempotent.
-	e = tx.QueryRow("SELECT role FROM callback_peers WHERE name=? AND digest=?", name, digest(secret)).Scan(&role)
+	e = tx.QueryRow("SELECT role,lifetime,assist_until,duration_sec FROM callback_peers WHERE name=? AND digest=? AND (assist_until=0 OR (assist_until>? AND last_seen>?))", name, digest(secret), time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&role, &lifetime, &until, &duration)
 	if e == nil {
-		if role != expectedRole {
+		if role != expectedRole || lifetime != policy.Lifetime || duration != policy.DurationSec {
 			return "", ErrDenied
 		}
 		return role, nil
@@ -157,13 +173,14 @@ func (s *Store) ClaimDevice(name, code, secret, expectedRole string) (string, er
 	if e != nil {
 		return "", e
 	}
-	if role != expectedRole {
+	saved, e := scanAssistancePolicy(tx, name, code)
+	if e != nil || saved != policy || role != expectedRole {
 		return "", ErrDenied
 	}
 	if _, e = tx.Exec("INSERT INTO nodes(name,label,mode,url,created) VALUES(?,?,?,?,?)", name, label, "callback_"+role, "callback://"+name, time.Now().UnixMilli()); e != nil {
 		return "", e
 	}
-	if _, e = tx.Exec("INSERT INTO callback_peers(name,role,digest) VALUES(?,?,?)", name, role, digest(secret)); e != nil {
+	if _, e = tx.Exec("INSERT INTO callback_peers(name,role,digest,lifetime,assist_until,last_seen,duration_sec) VALUES(?,?,?,?,?,?,?)", name, role, digest(secret), policy.Lifetime, policy.Deadline(time.Now()), time.Now().UnixMilli(), policy.DurationSec); e != nil {
 		return "", e
 	}
 	if _, e = tx.Exec("DELETE FROM device_invites WHERE name=?", name); e != nil {
@@ -179,7 +196,7 @@ func (s *Store) CallbackIdentity(name, secret string) (string, error) {
 		return "", ErrDenied
 	}
 	var d string
-	e := s.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND digest=?", name, digest(secret)).Scan(&d)
+	e := s.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND digest=? AND (assist_until=0 OR (assist_until>? AND last_seen>?))", name, digest(secret), time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&d)
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", ErrDenied
 	}
@@ -204,6 +221,7 @@ type callbackCall struct {
 }
 type callbackPeer struct {
 	queue         chan *callbackCall
+	revoked       chan struct{}
 	pending       map[string]*callbackCall
 	refs, pollers int
 }
@@ -220,7 +238,7 @@ func (b *CallbackBroker) acquire(key string) *callbackPeer {
 	}
 	p := b.peers[key]
 	if p == nil {
-		p = &callbackPeer{queue: make(chan *callbackCall), pending: make(map[string]*callbackCall)}
+		p = &callbackPeer{queue: make(chan *callbackCall), revoked: make(chan struct{}), pending: make(map[string]*callbackCall)}
 		b.peers[key] = p
 	}
 	p.refs++
@@ -232,6 +250,20 @@ func (b *CallbackBroker) release(key string, p *callbackPeer) {
 	p.refs--
 	if p.refs == 0 {
 		delete(b.peers, key)
+	}
+}
+
+// Wake blocked polls and callers as soon as a binding is revoked. The DB
+// remains authoritative; this signal only shortens shutdown latency.
+func (b *CallbackBroker) Revoke(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if p := b.peers[key]; p != nil {
+		select {
+		case <-p.revoked:
+		default:
+			close(p.revoked)
+		}
 	}
 }
 func (b *CallbackBroker) Pull(ctx context.Context, key string) (CallbackRequest, error) {
@@ -246,6 +278,8 @@ func (b *CallbackBroker) Pull(ctx context.Context, key string) (CallbackRequest,
 	b.mu.Unlock()
 	defer func() { b.mu.Lock(); p.pollers--; b.mu.Unlock() }()
 	select {
+	case <-p.revoked:
+		return CallbackRequest{}, ErrDenied
 	case c := <-p.queue:
 		return c.request, nil
 	case <-ctx.Done():
@@ -295,6 +329,8 @@ func (b *CallbackBroker) call(ctx context.Context, key string, r CallbackRequest
 	delivery, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	select {
+	case <-p.revoked:
+		return CallbackResult{}, ErrDenied
 	case p.queue <- c:
 	case <-delivery.Done():
 		return CallbackResult{}, errors.New("设备未连接或请求超时")
@@ -302,6 +338,8 @@ func (b *CallbackBroker) call(ctx context.Context, key string, r CallbackRequest
 	select {
 	case res := <-c.result:
 		return res, nil
+	case <-p.revoked:
+		return CallbackResult{}, errors.New("设备授权已撤销；已交付任务结果未知，不自动重放")
 	case <-ctx.Done():
 		return CallbackResult{}, errors.New("设备结果未知；不自动重放")
 	}
@@ -314,7 +352,7 @@ type callbackTransport struct {
 
 func (t callbackTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	var key string
-	e := t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=?", t.name).Scan(&key)
+	e := t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND (assist_until=0 OR (assist_until>? AND last_seen>?))", t.name, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&key)
 	if e != nil {
 		return nil, errors.New("回连设备未注册")
 	}

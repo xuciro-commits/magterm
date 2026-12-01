@@ -838,7 +838,7 @@ function renderDeviceTree(){
  const children=routedDevices.map(childInfo);
  const roots=[...fleetNodes].sort((a,b)=>Number(b.is_local)-Number(a.is_local)||a.name.localeCompare(b.name));
  if(!(configuredRelay&&deviceSelection===relaySelectionID)&&![...roots,...routedDevices].some(n=>n.name===deviceSelection))deviceSelection=roots[0]?.name||routedDevices[0]?.name||"local";
- const statusFields=n=>[n.name,n.identity,n.label,n.mode,n.online,n.state,n.conn_state,n.message];
+ const statusFields=n=>[n.name,n.identity,n.label,n.mode,n.online,n.state,n.conn_state,n.message,n.lifetime,n.assist_until];
  const key=JSON.stringify([roots.map(statusFields),routedDevices.map(statusFields),relayGroups,configuredRelay,relayStatus?.state,relayStatus?.online,topologyErrors,[...collapsedGateways],deviceSelection,q,!!me?.admin]);
  const count=roots.length+routedDevices.length,online=[...roots,...routedDevices].filter(n=>n.online).length;
  $("device-summary").textContent=count+" 台设备 · "+online+" 台在线"+(configuredRelay?" · 1 个公网中继":"");
@@ -904,11 +904,13 @@ function renderDeviceTree(){
   }
  }
 }
+function assistLabel(n){return n.lifetime==="once"?"一次性协助":n.lifetime==="timed"?"限时协助":""}
+function assistNote(n){return assistLabel(n)+(n.assist_until?" · 截止 "+new Date(n.assist_until).toLocaleString():"")}
 function renderRoutedDetail(v,box){
  const n=childInfo(v),g=fleetNodes.find(r=>r.name===n.parent);
  const card=node("article",undefined,"node-card");
  card.append(node("h3",n.label||n.name),node("div",(g?.label||n.parent)+" / "+n.name,"ag-ver"));
- card.append(node("p",n.online?"已连接 · "+n.latency_ms+"ms":n.message||"设备离线","ag-ver"));
+ card.append(node("p",n.online?"已连接 · "+n.latency_ms+"ms":n.message||"设备离线","ag-ver"));if(assistLabel(n))card.append(node("p",assistNote(n),"ag-ver"));
  if(n.runtime)card.append(node("p",n.runtime.os+" / "+n.runtime.arch+" · "+n.runtime.cpus+" 核","ag-ver"));
  const acts=node("div",undefined,"cap-controls");
  const test=node("button","测试执行","secondary");test.type="button";test.disabled=!n.online;
@@ -918,8 +920,8 @@ function renderRoutedDetail(v,box){
  if(me?.admin&&g){
   const edit=node("button","编辑","secondary");edit.type="button";edit.disabled=!!topologyErrors[g.name];
   edit.onclick=async()=>{try{const items=await api(gatewayPath(g.name));const real=items.find(i=>i.name===n.name);if(!real)throw Error("设备不存在");startEditNode(real,g)}catch(e){showError(e)}};
-  const remove=node("button","移除","quiet");remove.type="button";remove.disabled=!!topologyErrors[g.name];
-  remove.onclick=async()=>{if(!confirm("移除 "+n.label+"？"))return;try{await api(gatewayPath(g.name)+"/"+encodeURIComponent(n.name),"DELETE");deviceSelection=g.name;await refreshFleet(false)}catch(e){showError(e)}};
+  const remove=node("button",assistLabel(n)?"停止协助":"移除","quiet");remove.type="button";remove.disabled=!!topologyErrors[g.name];
+  remove.onclick=async()=>{if(!confirm((assistLabel(n)?"停止协助 ":"移除 ")+n.label+"？"))return;try{await api(gatewayPath(g.name)+"/"+encodeURIComponent(n.name),"DELETE");deviceSelection=g.name;await refreshFleet(false)}catch(e){showError(e)}};
   acts.append(edit,remove);
  }
  card.append(acts,result);box.append(card);
@@ -972,6 +974,7 @@ function renderNodesMatrix() {
     headRight.append(conn, useBtn);
     head.append(idBox, headRight);
     card.append(head);
+    if(assistLabel(n))card.append(node("p",assistNote(n),"ag-ver"));
 
     // 2. Compact Badges Row (OS colored badge + Chip/Cores + Mode + optional GPU + Refresh)
     const badgeRow = node("div", undefined, "node-badge-row");
@@ -1089,16 +1092,16 @@ function renderNodesMatrix() {
       const editBtn = node("button", "编辑", "ag-link");
       editBtn.type = "button";
       editBtn.onclick = () => startEditNode(n);
-      const delBtn = node("button", "移除", "ag-link");
+      const delBtn = node("button", assistLabel(n)?"停止协助":"移除", "ag-link");
       delBtn.type = "button";
       delBtn.style.color = "var(--red)";
       delBtn.onclick = async () => {
-        if (!confirm(isGateway(n)?"断开网关「"+n.name+"」？远端网关及其终端不会被删除。":"确定移除终端「"+n.name+"」吗？")) return;
+        if (!confirm(assistLabel(n)?"停止协助「"+n.name+"」？将撤销执行授权，远端受控任务会尝试停止。":isGateway(n)?"断开网关「"+n.name+"」？远端网关及其终端不会被删除。":"确定移除终端「"+n.name+"」吗？")) return;
         try {
           await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
           if (activeNode === n.name) await switchActiveNode("local");
           await refreshFleet(false);
-          toast("已移除节点：" + n.name);
+          toast((assistLabel(n)?"已撤销协助授权：":"已移除节点：") + n.name);
         } catch (e) { showError(e); }
       };
       acts.append(editBtn, delBtn);
@@ -1463,12 +1466,30 @@ async function refreshDeviceIngress(){
  try{renderDeviceIngress(await api("/device-ingress"))}catch(e){$("device-ingress-status").textContent=e.message}
 }
 $("device-hub-options").ontoggle=()=>{if($("device-hub-options").open)refreshDeviceIngress()};
+function inviteLifetimePolicy(){
+ if(deviceRole==="gateway")return {};
+ const mode=$("invite-lifetime").value;
+ if(mode==="persistent")return {};
+ if(mode==="once")return {lifetime:mode,duration_sec:0};
+ const sec=mode==="custom"?Number($("invite-hours").value)*3600:Number(mode);
+ if(!Number.isInteger(sec)||sec<60||sec>86400)throw Error("请选择 1–24 小时的协助时间");
+ return {lifetime:"timed",duration_sec:sec};
+}
+function renderInviteLifetime(){
+ const gateway=deviceRole==="gateway", mode=gateway?"persistent":$("invite-lifetime").value;
+ $("invite-lifetime-options").hidden=gateway;
+ $("invite-custom-duration").hidden=mode!=="custom";$("invite-hours").disabled=mode!=="custom";
+ $("invite-install-policy").textContent=mode==="persistent"?"按需安装":"不持久安装";
+ $("invite-autostart-policy").textContent=mode==="persistent"?"目标明确授权后启用":"关闭";
+ $("invite-lifetime-note").textContent=gateway?"执行网关使用长期连接；下属终端可选择临时协助。":mode==="persistent"?"长期连接允许断线恢复；自启动需要目标明确授权。":mode==="once"?"单次前台协助，最长 8 小时。双方可停止。": "从目标启动协助起计时，到期自动停止；双方可提前结束。";
+}
+$("invite-lifetime").onchange=renderInviteLifetime;
 function setDeviceChoice(role,method){
  if(deviceMethod!==method){
   if(method==="invite"){$("invite-label").value=$("node-label").value;$("invite-name").value=$("node-name").value;$("node-ssh-password").value=""}
   else{$("node-label").value=$("invite-label").value;$("node-name").value=$("invite-name").value}
  }
- deviceRole=role;deviceMethod=method;
+ deviceRole=role;deviceMethod=method;renderInviteLifetime();
  for(const b of wizardDialog.querySelectorAll("[data-device-role]"))b.setAttribute("aria-pressed",String(b.dataset.deviceRole===role));
  for(const b of wizardDialog.querySelectorAll("[data-device-method]"))b.setAttribute("aria-pressed",String(b.dataset.deviceMethod===method));
  if(method==="direct"){
@@ -1508,7 +1529,7 @@ async function refreshPendingInvites(){
  if(data.length)box.append(node("div","待连接 · "+data.length,"device-section-head"));
  for(const v of data){
   const r=node("div",undefined,"device-pending-row"),w=node("div",undefined,"who");
-  w.append(node("b",v.label),node("div",(v.role==="gateway"?"网关":"终端")+" · 等待回连 · "+new Date(v.expires).toLocaleTimeString()+" 过期","ag-ver"));
+  w.append(node("b",v.label),node("div",(assistLabel(v)||(v.role==="gateway"?"网关":"终端"))+" · 等待回连 · "+new Date(v.expires).toLocaleTimeString()+" 过期","ag-ver"));
   const del=node("button","撤销","ag-link");del.type="button";del.onclick=async()=>{try{if(currentInvite?.name===v.name&&currentInvite.parent===parent){await cancelDeviceWizard();return}const result=await api(endpoint+"/"+encodeURIComponent(v.name),"DELETE");toast(result.registered?"设备已登记，已保留":"邀请已撤销");await refreshPendingInvites()}catch(e){showError(e)}};
   r.append(w,del);box.append(r);
  }
@@ -1543,7 +1564,8 @@ $("device-invite-form").onsubmit=async e=>{
  try{validateWizardRoute()}catch(e){wizardError(e);return}
  const parent=wizardParent(),endpoint=inviteEndpoint(parent);
  const hub=wizardCarrier()?"":$("invite-hub").value.trim().replace(/\/$/,"");
- const payload={name:$("invite-name").value.trim()||generatedDeviceName($("invite-label").value),label:$("invite-label").value.trim(),role:deviceRole,hub,transport:wizardCarrier()?"relay":"direct",relayaddr:wizardCarrier()?configuredRelay:""};
+ let lifetime;try{lifetime=inviteLifetimePolicy()}catch(e){wizardError(e);return}
+ const payload={...lifetime,name:$("invite-name").value.trim()||generatedDeviceName($("invite-label").value),label:$("invite-label").value.trim(),role:deviceRole,hub,transport:wizardCarrier()?"relay":"direct",relayaddr:wizardCarrier()?configuredRelay:""};
  if(!payload.label){wizardError("请输入设备名称");return}
  wizardProgress("正在生成邀请…","创建十分钟有效的一次性连接凭证。");
  const attempt=++wizardAttempt;
@@ -1565,13 +1587,13 @@ function renderInviteCredential(v){
  $("invite-command").textContent=v?(v.invitation||v.command||""):"";
  $("copy-invite-command").hidden=!v;
  $("copy-invite-command").textContent=modern?"复制邀请":"复制命令";
- $("invite-help").textContent=modern?"将邀请交给目标设备或其已授权的执行宿主。已有 Magterm 可执行 magterm join --invite TOKEN；邀请码十分钟有效、仅可登记一次。":"请在目标设备终端执行完整命令。邀请码十分钟有效、仅可登记一次。";
+ $("invite-help").textContent=modern?(v.lifetime==="once"||v.lifetime==="timed"?"将邀请交给目标设备。已有 Magterm 可执行 magterm join --invite TOKEN（不要加后台参数）；没有则使用下方自动引导命令。Ctrl+C 或停止协助可结束；邀请十分钟有效。":"将邀请交给目标设备。已有 Magterm 可执行 magterm join --invite TOKEN --background；目标明确授权后可使用 --autostart。邀请十分钟有效。"):"请在目标设备终端执行完整命令。邀请码十分钟有效、仅可登记一次。";
  $("invite-bootstrap-options").hidden=!modern||!v?.command;
  $("invite-bootstrap-options").open=false;
  $("invite-bootstrap-command").textContent=modern?(v.command||""):"";
 }
 $("copy-invite-command").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-command").textContent);toast("已复制邀请")}catch(e){wizardError(e)}};
-$("copy-invite-bootstrap").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-bootstrap-command").textContent);toast("已复制安装命令")}catch(e){wizardError(e)}};
+$("copy-invite-bootstrap").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-bootstrap-command").textContent);toast("已复制引导命令")}catch(e){wizardError(e)}};
 $("cancel-node-edit").onclick=cancelDeviceWizard;
 $("node-remote-port").oninput=()=>{if(nodeFormMode==="ssh_tunnel")selectNodeMode("ssh_tunnel")};
 $("refresh-nodes-btn").onclick = () => refreshFleet(true).then(()=>toast("已刷新设备状态")).catch(showError);

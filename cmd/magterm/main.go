@@ -99,6 +99,7 @@ func usage() {
   magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE [--background] [--autostart]
   magterm bootstrap-probe --runtime shell|python|node
   magterm bootstrap-plan (JSON via stdin)
+  magterm bootstrap-prepare (JSON via stdin; returns authorized host payload)
   magterm leave NAME
   magterm tailscale
   magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
@@ -261,6 +262,7 @@ func run(args []string) error {
 		var request struct {
 			Capabilities gateway.BootstrapCapabilities `json:"capabilities"`
 			Policy       gateway.BootstrapPolicy       `json:"policy"`
+			Lifetime     engine.AssistancePolicy       `json:"lifetime"`
 		}
 		raw, e := io.ReadAll(io.LimitReader(os.Stdin, 16385))
 		if e != nil || len(raw) > 16384 {
@@ -269,7 +271,30 @@ func run(args []string) error {
 		if e = json.Unmarshal(raw, &request); e != nil {
 			return errors.New("能力报告无效")
 		}
-		return json.NewEncoder(os.Stdout).Encode(gateway.PlanBootstrap(request.Capabilities, request.Policy))
+		life, e := request.Lifetime.Normalize("terminal")
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(gateway.PlanInvitationBootstrap(request.Capabilities, request.Policy, life))
+	case "bootstrap-prepare":
+		if len(args) != 1 {
+			return errors.New("bootstrap-prepare 接收标准输入 JSON")
+		}
+		var request gateway.BootstrapPrepareRequest
+		raw, e := io.ReadAll(io.LimitReader(os.Stdin, 16385))
+		if e != nil || len(raw) > 16384 {
+			return errors.New("接入报告无效或超长")
+		}
+		if e = json.Unmarshal(raw, &request); e != nil {
+			return errors.New("接入报告无效")
+		}
+		ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer stop()
+		payload, e := gateway.PrepareBootstrap(ctx, engine.DefaultDir(), request)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(payload)
 	case "join":
 		f := flag.NewFlagSet("join", flag.ContinueOnError)
 		invitation := f.String("invite", "", "统一邀请令牌")
@@ -297,6 +322,14 @@ func run(args []string) error {
 			v, e := gateway.DecodeInvitation(*invitation, time.Now())
 			if e != nil {
 				return e
+			}
+			if v.Temporary() {
+				if *background || *autostart {
+					return errors.New("临时协助只允许前台运行，不安装后台或自启动服务")
+				}
+				ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+				defer stop()
+				return gateway.RunAssistance(ctx, v)
 			}
 			*hub, *name, *role, *code = v.Hub, v.Name, v.Role, v.Code
 		}
@@ -780,6 +813,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	go gateway.RunDeviceLinks(ctx, store, baseURL, token)
 	go gateway.RunTopologyRefresh(ctx, store, baseURL)
 	go gateway.RunRelayEnrollment(ctx, store)
+	go gateway.RunAssistanceHeartbeat(ctx, store)
 	go store.RunReverseSSHLinks(ctx)
 	if webEnabled {
 		if _, err := browser.SetEnabled(true); err != nil {

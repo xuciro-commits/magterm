@@ -28,12 +28,15 @@ func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
 	mux.HandleFunc("GET "+deviceLinkPrefix+"health", func(w http.ResponseWriter, r *http.Request) { write(w, 200, map[string]string{"device_link": "1"}) })
 
 	mux.HandleFunc("POST "+deviceLinkPrefix+"claim", func(w http.ResponseWriter, r *http.Request) {
-		var v struct{ Name, Code, Secret, Role string }
+		var v struct {
+			engine.AssistancePolicy
+			Name, Code, Secret, Role string
+		}
 		if e := decode(w, r, &v); e != nil {
 			fail(w, e)
 			return
 		}
-		role, e := store.ClaimDevice(v.Name, v.Code, v.Secret, v.Role)
+		role, e := store.ClaimDevicePolicy(v.Name, v.Code, v.Secret, v.Role, v.AssistancePolicy)
 		respond(w, map[string]string{"role": role}, e)
 	})
 	authenticate := func(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -47,6 +50,7 @@ func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
 			fail(w, e)
 			return "", false
 		}
+		store.TouchAssistance(r.PathValue("name"), key)
 		return key, true
 	}
 	mux.HandleFunc("POST "+deviceLinkPrefix+"{name}/pull", func(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +62,9 @@ func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
 		defer cancel()
 		req, e := store.Callbacks.Pull(ctx, key)
 		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+			if _, ok = authenticate(w, r); !ok {
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -69,6 +76,20 @@ func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
 			return
 		}
 		write(w, 200, req)
+	})
+	mux.HandleFunc("POST "+deviceLinkPrefix+"{name}/alive", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := authenticate(w, r); !ok {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST "+deviceLinkPrefix+"{name}/leave", func(w http.ResponseWriter, r *http.Request) {
+		key, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		e := store.EndAssistance(r.PathValue("name"), key)
+		respond(w, map[string]bool{"ended": e == nil}, e)
 	})
 	mux.HandleFunc("POST "+deviceLinkPrefix+"{name}/result", func(w http.ResponseWriter, r *http.Request) {
 		key, ok := authenticate(w, r)
@@ -95,7 +116,10 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("POST /api/v1/device-invites", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		var v struct{ Name, Label, Role, Hub, RelayAddr, Transport string }
+		var v struct {
+			engine.AssistancePolicy
+			Name, Label, Role, Hub, RelayAddr, Transport string
+		}
 		if e := decode(w, r, &v); e != nil {
 			fail(w, e)
 			return
@@ -113,11 +137,11 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 			return
 		}
 		if addr != "" && strings.TrimSpace(v.Hub) == "" {
-			invite, hub, e = s.makeRelayInvite(r.Context(), p, v.Name, v.Label, v.Role, addr)
+			invite, hub, e = s.makeRelayInvitePolicy(r.Context(), p, v.Name, v.Label, v.Role, addr, v.AssistancePolicy)
 		} else {
 			hub, e = s.inviteHub(v.Hub)
 			if e == nil {
-				invite, e = s.Store.CreateDeviceInvite(p, v.Name, v.Label, v.Role)
+				invite, e = s.Store.CreateDeviceInvitePolicy(p, v.Name, v.Label, v.Role, v.AssistancePolicy)
 			}
 		}
 		if e != nil {
@@ -161,6 +185,7 @@ func ValidateLinkHub(raw string) (string, error) {
 }
 
 type DeviceLink struct {
+	engine.AssistancePolicy
 	Name          string `json:"name"`
 	Hub           string `json:"hub"`
 	Role          string `json:"role"`
@@ -261,10 +286,18 @@ func linkPOST(ctx context.Context, c *http.Client, endpoint, token string, input
 // Join is explicit on the device, uses a new device-only secret, and does not
 // send the remote machine's administrator credential to the inviting hub.
 func EnrollDeviceLink(ctx context.Context, dir, hub, name, role, code string) error {
-	if strings.HasPrefix(hub, relayBundlePrefix) {
-		return enrollRelayLink(dir, hub, name, role, code)
+	return enrollDeviceLinkPolicy(ctx, dir, hub, name, role, code, engine.AssistancePolicy{})
+}
+func enrollDeviceLinkPolicy(ctx context.Context, dir, hub, name, role, code string, policy engine.AssistancePolicy) error {
+	policy, e := policy.Normalize(role)
+	if e != nil {
+		return e
 	}
-	hub, e := ValidateLinkHub(hub)
+
+	if strings.HasPrefix(hub, relayBundlePrefix) {
+		return enrollRelayLinkPolicy(dir, hub, name, role, code, policy)
+	}
+	hub, e = ValidateLinkHub(hub)
 	if e != nil {
 		return e
 	}
@@ -281,14 +314,15 @@ func EnrollDeviceLink(ctx context.Context, dir, hub, name, role, code string) er
 		if er != nil {
 			return er
 		}
-		v = DeviceLink{Name: name, Hub: hub, Role: role, Secret: secret}
+		v = DeviceLink{AssistancePolicy: policy, Name: name, Hub: hub, Role: role, Secret: secret}
 		if e = writeDeviceLink(file, v); e != nil {
 			return e
 		}
 	} else if e != nil {
 		return e
 	}
-	if v.Hub != hub || v.Role != role || v.Name != name {
+	savedPolicy, pe := v.AssistancePolicy.Normalize(v.Role)
+	if pe != nil || savedPolicy != policy || v.Hub != hub || v.Role != role || v.Name != name {
 		return errors.New("已有不同的连接配置，请先断开")
 	}
 	if v.Enrolled {
@@ -297,7 +331,14 @@ func EnrollDeviceLink(ctx context.Context, dir, hub, name, role, code string) er
 	var result struct {
 		Role string `json:"role"`
 	}
-	_, e = linkPOST(ctx, linkClient(15*time.Second), hub+deviceLinkPrefix+"claim", "", map[string]string{"name": name, "code": code, "secret": v.Secret, "role": role}, &result)
+	wirePolicy := policy
+	if !policy.Temporary() {
+		wirePolicy = engine.AssistancePolicy{}
+	}
+	_, e = linkPOST(ctx, linkClient(15*time.Second), hub+deviceLinkPrefix+"claim", "", struct {
+		engine.AssistancePolicy
+		Name, Code, Secret, Role string
+	}{wirePolicy, name, code, v.Secret, role}, &result)
 	if e != nil {
 		return e
 	}
@@ -454,20 +495,70 @@ func executeLinkRequest(ctx context.Context, c *http.Client, base, admin, role s
 	return res
 }
 func runDeviceLink(ctx context.Context, v DeviceLink, dir, base, admin string) {
+	runDeviceLinkHooks(ctx, v, dir, base, admin, nil)
+}
+func runDeviceLinkHooks(ctx context.Context, v DeviceLink, dir, base, admin string, hooks *assistanceHooks) {
 	if strings.HasPrefix(v.Hub, relayBundlePrefix) {
-		go runRelayEndpoint(ctx, v, dir, base, admin)
+		if hooks != nil {
+			hooks.wg.Add(1)
+		}
+		go func() {
+			if hooks != nil {
+				defer hooks.wg.Done()
+			}
+			runRelayEndpointHooks(ctx, v, dir, base, admin, hooks)
+		}()
 		return
 	}
 	endpoint := v.Hub + deviceLinkPrefix + url.PathEscape(v.Name)
 	poll := linkClient(22 * time.Second)
 	local := linkClient(35 * time.Second)
+	if hooks != nil {
+		local = hooks.client
+	}
+	// A separate temporary-control heartbeat observes revocation even if both
+	// execution workers are occupied. It has no execution privileges itself.
+	if hooks != nil {
+		hooks.wg.Add(1)
+		go func() {
+			defer hooks.wg.Done()
+			tick := time.NewTicker(3 * time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+				c, stop := context.WithTimeout(ctx, 3*time.Second)
+				status, e := linkPOST(c, poll, endpoint+"/alive", v.Secret, nil, nil)
+				stop()
+				if status == 401 || status == 403 {
+					hooks.stop()
+					return
+				}
+				if e == nil && status == 204 {
+					hooks.touch()
+				}
+			}
+		}()
+	}
 	// Two outbound workers allow io/stop to run alongside an active command.
 	for range 2 {
+		if hooks != nil {
+			hooks.wg.Add(1)
+		}
 		go func() {
+			if hooks != nil {
+				defer hooks.wg.Done()
+			}
 			for ctx.Err() == nil {
 				var req engine.CallbackRequest
 				status, e := linkPOST(ctx, poll, endpoint+"/pull", v.Secret, nil, &req)
 				if status == 403 || status == 401 {
+					if hooks != nil {
+						hooks.stop()
+					}
 					return
 				}
 				if e != nil {
@@ -477,6 +568,9 @@ func runDeviceLink(ctx context.Context, v DeviceLink, dir, base, admin string) {
 					case <-time.After(2 * time.Second):
 					}
 					continue
+				}
+				if hooks != nil {
+					hooks.touch()
 				}
 				if status == 204 {
 					continue
@@ -512,7 +606,7 @@ func RunDeviceLinks(ctx context.Context, store *engine.Store, base, admin string
 		current := map[string]DeviceLink{}
 		for _, f := range files {
 			v, e := readDeviceLink(f)
-			if e != nil || !v.Enrolled || len(v.Secret) != 64 {
+			if e != nil || !v.Enrolled || len(v.Secret) != 64 || v.Temporary() {
 				continue
 			}
 			if v.Role != "terminal" && v.Role != "gateway" {

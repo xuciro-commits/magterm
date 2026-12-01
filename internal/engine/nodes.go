@@ -84,6 +84,8 @@ type Node struct {
 	Tags        []string `json:"tags"`
 	Created     int64    `json:"created"`
 	Identity    string   `json:"identity"`
+	Lifetime    string   `json:"lifetime,omitempty"`
+	AssistUntil int64    `json:"assist_until,omitempty"`
 }
 
 func (n Node) IsCallback() bool { return n.Mode == "callback_terminal" || n.Mode == "callback_gateway" }
@@ -519,13 +521,22 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 		return ErrDenied
 	}
 	existing, _ := s.Node(name)
-	res, err := s.DB.Exec("DELETE FROM nodes WHERE name=?", name)
+	var relayStop RelayDevice
+	var callbackBinding string
+	if existing.AssistUntil > 0 {
+		_ = s.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=?", name).Scan(&callbackBinding)
+		relayStop, _ = s.RelayDevice(name)
+	}
+	res, err := s.DB.Exec("DELETE FROM nodes WHERE name=? AND EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?)", name, name, existing.Identity)
 	if err != nil {
 		return err
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
 		return ErrNotFound
+	}
+	if callbackBinding != "" {
+		s.Callbacks.Revoke(callbackBinding)
 	}
 	if s.SSH != nil {
 		s.SSH.Stop(name)
@@ -538,17 +549,20 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	s.RemoveGeneratedSSHIdentity(existing.SSHIdentity)
 	_ = os.RemoveAll(filepath.Dir(s.nodeTokenPath(name)))
 	_ = s.Audit(p.Name, "node.delete", name)
+	if relayStop.Binding != "" {
+		s.NotifyAssistanceStop(relayStop)
+	}
 	return nil
 }
 
-const nodeSelectCols = "name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created,(SELECT id FROM node_identity WHERE name=nodes.name)"
+const nodeSelectCols = "name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created,(SELECT id FROM node_identity WHERE name=nodes.name),COALESCE((SELECT lifetime FROM callback_peers WHERE name=nodes.name),''),COALESCE((SELECT assist_until FROM callback_peers WHERE name=nodes.name),0)"
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	var rawTags string
 	err := row.Scan(
 		&n.Name, &n.Label, &n.Mode, &n.URL, &n.SSHTarget, &n.SSHPort,
-		&n.SSHIdentity, &n.SSHConfig, &n.DefaultCwd, &n.RemotePort, &rawTags, &n.Created, &n.Identity,
+		&n.SSHIdentity, &n.SSHConfig, &n.DefaultCwd, &n.RemotePort, &rawTags, &n.Created, &n.Identity, &n.Lifetime, &n.AssistUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return n, ErrNotFound

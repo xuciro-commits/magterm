@@ -164,7 +164,7 @@ func ParseAndVerifyJoinTicket(encoded string, checkExpiry bool) (JoinTicket, err
 	if ep, e := hex.DecodeString(t.EndpointPub); e != nil || len(ep) != ed25519.PublicKeySize || t.Version != 1 {
 		return JoinTicket{}, errors.New("invalid bound endpoint identity")
 	}
-	if (checkExpiry || t.Mode == "enroll") && (t.ExpiresAt <= 0 || time.Now().Unix() >= t.ExpiresAt) {
+	if (checkExpiry || t.Mode == "enroll" || t.Mode == "assist") && (t.ExpiresAt <= 0 || time.Now().Unix() >= t.ExpiresAt) {
 		return JoinTicket{}, errors.New("join ticket expired")
 	}
 	return t, nil

@@ -370,6 +370,12 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	ensureColumn(db, "device_invites", "lifetime TEXT NOT NULL DEFAULT 'persistent'")
+	ensureColumn(db, "device_invites", "duration_sec INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(db, "callback_peers", "lifetime TEXT NOT NULL DEFAULT 'persistent'")
+	ensureColumn(db, "callback_peers", "assist_until INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(db, "callback_peers", "duration_sec INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(db, "callback_peers", "last_seen INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "mcp_servers", "transport TEXT NOT NULL DEFAULT 'stdio'")
 	ensureColumn(db, "mcp_servers", "endpoint TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "mcp_servers", "bearer TEXT NOT NULL DEFAULT ''")
@@ -990,6 +996,9 @@ func (s *Store) Sweep() error {
 		return err
 	}
 	if _, err = s.DB.Exec("DELETE FROM device_invites WHERE expires<=?", now); err != nil {
+		return err
+	}
+	if err = s.SweepAssistance(now); err != nil {
 		return err
 	}
 	return s.pruneLocalSessions(now)

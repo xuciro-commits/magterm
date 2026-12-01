@@ -617,7 +617,7 @@ try {
       await page.locator("#invite-result").waitFor({state:"visible"});
       const cancelledCommand=await page.locator("#invite-command").textContent();
       assert.match(cancelledCommand,/^mti1_/);
-      const cancelledCode=JSON.parse(Buffer.from(cancelledCommand.slice(5),"base64url").toString()).c;assert.ok(cancelledCode);
+      const cancelledInvite=JSON.parse(Buffer.from(cancelledCommand.slice(5),"base64url").toString());assert.equal(cancelledInvite.lifetime,"once");const cancelledCode=cancelledInvite.c;assert.ok(cancelledCode);
       await page.locator("#cancel-node-edit").click();
       await page.locator("#node-editor-card").waitFor({state:"hidden"});
       const cancelledClaim=await request("/api/v1/device-link/claim",{baseUrl:scopedBase,method:"POST",body:{name:"callback-ui",role:"terminal",code:cancelledCode,secret:"a".repeat(64)}});
@@ -632,8 +632,12 @@ try {
       await page.locator("#invite-label").fill("邀请终端");
       await page.locator("#device-hub-options summary").click();
       await page.locator("#invite-hub").fill(scopedBase);
+      await page.locator("#invite-lifetime").selectOption("7200");
       await page.locator("#create-invite-btn").click();
       await page.locator("#invite-result").waitFor({state:"visible"});
+      const timedToken=await page.locator("#invite-command").textContent();
+      const timedInvite=JSON.parse(Buffer.from(timedToken.slice(5),"base64url").toString());
+      assert.equal(timedInvite.lifetime,"timed");assert.equal(timedInvite.duration_sec,7200);
       // Reissuing from a second administrator invalidates the original UI.
       const renewed=await ok("/api/v1/device-invites",{method:"POST",body:{name:"callback-ui",label:"新邀请",role:"terminal",hub:scopedBase,transport:"direct"}});
       await page.locator("#invite-result-title").getByText("邀请已被重新生成",{exact:true}).waitFor();
@@ -651,6 +655,7 @@ try {
       await page.locator("#invite-label").fill("邀请终端");
       await page.locator("#device-hub-options summary").click();
       await page.locator("#invite-hub").fill(scopedBase);
+      await page.locator("#invite-lifetime").selectOption("persistent");
       await page.locator("#create-invite-btn").click();
       await page.locator("#invite-result").waitFor({state:"visible"});
       console.log("PASS: renewed invitation invalidates stale wizard without revoking the replacement");

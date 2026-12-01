@@ -18,6 +18,7 @@ import (
 const InvitationPrefix = "mti1_"
 
 type Invitation struct {
+	engine.AssistancePolicy
 	Hub     string `json:"h"`
 	Name    string `json:"n"`
 	Role    string `json:"r"`
@@ -26,7 +27,11 @@ type Invitation struct {
 }
 
 func EncodeInvitation(hub string, v engine.DeviceInvite) string {
-	raw, _ := json.Marshal(Invitation{Hub: hub, Name: v.Name, Role: v.Role, Code: v.Code, Expires: v.Expires})
+	policy := v.AssistancePolicy
+	if !policy.Temporary() {
+		policy = engine.AssistancePolicy{}
+	}
+	raw, _ := json.Marshal(Invitation{AssistancePolicy: policy, Hub: hub, Name: v.Name, Role: v.Role, Code: v.Code, Expires: v.Expires})
 	return InvitationPrefix + base64.RawURLEncoding.EncodeToString(raw)
 }
 
@@ -47,6 +52,11 @@ func DecodeInvitation(raw string, now time.Time) (Invitation, error) {
 	if code, e := hex.DecodeString(v.Code); e != nil || len(code) != 24 {
 		return Invitation{}, invalid
 	}
+	policy, e := v.AssistancePolicy.Normalize(v.Role)
+	if e != nil {
+		return Invitation{}, invalid
+	}
+	v.AssistancePolicy = policy
 	if v.Expires <= now.UnixMilli() {
 		return Invitation{}, errors.New("邀请已过期，请重新生成")
 	}

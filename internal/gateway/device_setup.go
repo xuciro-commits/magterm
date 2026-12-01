@@ -87,6 +87,23 @@ if [ "$actual" != "$version" ]; then
 fi
 "$bin" join --background --hub "$hub" --name "$name" --role "$role" --code "$code"
 `
+	if v.Temporary() {
+		// The private invitation travels inside the stdin script, not argv.
+		script = strings.Replace(script, `hub="$2"
+name="$3"
+role="$4"
+release_key="$5"
+code="$6"`, `release_key="$2"`, 1)
+		// No install or background persistence for temporary assistance. The
+		// exact same signed artifact is run from the temporary extraction.
+		script = strings.Replace(script, `mkdir -p "$HOME/.local/bin"
+  install -m 700 "$tmp/magterm-$os-$arch/magterm" "$HOME/.local/bin/magterm"
+  bin="$HOME/.local/bin/magterm"`, `bin="$tmp/magterm-$os-$arch/magterm"`, 1)
+		script = strings.Replace(script, `"$bin" join --background --hub "$hub" --name "$name" --role "$role" --code "$code"`, "printf '%s\\n' "+shellWord(EncodeInvitation(hub, v))+" | \"$bin\" join --invite-stdin", 1)
+	}
+	if v.Temporary() {
+		return "sh -s -- " + shellWord(engine.Version) + " " + shellWord(pub) + " <<'MAGTERM_DEVICE_BOOTSTRAP'\n" + script + "\nMAGTERM_DEVICE_BOOTSTRAP\n"
+	}
 	args := " " + shellWord(engine.Version) + " " + shellWord(hub) + " " + shellWord(v.Name) + " " + shellWord(v.Role) + " " + shellWord(pub) + " " + shellWord(v.Code)
 	if artifact != nil {
 		// Send large scripts over stdin, never as a single OS argv.

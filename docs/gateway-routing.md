@@ -95,3 +95,11 @@ SSH 跳板可使用 OpenSSH 配置（如 ProxyJump）；实际连接取决于网
 对显式授权的 SSH 部署，先探测现有兼容二进制和系统、架构、签名校验工具及传输能力；兼容执行器优先复用，否则优先由网关获取、验证正式签名制品并经现有 SSH stdin 投递，在远端独立验签、验证版本和 SHA256。若网关获取制品发生网络故障且目标具备已授权下载通道，才使用原下载方式；认证拒绝、限流、签名错误、执行被拒绝或执行结果未知不触发自动改换执行入口或重放。已安装执行器与 SSH 身份保持原有语义。
 
 面向受限宿主，`magterm bootstrap-probe --runtime shell|python|node` 输出该宿主已允许的只读探测源文本，可通过既有执行 API 传入，不自行联网、不启动子进程或写文件。`magterm bootstrap-plan` 读取 JSON：`{"capabilities":{"native_ready":false,"os":"linux","arch":"amd64","stream":true,"download":false},"policy":{"native":true,"install":true,"stream":true,"download":false,"host_adapter":false}}`。能力与明确授权分开；返回 native_existing、native_stream、native_download、host_adapter_required 或 manual。仅探测到解释器不等于允许启动进程、联网或执行远程代码。无明确授权时默认停止。宿主对接需要另行提供受控执行与生命周期 API；当前 Python/Node 仅实现探测源及计划契约，尚非完整五原语解释器 Runner，不将其登记为在线执行设备，也不绕过沙箱拒绝的操作。
+
+### 协助生命周期与自动引导
+
+邀请兑换期限仍为十分钟，独立于连接期限。终端邀请默认一次性协助（前台单次运行，安全上限 8 小时），支持 1/2 小时、自定义时间（UI 1–24 小时；API 1 分钟–24 小时）和长期连接；执行网关只允许长期连接。原 API 未填写 lifetime 时保持长期行为。临时连接从启动/登记计时，双方使用较早的截止时间；网关持久保存授权期限，每次访问检查到期与失联状态，端点不得用旧式领取方式把限时邀请兑换成长期连接。失联宽限 90 秒，超时拒绝新任务并清理登记。临时中继的激活票据也带签名期限。
+
+临时连接使用同一原生执行内核、私有临时目录及进程内调用，不监听本地 HTTP 端口、不安装服务、不写入正常 Magterm 数据目录、不设置自启动。复用已有兼容二进制；首次引导在授权允许时暂存并运行签名制品而不是安装到 ~/.local/bin。目标前台 Ctrl+C、连接期限结束或控制端停止协助时关闭连接，撤销后续任务并请求停止本次协助拥有的任务，正常退出删除临时状态。直接回连主动通知离开；中继控制端主动停止时发加密终止通知，端点先退出时控制端通过失联门禁清理。网络中断、强制杀进程、宿主分离任务等情形不伪造立即停止或清理成功。长期连接仍复用原生后台运行能力，只有目标明确授权时才使用 --autostart。
+
+宿主集成：先通过宿主已授权的执行入口运行 bootstrap-probe，再提交经过确认的能力和授权报告。bootstrap-plan 支持 lifetime 对象；临时制品暂存需要 stage=true，不能把 install=true 当作临时暂存授权。bootstrap-prepare 从 stdin 接收 JSON（invitation、runtime、capabilities、policy），返回 method/runtime/source；调用方通过已有授权通道传入源文本并执行，不再让用户选择语言或架构。Shell 宿主自动复用已有二进制、选择签名制品流式传输或允许的下载；Python/Node 宿主在明确允许调用现有原生程序时返回相应调用源文本，无须安装独立解释器执行器。若禁止原生执行或需要宿主自己的执行 API，返回 manual/host_adapter_required，不生成可执行替代载荷。通用的第三方纯解释器执行 API 尚未对接，需依据具体宿主契约实现；统一邀请本身不构成已有执行通道。此轮不提供新的平台专用连接器，也不将只读探测结果误当作已上线节点。

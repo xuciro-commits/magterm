@@ -89,6 +89,9 @@ func (s *Store) PrepareRelayActivation(v RelayDevice, code, secret, nextID, next
 // Atomic claim: only this exact pending relay identity and the existing invite
 // can create a node. The stored key binding is part of the same transaction.
 func (s *Store) ClaimRelayDevice(v RelayDevice, code, secret string) error {
+	return s.ClaimRelayDevicePolicy(v, code, secret, AssistancePolicy{})
+}
+func (s *Store) ClaimRelayDevicePolicy(v RelayDevice, code, secret string, policy AssistancePolicy) error {
 	if len(code) != 48 || len(secret) != 64 || v.NextPin == "" || v.NextID == "" {
 		return ErrDenied
 	}
@@ -105,14 +108,16 @@ func (s *Store) ClaimRelayDevice(v RelayDevice, code, secret string) error {
 	if e != nil {
 		return e
 	}
-	if role != v.Role {
+	saved, e := scanAssistancePolicy(tx, v.Name, code)
+	policy, pe := policy.Normalize(v.Role)
+	if e != nil || pe != nil || saved != policy || role != v.Role {
 		return ErrDenied
 	}
 	if _, e = tx.Exec("INSERT INTO nodes(name,label,mode,url,created) VALUES(?,?,?,?,?)", v.Name, label, "callback_"+role, "callback://"+v.Name, time.Now().UnixMilli()); e != nil {
 		return e
 	}
 	binding := digest(secret)
-	if _, e = tx.Exec("INSERT INTO callback_peers(name,role,digest) VALUES(?,?,?)", v.Name, role, binding); e != nil {
+	if _, e = tx.Exec("INSERT INTO callback_peers(name,role,digest,lifetime,assist_until,last_seen,duration_sec) VALUES(?,?,?,?,?,?,?)", v.Name, role, binding, policy.Lifetime, policy.Deadline(time.Now()), time.Now().UnixMilli(), policy.DurationSec); e != nil {
 		return e
 	}
 	if _, e = tx.Exec("UPDATE relay_devices SET binding=?,endpoint_id=next_id,endpoint_pin=next_pin,next_id='',next_pin='',activation_ticket='',pending_binding='' WHERE name=?", binding, v.Name); e != nil {
@@ -172,7 +177,7 @@ func (t relayTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, ErrDenied
 	}
 	var binding string
-	if e = t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=?", t.name).Scan(&binding); e != nil || binding != v.Binding {
+	if e = t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND (assist_until=0 OR (assist_until>? AND last_seen>?))", t.name, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&binding); e != nil || binding != v.Binding {
 		return nil, ErrDenied
 	}
 	var body []byte

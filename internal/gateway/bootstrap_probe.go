@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"errors"
+	"magterm/internal/engine"
 )
 
 // BootstrapProbeSource is intentionally observation-only. A hosting platform
@@ -42,6 +43,7 @@ type BootstrapPolicy struct {
 	Stream      bool `json:"stream"`
 	Download    bool `json:"download"`
 	HostAdapter bool `json:"host_adapter"`
+	Stage       bool `json:"stage"`
 }
 type BootstrapDecision struct {
 	Method string `json:"method"`
@@ -49,14 +51,31 @@ type BootstrapDecision struct {
 }
 
 func PlanBootstrap(c BootstrapCapabilities, p BootstrapPolicy) BootstrapDecision {
+	return PlanInvitationBootstrap(c, p, engine.AssistancePolicy{})
+}
+
+// Temporary staging is distinct from permission to install permanently.
+// A source-only host that cannot execute native code requires its own
+// authorized execution API adapter; do not try another runtime to evade it.
+func PlanInvitationBootstrap(c BootstrapCapabilities, p BootstrapPolicy, life engine.AssistancePolicy) BootstrapDecision {
 	if p.Native && c.NativeReady {
 		return BootstrapDecision{Method: "native_existing"}
 	}
-	if p.Native && p.Install && (c.OS == "linux" || c.OS == "darwin") && (c.Arch == "amd64" || c.Arch == "arm64") {
+	deliveryAllowed := p.Install
+	if life.Temporary() {
+		deliveryAllowed = p.Stage
+	}
+	if p.Native && deliveryAllowed && (c.OS == "linux" || c.OS == "darwin") && (c.Arch == "amd64" || c.Arch == "arm64") {
 		if p.Stream && c.Stream {
+			if life.Temporary() {
+				return BootstrapDecision{Method: "native_temp_stream"}
+			}
 			return BootstrapDecision{Method: "native_stream"}
 		}
 		if p.Download && c.Download {
+			if life.Temporary() {
+				return BootstrapDecision{Method: "native_temp_download"}
+			}
 			return BootstrapDecision{Method: "native_download"}
 		}
 	}

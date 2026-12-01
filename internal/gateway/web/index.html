@@ -600,7 +600,19 @@
           <form id="device-invite-form" hidden>
             <label for="invite-label">设备名称</label><input id="invite-label" required maxlength="80" placeholder="我的服务器">
             <details class="device-advanced" id="invite-identity-options"><summary>设备标识（自动生成）</summary><label for="invite-name">标识</label><input id="invite-name" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="my-server"></details>
-            <p class="ag-ver">仅在获授权的设备运行此命令。系统会检测架构、下载并校验 Magterm（如缺失），启动连接并自动登记。</p>
+            <div id="invite-lifetime-options">
+              <label for="invite-lifetime">连接有效期</label>
+              <select id="invite-lifetime">
+                <option value="once" selected>一次性协助</option>
+                <option value="3600">1 小时</option>
+                <option value="7200">2 小时</option>
+                <option value="custom">自定义时间</option>
+                <option value="persistent">长期连接</option>
+              </select>
+              <div id="invite-custom-duration" hidden><label for="invite-hours">协助时间（小时，1–24）</label><input id="invite-hours" type="number" min="1" max="24" step="1" value="2"></div>
+            </div>
+            <div class="invite-policy-summary"><div><span>执行环境</span><b>自动识别</b></div><div><span>交付方式</span><b>自动协商</b></div><div><span>安装策略</span><b id="invite-install-policy">不持久安装</b></div><div><span>自启动</span><b id="invite-autostart-policy">关闭</b></div></div>
+            <p id="invite-lifetime-note" class="ag-ver">目标仅需接受一次邀请；临时协助在前台运行，最长 8 小时。双方可停止。</p>
 
           </form>
           <details id="device-hub-options" class="device-advanced" hidden><summary>高级：回连地址 <span id="device-ingress-badge" class="ag-ver"></span></summary>
@@ -616,7 +628,7 @@
             <pre class="pg-pre" id="invite-command"></pre>
             <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制邀请</button></div>
             <p class="ag-ver" id="invite-help">将邀请交给目标设备或其已授权的执行宿主。已有 Magterm 可执行 magterm join --invite TOKEN；邀请码十分钟有效、仅可登记一次。</p>
-            <details class="device-advanced" id="invite-bootstrap-options" hidden><summary>普通电脑首次接入（终端安装命令）</summary><pre class="pg-pre" id="invite-bootstrap-command"></pre><div class="cap-controls"><button class="secondary" type="button" id="copy-invite-bootstrap">复制安装命令</button></div></details>
+            <details class="device-advanced" id="invite-bootstrap-options" hidden><summary>普通电脑首次接入（自动引导命令）</summary><pre class="pg-pre" id="invite-bootstrap-command"></pre><div class="cap-controls"><button class="secondary" type="button" id="copy-invite-bootstrap">复制引导命令</button></div></details>
           </div>
             </section>
           </div>

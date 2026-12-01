@@ -348,8 +348,11 @@ func (h *Hub) serveAgentControl(conn net.Conn, initialReader *bufio.Reader) {
 		return
 	}
 
-	if ticket.Mode == "enroll" {
-		reg.ExpiresAt = ticket.ExpiresAt * 1000
+	if ticket.Mode == "enroll" || ticket.Mode == "assist" {
+		signedExpiry := ticket.ExpiresAt * 1000
+		if reg.ExpiresAt == 0 || signedExpiry < reg.ExpiresAt || ticket.Mode == "enroll" {
+			reg.ExpiresAt = signedExpiry
+		}
 	}
 	reg.Mode = ticket.Mode
 	reg.EPPubKeyID = "pk_" + strings.ToLower(reg.EPPubHex)
@@ -514,8 +517,11 @@ func RunPersistentAgent(
 	}
 	ctrlExpectedPin := "pk_" + strings.ToLower(ticket.CtrlPub)
 
-	if ticket.Mode == "enroll" {
-		expiresAt = time.Unix(ticket.ExpiresAt, 0)
+	if ticket.Mode == "enroll" || ticket.Mode == "assist" {
+		signedExpiry := time.Unix(ticket.ExpiresAt, 0)
+		if expiresAt.IsZero() || signedExpiry.Before(expiresAt) || ticket.Mode == "enroll" {
+			expiresAt = signedExpiry
+		}
 		var stop context.CancelFunc
 		ctx, stop = context.WithDeadline(ctx, expiresAt)
 		defer stop()
