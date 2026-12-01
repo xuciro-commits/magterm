@@ -465,44 +465,62 @@
           </div>
         </div>
 
-        <div id="node-editor-card" class="editor-card" hidden>
-          <div class="card-head">
-            <div>
-              <h3 id="node-editor-title">添加远端设备</h3>
-              <p id="node-editor-hint">默认采用稳定直连模式，远端无需预装任何软件。</p>
+        <dialog id="node-editor-card" class="device-wizard" aria-labelledby="node-editor-title">
+          <header class="wizard-head">
+            <div><h3 id="node-editor-title">添加设备</h3><p id="node-editor-hint"></p></div>
+            <button type="button" class="quiet wizard-close" id="wizard-close" aria-label="关闭">×</button>
+          </header>
+          <ol class="wizard-steps" id="wizard-steps" aria-label="接入进度">
+            <li>类型</li><li>路径</li><li>方式</li><li>配置</li><li>连接</li>
+          </ol>
+          <div class="wizard-body" id="wizard-body">
+            <div id="device-add-choices">
+              <section data-wizard-step="1">
+                <h4>你想添加什么？</h4>
+                <div class="wizard-options">
+                  <button type="button" data-device-role="terminal" aria-pressed="true"><b>终端</b><small>让 AI 在这台电脑或服务器上执行任务。</small></button>
+                  <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接另一处网络，或提供公网中继。</small></button>
+                </div>
+                <div id="wizard-gateway-kind" hidden>
+                  <h4>这台网关的用途</h4>
+                  <div class="wizard-options">
+                    <button type="button" data-gateway-kind="execution" aria-pressed="true"><b>执行网关</b><small>管理另一处网络中的终端，也可在网关自身执行任务。</small></button>
+                    <button type="button" data-gateway-kind="relay" aria-pressed="false"><b>公网中继</b><small>只承载加密连接，不负责执行任务。</small></button>
+                  </div>
+                </div>
+              </section>
+              <section data-wizard-step="2" hidden>
+                <h4 id="wizard-route-title">如何连接？</h4>
+                <div class="wizard-options">
+                  <button type="button" data-device-route="local" aria-pressed="true"><b>本机直连</b><small>本机与目标之间有可用的直接网络路径，无需中间网关。</small></button>
+                  <button type="button" data-device-route="gateway" aria-pressed="false"><b>经执行网关</b><small>让另一处网络中的网关管理这台终端。</small></button>
+                  <button type="button" data-device-route="relay" aria-pressed="false"><b>经公网中继</b><small>目标无法被主动访问，由它向公网中继建立加密连接。</small></button>
+                  <button type="button" data-device-route="register-relay" aria-pressed="false" hidden><b>登记已部署的公网中继</b><small>填写现有 HTTPS 入口，验证并设为默认中继。</small></button>
+                </div>
+                <div id="device-via-row" hidden>
+                  <label for="device-via">选择执行网关（必填）</label><select id="device-via" class="std-select"><option value="">请选择网关</option></select>
+                  <p id="device-via-hint" class="ag-ver"></p>
+                  <label class="wizard-check"><input id="device-via-relay" type="checkbox"> 目标只能通过公网中继回连此网关</label>
+                </div>
+                <div id="wizard-relay-summary" class="wizard-context" hidden></div>
+              </section>
+              <section data-wizard-step="3" hidden>
+                <h4>怎样建立连接？</h4>
+                <div class="wizard-options">
+                  <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>知道目标的地址和账号，由 Magterm 发起 SSH。</small></button>
+                  <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连</b><small>生成一次性命令，在目标设备执行后自动连接。</small></button>
+                </div>
+                <p id="wizard-method-note" class="ag-ver"></p>
+              </section>
             </div>
-            <button type="button" class="quiet" id="cancel-node-edit">收起</button>
-          </div>
-
-          <div id="device-add-choices" class="device-add-choices">
-            <div><label>设备类型</label><div class="device-choice-row">
-              <button type="button" data-device-role="terminal" aria-pressed="true"><b>终端</b><small>电脑、服务器或其他可执行设备</small></button>
-              <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接另一处网络里的设备</small></button>
-            </div></div>
-            <div><label>接入方式</label><div class="device-choice-row">
-              <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>知道地址和账号，直接连接</small></button>
-              <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连</b><small>从目标设备主动连接</small></button>
-            </div></div>
-          </div>
-          <div id="device-via-row" class="form-row" style="margin-bottom:12px">
-            <div><label for="device-via">经由</label><select id="device-via" class="std-select"><option value="">本机（直接连接）</option></select><p id="device-via-hint" class="ag-ver">由本机发起 SSH，无需中间网关。</p></div>
-          </div>
-          <details id="device-hub-options" class="device-advanced" hidden><summary>回连入口设置 <span id="device-ingress-badge" class="ag-ver"></span></summary>
-            <label for="invite-hub">可达 HTTPS 入口（留空自动发现）</label><input id="invite-hub" type="url" placeholder="https://你的网关.ts.net">
-            <div class="cap-controls"><button type="button" class="secondary" id="device-ingress-save">保存为默认入口</button><button type="button" class="quiet" id="device-ingress-check">检测默认入口</button></div><p id="device-ingress-status" class="ag-ver" role="status"></p><p class="ag-ver">入口仅需配置一次。留空保存恢复自动发现；新网关还可通过 SSH 反向转发。<button type="button" class="ag-link" id="invite-gateway-settings">配置本机远程接入 ›</button></p>
-          </details>
-          <form id="device-invite-form" hidden>
-            <label for="invite-label">设备名称</label><input id="invite-label" maxlength="80" placeholder="我的服务器">
-            <details class="device-advanced" id="invite-identity-options"><summary>设备标识（自动生成）</summary><label for="invite-name">标识</label><input id="invite-name" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="my-server"></details>
-            <p class="ag-ver">仅在获授权的设备运行此命令。系统会检测架构、下载并校验 Magterm（如缺失），启动连接并自动登记。</p>
-            <button type="submit" class="primary" id="create-invite-btn">生成邀请命令</button>
-          </form>
-          <div id="invite-result" class="device-invite-result" hidden>
-            <b id="invite-result-title">等待设备回连</b><p id="invite-result-status" role="status"></p>
-            <pre class="pg-pre" id="invite-command"></pre>
-            <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制命令</button><button class="secondary" type="button" id="revoke-invite-command">撤销邀请</button></div>
-            <p class="ag-ver">请在目标设备的终端中执行完整命令。邀请码十分钟有效、仅可登记一次。</p>
-          </div>
+            <section data-wizard-step="4" hidden>
+              <p id="wizard-context" class="wizard-context"></p>
+              <form id="wizard-relay-form" hidden>
+                <label for="wizard-relay-url">公网中继地址（必填）</label>
+                <input id="wizard-relay-url" type="url" required placeholder="https://relay.example.com" autocomplete="off">
+                <p class="ag-ver">必须是已运行、可达的 Magterm 中继 HTTPS 入口。登记后作为新设备的默认公网中继，不改变已建立的连接。</p>
+                <details class="device-advanced"><summary>如何部署中继</summary><p class="ag-ver">在公网主机运行 Magterm 的 relay 子命令，并配置 HTTPS 反向代理。此步骤只登记已有服务，不自动安装或开放端口。</p><code>magterm relay --addr 127.0.0.1:18443</code></details>
+              </form>
           <div id="device-direct-form">
           <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
             <div class="ag-ver" style="margin-bottom:5px">从本机 <code>~/.ssh/config</code> 与 Tailscale 自动发现的主机（点击填入）：</div>
@@ -528,7 +546,7 @@
           <form id="node-form">
             <input type="hidden" id="node-editing-id" value="">
             <input type="hidden" id="node-parent-gateway" value="">
-            <label for="node-label">设备名称</label><input id="node-label" maxlength="80" placeholder="MacServer">
+            <label for="node-label">设备名称</label><input id="node-label" required maxlength="80" placeholder="例如：我的服务器">
             <details id="node-identity-options" class="device-advanced"><summary>设备标识与标签（可选）</summary>
               <div class="form-row"><div><label for="node-name">设备标识</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
               <div id="node-tags-field"><label for="node-tags">标签</label><input id="node-tags" placeholder="m6, lan"></div></div>
@@ -536,7 +554,7 @@
             <div id="node-ssh-row" class="form-row">
               <div>
                 <label for="node-ssh-target">SSH 地址（或已有别名）</label>
-                <input id="node-ssh-target" placeholder="xuciro@192.168.31.59" required>
+                <input id="node-ssh-target" placeholder="主机地址或 SSH 别名" required>
               </div>
               <div id="node-user-field"><label for="node-ssh-user">账号（可选）</label><input id="node-ssh-user" autocomplete="off" placeholder="已有 SSH 配置可留空"></div>
               <div id="node-password-field"><label for="node-ssh-password">密码（可选）</label><input id="node-ssh-password" type="password" autocomplete="new-password" placeholder="留空使用已有 SSH 密钥"></div>
@@ -559,10 +577,43 @@
               <label for="node-token">远端网关令牌</label>
               <input id="node-token" type="password" autocomplete="off" placeholder="粘贴远端令牌">
             </div>
-            <p id="node-setup-note" class="ag-ver" hidden></p><button class="primary" type="submit" id="node-submit-btn">连接</button>
+            <p id="node-setup-note" class="ag-ver" hidden></p>
           </form>
           </div>
-        </div>
+          <form id="device-invite-form" hidden>
+            <label for="invite-label">设备名称</label><input id="invite-label" required maxlength="80" placeholder="我的服务器">
+            <details class="device-advanced" id="invite-identity-options"><summary>设备标识（自动生成）</summary><label for="invite-name">标识</label><input id="invite-name" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="my-server"></details>
+            <p class="ag-ver">仅在获授权的设备运行此命令。系统会检测架构、下载并校验 Magterm（如缺失），启动连接并自动登记。</p>
+
+          </form>
+          <details id="device-hub-options" class="device-advanced" hidden><summary>高级：回连地址 <span id="device-ingress-badge" class="ag-ver"></span></summary>
+            <label for="invite-hub">可达 HTTPS 入口（留空自动发现）</label><input id="invite-hub" type="url" placeholder="https://你的网关.ts.net">
+            <p id="device-ingress-status" class="ag-ver" role="status"></p><p class="ag-ver">仅用于本次接入。留空使用默认入口；主动部署网关也可自动建立 SSH 反向转发。</p>
+          </details>
+            </section>
+            <section data-wizard-step="5" hidden>
+              <div id="wizard-progress" class="wizard-progress" role="status"><span class="wizard-spinner"></span><b id="wizard-progress-title">正在连接…</b><p id="wizard-progress-note"></p></div>
+          <div id="invite-result" class="device-invite-result" hidden>
+            <b id="invite-result-title">等待设备回连</b><p id="invite-result-status" role="status"></p>
+            <pre class="pg-pre" id="invite-command"></pre>
+            <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制命令</button></div>
+            <p class="ag-ver">请在目标设备的终端中执行完整命令。邀请码十分钟有效、仅可登记一次。连接成功后此窗口自动关闭。</p>
+          </div>
+            </section>
+          </div>
+          <div id="wizard-error" class="wizard-error" role="alert" hidden></div>
+          <footer class="wizard-footer">
+            <button type="button" class="quiet" id="cancel-node-edit">取消</button>
+            <div>
+              <button type="button" class="secondary" id="wizard-back" hidden>上一步</button>
+              <button type="button" class="primary" id="wizard-next">下一步</button>
+              <button type="submit" class="primary" form="node-form" id="node-submit-btn" hidden>连接</button>
+              <button type="submit" class="primary" form="device-invite-form" id="create-invite-btn" hidden>生成邀请</button>
+              <button type="submit" class="primary" form="wizard-relay-form" id="wizard-relay-submit" hidden>验证并登记</button>
+              <button type="button" class="primary" id="wizard-done" hidden>完成</button>
+            </div>
+          </footer>
+        </dialog>
         <div id="pending-invites" class="device-invites" hidden></div>
 
         <div class="device-browser">

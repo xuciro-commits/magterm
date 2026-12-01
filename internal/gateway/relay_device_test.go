@@ -172,7 +172,7 @@ func TestRelayChildTopology(t *testing.T) {
 	}
 	wait(root, "factory")
 	tok, _ := root.AdminToken()
-	req, _ := http.NewRequestWithContext(ctx, "POST", rootHTTP.URL+"/api/v1/nodes/factory/invites", strings.NewReader(`{"name":"leaf","label":"产线","role":"terminal"}`))
+	req, _ := http.NewRequestWithContext(ctx, "POST", rootHTTP.URL+"/api/v1/nodes/factory/invites", strings.NewReader(`{"name":"leaf","label":"产线","role":"terminal","transport":"relay"}`))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := http.DefaultClient.Do(req)

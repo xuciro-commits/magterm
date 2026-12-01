@@ -83,6 +83,51 @@ func (s *Store) RevokeDeviceInvite(p Principal, name string) error {
 	_, e := s.DB.Exec("DELETE FROM device_invites WHERE name=?", name)
 	return e
 }
+
+// CancelPendingInvite is serialized with enrollment. Never remove a device
+// whose invitation was already consumed; report that fact to the caller.
+func (s *Store) CancelPendingInvite(p Principal, name, code string) (bool, error) {
+	if !p.Admin {
+		return false, ErrDenied
+	}
+	tx, e := s.DB.Begin()
+	if e != nil {
+		return false, e
+	}
+	defer tx.Rollback()
+	if code != "" {
+		if len(code) != 48 {
+			return false, ErrDenied
+		}
+		res, e := tx.Exec("DELETE FROM device_invites WHERE name=? AND digest=?", name, digest(code))
+		if e != nil {
+			return false, e
+		}
+		n, e := res.RowsAffected()
+		if e != nil {
+			return false, e
+		}
+		if n == 0 {
+			var pending bool
+			if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM device_invites WHERE name=?)", name).Scan(&pending); e != nil {
+				return false, e
+			}
+			if pending {
+				return false, errors.New("邀请已更新，请勿撤销另一份邀请")
+			}
+		}
+	} else if _, e = tx.Exec("DELETE FROM device_invites WHERE name=?", name); e != nil {
+		return false, e
+	}
+	var registered bool
+	if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM nodes WHERE name=?)", name).Scan(&registered); e != nil {
+		return false, e
+	}
+	if e = tx.Commit(); e != nil {
+		return false, e
+	}
+	return registered, nil
+}
 func (s *Store) ClaimDevice(name, code, secret, expectedRole string) (string, error) {
 	if !validName.MatchString(name) || len(secret) != 64 || len(code) != 48 || (expectedRole != "terminal" && expectedRole != "gateway") {
 		return "", ErrDenied

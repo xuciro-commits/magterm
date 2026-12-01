@@ -341,7 +341,7 @@ func (s Server) registerDeviceRoutes(mux *http.ServeMux) {
 			path := "/api/v1/device-invites"
 			var body *bytes.Reader
 			if r.Method == "POST" {
-				var v struct{ Name, Label, Role, Hub string }
+				var v struct{ Name, Label, Role, Hub, Transport, RelayAddr string }
 				if e = decode(w, r, &v); e != nil {
 					fail(w, e)
 					return
@@ -352,11 +352,28 @@ func (s Server) registerDeviceRoutes(mux *http.ServeMux) {
 				}
 				// A public carrier configured on the root may also be used by an
 				// authorized gateway; admission keys remain local to that gateway.
-				raw, _ := json.Marshal(struct{ Name, Label, Role, Hub, RelayAddr string }{v.Name, v.Label, v.Role, v.Hub, s.relayAddress()})
+				addr, e := s.invitationCarrier(v.Transport, v.RelayAddr)
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				raw, _ := json.Marshal(struct {
+					Name, Label, Role, Hub, RelayAddr string
+					Transport                         string `json:"Transport,omitempty"`
+				}{v.Name, v.Label, v.Role, v.Hub, addr, v.Transport})
 				body = bytes.NewReader(raw)
 			}
 			if r.Method == "DELETE" {
 				path += "/" + url.PathEscape(r.PathValue("child"))
+				if r.ContentLength != 0 {
+					var v struct{ Code string }
+					if e = decode(w, r, &v); e != nil {
+						fail(w, e)
+						return
+					}
+					raw, _ := json.Marshal(v)
+					body = bytes.NewReader(raw)
+				}
 			}
 			var raw json.RawMessage
 			if body == nil {

@@ -68,6 +68,25 @@ func (s Server) relayAddress() string {
 	}
 	return v
 }
+
+// An explicit wizard route must never silently use another carrier.
+// Empty transport retains the legacy API's automatic selection.
+func (s Server) invitationCarrier(transport, address string) (string, error) {
+	switch transport {
+	case "direct":
+		return "", nil
+	case "", "relay":
+		if address == "" {
+			address = s.relayAddress()
+		}
+		if transport == "relay" && address == "" {
+			return "", errors.New("请先配置公网中继")
+		}
+		return address, nil
+	default:
+		return "", errors.New("无效连接路径")
+	}
+}
 func checkRelay(ctx context.Context, addr string) error {
 	r, e := http.NewRequestWithContext(ctx, "GET", addr+"/healthz", nil)
 	if e != nil {

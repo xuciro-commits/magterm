@@ -95,7 +95,7 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("POST /api/v1/device-invites", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		var v struct{ Name, Label, Role, Hub, RelayAddr string }
+		var v struct{ Name, Label, Role, Hub, RelayAddr, Transport string }
 		if e := decode(w, r, &v); e != nil {
 			fail(w, e)
 			return
@@ -103,9 +103,14 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 		var hub string
 		var invite engine.DeviceInvite
 		var e error
-		addr := s.relayAddress()
-		if v.RelayAddr != "" {
-			addr = v.RelayAddr
+		if v.Transport == "relay" && strings.TrimSpace(v.Hub) != "" {
+			fail(w, errors.New("公网中继路径不能填写直连回连地址"))
+			return
+		}
+		addr, e := s.invitationCarrier(v.Transport, v.RelayAddr)
+		if e != nil {
+			fail(w, e)
+			return
 		}
 		if addr != "" && strings.TrimSpace(v.Hub) == "" {
 			invite, hub, e = s.makeRelayInvite(r.Context(), p, v.Name, v.Label, v.Role, addr)
@@ -131,8 +136,15 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 		}()}, nil)
 	}))
 	mux.HandleFunc("DELETE /api/v1/device-invites/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		e := s.Store.RevokeDeviceInvite(p, r.PathValue("name"))
-		respond(w, map[string]bool{"revoked": e == nil}, e)
+		var v struct{ Code string }
+		if r.ContentLength != 0 {
+			if e := decode(w, r, &v); e != nil {
+				fail(w, e)
+				return
+			}
+		}
+		registered, e := s.Store.CancelPendingInvite(p, r.PathValue("name"), v.Code)
+		respond(w, map[string]bool{"revoked": e == nil && !registered, "registered": registered}, e)
 	}))
 }
 

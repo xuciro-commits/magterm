@@ -184,9 +184,10 @@ func (s Server) saveIngress(raw string) error {
 
 type deviceSetupInput struct {
 	engine.NodeCreate
-	Role     string `json:"role"`
-	Password string `json:"password,omitempty"`
-	Hub      string `json:"hub,omitempty"`
+	Role      string `json:"role"`
+	Password  string `json:"password,omitempty"`
+	Hub       string `json:"hub,omitempty"`
+	Transport string `json:"transport,omitempty"`
 }
 
 func sshSetupArgs(v engine.NodeCreate, password bool) ([]string, error) {
@@ -337,10 +338,16 @@ func (s Server) setupDevice(ctx context.Context, p engine.Principal, v deviceSet
 	if _, e := s.Store.Node(v.Name); e == nil {
 		return nil, errors.New("设备标识已存在")
 	}
+	if v.Transport == "relay" {
+		return nil, errors.New("公网中继不能发起 SSH，请使用邀请回连")
+	}
+	if v.Transport != "" && v.Transport != "direct" {
+		return nil, errors.New("无效连接路径")
+	}
 	if v.Role == "gateway" {
 		ctx, cancel := context.WithTimeout(ctx, 155*time.Second)
 		defer cancel()
-		if addr := s.relayAddress(); addr != "" && strings.TrimSpace(v.Hub) == "" {
+		if addr := s.relayAddress(); v.Transport != "direct" && addr != "" && strings.TrimSpace(v.Hub) == "" {
 			inv, bundle, e := s.makeRelayInvite(ctx, p, v.Name, v.Label, v.Role, addr)
 			if e != nil {
 				return nil, e
@@ -491,6 +498,13 @@ func (s Server) registerDeviceSetup(mux *http.ServeMux) {
 				}
 			}
 		}
+		// A native SSH terminal always uses a direct path. Do not send a new
+		// transport field to an older owner that already implements native SSH.
+		if v.Transport != "" && v.Transport != "direct" {
+			fail(w, errors.New("经公网中继只能邀请回连"))
+			return
+		}
+		v.Transport = ""
 		// A gateway link may authorize a first-hop terminal, not a nested gateway.
 		raw, e := json.Marshal(v)
 		if e != nil {

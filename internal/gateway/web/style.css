@@ -1799,3 +1799,48 @@ button.quiet:active:not(:disabled),
 .device-choice-row button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--fg-2)}
 @media(max-width:620px){.device-browser{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.device-tree-row,.device-choice-row button{transition:none}}
+
+/* Framed native dialog: fixed header/footer, scrollable content (Magpie surface grammar). */
+.device-wizard{margin:auto;width:min(560px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 44px);padding:0;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg);box-shadow:0 24px 60px #0005;overflow:hidden}
+.device-wizard:not([open]){display:none}
+.device-wizard[open]{display:flex;flex-direction:column;animation:mt-modal-in .2s var(--ease)}
+.device-wizard::backdrop{background:#0006}
+.wizard-head,.wizard-footer{flex:none;padding:16px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.wizard-head{border-bottom:1px solid var(--line-2)}
+.wizard-head h3{margin:0;font-size:16px;font-weight:650}
+.wizard-head p{margin:5px 0 0;color:var(--muted);font-size:12px}
+.wizard-close{font-size:20px;padding:2px 8px}
+.wizard-steps{flex:none;list-style:none;display:flex;gap:6px;margin:0;padding:14px 20px 0}
+.wizard-steps li{flex:1;min-width:0;font-size:11px;color:var(--muted);padding:7px 0;border-top:2px solid var(--line)}
+.wizard-steps li.done{color:var(--fg-2);border-color:var(--faint)}
+.wizard-steps li[aria-current=step]{color:var(--fg);font-weight:650;border-color:var(--fg)}
+.wizard-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px 20px 22px}
+.wizard-body section:not([hidden]){animation:mt-panel-in .18s var(--ease)}
+.wizard-body h4{font-size:15px;margin:0 0 14px;font-weight:650}
+.wizard-options{display:grid;gap:8px}
+.wizard-options button{display:flex;flex-direction:column;align-items:flex-start;text-align:left;white-space:normal;gap:5px;padding:14px 16px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--fg);position:relative;padding-right:44px;transition:background .15s,border-color .15s}
+.wizard-options button:hover:not(:disabled){background:var(--pill)}
+.wizard-options button[aria-pressed=true]{background:var(--pill);border-color:var(--fg-2)}
+.wizard-options button[aria-pressed=true]::after{content:"✓";position:absolute;right:16px;top:18px;color:var(--fg);font-weight:700}
+.wizard-options button small{font-size:12px;color:var(--muted);line-height:1.45}
+.wizard-options button:disabled{opacity:.45;cursor:not-allowed}
+.wizard-context{background:var(--pill);padding:10px 12px;border-radius:8px;color:var(--fg-2);font-size:12px;overflow-wrap:anywhere;margin:0 0 14px}
+#device-via-row{margin-top:14px}
+.wizard-check{display:flex;gap:8px;align-items:center;margin-top:10px}
+.wizard-check input{width:auto}
+.wizard-footer{border-top:1px solid var(--line-2);padding:12px 20px}
+.wizard-footer>div{display:flex;gap:8px;align-items:center}
+.wizard-error{flex:none;padding:10px 20px;color:var(--red);font-size:12px;background:var(--red-soft);overflow-wrap:anywhere}
+.wizard-progress{padding:24px 0;display:grid;justify-items:center;gap:10px;text-align:center}
+.wizard-progress p{margin:0;color:var(--muted);font-size:12px}
+.wizard-spinner{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--fg);animation:wizard-spin .8s linear infinite}
+.wizard-progress.settled .wizard-spinner{display:none}
+@keyframes wizard-spin{to{transform:rotate(360deg)}}
+.device-wizard .form-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.device-wizard #node-ssh-row>div:first-child{grid-column:1/-1}
+.device-wizard #invite-command{max-height:130px;overflow:auto}
+@media(max-width:480px){.device-wizard .form-row{grid-template-columns:minmax(0,1fr)}.wizard-head,.wizard-body,.wizard-footer{padding-left:14px;padding-right:14px}}
+@media(prefers-reduced-motion:reduce){.device-wizard[open],.wizard-body section:not([hidden]),.wizard-spinner{animation:none}.wizard-options button{transition:none}}
+
+#wizard-gateway-kind{margin-top:20px}
+#wizard-gateway-kind h4{font-size:13px;color:var(--fg-2)}
