@@ -508,25 +508,28 @@
               <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接本机和下属设备</small></button>
             </div></div>
             <div><label>接入方式</label><div class="device-choice-row">
-              <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>已有 SSH 或网关地址</small></button>
+              <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>通过 SSH 自动接入</small></button>
               <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连</b><small>复制命令到远端执行</small></button>
             </div></div>
           </div>
+          <div id="device-via-row" class="form-row" style="margin-bottom:12px">
+            <div><label for="device-via">经由</label><select id="device-via" class="std-select"><option value="">本机（直接连接）</option></select><p id="device-via-hint" class="ag-ver">由本机发起 SSH，无需中间网关。</p></div>
+          </div>
+          <details id="device-hub-options" class="device-advanced" hidden><summary>回连入口设置</summary>
+            <label for="invite-hub">可达 HTTPS 入口（留空自动发现）</label><input id="invite-hub" type="url" placeholder="https://你的网关.ts.net">
+            <p class="ag-ver">通过已配置的 Tailnet Serve 或可信 HTTPS 代理回连。<button type="button" class="ag-link" id="invite-gateway-settings">配置本机远程接入 ›</button></p>
+          </details>
           <form id="device-invite-form" hidden>
-            <div class="form-row two-col">
-              <div><label for="invite-name">设备标识</label><input id="invite-name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="my-server"></div>
-              <div><label for="invite-label">显示名称（可选）</label><input id="invite-label" maxlength="80" placeholder="我的服务器"></div>
-            </div>
-            <label for="invite-hub">本机的可达 HTTPS 入口</label><input id="invite-hub" type="url" required placeholder="https://你的网关.ts.net">
-            <p class="ag-ver">使用已配置的 Tailnet Serve 或其他可信 HTTPS 反向代理，指向受限入口；远端只需出站连接。<button type="button" class="ag-link" id="invite-gateway-settings">配置本机远程接入 ›</button></p>
-            <p class="ag-ver">仅邀请自己拥有或获准操作的设备。命令会授权当前系统账户的执行能力；远端需要 Magterm 程序。</p>
+            <label for="invite-label">设备名称</label><input id="invite-label" maxlength="80" placeholder="我的服务器">
+            <details class="device-advanced" id="invite-identity-options"><summary>设备标识（自动生成）</summary><label for="invite-name">标识</label><input id="invite-name" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="my-server"></details>
+            <p class="ag-ver">仅在获授权的设备运行此命令。系统会检测架构、下载并校验 Magterm（如缺失），启动连接并自动登记。</p>
             <button type="submit" class="primary" id="create-invite-btn">生成邀请命令</button>
           </form>
           <div id="invite-result" class="device-invite-result" hidden>
             <b id="invite-result-title">等待设备回连</b><p id="invite-result-status" role="status"></p>
             <pre class="pg-pre" id="invite-command"></pre>
             <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制命令</button><button class="secondary" type="button" id="revoke-invite-command">撤销邀请</button></div>
-            <p class="ag-ver">请在目标设备的终端中执行。邀请码十分钟有效、仅可登记一次。</p>
+            <p class="ag-ver">请在目标设备的终端中执行完整命令。邀请码十分钟有效、仅可登记一次。</p>
           </div>
           <div id="device-direct-form">
           <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
@@ -553,36 +556,29 @@
           <form id="node-form">
             <input type="hidden" id="node-editing-id" value="">
             <input type="hidden" id="node-parent-gateway" value="">
-            <div class="form-row">
-              <div>
-                <label for="node-name">设备标识</label>
-                <input id="node-name" placeholder="macserver" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" required>
-              </div>
-              <div>
-                <label for="node-label">显示名称</label>
-                <input id="node-label" placeholder="M6 MacServer">
-              </div>
-              <div id="node-tags-field">
-                <label for="node-tags">标签（可选）</label>
-                <input id="node-tags" placeholder="m6, lan">
-              </div>
-            </div>
+            <label for="node-label">设备名称</label><input id="node-label" maxlength="80" placeholder="MacServer">
+            <details id="node-identity-options" class="device-advanced"><summary>设备标识与标签（可选）</summary>
+              <div class="form-row"><div><label for="node-name">设备标识</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+              <div id="node-tags-field"><label for="node-tags">标签</label><input id="node-tags" placeholder="m6, lan"></div></div>
+            </details>
             <div id="node-ssh-row" class="form-row">
               <div>
-                <label for="node-ssh-target">SSH 目标 (别名或 user@host)</label>
+                <label for="node-ssh-target">SSH 地址（或已有别名）</label>
                 <input id="node-ssh-target" placeholder="xuciro@192.168.31.59" required>
               </div>
-              <div id="node-cwd-field">
-                <label for="node-default-cwd">默认目录</label>
+              <div id="node-user-field"><label for="node-ssh-user">账号（可选）</label><input id="node-ssh-user" autocomplete="off" placeholder="已有 SSH 配置可留空"></div>
+              <div id="node-password-field"><label for="node-ssh-password">密码（可选）</label><input id="node-ssh-password" type="password" autocomplete="new-password" placeholder="留空使用已有 SSH 密钥"></div>
+            </div>
+            <div id="node-remote-port-row" hidden><label for="node-remote-port">网关监听端口</label><input id="node-remote-port" type="number" value="18780" min="1" max="65535"></div>
+            <details id="node-ssh-advanced" hidden><summary>SSH 高级设置</summary><div class="form-row">              <div id="node-cwd-field">
+                <label for="node-default-cwd">默认目录（高级）</label>
                 <input id="node-default-cwd" placeholder="~" value="~">
               </div>
               <div>
-                <label for="node-ssh-port">SSH 端口 (0=默认)</label>
+                <label for="node-ssh-port">SSH 端口（0=默认）</label>
                 <input id="node-ssh-port" type="number" value="0" min="0" max="65535">
               </div>
-            </div>
-            <div id="node-remote-port-row" hidden><label for="node-remote-port">网关监听端口</label><input id="node-remote-port" type="number" value="18780" min="1" max="65535"></div>
-            <details id="node-ssh-advanced" hidden><summary>SSH 高级设置</summary><div class="form-row"><div><label for="node-ssh-identity">私钥路径（可选）</label><input id="node-ssh-identity"></div><div><label for="node-ssh-config">SSH 配置路径（可选）</label><input id="node-ssh-config"></div></div></details>
+</div><div class="form-row"><div><label for="node-ssh-identity">私钥路径（可选）</label><input id="node-ssh-identity"></div><div><label for="node-ssh-config">SSH 配置路径（可选）</label><input id="node-ssh-config"></div></div></details>
             <div id="node-url-row" hidden style="margin-bottom:8px">
               <label for="node-url">远端 Magterm 网关地址</label>
               <input id="node-url" placeholder="http://100.64.0.8:18780">
@@ -591,7 +587,7 @@
               <label for="node-token">远端网关令牌</label>
               <input id="node-token" type="password" autocomplete="off" placeholder="粘贴远端令牌">
             </div>
-            <button class="primary" type="submit" id="node-submit-btn">连接并保存</button>
+            <p id="node-setup-note" class="ag-ver" hidden></p><button class="primary" type="submit" id="node-submit-btn">连接</button>
           </form>
           </div>
         </div>

@@ -168,6 +168,8 @@ func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	registerDeviceLinkIngress(mux, s.Store)
 	s.registerDeviceInvites(mux)
+	s.registerDeviceRoutes(mux)
+	s.registerDeviceSetup(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)

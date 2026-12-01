@@ -445,9 +445,11 @@ try {
       await gateway.getByRole("button",{name:"▸ 下属设备"}).click();
       await gateway.getByText("暂无下属终端",{exact:false}).waitFor();
       await gateway.getByRole("button",{name:"＋ 添加终端",exact:true}).click();
+      await page.locator("#node-identity-options summary").click();
       await page.locator("#node-name").fill("tree-edge");
       await page.locator("#node-label").fill("树形终端");
       await page.locator("#node-ssh-target").fill("127.0.0.1");
+      await page.locator("#node-ssh-advanced summary").click();
       await page.locator("#node-ssh-port").fill("1");
       await page.locator("#node-submit-btn").click();
       const child=gateway.locator('[data-child="tree-edge"]');
@@ -466,25 +468,27 @@ try {
       assert.equal((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="tree-edge"),false);
       await page.locator("#open-add-node").click();
       await page.locator('[data-device-role="gateway"]').click();
-      assert.equal(await page.locator('[data-nmode="direct"]').isVisible(),true);
-      assert.equal(await page.locator('[data-nmode="ssh"]').isHidden(),true);
-      await page.locator('[data-nmode="ssh_tunnel"]').click();
-      assert.equal(await page.locator("#node-remote-port-row").isVisible(),true);
+      assert.equal(await page.locator("#node-ssh-row").isVisible(),true);
+      assert.equal(await page.locator("#node-token-wrap").isHidden(),true);
       assert.equal(await page.locator("#node-url-row").isHidden(),true);
+      assert.equal(await page.locator("#node-password-field").isVisible(),true);
+      assert.equal(await page.locator("#device-via-row").isHidden(),true);
       await page.locator("#cancel-node-edit").click();
       // The device is registered by an actual CLI command against the
       // restricted ingress, and its service polls out without an inbound port.
       await page.locator("#open-add-node").click();
       await page.locator('[data-device-method="invite"]').click();
       assert.equal(await page.locator("#device-direct-form").isHidden(),true);
+      await page.locator("#invite-identity-options summary").click();
       await page.locator("#invite-name").fill("callback-ui");
       await page.locator("#invite-label").fill("邀请终端");
+      await page.locator("#device-hub-options summary").click();
       await page.locator("#invite-hub").fill(scopedBase);
       await page.locator("#create-invite-btn").click();
       await page.locator("#invite-result").waitFor({state:"visible"});
       const command=await page.locator("#invite-command").textContent();
-      const code=command.match(/--code '([a-f0-9]{48})'/)?.[1];assert.ok(code);
-      execFileSync(bin,["join","--hub",scopedBase,"--name","callback-ui","--role","terminal","--code",code],{env:remEnv,timeout:15000,stdio:"pipe"});
+      const code=command.match(/'([a-f0-9]{48})'$/)?.[1];assert.ok(code);
+      execFileSync("/bin/sh",["-c",command],{env:{...remEnv,PATH:resolve("bin")+":"+remEnv.PATH},timeout:20000,stdio:"pipe"});
       const linked=page.locator("#node-cards .node-card").filter({hasText:"邀请终端"});
       await linked.waitFor({timeout:15000});
       await linked.locator(".node-conn-pill.on").waitFor({timeout:15000});

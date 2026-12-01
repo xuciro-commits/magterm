@@ -110,6 +110,12 @@ func OpenClientGrants() ClientGrants {
 	}
 }
 
+// ValidDeviceRoute identifies one explicitly selected gateway and SSH child.
+func ValidDeviceRoute(v string) bool {
+	parent, child, ok := strings.Cut(v, "/")
+	return ok && validName.MatchString(parent) && validName.MatchString(child) && parent != "local" && child != "local"
+}
+
 func normalizeGrants(g ClientGrants) ClientGrants {
 	nodes := make([]string, 0, len(g.AllowedNodes))
 	for _, n := range g.AllowedNodes {
@@ -121,7 +127,7 @@ func normalizeGrants(g ClientGrants) ClientGrants {
 			nodes = []string{"*"}
 			break
 		}
-		if (n == "local" || validName.MatchString(n)) && !slices.Contains(nodes, n) {
+		if (n == "local" || validName.MatchString(n) || ValidDeviceRoute(n)) && !slices.Contains(nodes, n) {
 			nodes = append(nodes, n)
 		}
 	}

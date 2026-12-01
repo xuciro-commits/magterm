@@ -10,12 +10,18 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
 func StartEphemeralSSHD(t *testing.T) (port int, clientKeyPath string, sshConfigPath string, remoteWorkDir string) {
+	t.Helper()
+	return StartEphemeralSSHDWithEnv(t, nil)
+}
+func StartEphemeralSSHDWithEnv(t *testing.T, env map[string]string) (port int, clientKeyPath string, sshConfigPath string, remoteWorkDir string) {
 	t.Helper()
 	sshdPath := "/usr/sbin/sshd"
 	if _, err := os.Stat(sshdPath); err != nil {
@@ -80,6 +86,28 @@ PermitUserEnvironment no
 PrintMotd no
 Subsystem sftp internal-sftp
 `, port, hostKey, authKeys, sshDir)
+	if len(env) > 0 {
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var script strings.Builder
+		script.WriteString("#!/bin/sh\n")
+		for _, k := range keys {
+			v := env[k]
+			if strings.Trim(k, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != "" || strings.ContainsAny(v, "\r\n") {
+				t.Fatal("invalid fixture env")
+			}
+			fmt.Fprintf(&script, "export %s='%s'\n", k, strings.ReplaceAll(v, "'", "'\"'\"'"))
+		}
+		script.WriteString("exec /bin/sh -s\n")
+		wrapper := filepath.Join(sshDir, "fixture-shell")
+		if e := os.WriteFile(wrapper, []byte(script.String()), 0700); e != nil {
+			t.Fatal(e)
+		}
+		cfgText += "ForceCommand /bin/sh " + wrapper + "\n"
+	}
 	if err := os.WriteFile(sshdCfg, []byte(cfgText), 0600); err != nil {
 		t.Fatal(err)
 	}

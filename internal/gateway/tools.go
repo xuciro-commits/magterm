@@ -291,6 +291,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
+			views = append(views, routedViews(ctx, s, p)...)
 			var lines []string
 			for _, v := range views {
 				st := "offline"
@@ -333,6 +334,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		targetNode, cleanedRaw := stripNodeField(raw)
 		if !p.AllowsNode(targetNode) {
 			return ToolReply{}, engine.ErrDenied
+		}
+		if strings.Contains(targetNode, "/") {
+			return dispatchDeviceRoute(ctx, s, p, targetNode, name, cleanedRaw)
 		}
 		if name == "exec" {
 			var v ExecArgs

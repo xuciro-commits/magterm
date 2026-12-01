@@ -25,6 +25,8 @@ const linkJSONLimit = 12 << 20
 // Only these three handlers are also available on the scoped ingress. They
 // accept device credentials, never a local administrator credential.
 func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
+	mux.HandleFunc("GET "+deviceLinkPrefix+"health", func(w http.ResponseWriter, r *http.Request) { write(w, 200, map[string]string{"device_link": "1"}) })
+
 	mux.HandleFunc("POST "+deviceLinkPrefix+"claim", func(w http.ResponseWriter, r *http.Request) {
 		var v struct{ Name, Code, Secret, Role string }
 		if e := decode(w, r, &v); e != nil {
@@ -98,12 +100,21 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 			fail(w, e)
 			return
 		}
-		if _, e := ValidateLinkHub(v.Hub); e != nil {
+		hub, e := s.inviteHub(v.Hub)
+		if e != nil {
 			fail(w, e)
 			return
 		}
 		invite, e := s.Store.CreateDeviceInvite(p, v.Name, v.Label, v.Role)
-		respond(w, invite, e)
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		respond(w, struct {
+			engine.DeviceInvite
+			Command string `json:"command"`
+			Hub     string `json:"hub"`
+		}{invite, deviceBootstrap(hub, invite), hub}, nil)
 	}))
 	mux.HandleFunc("DELETE /api/v1/device-invites/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		e := s.Store.RevokeDeviceInvite(p, r.PathValue("name"))
@@ -285,6 +296,18 @@ func allowedLinkRequest(role string, r engine.CallbackRequest) bool {
 	p := strings.TrimPrefix(u.Path, "/api/v1/")
 	gateway := role == "gateway"
 	switch {
+	case p == "device-setup":
+		if !gateway || r.Method != "POST" {
+			return false
+		}
+		var v deviceSetupInput
+		if json.Unmarshal(r.Body, &v) != nil || v.Role != "terminal" {
+			return false
+		}
+	case strings.HasPrefix(p, "routed-tools/"):
+		if !gateway || r.Method != "POST" || len(strings.Split(p, "/")) != 3 {
+			return false
+		}
 	case p == "runtime", p == "nodes/telemetry":
 		if r.Method != "GET" {
 			return false

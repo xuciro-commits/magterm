@@ -30,6 +30,49 @@ import (
 const defaultAddr = "127.0.0.1:18780"
 const defaultURL = "http://" + defaultAddr
 
+// An explicitly requested background join starts the existing service binary
+// in a separate session. No invitation secret appears in its process arguments.
+func startJoinedDaemon(ctx context.Context) error {
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	dir := engine.DefaultDir()
+	if e = os.MkdirAll(dir, 0700); e != nil {
+		return e
+	}
+	f, e := os.OpenFile(filepath.Join(dir, "service.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	cmd := exec.Command(exe, "serve")
+	cmd.Stdout = f
+	cmd.Stderr = f
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	defer cmd.Process.Release()
+	c := &http.Client{Timeout: time.Second}
+	for i := 0; i < 40; i++ {
+		req, _ := http.NewRequestWithContext(ctx, "GET", defaultURL+"/healthz", nil)
+		if resp, e := c.Do(req); e == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				fmt.Println("已注册并启动后台服务；重启系统后请使用系统服务管理器恢复")
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return errors.New("设备已登记，但后台服务未就绪，请检查 service.log")
+}
+
 func main() {
 	args := os.Args[1:]
 	if len(args) == 0 && strings.Contains(os.Args[0], ".app/Contents/MacOS/") {
@@ -159,6 +202,7 @@ func run(args []string) error {
 		name := f.String("name", "", "设备标识")
 		role := f.String("role", "terminal", "设备类型")
 		code := f.String("code", "", "一次性邀请码")
+		background := f.Bool("background", false, "登记后启动后台服务")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -213,6 +257,9 @@ func run(args []string) error {
 		if active {
 			fmt.Println("已注册；本机 Magterm 服务将自动回连")
 			return nil
+		}
+		if *background {
+			return startJoinedDaemon(ctx)
 		}
 		fmt.Println("已注册；正在前台启动本机服务，保持运行以继续连接")
 		return serve(defaultAddr, false, "", "", false)
@@ -625,6 +672,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	}.Handler()
 	browser.Bind(handler)
 	go gateway.RunDeviceLinks(ctx, store, baseURL, token)
+	go store.RunReverseSSHLinks(ctx)
 	if webEnabled {
 		if _, err := browser.SetEnabled(true); err != nil {
 			return err

@@ -179,6 +179,7 @@ type sshTunnel struct {
 type SSHPool struct {
 	mu      sync.Mutex
 	tunnels map[string]*sshTunnel
+	reverse map[string]*reverseTunnel
 }
 
 func NewSSHPool() *SSHPool {
@@ -191,6 +192,12 @@ func (p *SSHPool) CloseAll() {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for k, t := range p.reverse {
+		if t.cmd.Process != nil {
+			_ = t.cmd.Process.Kill()
+		}
+		delete(p.reverse, k)
+	}
 	for k, t := range p.tunnels {
 		if t.cmd != nil && t.cmd.Process != nil {
 			_ = t.cmd.Process.Kill()
@@ -205,6 +212,12 @@ func (p *SSHPool) Stop(name string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if t := p.reverse[name]; t != nil {
+		if t.cmd.Process != nil {
+			_ = t.cmd.Process.Kill()
+		}
+		delete(p.reverse, name)
+	}
 	if t, ok := p.tunnels[name]; ok {
 		if t.cmd != nil && t.cmd.Process != nil {
 			_ = t.cmd.Process.Kill()
@@ -332,7 +345,7 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 
 	isNativeSSH := mode == "ssh" || mode == "reliable_ssh"
 	if isNativeSSH {
-		if sshTarget == "" || strings.ContainsAny(sshTarget, " \t\r\n") {
+		if sshTarget == "" || strings.HasPrefix(sshTarget, "-") || strings.ContainsAny(sshTarget, " \t\r\n") {
 			return Node{}, "", errors.New("请填写有效的 SSH 目标（如 macserver 或 xuciro@100.111.230.94）")
 		}
 		if sshPort > 0 && sshPort != 22 {
@@ -342,7 +355,7 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 		}
 		requireToken = false
 	} else if mode == "ssh_tunnel" {
-		if sshTarget == "" || strings.ContainsAny(sshTarget, " \t\r\n") {
+		if sshTarget == "" || strings.HasPrefix(sshTarget, "-") || strings.ContainsAny(sshTarget, " \t\r\n") {
 			return Node{}, "", errors.New("请填写有效的 SSH 目标")
 		}
 		p := sshPort
@@ -506,6 +519,8 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
 	}
+	s.RemoveReverseSSHLink(name)
+	s.RemoveGeneratedSSHIdentity(existing.SSHIdentity)
 	_ = os.RemoveAll(filepath.Dir(s.nodeTokenPath(name)))
 	_ = s.Audit(p.Name, "node.delete", name)
 	return nil

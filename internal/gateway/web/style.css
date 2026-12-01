@@ -1746,3 +1746,7 @@ button.quiet:active:not(:disabled),
 .node-badge{background:transparent!important;border:0;padding:0 5px 0 0;color:var(--muted)!important}
 .node-metrics-box{border:0;padding:4px 0;background:transparent}
 @media(max-width:780px){.device-add-choices{grid-template-columns:minmax(0,1fr)}}
+
+/* Bootstrap is a copyable command, not a full-screen code editor. */
+.device-invite-result pre{max-height:92px;overflow:auto}
+#node-form>input:not([type=hidden]),#device-invite-form>input{margin-bottom:8px}

@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -86,6 +88,52 @@ func TestGatewayChildDirectoryRealSSH(t *testing.T) {
 	var reply ToolReply
 	if e = json.Unmarshal(w.Body.Bytes(), &reply); e != nil || reply.IsError || !strings.Contains(reply.Text, "GATEWAY_CHILD_OK") {
 		t.Fatal(reply, e)
+	}
+	route := "edge-gateway/ssh-child"
+	args := json.RawMessage(`{"node":"edge-gateway/ssh-child","argv":["printf","ROUTED_OK"]}`)
+	parentOnly, e := hub.Auth(clientToken, hubToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = LocalWithBase(hub, parentOnly, "")(context.Background(), "exec", args); e != engine.ErrDenied {
+		t.Fatal("parent grant leaked", e)
+	}
+	routeToken, e := hub.NewClientWithGrants(engine.Admin, "route-agent", "localws", engine.ClientGrants{AllowedNodes: []string{route}, AllowPTY: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	actor, e := hub.Auth(routeToken, hubToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if actor.AllowsNode("edge-gateway") || !actor.AllowsNode(route) {
+		t.Fatal("route grant lost or expanded")
+	}
+	run := LocalWithBase(hub, actor, "")
+	rep, e := run(context.Background(), "nodes", json.RawMessage(`{}`))
+	if e != nil || !strings.Contains(rep.Text, "node="+route) {
+		t.Fatal(rep, e)
+	}
+	rep, e = run(context.Background(), "exec", args)
+	if e != nil || rep.IsError || !strings.Contains(rep.Text, "ROUTED_OK") {
+		t.Fatal(rep, e)
+	}
+	jobID := regexp.MustCompile(`job=([0-9a-f]{32})`).FindStringSubmatch(rep.Text)
+	if len(jobID) != 2 {
+		t.Fatal(rep.Text)
+	}
+	ioArgs, _ := json.Marshal(map[string]any{"node": route, "id": jobID[1], "cursor": 0})
+	rep, e = run(context.Background(), "io", ioArgs)
+	if e != nil || !strings.Contains(rep.Text, "ROUTED_OK") {
+		t.Fatal(rep, e)
+	}
+	rep, e = run(context.Background(), "jobs", json.RawMessage(`{"node":"edge-gateway/ssh-child","state":"all"}`))
+	if e != nil || !strings.Contains(rep.Text, jobID[1]) {
+		t.Fatal(rep, e)
+	}
+	// Direct parent shell is denied for an explicitly child-only actor.
+	if _, e = run(context.Background(), "exec", json.RawMessage(`{"node":"edge-gateway","argv":["pwd"]}`)); e != engine.ErrDenied {
+		t.Fatal("parent shell allowed", e)
 	}
 	child.Label = "Updated SSH child"
 	call(hubHTTP, "PATCH", path+"/"+child.Name, hubToken, child, 200)
