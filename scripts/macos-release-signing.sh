@@ -71,7 +71,15 @@ elif [[ "$mode" == sign-manifest ]]; then
   # into the worktree or dist. The encrypted identity stays in runner temp.
   { printf '# magterm release %s\n' "$tag"; cat "$dist/SHA256SUMS.txt"; } > "$dir/sums"
   mv "$dir/sums" "$dist/SHA256SUMS.txt"
-  openssl pkcs12 -in "$dir/identity.p12" -passin env:MACOS_COMMUNITY_PASSWORD -nocerts -nodes |
+  # Older Apple-exported PKCS#12 containers encrypt certificate bags with
+  # RC2-40. OpenSSL 3+ disables that decoder by default. Enable it only for
+  # importing the existing encrypted container; the detached signature and
+  # pinned public-key verification below still use SHA-256 and RSA.
+  pkcs12_args=()
+  case "$(openssl version)" in
+    "OpenSSL "[3-9].*) pkcs12_args=(-legacy) ;;
+  esac
+  openssl pkcs12 "${pkcs12_args[@]}" -in "$dir/identity.p12" -passin env:MACOS_COMMUNITY_PASSWORD -nocerts -nodes |
     openssl dgst -sha256 -sign /dev/stdin -out "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS.txt"
   openssl x509 -in "$cert" -pubkey -noout > "$dir/public.pem"
   openssl dgst -sha256 -verify "$dir/public.pem" -signature "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS.txt"
