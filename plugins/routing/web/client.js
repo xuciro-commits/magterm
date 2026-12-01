@@ -118,8 +118,16 @@ magterm.plugin("routing", ctx => {
   }
   function carrier(){
     const b=svg("g",{class:"rt-flier"});
-    // Magterm's distinct tern silhouette; wing motion adapted from Magpie.
-    b.innerHTML='<g class="rt-lift"><path class="tail" d="M-34 9 -25 -3 -35 -2 -17 -8 -15 3Z"/><path class="body" d="M-24 -3 Q-13 -10 -8 -5 Q-5 -10 -1 -5 L3 -2 -6 0 Q-10 6 -24 -3Z"/><g class="wing near"><path d="M-21 -1 Q-24 -14 -31 -28 Q-13 -19 -9 -6 L-11 0Z"/></g></g>';
+    // Each wing pivots independently around the anatomical shoulder.
+    // All geometry is shared with the app, website, tray and Dock mark.
+    const lift=svg("g",{class:"rt-lift"});
+    const mark=svg("g",{transform:"scale(.64) translate(-62 -31)",fill:"currentColor"});
+    for(const part of ["far","tail","body","near"]){
+      const group=svg("g",{class:part==="near"||part==="far"?"wing "+part:"tern-"+part});
+      group.append(svg("use",{href:"/favicon.svg#tern-"+part,fill:"currentColor"}));
+      mark.append(group);
+    }
+    lift.append(mark);b.append(lift);
     return b;
   }
   function clearWait(k){const w=waiting.get(k);w?.dot.remove();waiting.delete(k);}

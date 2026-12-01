@@ -181,7 +181,7 @@
       justify-content: center;
       color: #f4ecdf;
     }
-    .brand-emblem svg { width: 20px; height: 20px; }
+    .brand-bird { display:block; width:22px; height:22px; background:currentColor; mask:url("./assets/favicon.svg") center/contain no-repeat; -webkit-mask:url("./assets/favicon.svg") center/contain no-repeat; }
 
     .brand-name {
       font-weight: 800;
@@ -1119,9 +1119,7 @@
     <header class="topbar">
       <a href="#" class="brand">
         <span class="brand-emblem">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M21.4 4.6 12.2 9.4 4.8 4.2l3.1 7.6-5.3 4.3 6.9-.6 2.8 4.9 1.7-6.6 7.4-9.2Z"/>
-          </svg>
+          <span class="brand-bird" aria-hidden="true"></span>
         </span>
         <span class="brand-name">Magterm</span>
         <span class="version-pill" id="live-version-pill">v0.8.4 · MIT</span>

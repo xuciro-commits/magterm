@@ -15,9 +15,9 @@
 .rt-flier .belly { fill: var(--card); }
 .rt-flier .wing .bar { fill: none; stroke: var(--card); stroke-width: 1.3; stroke-linecap: round; }
 /* the wings beat from the shoulder: down hard, up easy */
-.rt-flier .wing { transform-box: fill-box; transform-origin: 50% 100%; animation: rtflap .42s cubic-bezier(.45, 0, .3, 1) infinite; }
-.rt-flier .wing.far { animation-delay: -.03s; }
-@keyframes rtflap { 0%, 100% { transform: scaleY(1); } 55% { transform: scaleY(-.62) skewX(-8deg); } }
+.rt-flier .wing { transform-box: view-box; transform-origin: 34px 33px; animation: rtflap .55s cubic-bezier(.45, 0, .3, 1) infinite; }
+.rt-flier .wing.far { opacity:1; animation-delay: -.06s; }
+@keyframes rtflap { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(-.72) rotate(-5deg); } }
 .rt-flier .rt-lift { animation: rtcome .3s ease-out; transition: transform .45s cubic-bezier(.3, 0, .2, 1), opacity .45s; }
 /* motion reduced: the magpie only fades in and out, wings still (opacity alone) */
 .rt-flier.calm .wing { animation: none; }
@@ -68,3 +68,5 @@
 .rt-stage{min-height:190px}
 .rt-node{transition:border-color .18s,background-color .18s}
 @media(prefers-reduced-motion:reduce){.rt-sky .pkt.held{animation:none}.rt-node{transition:none}}
+
+.rt-flier .wing use,.rt-flier .tern-tail use,.rt-flier .tern-body use{fill:currentColor}

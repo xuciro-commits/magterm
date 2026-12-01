@@ -27,7 +27,7 @@ func png(_ size: Int, tray: Bool) -> Data {
         NSBezierPath(roundedRect: NSRect(x: s * 0.06, y: s * 0.06, width: s * 0.88, height: s * 0.88),
                      xRadius: s * 0.21, yRadius: s * 0.21).fill()
     }
-    let pad = tray ? s * 0.06 : s * 0.19
+    let pad = tray ? s * 0.035 : s * 0.16
     let mark = NSRect(x: pad, y: pad, width: s - 2 * pad, height: s - 2 * pad)
     if tray {
         bird.draw(in: mark)
