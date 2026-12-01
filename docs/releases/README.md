@@ -44,3 +44,9 @@
 ## 跨平台独立制品签名
 
 从 v1.0.12 开始，SHA256SUMS.txt 首行绑定精确发布版本，新增 SHA256SUMS.sig（社区证书对应 RSA 私钥的 SHA-256 分离签名）。社区公钥证书继续作为独立信任根，嵌入下载验证代码；正式 Developer ID 分发同样需要社区签名凭据用于跨平台清单签名。Release 在上传前验证签名，升级器及邀请安装脚本在解压、执行新制品之前验证签名、版本和制品哈希。历史 v1.0.11 及以前发布仍保留既有升级验证语义；新版引导下载不降级为未签名清单。旧版客户端首次升级到支持签名的新版本仍使用旧客户端已有的验证方式。
+
+## 本地优先、独立任务故障转移
+
+CI 主工作流负责调度 macOS 和 Linux 两个独立检查；Release 主工作流调度唯一的打包签名任务。GitHub Ubuntu 控制面只负责 REST 调度与确认结果，不接触签名密钥。macOS CI 默认使用 MacServer 的 macserver 标签，正式打包使用独立的 magterm-release 标签、普通账户 _ci_release 及系统 LaunchDaemon；两者使用不同工作目录和缓存。Linux 有自有 Runner（self-hosted/Linux/magterm-linux）后设置仓库变量 MAGTERM_LOCAL_LINUX=true，否则直接使用 GitHub Ubuntu，不浪费等待时间。外部 PR 一律走 GitHub 托管 CI；公开仓库仍需审查外部贡献者的工作流变更，不把标签或账户隔离视为完整沙箱。
+
+本地等待超过 45 秒且确认尚未开始执行，先取消并确认终态，再只转移该任务至对应 GitHub 托管 Runner。明确的启动失败且无已执行步骤也允许转移。真实检查失败、签名失败、执行中超时、无法确认取消、发布草稿已存在等情况拒绝自动重跑，以免掩盖错误或重复发布。每次新任务重新优先选择本地。Runner 工作流仍需核对候选属于 main 历史，Release 保持精确提交 CI、不可变 tag 和原有签名/完整性门禁。已有未公开的 tag 可在 main 手动运行 Release 工作流并指定 tag，禁止修改或重建原 tag。

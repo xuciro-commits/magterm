@@ -1,5 +1,4 @@
 name: CI
-
 on:
   push:
     branches: [main]
@@ -8,39 +7,36 @@ on:
   workflow_dispatch:
     inputs:
       use_cloud_macos:
-        description: "Force GitHub-hosted macos-latest instead of local macserver"
+        description: Force GitHub-hosted macOS
         type: boolean
         default: false
-
 permissions:
   contents: read
-
 jobs:
-  check-and-test:
-    name: Build & Test (${{ matrix.label }})
-    runs-on: ${{ matrix.runner }}
+  trusted:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Route independent platform checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_CLOUD_MAC: ${{ inputs.use_cloud_macos }}
+          LOCAL_LINUX: ${{ vars.MAGTERM_LOCAL_LINUX }}
+        run: node scripts/runner-routing.mjs ci
+  untrusted:
+    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: macOS
-            runner: ${{ (github.event_name == 'pull_request' || inputs.use_cloud_macos) && 'macos-latest' || 'macserver' }}
-          - label: ubuntu-latest
-            runner: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/go-setup
-      - name: Setup Node (GitHub-hosted only)
-        if: runner.environment != 'self-hosted'
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Run static checks
-        run: |
-          go vet ./...
-          test -z "$(gofmt -l cmd internal plugins)"
-          find internal/gateway/web plugins -name '*.js' -type f -exec sh -c 'for f do node --check "$f" || exit 1; done' sh {} +
-      - name: Run unit tests
-        run: |
-          go test -count=1 ./...
-          node --test scripts/check-commit-msg.test.mjs scripts/check-pre-commit.test.mjs scripts/release.test.mjs scripts/web-api.test.mjs
+        target: [cloud-mac, cloud-linux]
+    uses: ./.github/workflows/ci-worker.yml
+    with:
+      target: ${{ matrix.target }}
+      sha: ${{ github.sha }}

@@ -1,0 +1,77 @@
+name: CI platform worker
+run-name: CI ${{ inputs.target }} ${{ inputs.request || inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        required: true
+        type: choice
+        options: [local-mac, local-linux, cloud-mac, cloud-linux]
+      sha:
+        required: true
+        type: string
+      request:
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      request:
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  check-and-test:
+    if: (inputs.target == 'cloud-mac' || inputs.target == 'cloud-linux') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.target == 'local-mac' || inputs.target == 'local-linux'))
+    name: Build & Test (${{ inputs.target }})
+    runs-on: ${{ fromJSON(inputs.target == 'local-mac' && '["self-hosted","macOS","ARM64","macserver"]' || inputs.target == 'local-linux' && '["self-hosted","Linux","magterm-linux"]' || inputs.target == 'cloud-mac' && '["macos-latest"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      - name: Validate requested source identifier
+        env:
+          EXPECTED_SHA: ${{ inputs.sha }}
+        shell: bash
+        run: '[[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v4
+        if: runner.environment == 'self-hosted'
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restrict local checks to trusted main history
+        if: runner.environment == 'self-hosted'
+        env:
+          EXPECTED_SHA: ${{ inputs.sha }}
+        run: |
+          git merge-base --is-ancestor "$EXPECTED_SHA" HEAD
+          git checkout --detach "$EXPECTED_SHA"
+      - uses: actions/checkout@v4
+        if: runner.environment != 'self-hosted'
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Verify requested source
+        env:
+          EXPECTED_SHA: ${{ inputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: ./.github/actions/go-setup
+      - name: Setup Node (GitHub-hosted only)
+        if: runner.environment != 'self-hosted'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run static checks
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l cmd internal plugins scripts/signing)"
+          find internal/gateway/web plugins -name '*.js' -type f -exec sh -c 'for f do node --check "$f" || exit 1; done' sh {} +
+      - name: Run unit tests
+        run: |
+          go test -count=1 ./...
+          node --test scripts/*.test.mjs

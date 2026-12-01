@@ -1,0 +1,172 @@
+name: Release package worker
+run-name: Release ${{ inputs.tag }} ${{ inputs.target }} ${{ inputs.request }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+      target:
+        required: true
+        type: choice
+        options: [local-release, cloud-release]
+      request:
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: magterm-release-worker
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    name: Package & Publish Release
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ${{ fromJSON(inputs.target == 'local-release' && '["self-hosted","macOS","ARM64","magterm-release"]' || '["macos-latest"]') }}
+    timeout-minutes: 20
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validate release tag syntax
+        shell: bash
+        run: '[[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Restrict candidate to trusted main history
+        shell: bash
+        run: |
+          candidate="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          git merge-base --is-ancestor "$candidate" HEAD
+          git checkout --detach "$candidate"
+      - uses: actions/setup-node@v4
+        if: runner.environment != 'self-hosted'
+        with:
+          node-version: "22"
+      - name: Validate dedicated release account
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$(id -un)" = "_ci_release"
+          test "$(uname -m)" = arm64
+      - name: Verify exact main CI and immutable candidate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          result="$(node scripts/release.mjs validate "$TAG")"
+          echo "COMMIT=$(jq -r .sha <<<"$result")" >> "$GITHUB_ENV"
+          echo "PREVIOUS=$(jq -r .base <<<"$result")" >> "$GITHUB_ENV"
+          echo "MAGTERM_CI_RUN=$(jq -r .ci_run <<<"$result")" >> "$GITHUB_ENV"
+          echo "Reusing successful main CI run $(jq -r .ci_run <<<"$result")"
+      - uses: ./.github/actions/go-setup
+      - name: Prepare formal Developer ID signing
+        if: vars.MAGTERM_FORMAL_SIGNING == 'true'
+        env:
+          MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
+          MACOS_NOTARY_API_KEY_P8: ${{ secrets.MACOS_NOTARY_API_KEY_P8 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: scripts/macos-release-signing.sh prepare
+      - name: Prepare community signing
+        if: vars.MAGTERM_FORMAL_SIGNING != 'true'
+        env:
+          MACOS_COMMUNITY_P12: ${{ secrets.MACOS_COMMUNITY_P12 }}
+          MACOS_COMMUNITY_PASSWORD: ${{ secrets.MACOS_COMMUNITY_PASSWORD }}
+        run: scripts/macos-release-signing.sh prepare-community
+      - name: Package macOS App & Multi-Platform Binaries
+        env:
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$COMMIT"
+          test "$(uname -m)" = arm64
+          [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 || -n "${MAGTERM_COMMUNITY_KEYCHAIN:-}" ]]
+          mkdir -p dist
+          MAGTERM_APP_PATH="$PWD/dist/Magterm.app" ./scripts/package-macos-app.sh
+          test "$(dist/Magterm.app/Contents/MacOS/magterm --version)" = "${TAG#v}"
+          codesign --verify --deep --strict dist/Magterm.app
+          ditto -c -k --sequesterRsrc --keepParent dist/Magterm.app dist/Magterm-macos-arm64.zip
+          if [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
+            scripts/macos-release-signing.sh notarize dist/Magterm-macos-arm64.zip
+            xcrun stapler staple dist/Magterm.app
+            xcrun stapler validate dist/Magterm.app
+            spctl --assess --type execute dist/Magterm.app
+            rm dist/Magterm-macos-arm64.zip
+            ditto -c -k --sequesterRsrc --keepParent dist/Magterm.app dist/Magterm-macos-arm64.zip
+          fi
+          rm -rf dist/Magterm.app
+          for target in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64"; do
+            set -- $target
+            os="$1"
+            arch="$2"
+            stage="dist/magterm-${os}-${arch}"
+            mkdir -p "$stage"
+            if [[ "$os/$arch" == darwin/arm64 ]]; then
+              cp bin/magterm "$stage/magterm"
+            else
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o "$stage/magterm" ./cmd/magterm
+            fi
+            cp LICENSE README.md "$stage/"
+            if [[ "$os" == darwin && -n "${MAGTERM_COMMUNITY_KEYCHAIN:-}" ]]; then
+              pin="identifier \"dev.magterm.app\" and certificate leaf = H\"$MAGTERM_COMMUNITY_SHA1\""
+              if [[ "$arch" != arm64 ]]; then
+                codesign --force --keychain "$MAGTERM_COMMUNITY_KEYCHAIN" --sign "$MAGTERM_COMMUNITY_SHA1" --identifier dev.magterm.app -r="designated => $pin" "$stage/magterm"
+              fi
+              codesign --verify --strict "-R=$pin" "$stage/magterm"
+            fi
+            if [[ "$os" == darwin && "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
+              codesign --force --sign "$MAGTERM_SIGN_IDENTITY" --options runtime --timestamp --identifier dev.magterm.cli "$stage/magterm"
+              codesign --verify --strict "$stage/magterm"
+              ditto -c -k --keepParent "$stage" "$RUNNER_TEMP/cli-$arch.zip"
+              scripts/macos-release-signing.sh notarize "$RUNNER_TEMP/cli-$arch.zip"
+              rm "$RUNNER_TEMP/cli-$arch.zip"
+            fi
+            tar -C dist -czf "dist/magterm-${os}-${arch}.tar.gz" "magterm-${os}-${arch}"
+            rm -rf "$stage"
+          done
+          node scripts/release.mjs manifest "$TAG" dist "$PREVIOUS"
+          (cd dist && shasum -a 256 *.zip *.tar.gz release-notes.md release-manifest.json > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+      - name: Sign and verify the release manifest
+        env:
+          MACOS_COMMUNITY_P12: ${{ secrets.MACOS_COMMUNITY_P12 }}
+          MACOS_COMMUNITY_PASSWORD: ${{ secrets.MACOS_COMMUNITY_PASSWORD }}
+        run: scripts/macos-release-signing.sh sign-manifest "$TAG" dist
+      - name: Stage complete release then publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch origin --tags
+          result="$(node scripts/release.mjs publish-check "$TAG")"
+          test "$(jq -r .sha <<<"$result")" = "$COMMIT"
+          test "$(jq -r .base <<<"$result")" = "$PREVIOUS"
+          # Never modify an existing public release or silently replace assets.
+          # A failed draft remains hidden for an operator to inspect/delete.
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists; inspect the draft, never overwrite"; exit 1; fi
+          gh release create "$TAG" --verify-tag --draft --title "Magterm $TAG" --notes-file dist/release-notes.md dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt dist/SHA256SUMS.sig dist/release-notes.md dist/release-manifest.json
+          gh release view "$TAG" --json isDraft,assets > "$RUNNER_TEMP/release-assets.json"
+          node --input-type=module -e '
+            import {readFileSync,readdirSync,statSync} from "node:fs";
+            import assert from "node:assert/strict";
+            import {createHash} from "node:crypto";
+            const draft=JSON.parse(readFileSync(process.argv[1]));
+            assert.equal(draft.isDraft,true);
+            const expected=readdirSync("dist").sort();
+            assert.deepEqual(draft.assets.map(a=>a.name).sort(),expected);
+            for(const a of draft.assets){assert.equal(a.size,statSync("dist/"+a.name).size);assert.equal(a.state,"uploaded");assert.equal(a.digest,"sha256:"+createHash("sha256").update(readFileSync("dist/"+a.name)).digest("hex"))}
+          ' "$RUNNER_TEMP/release-assets.json"
+          # Recheck version monotonicity and tag immediately before visibility.
+          git fetch origin --tags
+          node scripts/release.mjs publish-check "$TAG"
+          gh release edit "$TAG" --draft=false --latest
+
+      - name: Remove ephemeral signing material
+        if: always()
+        run: scripts/macos-release-signing.sh cleanup
