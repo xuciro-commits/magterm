@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Magterm — 通用执行资源网关 | Universal Execution Gateway</title>
-  <meta name="description" content="Magterm 将获授权的 AI 客户端、真实终端与工具资源连接起来，提供统一执行协议、跨网络通信与可验证的执行结果。" />
+  <meta name="description" content="Magterm 是智能体与真实计算世界之间的执行资源网关。让智能跨越模型、设备与网络边界，使用获授权的工具与算力，完成实际工作。" />
   <meta property="og:title" content="Magterm — 通用执行资源网关" />
-  <meta property="og:description" content="连接智能体与真实执行环境的基础设施。" />
+  <meta property="og:description" content="智能在云端，行动在获授权的真实世界。" />
   <meta property="og:image" content="https://xuciro-commits.github.io/magterm/assets/page-hero.jpg" />
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
   <style>
@@ -1126,11 +1126,11 @@
       </a>
 
       <nav class="nav-links" aria-label="主导航">
+        <a href="#use-cases">应用场景</a>
         <a href="#features">核心能力</a>
-        <a href="#benchmarks">体积与内存</a>
         <a href="#architecture">连接架构</a>
         <a href="#primitives">五个原语</a>
-        <a href="#availability">开放状态</a>
+        <a href="#vision">未来愿景</a>
       </nav>
 
       <div class="nav-actions">
@@ -1173,16 +1173,16 @@
             <span>通用执行资源网关</span>
           </div>
 
-          <h1>连接智能体，<br />与真实执行环境。</h1>
+          <h1>让智能抵达，<br />每一个获授权的执行环境。</h1>
 
           <p class="hero-lead">
-            <strong>Magterm</strong> 是面向 macOS 与 Linux 的执行资源网关（<code>Agent → Magterm → Terminal</code>）。
-            统一接入获授权的 AI 客户端、原生 Shell、持久 PTY 会话、免装 SSH 终端、跨网络回连设备与 MCP / Skills 资源。
+            <strong>Magterm</strong> 是智能体与真实计算世界之间的执行资源网关（<code>Agent → Magterm → Terminal</code>）。
+            让云端智能体使用本机的工具、远端的算力和已有的软件，在获授权的环境中完成实际工作，并获得真实结果。
           </p>
 
           <div class="hero-cta-row">
-            <a class="keycap keycap-dark keycap-lg" href="#availability">了解开放状态</a>
-            <a class="keycap keycap-cream keycap-lg" href="#features">了解核心能力</a>
+            <a class="keycap keycap-dark keycap-lg" href="#use-cases">探索应用场景</a>
+            <a class="keycap keycap-cream keycap-lg" href="#vision">理解设计愿景</a>
           </div>
           <p class="hero-lead" style="font-size:13px;margin-top:12px;">正在进行安全与可靠性审查，官网暂不提供源码入口及安装包下载。</p>
 
@@ -1227,6 +1227,96 @@
             <span id="ui-shot-desc">智能体视图：发现客户端、管理独立凭据与资源授权；撤销后停止新调用。</span>
             <span><strong>历史版本界面示例</strong> · 以实际客户端为准</span>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="use-cases">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Real Workflows</span>
+          <h2>从回答问题，到完成真实工作</h2>
+          <p>以下场景来自实际开发、部署及端到端验证。各项能力仍受节点、宿主、凭据及用户授权约束；不是任意环境下的自动执行承诺。</p>
+        </div>
+        <div class="stitched-grid">
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3.2"/>
+                <path d="M12 3.5a8.5 8.5 0 0 1 7.4 4.2M19.4 7.7a8.5 8.5 0 0 1 0 8.6M19.4 16.3a8.5 8.5 0 0 1-7.4 4.2M12 20.5a8.5 8.5 0 0 1-7.4-4.2M4.6 16.3a8.5 8.5 0 0 1 0-8.6M4.6 7.7A8.5 8.5 0 0 1 12 3.5"/>
+              </svg></div>
+            <h3>从对话到软件交付</h3>
+            <p>在云端对话中提出需求，智能体通过获授权的本机终端读取项目、修改代码、运行测试、提交变更，并检查 CI 与发布记录。真实案例：Magterm 自身的研发与发布。</p>
+            <ul class="plaque-tags">
+              <li>真实项目与本机开发环境</li>
+              <li>测试、提交、构建及发布验收</li>
+              <li>由用户决定交付范围与权限</li>
+            </ul>
+          </article>
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>
+              </svg></div>
+            <h3>让个人设备成为计算网络</h3>
+            <p>在同一个执行入口使用笔记本、Mac 服务器与远端 Linux 主机；按任务选择合适节点，不必把所有计算搬到模型所在的云端。</p>
+            <ul class="plaque-tags">
+              <li>真实跨设备 Shell 执行</li>
+              <li>本地构建与服务器验证</li>
+              <li>SSH 免装接入及连接复用</li>
+            </ul>
+          </article>
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 8.5 6.4 4h11.2L20 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-10Z"/>
+                <path d="M4 9h5.2a2.8 2.8 0 0 0 5.6 0H20"/>
+              </svg></div>
+            <h3>从自然语言到云服务操作</h3>
+            <p>智能体通过本机已登录的云服务 CLI 查询资源、检查部署及运行状态，不需要把云平台凭据复制到对话中。真实案例：查询 MIOSA 静态网站部署。</p>
+            <ul class="plaque-tags">
+              <li>复用获授权的 CLI 登录环境</li>
+              <li>跨平台资源与部署状态核验</li>
+              <li>修改和发布遵循用户授权</li>
+            </ul>
+          </article>
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3.2"/>
+                <path d="M12 3.5a8.5 8.5 0 0 1 7.4 4.2M19.4 7.7a8.5 8.5 0 0 1 0 8.6M19.4 16.3a8.5 8.5 0 0 1-7.4 4.2M12 20.5a8.5 8.5 0 0 1-7.4-4.2M4.6 16.3a8.5 8.5 0 0 1 0-8.6M4.6 7.7A8.5 8.5 0 0 1 12 3.5"/>
+              </svg></div>
+            <h3>让软件成为智能体的感知与行动入口</h3>
+            <p>当任务需要图形界面时，可复用目标机器上的浏览器与桌面控制能力读取界面、操作受控页面并获取结果。浏览器表单交互与图片返回已有验证。</p>
+            <ul class="plaque-tags">
+              <li>浏览器界面与截图反馈</li>
+              <li>macOS 桌面控制需系统授权</li>
+              <li>复用宿主已有工具而非复制软件</li>
+            </ul>
+          </article>
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>
+              </svg></div>
+            <h3>按需建立一次执行关系</h3>
+            <p>通过邀请建立一次性、限时或长期连接。短时协助无需持久安装，完成后可由双方停止；长期设备可作为稳定执行节点。</p>
+            <ul class="plaque-tags">
+              <li>真实 CLI 与测试中继验证</li>
+              <li>限时授权与撤销确认</li>
+              <li>异常终止不等同于已清理</li>
+            </ul>
+          </article>
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 8.5 6.4 4h11.2L20 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-10Z"/>
+                <path d="M4 9h5.2a2.8 2.8 0 0 0 5.6 0H20"/>
+              </svg></div>
+            <h3>一次接入，多个智能体使用</h3>
+            <p>已有 MCP 服务和 Skills 可以纳入同一个资源目录，再按客户端与节点分配。模型可以不同，工具所在的机器与授权关系不必重复构建。</p>
+            <ul class="plaque-tags">
+              <li>统一资源发现与调用入口</li>
+              <li>按需加载工具定义</li>
+              <li>独立客户端授权与撤销</li>
+            </ul>
+          </article>
         </div>
       </div>
     </section>
@@ -1572,6 +1662,57 @@
               </div>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="vision">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">The Action Layer</span>
+          <h2>为智能体铺设可授权的外周神经系统</h2>
+          <p>神经网络负责推理，外周神经系统负责感知、行动与反馈。Magterm 希望成为智能体与既有计算世界之间的行动层：不创造新的大脑，不接管宿主，而是让真实能力可以被发现、授权、调用、验证和撤销。以下为设计愿景，并非已经实现的产品承诺。</p>
+        </div>
+        <div class="stitched-grid">
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3.2"/>
+                <path d="M12 3.5a8.5 8.5 0 0 1 7.4 4.2M19.4 7.7a8.5 8.5 0 0 1 0 8.6M19.4 16.3a8.5 8.5 0 0 1-7.4 4.2M12 20.5a8.5 8.5 0 0 1-7.4-4.2M4.6 16.3a8.5 8.5 0 0 1 0-8.6M4.6 7.7A8.5 8.5 0 0 1 12 3.5"/>
+              </svg></div>
+            <h3>模型可以更换，执行能力可以延续</h3>
+            <p>将模型的推理能力与用户拥有的执行环境解耦。未来更换智能体或模型供应商，仍可复用已有的终端和工具授权，而不必重建整个工作环境。</p>
+            <ul class="plaque-tags">
+              <li>模型与执行资源分离</li>
+              <li>能力不依附于单一聊天产品</li>
+              <li>任务语义与授权保持稳定</li>
+            </ul>
+          </article>
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>
+              </svg></div>
+            <h3>让计算抵达数据，而不是搬走全部数据</h3>
+            <p>在受控节点上运行分析、构建、检索或转换，只返回必要的结果。源数据可留在原处，但是否外传仍取决于宿主和数据策略。</p>
+            <ul class="plaque-tags">
+              <li>数据就地处理的设计方向</li>
+              <li>本地与远端算力互补</li>
+              <li>不承诺自动防止数据外传</li>
+            </ul>
+          </article>
+          <article class="stitched-plaque">
+            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 8.5 6.4 4h11.2L20 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-10Z"/>
+                <path d="M4 9h5.2a2.8 2.8 0 0 0 5.6 0H20"/>
+              </svg></div>
+            <h3>从数字世界延伸到现实基础设施</h3>
+            <p>未来可通过获授权的专用接口连接实验仪器、生产系统与其他设备，让智能体读取状态、分析异常或提出操作方案。涉及物理动作必须由宿主实施独立安全联锁与审批。</p>
+            <ul class="plaque-tags">
+              <li>设备能力通过明确接口暴露</li>
+              <li>先感知、再判断、后授权执行</li>
+              <li>不是工业控制系统或安全联锁</li>
+            </ul>
+          </article>
         </div>
       </div>
     </section>
