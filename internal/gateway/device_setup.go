@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -222,7 +223,7 @@ func runSSHSetup(ctx context.Context, v engine.NodeCreate, password, script stri
 	_, e := runSSHSetupOutput(ctx, v, password, script, false)
 	return e
 }
-func runSSHSetupOutput(ctx context.Context, v engine.NodeCreate, password, script string, strict bool) (string, error) {
+func runSSHSetupOutput(ctx context.Context, v engine.NodeCreate, password, script string, strict bool, onLine ...func(string)) (string, error) {
 	args, e := sshSetupArgs(v, password != "")
 	if e != nil {
 		return "", e
@@ -257,11 +258,36 @@ func runSSHSetupOutput(ctx context.Context, v engine.NodeCreate, password, scrip
 		}
 		return "", nil
 	}
-	out, e := cmd.Output()
+	pipe, e := cmd.StdoutPipe()
 	if e != nil {
-		return string(out), errors.New("SSH 连接或远端安装失败；请检查认证、远端网络和发行制品")
+		return "", e
 	}
-	return string(out), nil
+	if e = cmd.Start(); e != nil {
+		return "", errors.New("SSH 启动失败")
+	}
+	var out strings.Builder
+	scan := bufio.NewScanner(pipe)
+	scan.Buffer(make([]byte, 4096), 65536)
+	for scan.Scan() {
+		line := scan.Text()
+		if out.Len()+len(line) < 65536 {
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+		for _, fn := range onLine {
+			if fn != nil {
+				fn(line)
+			}
+		}
+	}
+	if scan.Err() != nil {
+		_ = cmd.Process.Kill()
+	}
+	e = cmd.Wait()
+	if e != nil || scan.Err() != nil {
+		return strings.TrimSuffix(out.String(), "\n"), errors.New("SSH 连接或远端安装失败；请检查认证、远端网络和发行制品")
+	}
+	return strings.TrimSuffix(out.String(), "\n"), nil
 }
 
 // Enroll a key only when password authentication is necessary for a durable

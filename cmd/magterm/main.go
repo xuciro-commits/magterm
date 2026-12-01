@@ -200,6 +200,10 @@ func run(args []string) error {
 		}
 		return serve(*addr, *allowRemote, *mcpAddr, *webAddr, *webEnabled)
 	case "relay":
+		if len(args) == 2 && args[1] == "--capabilities" {
+			fmt.Println("managed-tls-v1")
+			return nil
+		}
 		f := flag.NewFlagSet("relay", flag.ContinueOnError)
 		addr := f.String("addr", "127.0.0.1:18443", "中继监听地址")
 		cert := f.String("cert", "", "TLS 证书")

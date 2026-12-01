@@ -1120,8 +1120,9 @@ function selectNodeMode(m) {
 
 function resetNodeEditor() {
  clearInviteResult();
- wizardStep=1;wizardRoute="local";wizardGatewayKind="execution";wizardEditing=false;wizardBusy=false;wizardSettled=false;
- $("node-form").reset();$("device-invite-form").reset();$("wizard-relay-form").reset();$("wizard-relay-deploy-form").reset();$("wizard-relay-advanced").open=false;
+ wizardStep=1;wizardRoute="local";wizardGatewayKind="execution";wizardEditing=false;wizardBusy=false;wizardSettled=false;relayDeployFailed=false;
+ $("wizard-relay-log").hidden=true;$("wizard-relay-log").replaceChildren();
+ $("node-form").reset();$("device-invite-form").reset();$("wizard-relay-form").reset();$("wizard-relay-deploy-form").reset();delete $("wizard-relay-node").dataset.key;delete $("wizard-relay-node").dataset.manual;$("wizard-relay-advanced").open=false;
  $("node-editing-id").value="";$("node-parent-gateway").value="";
  $("node-name").disabled=false;$("invite-hub").value="";
  $("device-via-relay").checked=false;
@@ -1161,6 +1162,7 @@ function startEditNode(n,g=null) {
   showWizardStep(4);
 }
 
+let relayDeployFailed=false;
 let deviceRole="terminal",deviceMethod="direct",currentInvite=null,inviteTimer=null;
 let wizardStep=1,wizardRoute="local",wizardGatewayKind="execution",wizardEditing=false,wizardBusy=false,wizardSettled=false,wizardAttempt=0;
 const wizardDialog=$("node-editor-card");
@@ -1196,6 +1198,8 @@ function showWizardStep(step){
  $("wizard-relay-submit").hidden=step!==4||!relayOnly||deploy||wizardEditing;
  $("wizard-relay-deploy-submit").hidden=step!==4||!deploy||wizardEditing;
  $("wizard-done").hidden=step!==5||!wizardSettled;
+ $("wizard-relay-retry").hidden=step!==5||!relayDeployFailed;
+ $("wizard-relay-log").hidden=step!==5||!deploy||!$("wizard-relay-log").childElementCount;
  $("cancel-node-edit").hidden=step===5&&wizardSettled;
  $("cancel-node-edit").disabled=wizardBusy;
  $("wizard-close").disabled=wizardBusy;
@@ -1252,7 +1256,8 @@ function finishWizard(v,parent="",label="设备"){
  showWizardStep(5);
 }
 function wizardProgress(title,note){
- wizardBusy=true;wizardSettled=false;
+ wizardBusy=true;wizardSettled=false;relayDeployFailed=false;
+ $("wizard-relay-log").replaceChildren();$("wizard-relay-log").hidden=true;
  $("wizard-progress").hidden=false;$("wizard-progress").classList.remove("settled");
  $("wizard-progress-title").textContent=title;$("wizard-progress-note").textContent=note;
  showWizardStep(5);
@@ -1298,7 +1303,7 @@ function populateRelayHosts(){
   for(const n of hosts){const o=new Option((n.label||n.name)+(n.online?"":" · 离线"),n.name);o.disabled=!n.online;select.add(o)}
   select.add(new Option("输入其他 SSH 服务器",""));
   if([...select.options].some(o=>o.value===prev&&!o.disabled)&&prev)select.value=prev;
-  else select.value=hosts.find(n=>n.online)?.name||"";
+  else select.value=select.dataset.manual==="1"?"":(hosts.find(n=>n.online)?.name||"");
  }
  const manual=!select.value;
  $("wizard-relay-new-host").hidden=!manual;
@@ -1306,18 +1311,62 @@ function populateRelayHosts(){
  $("wizard-relay-ssh").required=manual;
  if(!manual)$("wizard-relay-password").value="";
 }
-$("wizard-relay-node").onchange=()=>{const manual=!$("wizard-relay-node").value;$("wizard-relay-new-host").hidden=!manual;$("wizard-relay-ssh-port-row").hidden=!manual;$("wizard-relay-ssh").required=manual;$("wizard-relay-password").value="";};
+$("wizard-relay-node").onchange=()=>{const manual=!$("wizard-relay-node").value;$("wizard-relay-node").dataset.manual=manual?"1":"0";$("wizard-relay-new-host").hidden=!manual;$("wizard-relay-ssh-port-row").hidden=!manual;$("wizard-relay-ssh").required=manual;$("wizard-relay-password").value="";};
+const relayStageLabels={resolve:"解析服务器与公网地址",connecting:"连接可信 SSH 服务器",ssh:"SSH 已连接，检查系统及权限",environment:"确认系统环境与端口",reuse:"复用已有中继服务",download:"下载当前正式发行制品",verify:"校验签名、校验和与 HTTPS 能力",install:"安装独立中继二进制",service:"启动 systemd 后台服务",identity:"获取可信 HTTPS 公钥",public:"验证公网连通性与 HTTPS 身份",register:"保存中继配置",done:"部署并登记成功"};
+let relayStageRow=null,relayStageStart=0;
+function relayStage(stage){
+ const label=relayStageLabels[stage];if(!label)return;
+ if(relayStageRow){relayStageRow.dataset.state="ok";relayStageRow.lastChild.textContent=((performance.now()-relayStageStart)/1000).toFixed(1)+"s"}
+ const row=node("li",undefined,"relay-log-row");
+ row.dataset.state=stage==="done"?"ok":"running";
+ row.append(node("span",stage==="done"?"✓":"›","relay-log-icon"),node("span",label),node("span",stage==="done"?"完成":"进行中","relay-log-time"));
+ $("wizard-relay-log").hidden=false;$("wizard-relay-log").append(row);
+ relayStageRow=row;relayStageStart=performance.now();
+ for(const r of $("wizard-relay-log").querySelectorAll('[data-state="ok"] .relay-log-icon'))r.textContent="✓";
+}
+async function streamRelayDeploy(body){
+ const requestToken=token;
+ const response=await fetch("/api/v1/device-relay/deploy",{method:"POST",headers:{Authorization:"Bearer "+requestToken,"Content-Type":"application/json",Accept:"application/x-ndjson"},body:JSON.stringify(body)});
+ if(!response.ok){const v=await response.json();if(response.status===401&&token===requestToken)logout();throw Error(v.error||("HTTP "+response.status))}
+ if(!response.headers.get("content-type")?.includes("application/x-ndjson"))throw Error("当前服务不支持部署回执，请先更新 Magterm。");
+ const reader=response.body.getReader(),decoder=new TextDecoder();let buffer="",result=null;
+ try{
+  for(;;){
+   const {value,done}=await reader.read();
+   buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});
+   const lines=buffer.split("\n");buffer=lines.pop();
+   if(done&&buffer.trim())lines.push(buffer);
+   for(const line of lines){if(!line.trim())continue;const event=JSON.parse(line);
+    if(event.stage)relayStage(event.stage);
+    if(event.error)throw Error(event.error);
+    if(event.online===true&&typeof event.address==="string"&&event.address)result=event;
+   }
+   if(done)break;
+  }
+ }finally{await reader.cancel().catch(()=>{})}
+ if(!result)throw Error("未收到最终登记回执，请检查中继状态或重试。");
+ return result;
+}
+$("wizard-relay-retry").onclick=()=>{relayDeployFailed=false;wizardSettled=false;showWizardStep(4)};
 $("wizard-relay-deploy-form").onsubmit=async e=>{
  e.preventDefault();if(wizardBusy)return;
  const owner=$("wizard-relay-node").value;
  const body={node:owner,ssh_target:owner?"":$("wizard-relay-ssh").value.trim(),ssh_port:owner?0:Number($("wizard-relay-ssh-port").value||0),password:owner?"":$("wizard-relay-password").value,host:$("wizard-relay-host").value.trim(),port:Number($("wizard-relay-port").value||18444)};
  $("wizard-relay-password").value="";
- wizardProgress("正在部署公网中继…","安装签名制品、启动 HTTPS 系统服务并验证公网连接。");
+ wizardProgress("正在部署公网中继…","下方步骤来自 SSH 与本机的真实回执。");
+ relayStageRow=null;
  try{
-  const v=await api("/device-relay/deploy","POST",body);
-  configuredRelay=v.address;closeDeviceWizard();await refreshFleet(false);toast("公网中继已连接："+v.address.split("#")[0]);
- }catch(e){wizardBusy=false;showWizardStep(4);wizardError(e)}
- finally{wizardBusy=false;body.password=""}
+  const v=await streamRelayDeploy(body);
+  configuredRelay=v.address;wizardBusy=false;wizardSettled=true;
+  $("wizard-progress").classList.add("settled");$("wizard-progress-title").textContent="公网中继已连接";
+  $("wizard-progress-note").textContent=v.address.split("#")[0];
+  showWizardStep(5);await refreshFleet(false);
+ }catch(e){
+  wizardBusy=false;wizardSettled=true;relayDeployFailed=true;
+  if(relayStageRow){relayStageRow.dataset.state="failed";relayStageRow.firstChild.textContent="!";relayStageRow.lastChild.textContent="未确认完成"}
+  $("wizard-progress").classList.add("settled");$("wizard-progress-title").textContent="部署未完成";$("wizard-progress-note").textContent="保留已确认步骤，可返回配置重试。";
+  showWizardStep(5);wizardError(e);
+ }finally{wizardBusy=false;body.password=""}
 };
 $("wizard-relay-form").onsubmit=async e=>{
  e.preventDefault();if(wizardBusy)return;

@@ -609,6 +609,7 @@
           </details>
             </section>
             <section data-wizard-step="5" hidden>
+              <ol id="wizard-relay-log" class="wizard-relay-log" aria-live="polite" hidden></ol>
               <div id="wizard-progress" class="wizard-progress" role="status"><span class="wizard-spinner"></span><b id="wizard-progress-title">正在连接…</b><p id="wizard-progress-note"></p></div>
           <div id="invite-result" class="device-invite-result" hidden>
             <b id="invite-result-title">等待设备回连</b><p id="invite-result-status" role="status"></p>
@@ -628,6 +629,7 @@
               <button type="submit" class="primary" form="device-invite-form" id="create-invite-btn" hidden>生成邀请</button>
               <button type="submit" class="primary" form="wizard-relay-deploy-form" id="wizard-relay-deploy-submit" hidden>部署并连接</button>
               <button type="submit" class="primary" form="wizard-relay-form" id="wizard-relay-submit" hidden>验证并登记</button>
+              <button type="button" class="secondary" id="wizard-relay-retry" hidden>返回配置并重试</button>
               <button type="button" class="primary" id="wizard-done" hidden>完成</button>
             </div>
           </footer>

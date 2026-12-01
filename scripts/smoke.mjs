@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 const root = mkdtempSync(join(tmpdir(), "magterm-smoke-"));
 const bin = resolve("bin/magterm");
 const version = execFileSync(bin, ["--version"], {encoding:"utf8"}).trim();
+assert.equal(execFileSync(bin,["relay","--capabilities"],{encoding:"utf8"}).trim(),"managed-tls-v1");
 const a = join(root, "alpha"), b = join(root, "beta"), remDir = join(root, "remote-ws");
 mkdirSync(a); mkdirSync(b); mkdirSync(remDir);
 
@@ -519,6 +520,16 @@ try {
       // Native browser validation blocks the unsafe port before any SSH.
       assert.equal(await page.locator("#wizard-relay-port").evaluate(el=>el.checkValidity()),false);
       await page.locator("#wizard-relay-port").fill("18444");
+      // Real API and SSH connection to deliberately closed loopback port.
+      await page.locator("#wizard-relay-ssh").fill("127.0.0.1");
+      await page.locator("#wizard-relay-ssh-port").fill("1");
+      await page.locator("#wizard-relay-deploy-submit").click();
+      await page.locator("#wizard-relay-retry").waitFor();
+      assert.equal(await page.locator("#wizard-relay-log li").count(),2);
+      assert.equal(await page.locator('#wizard-relay-log [data-state="failed"]').count(),1);
+      assert.equal(await page.locator("#wizard-error").isVisible(),true);
+      await page.locator("#wizard-relay-retry").click();
+      assert.equal(await page.locator("#wizard-relay-ssh").inputValue(),"127.0.0.1");
       await page.locator("#wizard-back").click();
       assert.equal(await page.locator('[data-device-route="register-relay"]').isVisible(),true);
       await page.locator('[data-device-route="register-relay"]').click();

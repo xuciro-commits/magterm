@@ -1844,3 +1844,13 @@ button.quiet:active:not(:disabled),
 
 #wizard-gateway-kind{margin-top:20px}
 #wizard-gateway-kind h4{font-size:13px;color:var(--fg-2)}
+
+/* Actual deployment events, with bounded width and scroll via wizard body. */
+.wizard-relay-log{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.relay-log-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;gap:9px;padding:9px 11px;font-size:12px;border-bottom:1px solid var(--line-2)}
+.relay-log-row:last-child{border-bottom:0}
+.relay-log-icon{color:var(--muted);font-weight:700;text-align:center}
+.relay-log-row[data-state=ok] .relay-log-icon{color:var(--green)}
+.relay-log-row[data-state=running]{background:var(--pill)}
+.relay-log-row[data-state=failed] .relay-log-icon{color:var(--red)}
+.relay-log-time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:11px}

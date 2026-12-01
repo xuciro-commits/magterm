@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -97,7 +98,9 @@ func relayDeployScript(port int) string {
 	return "sh -s -- " + shellWord(engine.Version) + " " + shellWord(strconv.Itoa(port)) + " " + shellWord(pub) + " <<'MAGTERM_RELAY_INSTALL'\n" + `set -eu
 umask 077
 version="$1"; port="$2"; release_key="$3"
+step(){ printf 'MAGTERM_STEP:%s\n' "$1"; }
 fail(){ printf 'MAGTERM_ERROR:%s\n' "$1"; exit 1; }
+step ssh
 [ "$(uname -s)" = Linux ] || fail "仅支持 Linux systemd 公网服务器"
 [ "$(id -u)" = 0 ] || fail "安装系统服务需要已有管理员 SSH 账号（root）"
 command -v systemctl >/dev/null || fail "服务器未运行 systemd"
@@ -132,9 +135,11 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 UNIT
+step environment
 if [ -e "$unit" ]; then
  cmp -s "$tmp/unit" "$unit" || fail "已有不同的 Magterm 中继配置；不会覆盖，请检查现有服务"
  [ -x "$dir/magterm" ] || fail "已有中继服务但二进制缺失，请检查服务"
+ step reuse
  # Reuse the installed identity and service on retries; never restart live connections.
  systemctl is-enabled --quiet magterm-relay.service || systemctl enable magterm-relay.service
  systemctl is-active --quiet magterm-relay.service || systemctl start magterm-relay.service
@@ -144,10 +149,12 @@ else
   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$dir/.managed-install" ] && [ "$(cat "$dir/.managed-install")" = "magterm-personal-relay-v1" ] || fail "已有未知安装目录，不覆盖"
  fi
  if ss -H -lnt "sport = :$port" | grep -q .; then fail "目标端口已被占用，不会覆盖现有服务"; fi
+ step download
  base="https://github.com/xuciro-commits/magterm/releases/download/v$version"
  asset="magterm-linux-$arch.tar.gz"
  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 "$base/$asset" -o "$tmp/$asset" || fail "服务器无法下载正式发行制品"
  for f in SHA256SUMS.txt SHA256SUMS.sig; do curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/$f" -o "$tmp/$f" || fail "无法下载签名清单"; done
+ step verify
  printf '%s\n' "$release_key" > "$tmp/release.pub"
  openssl dgst -sha256 -verify "$tmp/release.pub" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS.txt" >/dev/null || fail "发行签名无效"
  [ "$(head -n 1 "$tmp/SHA256SUMS.txt")" = "# magterm release v$version" ] || fail "发行版本签名不匹配"
@@ -155,17 +162,20 @@ else
  [ "${#expected}" = 64 ] && [ "$(sha256sum "$tmp/$asset" | awk '{print $1}')" = "$expected" ] || fail "发行制品校验失败"
  tar -xzf "$tmp/$asset" -C "$tmp" "magterm-linux-$arch/magterm"
  [ "$("$tmp/magterm-linux-$arch/magterm" --version)" = "$version" ] || fail "发行二进制版本不符"
- "$tmp/magterm-linux-$arch/magterm" relay --help 2>&1 | grep -q -- --tls-state || fail "当前发行版尚不支持自动 HTTPS"
+ [ "$("$tmp/magterm-linux-$arch/magterm" relay --capabilities)" = managed-tls-v1 ] || fail "签名发行制品缺少自动 HTTPS 能力，请检查发行版本"
+ step install
  install -d -m 0755 "$dir"
  printf '%s\n' magterm-personal-relay-v1 > "$dir/.managed-install"
  install -m 0755 "$tmp/magterm-linux-$arch/magterm" "$dir/magterm"
  install -m 0644 "$tmp/unit" "$unit"
  systemctl daemon-reload
+ step service
  systemctl enable --now magterm-relay.service || fail "中继服务启动失败；已保留安装，供检查和重试"
 fi
 i=0
 while [ "$i" -lt 30 ]; do
  if systemctl is-active --quiet magterm-relay.service && [ -s "$state/identity/public-pin" ]; then
+  step identity
   printf 'MAGTERM_PIN:%s\n' "$(cat "$state/identity/public-pin")"
   exit 0
  fi
@@ -176,7 +186,14 @@ MAGTERM_RELAY_INSTALL
 `
 }
 
-func (s Server) deployRelay(ctx context.Context, v relayDeployInput) (string, error) {
+func (s Server) deployRelay(ctx context.Context, v relayDeployInput, report ...func(string)) (string, error) {
+	emit := func(stage string) {
+		for _, fn := range report {
+			if fn != nil {
+				fn(stage)
+			}
+		}
+	}
 	if !relayDeployMu.TryLock() {
 		return "", errors.New("已有公网中继部署正在运行")
 	}
@@ -187,6 +204,7 @@ func (s Server) deployRelay(ctx context.Context, v relayDeployInput) (string, er
 	if v.Port < 1024 || v.Port > 65535 {
 		return "", errors.New("中继端口必须在 1024–65535")
 	}
+	emit("resolve")
 	n, e := relayDeployTarget(s, v)
 	if e != nil {
 		return "", e
@@ -195,7 +213,15 @@ func (s Server) deployRelay(ctx context.Context, v relayDeployInput) (string, er
 	if e != nil {
 		return "", e
 	}
-	out, e := runSSHSetupOutput(ctx, n, v.Password, relayDeployScript(v.Port), true)
+	emit("connecting")
+	out, e := runSSHSetupOutput(ctx, n, v.Password, relayDeployScript(v.Port), true, func(line string) {
+		if code, ok := strings.CutPrefix(line, "MAGTERM_STEP:"); ok {
+			switch code {
+			case "ssh", "environment", "reuse", "download", "verify", "install", "service", "identity":
+				emit(code)
+			}
+		}
+	})
 	if e != nil {
 		for _, line := range strings.Split(out, "\n") {
 			if strings.HasPrefix(line, "MAGTERM_ERROR:") {
@@ -224,13 +250,16 @@ func (s Server) deployRelay(ctx context.Context, v relayDeployInput) (string, er
 			return "", errors.New("中继公钥已变化；不会自动替换现有信任")
 		}
 	}
+	emit("public")
 	if e = checkRelay(ctx, addr); e != nil {
 		return "", fmt.Errorf("服务器已部署，但 %s:%d 未通过 HTTPS 身份及可达性验证；请检查云安全组、防火墙或公网地址后重试。已保留服务，未更改中继配置", host, v.Port)
 	}
+	emit("register")
 	saved, e := s.persistRelayAddress(addr)
 	if e != nil {
 		return "", errors.New("中继已通过公网验证，但本机保存配置失败；请重试")
 	}
+	emit("done")
 	return saved, nil
 }
 
@@ -249,6 +278,27 @@ func (s Server) registerRelayDeploy(mux *http.ServeMux) {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(250 * time.Second))
 		ctx, cancel := context.WithTimeout(r.Context(), 240*time.Second)
 		defer cancel()
+		if r.Header.Get("Accept") == "application/x-ndjson" {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("Cache-Control", "no-store")
+			enc := json.NewEncoder(w)
+			ctrl := http.NewResponseController(w)
+			send := func(v map[string]any) {
+				if ctx.Err() == nil {
+					if enc.Encode(v) != nil || ctrl.Flush() != nil {
+						cancel()
+					}
+				}
+			}
+			addr, e := s.deployRelay(ctx, v, func(stage string) { send(map[string]any{"stage": stage}) })
+			if e != nil {
+				_ = enc.Encode(map[string]any{"error": e.Error()})
+				_ = ctrl.Flush()
+				return
+			}
+			send(map[string]any{"address": addr, "online": true})
+			return
+		}
 		addr, e := s.deployRelay(ctx, v)
 		respond(w, map[string]any{"address": addr, "online": e == nil}, e)
 	}))
