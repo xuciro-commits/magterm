@@ -1,0 +1,225 @@
+import base64,fcntl,hashlib,json,os,platform,pty,select,signal,socket,ssl,struct,subprocess,sys,tempfile,termios,threading,time,urllib.parse
+
+CFG=json.loads(CFG_JSON)
+JOBS,LOCK={},threading.Lock()
+HOME=os.path.expanduser("~") or "/tmp"
+SHELL=os.environ.get("SHELL") or "/bin/sh"
+
+def dial_upgrade(url_str,path,proto,hdrs):
+ u=urllib.parse.urlparse(url_str.split("#")[0])
+ tls_on=u.scheme in ("https","wss")
+ host,port=u.hostname,u.port or (443 if tls_on else 80)
+ s=socket.create_connection((host,port),timeout=10)
+ if tls_on:
+  c=ssl.create_default_context()
+  if "#" in url_str: c.check_hostname=False; c.verify_mode=ssl.CERT_NONE
+  s=c.wrap_socket(s,server_hostname=host)
+ req=f"GET {path} HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: {proto}\r\nConnection: Upgrade\r\n"
+ for k,v in hdrs.items(): req+=f"{k}: {v}\r\n"
+ s.sendall((req+"\r\n").encode())
+ buf=b""
+ while b"\r\n\r\n" not in buf:
+  ch=s.recv(1)
+  if not ch: raise EOFError("closed")
+  buf+=ch
+ head,rest=buf.split(b"\r\n\r\n",1)
+ if b" 101 " not in head.split(b"\r\n")[0]: raise RuntimeError(head.decode("utf-8","ignore"))
+ s.settimeout(None)
+ return s,rest
+
+def make_e2ee_ctx():
+ d=tempfile.mkdtemp(prefix="mt_")
+ cert_p,key_p=os.path.join(d,"c.pem"),os.path.join(d,"k.pem")
+ open(cert_p,"w").write(CFG["ec"]); open(key_p,"w").write(CFG["ek"])
+ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ ctx.load_cert_chain(cert_p,key_p)
+ ctx.load_verify_locations(cadata=CFG["cp"])
+ ctx.verify_mode=ssl.CERT_REQUIRED
+ os.remove(cert_p); os.remove(key_p); os.rmdir(d)
+ return ctx
+
+E2EE_CTX=make_e2ee_ctx()
+
+class Job:
+ def __init__(self,jid,persistent=False,use_pty=False,cwd=None):
+  self.id,self.persistent,self.pty,self.state=jid,persistent,use_pty,"running"
+  self.buf,self.cond,self.exit_code,self.proc,self.master=bytearray(),threading.Condition(),None,None,None
+  self.cwd=cwd or HOME
+ def append(self,data):
+  with self.cond: self.buf.extend(data); self.cond.notify_all()
+ def finish(self,code):
+  with self.cond: self.exit_code=code; self.state="succeeded" if code==0 else "failed"; self.cond.notify_all()
+
+def set_winsz(fd,rows,cols):
+ if rows and cols:
+  try: fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,0,0))
+  except Exception: pass
+
+def start_job(args,persistent=False):
+ jid=os.urandom(12).hex()
+ cwd=args.get("cwd") or HOME
+ if cwd.startswith("~/"): cwd=os.path.join(HOME,cwd[2:])
+ elif cwd=="~": cwd=HOME
+ use_pty=bool(args.get("pty",persistent))
+ j=Job(jid,persistent,use_pty,cwd)
+ env=os.environ.copy(); env.update(args.get("env") or {})
+ cmd=args.get("command") or ""
+ argv=args.get("argv") or ([SHELL,"-lc",cmd] if cmd else [SHELL,"-i"])
+ if use_pty:
+  m,sl=pty.openpty()
+  set_winsz(m,args.get("rows") or 36,args.get("cols") or 120)
+  p=subprocess.Popen(argv,stdin=sl,stdout=sl,stderr=sl,cwd=cwd,env=env,start_new_session=True)
+  os.close(sl); j.master=m; j.proc=p
+  def rdr():
+   while True:
+    try:
+     d=os.read(m,8192)
+     if not d: break
+     j.append(d)
+    except OSError: break
+   code=p.wait(); os.close(m); j.finish(code)
+  threading.Thread(target=rdr,daemon=True).start()
+ else:
+  p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,cwd=cwd,env=env,start_new_session=True)
+  j.proc=p
+  inp=args.get("stdin")
+  if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"])
+  elif inp is not None: inp=inp.encode()
+  if inp: p.stdin.write(inp); p.stdin.flush()
+  if not args.get("keep_stdin"): p.stdin.close()
+  def rdr():
+   while True:
+    d=p.stdout.read(8192)
+    if not d: break
+    j.append(d)
+   j.finish(p.wait())
+  threading.Thread(target=rdr,daemon=True).start()
+ with LOCK: JOBS[jid]=j
+ return j
+
+def wait_job(j,cursor,wait_ms,settle=0.0):
+ end=time.time()+(wait_ms/1000.0)
+ with j.cond:
+  while j.state=="running" and len(j.buf)<=cursor and time.time()<end:
+   j.cond.wait(timeout=max(0.02,end-time.time()))
+  if settle>0 and j.state=="running":
+   quiet=min(end,time.time()+settle)
+   while j.state=="running" and time.time()<quiet:
+    prev=len(j.buf)
+    j.cond.wait(timeout=max(0.01,quiet-time.time()))
+    if len(j.buf)>prev: quiet=min(end,time.time()+0.05)
+  chunk=bytes(j.buf[cursor:cursor+262144])
+  nxt=cursor+len(chunk)
+  return j.state,j.exit_code,chunk,nxt,len(j.buf)>nxt
+
+def handle_tool(tool,args):
+ if tool=="exec":
+  j=start_job(args,False)
+  wms=min(int(args.get("yield_ms") or args.get("wait_ms") or 15000),20000)
+  end=time.time()+(wms/1000.0)
+  with j.cond:
+   while j.state=="running" and time.time()<end: j.cond.wait(timeout=max(0.02,end-time.time()))
+   raw=bytes(j.buf[:524288])
+  if j.state=="running":
+   return {"text":f"state=running job={j.id} next_cursor={len(raw)}\n"+raw.decode("utf-8","replace")}
+  return {"text":f"exit={j.exit_code} job={j.id}\n"+raw.decode("utf-8","replace"),"is_error":j.exit_code!=0}
+ if tool=="session":
+  act=args.get("action") or "open"
+  if act=="open":
+   j=start_job(args,True); time.sleep(0.05)
+   return {"text":f"session={j.id} state={j.state}"}
+  if act=="list":
+   with LOCK: rows=[f"session={x.id} state={x.state}" for x in JOBS.values() if x.persistent and x.state=="running"]
+   return {"text":"\n".join(rows) or "no active sessions"}
+  with LOCK: j=JOBS.get(args.get("id") or "")
+  if not j: return {"text":"session not found","is_error":True}
+  if act=="resize":
+   if j.master: set_winsz(j.master,args.get("rows") or 36,args.get("cols") or 120)
+   return {"text":f"session={j.id} resized"}
+  if act=="close":
+   try: os.killpg(j.proc.pid,signal.SIGTERM)
+   except Exception: pass
+   return {"text":f"session={j.id} closed"}
+  if act=="exec":
+   cur=len(j.buf); cmd=(args.get("command") or "")+"\n"
+   if j.master: os.write(j.master,cmd.encode())
+   _,_,chunk,nxt,_=wait_job(j,cur,int(args.get("yield_ms") or 1500),0.08)
+   return {"text":f"session={j.id} next_cursor={nxt}\n"+chunk.decode("utf-8","replace")}
+ if tool=="io":
+  with LOCK: j=JOBS.get(args.get("id") or "")
+  if not j: return {"text":"job not found","is_error":True}
+  sig=args.get("signal")
+  if sig and hasattr(signal,sig):
+   try: os.killpg(j.proc.pid,getattr(signal,sig))
+   except Exception: pass
+  inp=args.get("stdin")
+  if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"])
+  elif inp is not None: inp=inp.encode()
+  if inp:
+   if j.master: os.write(j.master,inp)
+   elif j.proc.stdin: j.proc.stdin.write(inp); j.proc.stdin.flush()
+  if args.get("eof") and not j.master and j.proc.stdin: j.proc.stdin.close()
+  cur=int(args.get("cursor") or 0)
+  st,ec,chunk,nxt,more=wait_job(j,cur,int(args.get("yield_ms") or 2000))
+  return {"text":f"state={st} exit={ec} cursor={cur} next_cursor={nxt} more={str(more).lower()}\n"+chunk.decode("utf-8","replace")}
+ if tool=="jobs":
+  with LOCK: rows=[f"id={x.id} state={x.state} persistent={x.persistent}" for x in JOBS.values()]
+  return {"text":"\n".join(rows) or "no jobs"}
+ return {"text":"ok"}
+
+def serve_stream(sid):
+ try:
+  raw,_=dial_upgrade(CFG["gw"],"/v2/bridge","magterm-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid})
+  ss=E2EE_CTX.wrap_socket(raw,server_side=True)
+  if "fp_"+hashlib.sha256(ss.getpeercert(True)).hexdigest()!=CFG["cf"]: ss.close(); return
+  buf=b""
+  while b"\r\n\r\n" not in buf:
+   d=ss.recv(8192)
+   if not d: ss.close(); return
+   buf+=d
+  head,body=buf.split(b"\r\n\r\n",1)
+  lines=head.decode("utf-8","ignore").split("\r\n")
+  _,path,_=lines[0].split(" ",2)
+  clen=0
+  for ln in lines[1:]:
+   if ln.lower().startswith("content-length:"): clen=int(ln.split(":",1)[1].strip())
+  while len(body)<clen:
+   d=ss.recv(8192)
+   if not d: break
+   body+=d
+  path=path.split("?",1)[0]
+  if path=="/api/v1/runtime":
+   out={"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"cpus":os.cpu_count() or 1,"shell":SHELL,"version":"py-agent","max_active":32}
+  elif path=="/api/v1/workspaces":
+   out=[{"name":"remote","root":HOME}]
+  elif path.startswith("/api/v1/tools/"):
+   out=handle_tool(path.rsplit("/",1)[1],json.loads(body.decode() or "{}"))
+  else: out={"status":"ok"}
+  payload=json.dumps(out).encode()
+  ss.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+str(len(payload)).encode()+b"\r\n\r\n"+payload)
+  ss.close()
+ except Exception: pass
+
+while True:
+ try:
+  s,rest=dial_upgrade(CFG["gw"],"/v2/agent","magterm-agent",{})
+  f=s.makefile("rb")
+  _ch=json.loads(rest.split(b"\n",1)[0] if b"\n" in rest else f.readline())
+  reg={"node_id":CFG["id"],"name":CFG["n"],"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"ticket":CFG["t"],"proof_sig":CFG["k"]}
+  s.sendall((json.dumps(reg)+"\n").encode())
+  ack=json.loads(f.readline())
+  if ack.get("error"): os._exit(1)
+  stop=threading.Event()
+  def hb():
+   while not stop.wait(20):
+    try: s.sendall((json.dumps({"type":"ping"})+"\n").encode())
+    except Exception: break
+  threading.Thread(target=hb,daemon=True).start()
+  while True:
+   ln=f.readline()
+   if not ln: break
+   m=json.loads(ln)
+   if m.get("type")=="revoke": stop.set(); s.close(); os._exit(0)
+   if m.get("type")=="open_stream": threading.Thread(target=serve_stream,args=(m["stream_id"],),daemon=True).start()
+  stop.set(); s.close()
+ except Exception: time.sleep(2)

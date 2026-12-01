@@ -409,7 +409,14 @@ func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 				if err != nil {
 					return nil, err
 				}
-				conn, _, err := relay.DialAgentE2EE(ctx, n.URL, ctrlKey, n.SSHConfig, n.SSHIdentity)
+				var ctrlTLS relay.Identity
+				if strings.HasPrefix(n.SSHIdentity, "fp_") {
+					ctrlTLS, err = s.ControllerTLS()
+					if err != nil {
+						return nil, err
+					}
+				}
+				conn, _, err := relay.DialAgentE2EEWithTLS(ctx, n.URL, ctrlKey, ctrlTLS, n.SSHConfig, n.SSHIdentity)
 				return conn, err
 			},
 		}

@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,10 +11,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -104,8 +110,12 @@ func verifyPinnedFingerprint(expectedPin string) func([][]byte, [][]*x509.Certif
 // WrapServerE2EE establishes a mutual-auth TLS 1.3 E2EE session (Endpoint side)
 // over an untrusted relay stream, pinning the Controller's certificate fingerprint.
 func WrapServerE2EE(conn net.Conn, self Identity, expectedControllerFP string) (*tls.Conn, error) {
+	minVer := uint16(tls.VersionTLS13)
+	if strings.HasPrefix(expectedControllerFP, "fp_") {
+		minVer = tls.VersionTLS12
+	}
 	cfg := &tls.Config{
-		MinVersion:            tls.VersionTLS13,
+		MinVersion:            minVer,
 		MaxVersion:            tls.VersionTLS13,
 		Certificates:          []tls.Certificate{self.Cert},
 		ClientAuth:            tls.RequireAnyClientCert,
@@ -122,8 +132,12 @@ func WrapServerE2EE(conn net.Conn, self Identity, expectedControllerFP string) (
 // WrapClientE2EE establishes a mutual-auth TLS 1.3 E2EE session (Controller side)
 // over an untrusted relay stream, pinning the Endpoint's certificate fingerprint or PublicKeyID.
 func WrapClientE2EE(conn net.Conn, self Identity, expectedEndpointPin string) (*tls.Conn, error) {
+	minVer := uint16(tls.VersionTLS13)
+	if strings.HasPrefix(expectedEndpointPin, "fp_") {
+		minVer = tls.VersionTLS12
+	}
 	cfg := &tls.Config{
-		MinVersion:            tls.VersionTLS13,
+		MinVersion:            minVer,
 		MaxVersion:            tls.VersionTLS13,
 		Certificates:          []tls.Certificate{self.Cert},
 		InsecureSkipVerify:    true, // Verified strictly via VerifyPeerCertificate SHA-256 / Ed25519 pin
@@ -135,4 +149,76 @@ func WrapClientE2EE(conn net.Conn, self Identity, expectedEndpointPin string) (*
 		return nil, err
 	}
 	return tc, nil
+}
+
+// GenerateP256PEM generates a universal ECDSA P-256 TLS keypair (compatible with Go, OpenSSL, LibreSSL, and Node.js).
+func GenerateP256PEM(commonName string) (certPEM, keyPEM []byte, fp string, id Identity, err error) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, "", Identity{}, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, nil, "", Identity{}, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             time.Now().Add(-5 * time.Minute),
+		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return nil, nil, "", Identity{}, err
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, nil, "", Identity{}, err
+	}
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	sum := sha256.Sum256(der)
+	fp = "fp_" + hex.EncodeToString(sum[:])
+	id = Identity{
+		Cert:        tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv},
+		Fingerprint: fp,
+	}
+	return certPEM, keyPEM, fp, id, nil
+}
+
+func IdentityFromPEM(certPEM, keyPEM []byte) (Identity, error) {
+	c, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil || len(c.Certificate) == 0 {
+		return Identity{}, fmt.Errorf("invalid PEM keypair: %w", err)
+	}
+	sum := sha256.Sum256(c.Certificate[0])
+	return Identity{Cert: c, Fingerprint: "fp_" + hex.EncodeToString(sum[:])}, nil
+}
+
+func LoadOrCreateP256Identity(path, commonName string) (Identity, error) {
+	if raw, err := os.ReadFile(path); err == nil {
+		var saved struct {
+			Cert string `json:"cert"`
+			Key  string `json:"key"`
+		}
+		if json.Unmarshal(raw, &saved) == nil {
+			if id, err := IdentityFromPEM([]byte(saved.Cert), []byte(saved.Key)); err == nil {
+				return id, nil
+			}
+		}
+	}
+	cPEM, kPEM, _, id, err := GenerateP256PEM(commonName)
+	if err != nil {
+		return Identity{}, err
+	}
+	if path != "" {
+		_ = os.MkdirAll(filepath.Dir(path), 0700)
+		raw, _ := json.Marshal(map[string]string{"cert": string(cPEM), "key": string(kPEM)})
+		_ = os.WriteFile(path, raw, 0600)
+	}
+	return id, nil
 }

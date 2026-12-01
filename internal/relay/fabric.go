@@ -161,7 +161,11 @@ func ParseAndVerifyJoinTicket(encoded string, checkExpiry bool) (JoinTicket, err
 	if !ed25519.Verify(ed25519.PublicKey(pubBytes), t.canonicalPayload(), sigBytes) {
 		return JoinTicket{}, errors.New("join ticket signature verification failed")
 	}
-	if ep, e := hex.DecodeString(t.EndpointPub); e != nil || len(ep) != ed25519.PublicKeySize || t.Version != 1 {
+	if strings.HasPrefix(t.EndpointPub, "sh_") {
+		if h, e := hex.DecodeString(strings.TrimPrefix(t.EndpointPub, "sh_")); e != nil || len(h) != 32 || t.Version != 1 {
+			return JoinTicket{}, errors.New("invalid bound endpoint secret hash")
+		}
+	} else if ep, e := hex.DecodeString(t.EndpointPub); e != nil || len(ep) != ed25519.PublicKeySize || t.Version != 1 {
 		return JoinTicket{}, errors.New("invalid bound endpoint identity")
 	}
 	if (checkExpiry || t.Mode == "enroll" || t.Mode == "assist") && (t.ExpiresAt <= 0 || time.Now().Unix() >= t.ExpiresAt) {

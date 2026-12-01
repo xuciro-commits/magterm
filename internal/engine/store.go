@@ -1011,3 +1011,7 @@ func (s *Store) SetRelayAddress(addr string) error {
 	}
 	return privateFile(p, []byte(norm+"\n"))
 }
+
+func (s *Store) ControllerTLS() (relay.Identity, error) {
+	return relay.LoadOrCreateP256Identity(filepath.Join(s.Dir, "fabric_tls.json"), "magterm-controller")
+}

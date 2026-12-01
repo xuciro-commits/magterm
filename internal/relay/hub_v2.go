@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -330,22 +331,33 @@ func (h *Hub) serveAgentControl(conn net.Conn, initialReader *bufio.Reader) {
 		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "assist lease expired"})
 		return
 	}
-	// Verify Endpoint proof-of-possession signature over (ctrl_pub | node_id | ticket_sig)
-	epPubBytes, err := hex.DecodeString(strings.TrimSpace(reg.EPPubHex))
-	if err != nil || len(epPubBytes) != ed25519.PublicKeySize {
-		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid endpoint pubkey"})
-		return
-	}
-	epKey, err := parseEndpointPubIdentity(epPubBytes)
-	if err != nil || epKey.NodeID != reg.NodeID || epKey.PubHex != ticket.EndpointPub {
-		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint node_id mismatch"})
-		return
-	}
-	proofBytes, err := hex.DecodeString(strings.TrimSpace(reg.ProofSig))
-	proofMsg := []byte("mtagent-v1|" + ticket.CtrlPub + "|" + reg.NodeID + "|" + ticket.Sig + "|" + challenge)
-	if err != nil || len(proofBytes) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(epPubBytes), proofMsg, proofBytes) {
-		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint proof signature invalid"})
-		return
+	if strings.HasPrefix(ticket.EndpointPub, "sh_") {
+		wantHash := strings.TrimPrefix(ticket.EndpointPub, "sh_")
+		wantNodeID := "nd_" + wantHash[:16]
+		secretBytes, err := hex.DecodeString(strings.TrimSpace(reg.ProofSig))
+		sum := sha256Sum(secretBytes)
+		gotHash := hex.EncodeToString(sum[:])
+		if err != nil || len(secretBytes) != 32 || reg.NodeID != wantNodeID || subtle.ConstantTimeCompare([]byte(gotHash), []byte(wantHash)) != 1 {
+			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint token proof invalid"})
+			return
+		}
+	} else {
+		epPubBytes, err := hex.DecodeString(strings.TrimSpace(reg.EPPubHex))
+		if err != nil || len(epPubBytes) != ed25519.PublicKeySize {
+			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid endpoint pubkey"})
+			return
+		}
+		epKey, err := parseEndpointPubIdentity(epPubBytes)
+		if err != nil || epKey.NodeID != reg.NodeID || epKey.PubHex != ticket.EndpointPub {
+			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint node_id mismatch"})
+			return
+		}
+		proofBytes, err := hex.DecodeString(strings.TrimSpace(reg.ProofSig))
+		proofMsg := []byte("mtagent-v1|" + ticket.CtrlPub + "|" + reg.NodeID + "|" + ticket.Sig + "|" + challenge)
+		if err != nil || len(proofBytes) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(epPubBytes), proofMsg, proofBytes) {
+			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint proof signature invalid"})
+			return
+		}
 	}
 
 	if ticket.Mode == "enroll" || ticket.Mode == "assist" {
@@ -487,10 +499,32 @@ func DialAgentE2EE(ctx context.Context, gatewayURL string, ctrlKey FabricKey, no
 	if err != nil {
 		return nil, 0, err
 	}
-	ctrlID, err := ctrlKey.TLSIdentity("magterm-controller")
+	return DialAgentE2EEWithIdentity(ctx, gatewayURL, ctrlKey, Identity{}, nodeID, expectedEPPubID, rawConn)
+}
+
+func DialAgentE2EEWithTLS(ctx context.Context, gatewayURL string, ctrlKey FabricKey, ctrlTLS Identity, nodeID, expectedEPPubID string) (net.Conn, int64, error) {
+	pub, ts, sig := SignControllerAuth(ctrlKey, "bridge:"+nodeID)
+	rawConn, err := dialUpgradeWithHeaders(ctx, gatewayURL, "/v2/bridge", "magterm-bridge", map[string]string{
+		"X-Magterm-Role":     "controller",
+		"X-Magterm-Ctrl-Pub": pub,
+		"X-Magterm-Target":   nodeID,
+		"X-Magterm-Ts":       ts,
+		"X-Magterm-Sig":      sig,
+	})
 	if err != nil {
-		_ = rawConn.Close()
 		return nil, 0, err
+	}
+	return DialAgentE2EEWithIdentity(ctx, gatewayURL, ctrlKey, ctrlTLS, nodeID, expectedEPPubID, rawConn)
+}
+
+func DialAgentE2EEWithIdentity(_ context.Context, _ string, ctrlKey FabricKey, ctrlID Identity, _ string, expectedEPPubID string, rawConn net.Conn) (net.Conn, int64, error) {
+	var err error
+	if len(ctrlID.Cert.Certificate) == 0 {
+		ctrlID, err = ctrlKey.TLSIdentity("magterm-controller")
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, 0, err
+		}
 	}
 	t0 := time.Now()
 	_ = rawConn.SetDeadline(time.Now().Add(6 * time.Second))
@@ -713,6 +747,146 @@ func runSingleAgentControlSession(
 				defer e2eeConn.Close()
 				_ = serveStream(ctx, e2eeConn)
 			}(streamID)
+		}
+	}
+}
+
+// RunUniversalAgent connects an Endpoint using a universal P-256 + token-bound JoinTicket.
+func RunUniversalAgent(
+	ctx context.Context,
+	nodeID string,
+	tokenHex string,
+	selfTLS Identity,
+	ctrlExpectedFP string,
+	encodedTicket string,
+	displayName, hostname, osName, archName string,
+	serveStream func(context.Context, net.Conn) error,
+	onRevoke func(),
+) error {
+	ticket, err := ParseAndVerifyJoinTicket(encodedTicket, false)
+	if err != nil {
+		return err
+	}
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		conn, dErr := dialUpgradeWithHeaders(dialCtx, ticket.Gateway, "/v2/agent", "magterm-agent", nil)
+		cancel()
+		if dErr != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(backoff):
+				if backoff < 8*time.Second {
+					backoff *= 2
+				}
+				continue
+			}
+		}
+		enc := json.NewEncoder(conn)
+		sc := bufio.NewScanner(conn)
+		sc.Buffer(make([]byte, 64*1024), 512*1024)
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if !sc.Scan() {
+			_ = conn.Close()
+			continue
+		}
+		reg := AgentRegistration{
+			NodeID:   nodeID,
+			Name:     displayName,
+			Hostname: hostname,
+			OS:       osName,
+			Arch:     archName,
+			Mode:     ticket.Mode,
+			Ticket:   encodedTicket,
+			ProofSig: tokenHex,
+		}
+		_ = enc.Encode(reg)
+		if !sc.Scan() {
+			_ = conn.Close()
+			continue
+		}
+		_ = conn.SetDeadline(time.Time{})
+		var ack AgentControlMsg
+		if json.Unmarshal(sc.Bytes(), &ack) != nil || ack.Error != "" {
+			_ = conn.Close()
+			if strings.Contains(ack.Error, "invalid") || strings.Contains(ack.Error, "expired") {
+				if onRevoke != nil {
+					onRevoke()
+				}
+				return errors.New(ack.Error)
+			}
+			time.Sleep(backoff)
+			continue
+		}
+		backoff = time.Second
+		done := make(chan struct{})
+		var writeMu sync.Mutex
+		go func() {
+			ticker := time.NewTicker(20 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					_ = conn.Close()
+					return
+				case <-done:
+					return
+				case <-ticker.C:
+					writeMu.Lock()
+					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+					_ = enc.Encode(AgentControlMsg{Type: "ping", Ts: time.Now().UnixMilli()})
+					_ = conn.SetWriteDeadline(time.Time{})
+					writeMu.Unlock()
+				}
+			}
+		}()
+		revoked := false
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(50 * time.Second))
+			if !sc.Scan() {
+				break
+			}
+			var msg AgentControlMsg
+			if json.Unmarshal(sc.Bytes(), &msg) != nil {
+				break
+			}
+			if msg.Type == "revoke" {
+				revoked = true
+				break
+			}
+			if msg.Type == "open_stream" {
+				go func(sid string) {
+					dCtx, c := context.WithTimeout(ctx, 12*time.Second)
+					rawStream, err := dialUpgradeWithHeaders(dCtx, ticket.Gateway, "/v2/bridge", "magterm-bridge", map[string]string{
+						"X-Magterm-Role":   "endpoint",
+						"X-Magterm-Stream": sid,
+					})
+					c()
+					if err != nil {
+						return
+					}
+					_ = rawStream.SetDeadline(time.Now().Add(6 * time.Second))
+					e2eeConn, err := WrapServerE2EE(rawStream, selfTLS, ctrlExpectedFP)
+					if err != nil {
+						return
+					}
+					_ = e2eeConn.SetDeadline(time.Time{})
+					defer e2eeConn.Close()
+					_ = serveStream(ctx, e2eeConn)
+				}(msg.StreamID)
+			}
+		}
+		close(done)
+		_ = conn.Close()
+		if revoked {
+			if onRevoke != nil {
+				onRevoke()
+			}
+			return nil
 		}
 	}
 }
