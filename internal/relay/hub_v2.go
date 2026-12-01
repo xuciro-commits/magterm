@@ -462,6 +462,15 @@ func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKe
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("relay revoke HTTP %d", resp.StatusCode)
+	}
+	var ack struct {
+		Revoked bool `json:"revoked"`
+	}
+	if e := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&ack); e != nil || !ack.Revoked {
+		return errors.New("relay did not acknowledge revoke")
+	}
 	return nil
 }
 

@@ -337,6 +337,24 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS topology_cache(gateway TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,views TEXT NOT NULL,created INTEGER NOT NULL);
  CREATE TRIGGER IF NOT EXISTS topology_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM topology_cache WHERE gateway=OLD.name; END;
  CREATE TABLE IF NOT EXISTS relay_devices(name TEXT PRIMARY KEY,role TEXT NOT NULL,address TEXT NOT NULL,controller_seed TEXT NOT NULL,endpoint_id TEXT NOT NULL,endpoint_pin TEXT NOT NULL,binding TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL,next_id TEXT NOT NULL DEFAULT '',next_pin TEXT NOT NULL DEFAULT '',activation_ticket TEXT NOT NULL DEFAULT '',pending_binding TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS relay_revocations(controller_seed TEXT NOT NULL,endpoint_id TEXT NOT NULL,endpoint_pin TEXT NOT NULL,address TEXT NOT NULL,name TEXT NOT NULL,created INTEGER NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(controller_seed,endpoint_id));
+ CREATE INDEX IF NOT EXISTS relay_revocations_due ON relay_revocations(next_attempt,created);
+ CREATE TRIGGER IF NOT EXISTS relay_owned_node_revoked BEFORE DELETE ON nodes
+ BEGIN INSERT OR IGNORE INTO relay_revocations(controller_seed,endpoint_id,endpoint_pin,address,name,created)
+ SELECT r.controller_seed,r.endpoint_id,r.endpoint_pin,r.address,r.name,CAST(strftime('%s','now') AS INTEGER)*1000
+ FROM relay_devices r JOIN callback_peers c ON c.name=r.name AND c.digest=r.binding
+ WHERE r.name=OLD.name AND r.binding<>'' AND c.assist_until=0;
+ END;
+ CREATE TRIGGER IF NOT EXISTS relay_owned_pending_revoked BEFORE DELETE ON device_invites WHEN OLD.lifetime='persistent'
+ BEGIN INSERT OR IGNORE INTO relay_revocations(controller_seed,endpoint_id,endpoint_pin,address,name,created)
+ SELECT controller_seed,next_id,next_pin,address,name,CAST(strftime('%s','now') AS INTEGER)*1000
+ FROM relay_devices WHERE name=OLD.name AND binding='' AND next_pin<>'';
+ END;
+ CREATE TRIGGER IF NOT EXISTS relay_owned_pending_reissued BEFORE UPDATE OF digest ON device_invites WHEN OLD.lifetime='persistent'
+ BEGIN INSERT OR IGNORE INTO relay_revocations(controller_seed,endpoint_id,endpoint_pin,address,name,created)
+ SELECT controller_seed,next_id,next_pin,address,name,CAST(strftime('%s','now') AS INTEGER)*1000
+ FROM relay_devices WHERE name=OLD.name AND binding='' AND next_pin<>'';
+ END;
  CREATE TRIGGER IF NOT EXISTS relay_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM relay_devices WHERE name=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS relay_invite_reissued AFTER UPDATE OF digest ON device_invites BEGIN DELETE FROM relay_devices WHERE name=OLD.name AND binding=''; END;
  CREATE TRIGGER IF NOT EXISTS relay_invite_deleted AFTER DELETE ON device_invites BEGIN DELETE FROM relay_devices WHERE name=OLD.name AND binding=''; END;

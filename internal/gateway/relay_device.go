@@ -177,6 +177,9 @@ func enrollRelayLinkPolicy(dir, raw, name, role, code string, policy engine.Assi
 		return e
 	}
 	if v, e := readDeviceLink(file); e == nil {
+		if linkRevoked(dir, v) {
+			return errors.New("此设备连接已撤销，请先断开旧连接再接受新邀请")
+		}
 		saved, err := v.AssistancePolicy.Normalize(v.Role)
 		want, pe := policy.Normalize(role)
 		if err == nil && pe == nil && v.Hub == raw && v.Name == name && v.Role == role && v.Enrolled && saved == want {
@@ -210,6 +213,11 @@ func runRelayEndpointHooks(ctx context.Context, v DeviceLink, dir, base, admin s
 	if e != nil {
 		return
 	}
+	if linkRevoked(dir, v) {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	host, _ := os.Hostname()
 	local := linkClient(35 * time.Second)
 	if hooks != nil {
@@ -229,6 +237,23 @@ func runRelayEndpointHooks(ctx context.Context, v DeviceLink, dir, base, admin s
 			return e
 		}
 		var result engine.CallbackResult
+		if c.Err() != nil || linkRevoked(dir, v) {
+			return json.NewEncoder(conn).Encode(engine.CallbackResult{ID: req.ID, Status: 403})
+		}
+		// Only the pinned end-to-end controller can send this request. Persist
+		// the revoked binding before acknowledging; ordinary relay acknowledgments
+		// alone are not proof that the target has processed a revocation.
+		if req.Method == "REVOKE" && req.Path == "/link" {
+			if e := persistLinkRevocation(dir, v); e != nil {
+				return e
+			}
+			e := json.NewEncoder(conn).Encode(engine.CallbackResult{ID: req.ID, Status: 200})
+			if hooks != nil {
+				hooks.stop()
+			}
+			cancel()
+			return e
+		}
 		if hooks != nil {
 			hooks.touch()
 		}

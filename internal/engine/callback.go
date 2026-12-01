@@ -196,7 +196,7 @@ func (s *Store) CallbackIdentity(name, secret string) (string, error) {
 		return "", ErrDenied
 	}
 	var d string
-	e := s.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND digest=? AND (assist_until=0 OR (assist_until>? AND last_seen>?))", name, digest(secret), time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&d)
+	e := s.DB.QueryRow("SELECT ni.id FROM callback_peers c JOIN node_identity ni ON ni.name=c.name WHERE c.name=? AND c.digest=? AND (c.assist_until=0 OR (c.assist_until>? AND c.last_seen>?))", name, digest(secret), time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&d)
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", ErrDenied
 	}
@@ -346,13 +346,13 @@ func (b *CallbackBroker) call(ctx context.Context, key string, r CallbackRequest
 }
 
 type callbackTransport struct {
-	store *Store
-	name  string
+	store          *Store
+	name, identity string
 }
 
 func (t callbackTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	var key string
-	e := t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND (assist_until=0 OR (assist_until>? AND last_seen>?))", t.name, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&key)
+	e := t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?) AND (assist_until=0 OR (assist_until>? AND last_seen>?))", t.name, t.name, t.identity, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&key)
 	if e != nil {
 		return nil, errors.New("回连设备未注册")
 	}
@@ -367,7 +367,7 @@ func (t callbackTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, errors.New("请求过大")
 		}
 	}
-	res, e := t.store.Callbacks.call(r.Context(), key, CallbackRequest{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
+	res, e := t.store.Callbacks.call(r.Context(), t.identity, CallbackRequest{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
 	if e != nil {
 		return nil, e
 	}
@@ -377,9 +377,9 @@ func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 	c := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if n.IsCallback() {
 		if _, e := s.RelayDevice(n.Name); e == nil {
-			c.Transport = relayTransport{store: s, name: n.Name}
+			c.Transport = relayTransport{store: s, name: n.Name, identity: n.Identity}
 		} else {
-			c.Transport = callbackTransport{store: s, name: n.Name}
+			c.Transport = callbackTransport{store: s, name: n.Name, identity: n.Identity}
 		}
 	}
 	return c

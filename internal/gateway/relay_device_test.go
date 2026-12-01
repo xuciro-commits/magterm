@@ -268,3 +268,116 @@ func TestRelayChildTopology(t *testing.T) {
 		t.Fatal("offline child cache", topology, e)
 	}
 }
+
+func TestRelayOfflineRevocationSurvivesRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	hub, e := engine.Open(root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { hub.Close() }()
+	target, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer target.Close()
+	admin, e := target.AdminToken()
+	if e != nil {
+		t.Fatal(e)
+	}
+	app := httptest.NewServer(Server{Store: target, AdminToken: admin}.Handler())
+	defer app.Close()
+	rh := relay.NewHub()
+	proxy := httptest.NewServer(rh.HTTPHandler(engine.Version))
+	defer proxy.Close()
+	inv, bundle, e := (Server{Store: hub}).makeRelayInvite(ctx, engine.Admin, "offline-test", "test", "terminal", proxy.URL)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = EnrollDeviceLink(ctx, target.Dir, bundle, inv.Name, inv.Role, inv.Code); e != nil {
+		t.Fatal(e)
+	}
+	c, stopEnroll := context.WithCancel(ctx)
+	edone := make(chan struct{})
+	go func() { defer close(edone); RunRelayEnrollment(c, hub) }()
+	defer stopEnroll()
+	startTarget := func() (context.CancelFunc, chan struct{}) {
+		c, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); RunDeviceLinks(c, target, app.URL, admin) }()
+		return stop, done
+	}
+	stop, done := startTarget()
+	defer func() { stop(); <-done }()
+	wait := func(label string, p func() bool) {
+		t.Helper()
+		for ctx.Err() == nil {
+			if p() {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal(label)
+	}
+	wait("device never online", func() bool { n, e := hub.Node(inv.Name); return e == nil && hub.ProbeOneNode(ctx, n).Online })
+	old, e := hub.RelayDevice(inv.Name)
+	if e != nil {
+		t.Fatal(e)
+	}
+	file, _ := linkPath(target.Dir, inv.Name)
+	link, e := readDeviceLink(file)
+	if e != nil {
+		t.Fatal(e)
+	}
+	stop()
+	<-done
+	wait("device never offline", func() bool { return rh.TotalOnlineAgents() == 0 })
+	if e = hub.DeleteNode(engine.Admin, inv.Name); e != nil {
+		t.Fatal(e)
+	}
+	if p, e := hub.DueRelayRevocations(time.Now()); e != nil || len(p) != 1 || p[0].Device.EndpointID != old.EndpointID {
+		t.Fatal("durable revoke missing", e, len(p))
+	}
+	stopEnroll()
+	<-edone
+	if e = hub.Close(); e != nil {
+		t.Fatal(e)
+	}
+	hub, e = engine.Open(root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if p, e := hub.DueRelayRevocations(time.Now()); e != nil || len(p) != 1 {
+		t.Fatal("revoke lost on restart", e, len(p))
+	}
+	c, stopRevoke := context.WithCancel(ctx)
+	rdone := make(chan struct{})
+	go func() { defer close(rdone); RunRelayRevocations(c, hub) }()
+	defer func() { stopRevoke(); <-rdone }()
+	stop, done = startTarget()
+	wait("no authenticated revoke acknowledgment", func() bool {
+		p, e := hub.DueRelayRevocations(time.Now().Add(time.Hour))
+		return e == nil && len(p) == 0 && linkRevoked(target.Dir, link) && rh.TotalOnlineAgents() == 0
+	})
+	stop()
+	<-done
+	stop, done = startTarget()
+	time.Sleep(2200 * time.Millisecond)
+	if rh.TotalOnlineAgents() != 0 {
+		t.Fatal("revoked endpoint reconnected after restart")
+	}
+	if _, e = hub.Node(inv.Name); e != engine.ErrNotFound {
+		t.Fatal("revoked node resurrected", e)
+	}
+	if _, e = old.Exchange(ctx, engine.CallbackRequest{ID: "old", Method: "GET", Path: "/api/v1/runtime"}); e == nil {
+		t.Fatal("revoked identity still accessible")
+	}
+	// The same display name, with a different credential, is not revoked.
+	newLink := link
+	newLink.Secret = strings.Repeat("c", 64)
+	if linkRevoked(target.Dir, newLink) {
+		t.Fatal("revocation leaked across identity")
+	}
+}

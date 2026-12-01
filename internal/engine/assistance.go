@@ -61,8 +61,8 @@ func scanAssistancePolicy(tx *sql.Tx, name, code string) (AssistancePolicy, erro
 
 // Conditional identity prevents stale stop/heartbeat from deleting a renewed
 // invitation or a later device with the same name.
-func (s *Store) EndAssistance(name, binding string) error {
-	r, e := s.DB.Exec("DELETE FROM nodes WHERE name=? AND EXISTS(SELECT 1 FROM callback_peers WHERE name=? AND digest=? AND assist_until>0)", name, name, binding)
+func (s *Store) EndAssistance(name, identity string) error {
+	r, e := s.DB.Exec("DELETE FROM nodes WHERE name=? AND EXISTS(SELECT 1 FROM callback_peers c JOIN node_identity ni ON ni.name=c.name WHERE c.name=? AND ni.id=? AND c.assist_until>0)", name, name, identity)
 	if e != nil {
 		return e
 	}
@@ -73,7 +73,7 @@ func (s *Store) EndAssistance(name, binding string) error {
 	if n != 1 {
 		return ErrDenied
 	}
-	s.Callbacks.Revoke(binding)
+	s.Callbacks.Revoke(identity)
 	s.FleetStatus.Forget(name)
 	return nil
 }
@@ -82,9 +82,13 @@ func (s *Store) TouchAssistance(name, binding string) {
 	_, _ = s.DB.Exec("UPDATE callback_peers SET last_seen=? WHERE name=? AND digest=? AND assist_until>? AND last_seen>?", time.Now().UnixMilli(), name, binding, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli())
 }
 
+func (s *Store) TouchCallbackAssistance(name, identity string) {
+	_, _ = s.DB.Exec("UPDATE callback_peers SET last_seen=? WHERE name=? AND EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?) AND assist_until>? AND last_seen>?", time.Now().UnixMilli(), name, name, identity, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli())
+}
+
 type AssistancePeer struct {
-	Name, Binding string
-	Until         int64
+	Name, Binding, Identity string
+	Until                   int64
 }
 
 func (s *Store) RelayAssistancePeers() ([]AssistancePeer, error) {
@@ -106,14 +110,14 @@ func (s *Store) RelayAssistancePeers() ([]AssistancePeer, error) {
 
 func (s *Store) SweepAssistance(now int64) error {
 	// Revocation is enforced on every route independently of this cleanup.
-	rows, e := s.DB.Query("SELECT name,digest FROM callback_peers WHERE assist_until>0 AND (assist_until<=? OR last_seen<=?)", now, now-AssistanceSilence.Milliseconds())
+	rows, e := s.DB.Query("SELECT c.name,c.digest,ni.id FROM callback_peers c JOIN node_identity ni ON ni.name=c.name WHERE c.assist_until>0 AND (c.assist_until<=? OR c.last_seen<=?)", now, now-AssistanceSilence.Milliseconds())
 	if e != nil {
 		return e
 	}
 	var peers []AssistancePeer
 	for rows.Next() {
 		var p AssistancePeer
-		if e = rows.Scan(&p.Name, &p.Binding); e != nil {
+		if e = rows.Scan(&p.Name, &p.Binding, &p.Identity); e != nil {
 			rows.Close()
 			return e
 		}
@@ -126,12 +130,12 @@ func (s *Store) SweepAssistance(now int64) error {
 	}
 	for _, p := range peers {
 		// Recheck silence under the deletion statement; a fresh heartbeat wins.
-		r, e := s.DB.Exec("DELETE FROM nodes WHERE name=? AND EXISTS(SELECT 1 FROM callback_peers WHERE name=? AND digest=? AND assist_until>0 AND (assist_until<=? OR last_seen<=?))", p.Name, p.Name, p.Binding, now, now-AssistanceSilence.Milliseconds())
+		r, e := s.DB.Exec("DELETE FROM nodes WHERE name=? AND EXISTS(SELECT 1 FROM callback_peers c JOIN node_identity ni ON ni.name=c.name WHERE c.name=? AND c.digest=? AND ni.id=? AND c.assist_until>0 AND (c.assist_until<=? OR c.last_seen<=?))", p.Name, p.Name, p.Binding, p.Identity, now, now-AssistanceSilence.Milliseconds())
 		if e != nil {
 			return e
 		}
 		if n, _ := r.RowsAffected(); n > 0 {
-			s.Callbacks.Revoke(p.Binding)
+			s.Callbacks.Revoke(p.Identity)
 			s.FleetStatus.Forget(p.Name)
 		}
 	}

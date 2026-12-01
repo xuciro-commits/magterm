@@ -64,7 +64,11 @@ func TestAssistancePolicyAndExpiry(t *testing.T) {
 	if _, e = s.ClaimDevice(old.Name, old.Code, secret, old.Role); e != nil {
 		t.Fatal(e)
 	}
-	if e = s.EndAssistance(old.Name, digest(secret)); !errors.Is(e, ErrDenied) {
+	oldID, e := s.CallbackIdentity(old.Name, secret)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.EndAssistance(old.Name, oldID); !errors.Is(e, ErrDenied) {
 		t.Fatal("persistent leave unexpectedly accepted", e)
 	}
 	if e = s.SweepAssistance(time.Now().Add(48 * time.Hour).UnixMilli()); e != nil {

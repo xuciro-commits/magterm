@@ -1519,7 +1519,24 @@ function invalidateWizardInvite(inv,reason){
  $("cancel-node-edit").textContent="关闭";
  if(inviteTimer){clearInterval(inviteTimer);inviteTimer=null}
 }
+async function refreshPendingRevocations(){
+ const box=$("pending-revocations");
+ try{
+  const data=await api("/relay-revocations");
+  box.replaceChildren();box.hidden=!data.total;
+  if(!data.total)return;
+  box.append(node("div","已撤销本地授权 · "+data.total+" 个远端确认待处理","device-section-head"));
+  for(const v of data.items){
+   const r=node("div",undefined,"device-pending-row"),w=node("div",undefined,"who");
+   w.append(node("b",v.name),node("div","等待远端确认 · 已尝试 "+v.attempts+" 次","ag-ver"));r.append(w);box.append(r)
+  }
+  if(data.total>data.items.length)box.append(node("div","仅显示最近 "+data.items.length+" 项","ag-ver"));
+ }catch(e){
+  box.replaceChildren(node("div","远端撤销确认状态暂不可用；不代表已完成","ag-ver"));box.hidden=false
+ }
+}
 async function refreshPendingInvites(){
+ void refreshPendingRevocations();
  const active=currentInvite;
  const parent=active?active.parent:(fleetNodes.some(n=>n.name===deviceSelection&&isGateway(n)&&n.online)?deviceSelection:"");
  const endpoint=inviteEndpoint(parent);

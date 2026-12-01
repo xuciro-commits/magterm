@@ -167,8 +167,8 @@ func (v RelayDevice) Exchange(ctx context.Context, req CallbackRequest) (Callbac
 }
 
 type relayTransport struct {
-	store *Store
-	name  string
+	store          *Store
+	name, identity string
 }
 
 func (t relayTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -177,7 +177,7 @@ func (t relayTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, ErrDenied
 	}
 	var binding string
-	if e = t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND (assist_until=0 OR (assist_until>? AND last_seen>?))", t.name, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&binding); e != nil || binding != v.Binding {
+	if e = t.store.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=? AND EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?) AND (assist_until=0 OR (assist_until>? AND last_seen>?))", t.name, t.name, t.identity, time.Now().UnixMilli(), time.Now().Add(-AssistanceSilence).UnixMilli()).Scan(&binding); e != nil || binding != v.Binding {
 		return nil, ErrDenied
 	}
 	var body []byte

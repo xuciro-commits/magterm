@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,7 +52,7 @@ func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
 			fail(w, e)
 			return "", false
 		}
-		store.TouchAssistance(r.PathValue("name"), key)
+		store.TouchCallbackAssistance(r.PathValue("name"), key)
 		return key, true
 	}
 	mux.HandleFunc("POST "+deviceLinkPrefix+"{name}/pull", func(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +64,10 @@ func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
 		defer cancel()
 		req, e := store.Callbacks.Pull(ctx, key)
 		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
-			if _, ok = authenticate(w, r); !ok {
+			if current, ok := authenticate(w, r); !ok {
+				return
+			} else if current != key {
+				fail(w, engine.ErrDenied)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -72,7 +77,10 @@ func registerDeviceLinkIngress(mux *http.ServeMux, store *engine.Store) {
 			fail(w, e)
 			return
 		}
-		if _, ok = authenticate(w, r); !ok {
+		if current, ok := authenticate(w, r); !ok {
+			return
+		} else if current != key {
+			fail(w, engine.ErrDenied)
 			return
 		}
 		write(w, 200, req)
@@ -201,6 +209,44 @@ func linkPath(dir, name string) (string, error) {
 	}
 	return filepath.Join(dir, "device-links", name+".json"), nil
 }
+
+// Persist only a digest of the revoked binding. A same-name replacement
+// with a different credential is not affected. Do not delete or overwrite a
+// possibly concurrently renewed link file.
+func revokedLinkPath(dir string, v DeviceLink) string {
+	h := sha256.Sum256([]byte(v.Name + "\x00" + v.Secret))
+	return filepath.Join(dir, "device-links", "revoked", hex.EncodeToString(h[:]))
+}
+func linkRevoked(dir string, v DeviceLink) bool {
+	_, e := os.Stat(revokedLinkPath(dir, v))
+	// Unexpected storage errors fail closed.
+	return !errors.Is(e, os.ErrNotExist)
+}
+func persistLinkRevocation(dir string, v DeviceLink) error {
+	file := revokedLinkPath(dir, v)
+	if e := os.MkdirAll(filepath.Dir(file), 0700); e != nil {
+		return e
+	}
+	f, e := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(e, os.ErrExist) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	// Directory sync makes creation durable where supported.
+	parent, e := os.Open(filepath.Dir(file))
+	if e != nil {
+		return e
+	}
+	defer parent.Close()
+	return parent.Sync()
+}
+
 func writeDeviceLink(file string, v DeviceLink) error {
 	if e := os.MkdirAll(filepath.Dir(file), 0700); e != nil {
 		return e
@@ -324,6 +370,9 @@ func enrollDeviceLinkPolicy(ctx context.Context, dir, hub, name, role, code stri
 	savedPolicy, pe := v.AssistancePolicy.Normalize(v.Role)
 	if pe != nil || savedPolicy != policy || v.Hub != hub || v.Role != role || v.Name != name {
 		return errors.New("已有不同的连接配置，请先断开")
+	}
+	if linkRevoked(dir, v) {
+		return errors.New("此设备连接已撤销，请先断开旧连接再接受新邀请")
 	}
 	if v.Enrolled {
 		return nil
@@ -606,7 +655,7 @@ func RunDeviceLinks(ctx context.Context, store *engine.Store, base, admin string
 		current := map[string]DeviceLink{}
 		for _, f := range files {
 			v, e := readDeviceLink(f)
-			if e != nil || !v.Enrolled || len(v.Secret) != 64 || v.Temporary() {
+			if e != nil || !v.Enrolled || len(v.Secret) != 64 || v.Temporary() || linkRevoked(dir, v) {
 				continue
 			}
 			if v.Role != "terminal" && v.Role != "gateway" {

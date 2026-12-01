@@ -167,6 +167,14 @@ func buildStreamChunk(j engine.Job, sl engine.StreamSlice, encoding string) engi
 func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	registerDeviceLinkIngress(mux, s.Store)
+	mux.HandleFunc("GET /api/v1/relay-revocations", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		total, items, e := s.Store.RelayRevocationStatus()
+		respond(w, map[string]any{"total": total, "items": items}, e)
+	}))
 	s.registerDeviceInvites(mux)
 	s.registerDeviceRoutes(mux)
 	s.registerDeviceSetup(mux)

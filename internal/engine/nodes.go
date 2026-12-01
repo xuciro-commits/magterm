@@ -520,11 +520,12 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if !p.Admin {
 		return ErrDenied
 	}
-	existing, _ := s.Node(name)
+	existing, err := s.Node(name)
+	if err != nil {
+		return err
+	}
 	var relayStop RelayDevice
-	var callbackBinding string
-	if existing.AssistUntil > 0 {
-		_ = s.DB.QueryRow("SELECT digest FROM callback_peers WHERE name=?", name).Scan(&callbackBinding)
+	if existing.IsCallback() && existing.AssistUntil > 0 {
 		relayStop, _ = s.RelayDevice(name)
 	}
 	res, err := s.DB.Exec("DELETE FROM nodes WHERE name=? AND EXISTS(SELECT 1 FROM node_identity WHERE name=? AND id=?)", name, name, existing.Identity)
@@ -535,8 +536,8 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if affected == 0 {
 		return ErrNotFound
 	}
-	if callbackBinding != "" {
-		s.Callbacks.Revoke(callbackBinding)
+	if existing.IsCallback() {
+		s.Callbacks.Revoke(existing.Identity)
 	}
 	if s.SSH != nil {
 		s.SSH.Stop(name)

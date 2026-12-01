@@ -813,6 +813,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	go gateway.RunDeviceLinks(ctx, store, baseURL, token)
 	go gateway.RunTopologyRefresh(ctx, store, baseURL)
 	go gateway.RunRelayEnrollment(ctx, store)
+	go gateway.RunRelayRevocations(ctx, store)
 	go gateway.RunAssistanceHeartbeat(ctx, store)
 	go store.RunReverseSSHLinks(ctx)
 	if webEnabled {
