@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"magterm/internal/engine"
 	"magterm/internal/relay"
@@ -16,6 +17,15 @@ import (
 )
 
 func TestRelayDeviceEndToEnd(t *testing.T) {
+	for _, https := range []bool{false, true} {
+		name := "loopback-http"
+		if https {
+			name = "managed-https"
+		}
+		t.Run(name, func(t *testing.T) { testRelayDeviceEndToEnd(t, https) })
+	}
+}
+func testRelayDeviceEndToEnd(t *testing.T, https bool) {
 	hub, e := engine.Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -33,12 +43,25 @@ func TestRelayDeviceEndToEnd(t *testing.T) {
 	rs := httptest.NewServer(Server{Store: target, AdminToken: tok}.Handler())
 	defer rs.Close()
 	relayHub := relay.NewHub()
-	proxy := httptest.NewServer(relayHub.HTTPHandler(engine.Version))
+	proxy := httptest.NewUnstartedServer(relayHub.HTTPHandler(engine.Version))
+	pin := ""
+	if https {
+		managed, e := relay.OpenManagedTLS(filepath.Join(t.TempDir(), "identity"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		proxy.Listener = tls.NewListener(proxy.Listener, managed.Config())
+		proxy.Start()
+		proxy.URL = strings.Replace(proxy.URL, "http:", "https:", 1)
+		pin = "#" + managed.Pin()
+	} else {
+		proxy.Start()
+	}
 	defer proxy.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	s := Server{Store: hub}
-	inv, bundle, e := s.makeRelayInvite(ctx, engine.Admin, "relay-test", "加密终端", "terminal", proxy.URL)
+	inv, bundle, e := s.makeRelayInvite(ctx, engine.Admin, "relay-test", "加密终端", "terminal", proxy.URL+pin)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -129,7 +152,14 @@ func TestRelayChildTopology(t *testing.T) {
 		return h
 	}
 	rootHTTP, edgeHTTP, leafHTTP := serve(root), serve(edge), serve(leaf)
-	proxy := httptest.NewServer(relay.NewHub().HTTPHandler(engine.Version))
+	managed, e := relay.OpenManagedTLS(filepath.Join(t.TempDir(), "identity"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	proxy := httptest.NewUnstartedServer(relay.NewHub().HTTPHandler(engine.Version))
+	proxy.Listener = tls.NewListener(proxy.Listener, managed.Config())
+	proxy.Start()
+	proxy.URL = strings.Replace(proxy.URL, "http:", "https:", 1) + "#" + managed.Pin()
 	defer proxy.Close()
 	if e := os.WriteFile(filepath.Join(root.Dir, "device-relay"), []byte(proxy.URL), 0600); e != nil {
 		t.Fatal(e)

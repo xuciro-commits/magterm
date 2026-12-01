@@ -835,7 +835,7 @@ function renderDeviceTree(){
  if(configuredRelay&&!byRelay.has(configuredRelay))byRelay.set(configuredRelay,[]);
  for(const [addr,items] of byRelay){
   const label=node("div",addr===configuredRelay?"公网网关":"公网网关（历史连接）","device-tree-heading");
-  label.title=addr;box.append(label);
+  label.title=addr.split("#")[0];box.append(label);
   for(const n of items)appendRoot(n,1);
   if(!items.length)box.append(node("p","尚无设备","ag-ver device-tree-empty"));
  }
@@ -1121,7 +1121,7 @@ function selectNodeMode(m) {
 function resetNodeEditor() {
  clearInviteResult();
  wizardStep=1;wizardRoute="local";wizardGatewayKind="execution";wizardEditing=false;wizardBusy=false;wizardSettled=false;
- $("node-form").reset();$("device-invite-form").reset();$("wizard-relay-form").reset();
+ $("node-form").reset();$("device-invite-form").reset();$("wizard-relay-form").reset();$("wizard-relay-deploy-form").reset();$("wizard-relay-advanced").open=false;
  $("node-editing-id").value="";$("node-parent-gateway").value="";
  $("node-name").disabled=false;$("invite-hub").value="";
  $("device-via-relay").checked=false;
@@ -1135,7 +1135,7 @@ function resetNodeEditor() {
 function startEditNode(n,g=null) {
   resetNodeEditor();
   $("node-editor-card").showModal();
-  wizardEditing=true;$("device-direct-form").hidden=false;$("device-invite-form").hidden=true;$("wizard-relay-form").hidden=true;
+  wizardEditing=true;$("device-direct-form").hidden=false;$("device-invite-form").hidden=true;$("wizard-relay-form").hidden=true;$("wizard-relay-deploy-form").hidden=true;
   $("device-add-choices").hidden=true;
   $("device-via-row").hidden=true;
   $("device-hub-options").hidden=true;
@@ -1164,6 +1164,7 @@ function startEditNode(n,g=null) {
 let deviceRole="terminal",deviceMethod="direct",currentInvite=null,inviteTimer=null;
 let wizardStep=1,wizardRoute="local",wizardGatewayKind="execution",wizardEditing=false,wizardBusy=false,wizardSettled=false,wizardAttempt=0;
 const wizardDialog=$("node-editor-card");
+const wizardRelayOnly=()=>["register-relay","deploy-relay"].includes(wizardRoute);
 const wizardCarrier=()=>wizardRoute==="relay"||(wizardRoute==="gateway"&&$("device-via-relay").checked);
 const wizardParent=()=>wizardRoute==="gateway"?$("device-via").value:"";
 function validateWizardRoute(){
@@ -1173,51 +1174,54 @@ function validateWizardRoute(){
 function wizardError(e){$("wizard-error").textContent=e?.message||String(e);$("wizard-error").hidden=false}
 function clearWizardError(){$("wizard-error").hidden=true}
 function wizardRouteLabel(){
- if(wizardRoute==="register-relay")return "公网中继";
+ if(wizardRelayOnly())return "公网中继";
  if(wizardRoute==="gateway"){const g=fleetNodes.find(n=>n.name===wizardParent());return (g?.label||wizardParent()||"执行网关")+(wizardCarrier()?" · 经公网中继":"")}
  return wizardRoute==="relay"?"公网中继":"本机直连"
 }
 function showWizardStep(step){
  wizardStep=step;clearWizardError();
- const relayOnly=wizardRoute==="register-relay", carrier=wizardCarrier();
+ const relayOnly=wizardRelayOnly(), deploy=wizardRoute==="deploy-relay", carrier=wizardCarrier();
  $("device-add-choices").hidden=wizardEditing||step>3;
  for(const el of wizardDialog.querySelectorAll("[data-wizard-step]"))el.hidden=Number(el.dataset.wizardStep)!==step;
  $("wizard-steps").hidden=wizardEditing;
  $("wizard-gateway-kind").hidden=deviceRole!=="gateway";
  for(const b of wizardDialog.querySelectorAll("[data-gateway-kind]"))b.setAttribute("aria-pressed",String(b.dataset.gatewayKind===wizardGatewayKind));
- $("wizard-route-title").textContent=relayOnly?"登记方式":"如何连接？";
+ $("wizard-route-title").textContent=relayOnly?"如何配置公网中继？":"如何连接？";
  [...$("wizard-steps").children].forEach((el,i)=>{const n=i+1;el.classList.toggle("done",n<step);if(n===step)el.setAttribute("aria-current","step");else el.removeAttribute("aria-current");el.hidden=relayOnly&&n===3});
- $("node-editor-hint").textContent=wizardEditing?"仅修改这台设备的配置。":(relayOnly?"登记公网中继":"第 "+step+" 步，共 5 步");
+ $("node-editor-hint").textContent=wizardEditing?"仅修改这台设备的配置。":(relayOnly?"公网中继 · "+(step>2?step-1:step)+" / 4":"第 "+step+" 步，共 5 步");
  $("wizard-back").hidden=wizardEditing||step===1||step===5;
  $("wizard-next").hidden=step>=4||wizardEditing;
  $("node-submit-btn").hidden=step!==4||(!wizardEditing&&(relayOnly||deviceMethod!=="direct"));
  $("create-invite-btn").hidden=step!==4||wizardEditing||relayOnly||deviceMethod!=="invite";
- $("wizard-relay-submit").hidden=step!==4||!relayOnly||wizardEditing;
+ $("wizard-relay-submit").hidden=step!==4||!relayOnly||deploy||wizardEditing;
+ $("wizard-relay-deploy-submit").hidden=step!==4||!deploy||wizardEditing;
  $("wizard-done").hidden=step!==5||!wizardSettled;
  $("cancel-node-edit").hidden=step===5&&wizardSettled;
  $("cancel-node-edit").disabled=wizardBusy;
  $("wizard-close").disabled=wizardBusy;
  $("cancel-node-edit").textContent=currentInvite?"取消邀请":"取消";
  $("wizard-context").hidden=wizardEditing;
- $("wizard-context").textContent=relayOnly?"网关 · 登记已有公网中继":(deviceRole==="gateway"?"网关":"终端")+"  /  "+wizardRouteLabel()+"  /  "+(deviceMethod==="direct"?"主动连接":"邀请回连");
+ $("wizard-context").textContent=relayOnly?(deploy?"网关 · 主动部署公网中继":"网关 · 登记已有公网中继"):(deviceRole==="gateway"?"网关":"终端")+"  /  "+wizardRouteLabel()+"  /  "+(deviceMethod==="direct"?"主动连接":"邀请回连");
  if(!wizardEditing){
   $("device-direct-form").hidden=relayOnly||deviceMethod!=="direct";
   $("device-invite-form").hidden=relayOnly||deviceMethod!=="invite";
-  $("wizard-relay-form").hidden=!relayOnly;
+  $("wizard-relay-form").hidden=!relayOnly||deploy;
+  $("wizard-relay-deploy-form").hidden=!deploy;
+  if(deploy)populateRelayHosts();
   $("device-hub-options").hidden=relayOnly||carrier||!(deviceMethod==="invite"||deviceRole==="gateway");
   $("device-via-row").hidden=wizardRoute!=="gateway";
   $("wizard-relay-summary").hidden=!carrier;
-  $("wizard-relay-summary").textContent=configuredRelay?"已配置中继："+configuredRelay:"尚未登记公网中继。请先添加网关 → 登记公网中继。";
+  $("wizard-relay-summary").textContent=configuredRelay?"已配置中继："+configuredRelay.split("#")[0]:"尚未登记公网中继。请先添加网关 → 公网中继 → 主动部署。";
   $("wizard-method-note").textContent=carrier?"公网中继不能主动访问目标设备，只支持邀请回连。":deviceRole==="gateway"?"主动连接会通过 SSH 自动部署 Magterm 并建立回连。":"主动连接不需要在终端安装 Magterm。";
  }
  $("wizard-body").scrollTop=0;
 }
 function setWizardRoute(route){
- if(deviceRole==="gateway"&&wizardGatewayKind==="relay")route="register-relay";
- else if(route==="register-relay"||(deviceRole==="gateway"&&route==="gateway"))route="local";
- if(wizardRoute!==route){$("node-ssh-password").value="";$("invite-hub").value="";$("device-via-relay").checked=false}
+ if(deviceRole==="gateway"&&wizardGatewayKind==="relay"){if(!["register-relay","deploy-relay"].includes(route))route="deploy-relay"}
+ else if(["register-relay","deploy-relay"].includes(route)||(deviceRole==="gateway"&&route==="gateway"))route="local";
+ if(wizardRoute!==route){$("wizard-relay-password").value="";$("node-ssh-password").value="";$("invite-hub").value="";$("device-via-relay").checked=false}
  wizardRoute=route;
- for(const b of wizardDialog.querySelectorAll("[data-device-route]")){b.hidden=route==="register-relay"?b.dataset.deviceRoute!=="register-relay":b.dataset.deviceRoute==="register-relay"||(b.dataset.deviceRoute==="gateway"&&deviceRole==="gateway");b.setAttribute("aria-pressed",String(b.dataset.deviceRoute===route))}
+ for(const b of wizardDialog.querySelectorAll("[data-device-route]")){b.hidden=wizardRelayOnly()?!["register-relay","deploy-relay"].includes(b.dataset.deviceRoute):["register-relay","deploy-relay"].includes(b.dataset.deviceRoute)||(b.dataset.deviceRoute==="gateway"&&deviceRole==="gateway");b.setAttribute("aria-pressed",String(b.dataset.deviceRoute===route))}
  setDeviceVia(route==="gateway"?$("device-via").value:"");
  if(wizardCarrier())setDeviceChoice(deviceRole,"invite");
  const b=wizardDialog.querySelector('[data-device-method="direct"]');b.disabled=wizardCarrier();b.title=b.disabled?"公网中继不能主动 SSH":"";
@@ -1254,11 +1258,11 @@ function wizardProgress(title,note){
  showWizardStep(5);
 }
 $("open-add-node").onclick=()=>{panel("workspaces");openDeviceWizard()};
-$("wizard-back").onclick=()=>showWizardStep(wizardStep===4&&wizardRoute==="register-relay"?2:wizardStep-1);
+$("wizard-back").onclick=()=>showWizardStep(wizardStep===4&&wizardRelayOnly()?2:wizardStep-1);
 $("wizard-next").onclick=()=>{
  if(wizardStep===2){
   try{validateWizardRoute()}catch(e){wizardError(e);return}
-  if(wizardRoute==="register-relay"){if(!$("wizard-relay-url").value)$("wizard-relay-url").value=configuredRelay;showWizardStep(4);return}
+  if(wizardRelayOnly()){if(wizardRoute==="register-relay"&&!$("wizard-relay-url").value)$("wizard-relay-url").value=configuredRelay;showWizardStep(4);return}
  }
  showWizardStep(wizardStep+1);
 };
@@ -1285,6 +1289,36 @@ async function cancelDeviceWizard(){
  finally{wizardBusy=false;if(wizardDialog.open){$("cancel-node-edit").disabled=false;$("wizard-close").disabled=false}}
 }
 function inviteEndpoint(parent){return parent?"/nodes/"+encodeURIComponent(parent)+"/invites":"/device-invites"}
+function populateRelayHosts(){
+ const select=$("wizard-relay-node"),prev=select.value;
+ const hosts=fleetNodes.filter(n=>["ssh","reliable_ssh"].includes(n.mode)&&n.runtime?.os==="linux");
+ const key=JSON.stringify(hosts.map(n=>[n.name,n.label,n.online]));
+ if(select.dataset.key!==key||!select.options.length){
+  select.dataset.key=key;select.replaceChildren();
+  for(const n of hosts){const o=new Option((n.label||n.name)+(n.online?"":" · 离线"),n.name);o.disabled=!n.online;select.add(o)}
+  select.add(new Option("输入其他 SSH 服务器",""));
+  if([...select.options].some(o=>o.value===prev&&!o.disabled)&&prev)select.value=prev;
+  else select.value=hosts.find(n=>n.online)?.name||"";
+ }
+ const manual=!select.value;
+ $("wizard-relay-new-host").hidden=!manual;
+ $("wizard-relay-ssh-port-row").hidden=!manual;
+ $("wizard-relay-ssh").required=manual;
+ if(!manual)$("wizard-relay-password").value="";
+}
+$("wizard-relay-node").onchange=()=>{const manual=!$("wizard-relay-node").value;$("wizard-relay-new-host").hidden=!manual;$("wizard-relay-ssh-port-row").hidden=!manual;$("wizard-relay-ssh").required=manual;$("wizard-relay-password").value="";};
+$("wizard-relay-deploy-form").onsubmit=async e=>{
+ e.preventDefault();if(wizardBusy)return;
+ const owner=$("wizard-relay-node").value;
+ const body={node:owner,ssh_target:owner?"":$("wizard-relay-ssh").value.trim(),ssh_port:owner?0:Number($("wizard-relay-ssh-port").value||0),password:owner?"":$("wizard-relay-password").value,host:$("wizard-relay-host").value.trim(),port:Number($("wizard-relay-port").value||18444)};
+ $("wizard-relay-password").value="";
+ wizardProgress("正在部署公网中继…","安装签名制品、启动 HTTPS 系统服务并验证公网连接。");
+ try{
+  const v=await api("/device-relay/deploy","POST",body);
+  configuredRelay=v.address;closeDeviceWizard();await refreshFleet(false);toast("公网中继已连接："+v.address.split("#")[0]);
+ }catch(e){wizardBusy=false;showWizardStep(4);wizardError(e)}
+ finally{wizardBusy=false;body.password=""}
+};
 $("wizard-relay-form").onsubmit=async e=>{
  e.preventDefault();if(wizardBusy)return;
  wizardProgress("正在验证中继…","检查公网入口是否为可达的 Magterm 中继。");

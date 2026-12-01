@@ -409,7 +409,10 @@ func parseEndpointPubIdentity(pub ed25519.PublicKey) (FabricKey, error) {
 
 // ListGatewayAgents queries GET /v2/agents on a Gateway using Controller's FabricKey.
 func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey) ([]AgentView, int64, error) {
-	base := normalizeHTTPURL(gatewayURL)
+	client, base, err := HTTPClient(normalizeHTTPURL(gatewayURL), 10*time.Second)
+	if err != nil {
+		return nil, 0, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v2/agents", nil)
 	if err != nil {
 		return nil, 0, err
@@ -419,7 +422,7 @@ func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey
 	req.Header.Set("X-Magterm-Ts", ts)
 	req.Header.Set("X-Magterm-Sig", sig)
 	t0 := time.Now()
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	rtt := time.Since(t0).Milliseconds()
 	if err != nil {
 		return nil, rtt, err
@@ -438,7 +441,10 @@ func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey
 
 // RevokeGatewayAgent tells the Gateway to immediately disconnect & revoke target NodeID.
 func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKey, nodeID string) error {
-	base := normalizeHTTPURL(gatewayURL)
+	client, base, err := HTTPClient(normalizeHTTPURL(gatewayURL), 10*time.Second)
+	if err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v2/revoke-agent", nil)
 	if err != nil {
 		return err
@@ -448,7 +454,7 @@ func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKe
 	req.Header.Set("X-Magterm-Target", nodeID)
 	req.Header.Set("X-Magterm-Ts", ts)
 	req.Header.Set("X-Magterm-Sig", sig)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

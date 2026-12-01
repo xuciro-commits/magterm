@@ -505,6 +505,21 @@ try {
       await page.locator('[data-gateway-kind="relay"]').click();
       await page.locator("#wizard-next").click();
       assert.equal(await page.locator('[data-device-route="gateway"]').isHidden(),true);
+      // The new default is deployment, with only existing SSH host selection
+      // or necessary manual SSH fields. Invalid configuration cannot install.
+      assert.equal(await page.locator('[data-device-route="deploy-relay"]').getAttribute("aria-pressed"),"true");
+      await page.locator("#wizard-next").click();
+      assert.equal(await page.locator("#wizard-relay-deploy-form").isVisible(),true);
+      assert.equal(await page.locator("#wizard-relay-form").isHidden(),true);
+      assert.equal(await page.locator("#wizard-relay-advanced").getAttribute("open"),null);
+      await page.locator("#wizard-relay-node").selectOption("");
+      await page.locator("#wizard-relay-ssh").fill("root@192.0.2.1");
+      await page.locator("#wizard-relay-advanced summary").click();
+      await page.locator("#wizard-relay-port").fill("22");
+      // Native browser validation blocks the unsafe port before any SSH.
+      assert.equal(await page.locator("#wizard-relay-port").evaluate(el=>el.checkValidity()),false);
+      await page.locator("#wizard-relay-port").fill("18444");
+      await page.locator("#wizard-back").click();
       assert.equal(await page.locator('[data-device-route="register-relay"]').isVisible(),true);
       await page.locator('[data-device-route="register-relay"]').click();
       await page.locator("#wizard-next").click();

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -42,7 +41,7 @@ func normalizeHTTPURL(raw string) string {
 }
 
 func dialUpgradeWithHeaders(ctx context.Context, relayURL, subPath, upgradeProto string, headers map[string]string) (net.Conn, error) {
-	u, err := url.Parse(normalizeHTTPURL(relayURL))
+	u, pin, err := ParseAddress(normalizeHTTPURL(relayURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse relay url: %w", err)
 	}
@@ -62,10 +61,7 @@ func dialUpgradeWithHeaders(ctx context.Context, relayURL, subPath, upgradeProto
 	if useTLS {
 		d := &tls.Dialer{
 			NetDialer: dialer,
-			Config: &tls.Config{
-				MinVersion: tls.VersionTLS12,
-				ServerName: u.Hostname(),
-			},
+			Config:    outerTLSConfig(u.Hostname(), pin),
 		}
 		rawConn, err = d.DialContext(ctx, "tcp", host)
 	} else {

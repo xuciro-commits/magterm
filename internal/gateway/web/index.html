@@ -495,6 +495,7 @@
                   <button type="button" data-device-route="local" aria-pressed="true"><b>本机直连</b><small>本机与目标之间有可用的直接网络路径，无需中间网关。</small></button>
                   <button type="button" data-device-route="gateway" aria-pressed="false"><b>经执行网关</b><small>让另一处网络中的网关管理这台终端。</small></button>
                   <button type="button" data-device-route="relay" aria-pressed="false"><b>经公网中继</b><small>目标无法被主动访问，由它向公网中继建立加密连接。</small></button>
+                  <button type="button" data-device-route="deploy-relay" aria-pressed="false" hidden><b>主动部署（推荐）</b><small>选择已有 SSH 服务器，自动安装独立 HTTPS 中继并登记。</small></button>
                   <button type="button" data-device-route="register-relay" aria-pressed="false" hidden><b>登记已部署的公网中继</b><small>填写现有 HTTPS 入口，验证并设为默认中继。</small></button>
                 </div>
                 <div id="device-via-row" hidden>
@@ -515,11 +516,27 @@
             </div>
             <section data-wizard-step="4" hidden>
               <p id="wizard-context" class="wizard-context"></p>
+              <form id="wizard-relay-deploy-form" hidden>
+                <label for="wizard-relay-node">选择 SSH 服务器</label>
+                <select id="wizard-relay-node" class="std-select"></select>
+                <div id="wizard-relay-new-host" hidden>
+                  <label for="wizard-relay-ssh">SSH 地址（必填）</label><input id="wizard-relay-ssh" placeholder="root@公网IP 或 SSH 别名" autocomplete="off">
+                  <label for="wizard-relay-password">SSH 密码（可选）</label><input id="wizard-relay-password" type="password" autocomplete="new-password" placeholder="留空使用已有密钥">
+                  <p class="ag-ver">首次连接请先核实 SSH 主机身份；部署需要 Linux systemd 管理员账号。</p>
+                </div>
+                <p class="ag-ver">自动下载正式签名制品、生成 HTTPS 身份并安装独立系统服务。不会覆盖其他中继，不需要域名或证书。</p>
+                <details id="wizard-relay-advanced" class="device-advanced"><summary>高级：公网地址与端口</summary>
+                  <label for="wizard-relay-host">公网 IP / 域名（自动推断）</label><input id="wizard-relay-host" placeholder="默认使用 SSH 实际主机地址" autocomplete="off">
+                  <label for="wizard-relay-port">HTTPS 端口</label><input id="wizard-relay-port" type="number" min="1024" max="65535" value="18444">
+                  <div id="wizard-relay-ssh-port-row" hidden><label for="wizard-relay-ssh-port">SSH 端口（0 = 默认）</label><input id="wizard-relay-ssh-port" type="number" min="0" max="65535" value="0"></div>
+                  <p class="ag-ver">云安全组需允许所选 TCP 端口。系统验证可达后才登记。</p>
+                </details>
+              </form>
               <form id="wizard-relay-form" hidden>
                 <label for="wizard-relay-url">公网中继地址（必填）</label>
                 <input id="wizard-relay-url" type="url" required placeholder="https://relay.example.com" autocomplete="off">
                 <p class="ag-ver">必须是已运行、可达的 Magterm 中继 HTTPS 入口。登记后作为新设备的默认公网中继，不改变已建立的连接。</p>
-                <details class="device-advanced"><summary>如何部署中继</summary><p class="ag-ver">在公网主机运行 Magterm 的 relay 子命令，并配置 HTTPS 反向代理。此步骤只登记已有服务，不自动安装或开放端口。</p><code>magterm relay --addr 127.0.0.1:18443</code></details>
+                <details class="device-advanced"><summary>如何部署中继</summary><p class="ag-ver">已有公开可信 HTTPS 或通过可信 SSH 获取公钥的 Magterm 中继可在此登记。首次安装推荐返回上一步选择主动部署。</p><code>magterm relay --addr :18444 --tls-state /path/to/private-state</code></details>
               </form>
           <div id="device-direct-form">
           <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
@@ -609,6 +626,7 @@
               <button type="button" class="primary" id="wizard-next">下一步</button>
               <button type="submit" class="primary" form="node-form" id="node-submit-btn" hidden>连接</button>
               <button type="submit" class="primary" form="device-invite-form" id="create-invite-btn" hidden>生成邀请</button>
+              <button type="submit" class="primary" form="wizard-relay-deploy-form" id="wizard-relay-deploy-submit" hidden>部署并连接</button>
               <button type="submit" class="primary" form="wizard-relay-form" id="wizard-relay-submit" hidden>验证并登记</button>
               <button type="button" class="primary" id="wizard-done" hidden>完成</button>
             </div>

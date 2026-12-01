@@ -29,7 +29,7 @@ check:
 	@find internal/gateway/web plugins -name '*.js' -type f -exec sh -c 'for f do node --check "$$f" || exit 1; done' sh {} +
 	git diff --check
 	git diff --cached --check
-	node --test scripts/check-commit-msg.test.mjs scripts/check-pre-commit.test.mjs scripts/release.test.mjs scripts/web-api.test.mjs scripts/brand.test.mjs
+	node --test scripts/*.test.mjs
 
 verify: check test
 	mkdir -p bin

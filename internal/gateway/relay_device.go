@@ -41,7 +41,7 @@ func parseRelayBundle(raw string) (relayBundle, relay.JoinTicket, relay.FabricKe
 	if e != nil {
 		return b, t, k, e
 	}
-	if _, e = ValidateLinkHub(t.Gateway); e != nil {
+	if _, e = relay.ValidateAddress(t.Gateway); e != nil {
 		return b, t, k, e
 	}
 	seed, e := hex.DecodeString(b.Seed)
@@ -62,7 +62,7 @@ func (s Server) relayAddress() string {
 	if e != nil {
 		return ""
 	}
-	v, e := ValidateLinkHub(strings.TrimSpace(string(b)))
+	v, e := relay.ValidateAddress(strings.TrimSpace(string(b)))
 	if e != nil {
 		return ""
 	}
@@ -88,11 +88,15 @@ func (s Server) invitationCarrier(transport, address string) (string, error) {
 	}
 }
 func checkRelay(ctx context.Context, addr string) error {
-	r, e := http.NewRequestWithContext(ctx, "GET", addr+"/healthz", nil)
+	client, base, e := relay.HTTPClient(addr, 4*time.Second)
 	if e != nil {
 		return e
 	}
-	resp, e := linkClient(4 * time.Second).Do(r)
+	r, e := http.NewRequestWithContext(ctx, "GET", base+"/healthz", nil)
+	if e != nil {
+		return e
+	}
+	resp, e := client.Do(r)
 	if e != nil {
 		return errors.New("中继网关不可达")
 	}
@@ -105,7 +109,7 @@ func checkRelay(ctx context.Context, addr string) error {
 }
 func (s Server) makeRelayInvite(ctx context.Context, p engine.Principal, name, label, role, addr string) (engine.DeviceInvite, string, error) {
 	var inv engine.DeviceInvite
-	addr, e := ValidateLinkHub(addr)
+	addr, e := relay.ValidateAddress(addr)
 	if e != nil {
 		return inv, "", e
 	}
@@ -333,37 +337,51 @@ func (s Server) registerRelaySettings(mux *http.ServeMux) {
 			fail(w, e)
 			return
 		}
-		file := filepath.Join(s.Store.Dir, "device-relay")
-		if strings.TrimSpace(v.Address) == "" {
-			e := os.Remove(file)
-			if errors.Is(e, os.ErrNotExist) {
-				e = nil
-			}
-			respond(w, map[string]any{"address": "", "online": false}, e)
+		if !relayDeployMu.TryLock() {
+			fail(w, errors.New("中继部署进行中"))
 			return
 		}
-		addr, e := ValidateLinkHub(v.Address)
-		if e == nil {
-			e = checkRelay(r.Context(), addr)
-		}
-		if e != nil {
-			fail(w, e)
-			return
-		}
-		f, e := os.CreateTemp(s.Store.Dir, ".relay-")
-		if e != nil {
-			fail(w, e)
-			return
-		}
-		defer os.Remove(f.Name())
-		_, e = f.WriteString(addr + "\n")
-		ce := f.Close()
-		if e == nil {
-			e = ce
-		}
-		if e == nil {
-			e = os.Rename(f.Name(), file)
-		}
-		respond(w, map[string]any{"address": addr, "online": e == nil}, e)
+		defer relayDeployMu.Unlock()
+		addr, e := s.saveRelayAddress(r.Context(), v.Address)
+		respond(w, map[string]any{"address": addr, "online": e == nil && addr != ""}, e)
 	}))
+	s.registerRelayDeploy(mux)
+}
+func (s Server) saveRelayAddress(ctx context.Context, raw string) (string, error) {
+	file := filepath.Join(s.Store.Dir, "device-relay")
+	if strings.TrimSpace(raw) == "" {
+		e := os.Remove(file)
+		if errors.Is(e, os.ErrNotExist) {
+			e = nil
+		}
+		return "", e
+	}
+	addr, e := relay.ValidateAddress(raw)
+	if e != nil {
+		return "", e
+	}
+	if e = checkRelay(ctx, addr); e != nil {
+		return "", e
+	}
+	return s.persistRelayAddress(addr)
+}
+func (s Server) persistRelayAddress(addr string) (string, error) {
+	file := filepath.Join(s.Store.Dir, "device-relay")
+	f, e := os.CreateTemp(s.Store.Dir, ".relay-")
+	if e != nil {
+		return "", e
+	}
+	defer os.Remove(f.Name())
+	_, e = f.WriteString(addr + "\n")
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e == nil {
+		e = ce
+	}
+	if e == nil {
+		e = os.Rename(f.Name(), file)
+	}
+	return addr, e
 }

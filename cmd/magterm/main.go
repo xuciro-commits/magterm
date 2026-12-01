@@ -93,7 +93,7 @@ func usage() {
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
-  magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE]
+  magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR]
   magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE [--background] [--autostart]
   magterm leave NAME
   magterm tailscale
@@ -204,6 +204,7 @@ func run(args []string) error {
 		addr := f.String("addr", "127.0.0.1:18443", "中继监听地址")
 		cert := f.String("cert", "", "TLS 证书")
 		key := f.String("key", "", "TLS 私钥")
+		tlsState := f.String("tls-state", "", "自动管理 TLS 密钥的目录")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -211,13 +212,24 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
+		if *tlsState != "" && (*cert != "" || *key != "") {
+			return errors.New("自动 TLS 和手动证书不能同时使用")
+		}
 		if (*cert == "") != (*key == "") {
 			return errors.New("必须同时提供证书和私钥")
 		}
-		if *cert == "" && host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
+		if *tlsState == "" && *cert == "" && host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
 			return errors.New("公网中继必须使用 TLS；反向代理请监听回环")
 		}
 		srv := &http.Server{Addr: *addr, Handler: relay.NewHub().HTTPHandler(engine.Version), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 32 << 10}
+		if *tlsState != "" {
+			m, e := relay.OpenManagedTLS(*tlsState)
+			if e != nil {
+				return e
+			}
+			srv.TLSConfig = m.Config()
+			return srv.ListenAndServeTLS("", "")
+		}
 		if *cert != "" {
 			return srv.ListenAndServeTLS(*cert, *key)
 		}

@@ -219,21 +219,28 @@ func sshSetupArgs(v engine.NodeCreate, password bool) ([]string, error) {
 // Password is transient and only passed to the OpenSSH askpass subprocess;
 // it is never a CLI argument, stored node property, or returned log.
 func runSSHSetup(ctx context.Context, v engine.NodeCreate, password, script string) error {
+	_, e := runSSHSetupOutput(ctx, v, password, script, false)
+	return e
+}
+func runSSHSetupOutput(ctx context.Context, v engine.NodeCreate, password, script string, strict bool) (string, error) {
 	args, e := sshSetupArgs(v, password != "")
 	if e != nil {
-		return e
+		return "", e
+	}
+	if strict {
+		args = append([]string{"-o", "StrictHostKeyChecking=yes"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.Stdin = strings.NewReader(script + "\n")
 	if password != "" {
 		d, e := os.MkdirTemp("", "magterm-askpass-")
 		if e != nil {
-			return e
+			return "", e
 		}
 		defer os.RemoveAll(d)
 		helper := filepath.Join(d, "askpass")
 		if e = os.WriteFile(helper, []byte("#!/bin/sh\nprintf '%s\\n' \"$MAGTERM_SETUP_PASSWORD\"\n"), 0700); e != nil {
-			return e
+			return "", e
 		}
 		for _, v := range os.Environ() {
 			if !strings.HasPrefix(v, "SSH_ASKPASS=") && !strings.HasPrefix(v, "SSH_ASKPASS_REQUIRE=") && !strings.HasPrefix(v, "DISPLAY=") && !strings.HasPrefix(v, "MAGTERM_SETUP_PASSWORD=") {
@@ -242,11 +249,19 @@ func runSSHSetup(ctx context.Context, v engine.NodeCreate, password, script stri
 		}
 		cmd.Env = append(cmd.Env, "SSH_ASKPASS="+helper, "SSH_ASKPASS_REQUIRE=force", "DISPLAY=magterm", "MAGTERM_SETUP_PASSWORD="+password)
 	}
-	// Do not surface remote output containing enrollment secrets.
-	if e = cmd.Run(); e != nil {
-		return errors.New("SSH 连接或远端安装失败；请检查认证、远端网络和发行制品")
+	// Legacy setup never captures remote enrollment output. Strict relay setup
+	// consumes only the explicit result marker.
+	if !strict {
+		if e = cmd.Run(); e != nil {
+			return "", errors.New("SSH 连接或远端安装失败；请检查认证、远端网络和发行制品")
+		}
+		return "", nil
 	}
-	return nil
+	out, e := cmd.Output()
+	if e != nil {
+		return string(out), errors.New("SSH 连接或远端安装失败；请检查认证、远端网络和发行制品")
+	}
+	return string(out), nil
 }
 
 // Enroll a key only when password authentication is necessary for a durable
