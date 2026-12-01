@@ -30,7 +30,7 @@ const remEnv = { ...process.env, MAGTERM_HOME: join(root, "remote-state"), MAGTE
 delete env.MAGTERM_TOKEN;
 delete remEnv.MAGTERM_TOKEN;
 
-let daemon, remDaemon, adapter, admin, remAdmin, client, shellLocalOnlyTok, fleetIngressTok;
+let daemon, remDaemon, relayDaemon, adapter, admin, remAdmin, client, shellLocalOnlyTok, fleetIngressTok;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function request(path, { baseUrl = base, token = admin, method = "GET", body, headers = {} } = {}) {
@@ -78,6 +78,13 @@ async function stopProc(p, label) {
   p.kill("SIGTERM");
   for (let i = 0; i < 80 && p.exitCode === null; i++) await sleep(50);
   assert.notEqual(p.exitCode, null, label + " shutdown");
+}
+async function stopRelayFixture() {
+  if (!relayDaemon) return;
+  if (relayDaemon.exitCode === null && relayDaemon.signalCode === null) relayDaemon.kill("SIGTERM");
+  for(let i=0;i<80&&relayDaemon.exitCode===null&&relayDaemon.signalCode===null;i++) await sleep(50);
+  assert.ok(relayDaemon.exitCode!==null||relayDaemon.signalCode!==null,"isolated relay shutdown");
+  relayDaemon=null;
 }
 async function stopDaemon() { await stopProc(daemon, "daemon"); daemon = null; }
 
@@ -536,6 +543,46 @@ try {
       await page.locator("#wizard-next").click();
       assert.equal(await page.locator("#wizard-relay-form").isVisible(),true);
       assert.equal(await page.locator("#node-form").isHidden(),true);
+      // Successful real registration must show the carrier itself even with
+      // zero child devices, and never expose a shell action for that carrier.
+      const relayPort=await freePort();
+      const relayAddr="http://127.0.0.1:"+relayPort;
+      relayDaemon=spawn(bin,["relay","--addr","127.0.0.1:"+relayPort],{env,stdio:["ignore","ignore","pipe"]});
+      for(let i=0;i<100;i++){try{if((await fetch(relayAddr+"/healthz")).ok)break}catch{}if(relayDaemon.exitCode!==null||i===99)throw Error("isolated relay unavailable");await sleep(50)}
+      await page.locator("#wizard-relay-url").fill(relayAddr);
+      await page.locator("#wizard-relay-submit").click();
+      const relayRow=page.locator('#device-tree [data-relay="configured"]');
+      await relayRow.waitFor();
+      assert.equal(await relayRow.getAttribute("aria-pressed"),"true");
+      await relayRow.getByText("在线",{exact:true}).waitFor();
+      const relayDetail=page.locator("#routed-device-detail");
+      await relayDetail.getByText("纯 HTTPS 中继 · 不提供终端执行",{exact:true}).waitFor();
+      assert.equal(await relayDetail.getByRole("button",{name:"打开终端",exact:true}).count(),0);
+      assert.equal((await ok("/api/v1/nodes")).some(n=>n.name==="@public-relay"),false);
+      await page.locator("#device-search").fill("公网中继");
+      await relayRow.waitFor();
+      await page.locator("#device-search").fill("");
+      await page.locator("#device-collapse-all").click();
+      assert.equal(await relayRow.isVisible(),true);
+      await page.locator("#device-expand-all").click();
+      await relayDetail.getByRole("button",{name:"＋ 邀请设备",exact:true}).click();
+      await page.locator("#wizard-next").click();
+      assert.equal(await page.locator('[data-device-route="relay"]').getAttribute("aria-pressed"),"true");
+      await page.locator("#cancel-node-edit").click();
+      // The registration survives the page reload and can be explicitly removed.
+      await page.reload();await page.locator("#console").waitFor({state:"visible"});await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();await relayRow.waitFor();await relayRow.click();
+      page.once("dialog",d=>d.accept());
+      await relayDetail.getByRole("button",{name:"取消登记",exact:true}).click();
+      await relayRow.waitFor({state:"detached"});
+      assert.equal((await fetch(relayAddr+"/healthz")).ok,true);
+      await stopRelayFixture();
+      console.log("PASS: real registered pure relay visible without children, selected, searchable, invite route, reload and unregister without stopping server");
+      await page.locator("#open-add-node").click();
+      await page.locator('[data-device-role="gateway"]').click();
+      await page.locator('[data-gateway-kind="relay"]').click();
+      await page.locator("#wizard-next").click();
+      await page.locator('[data-device-route="register-relay"]').click();
+      await page.locator("#wizard-next").click();
       await page.locator("#wizard-back").click();
       await page.locator("#wizard-back").click();
       await page.locator('[data-gateway-kind="execution"]').click();
@@ -752,6 +799,7 @@ try {
       }
     } catch {}
   }
+  await stopRelayFixture();
   await stopDaemon();
   await stopProc(remDaemon, "remote daemon");
   rmSync(root, { recursive: true, force: true });

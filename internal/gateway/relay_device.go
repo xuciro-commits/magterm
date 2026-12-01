@@ -87,25 +87,40 @@ func (s Server) invitationCarrier(transport, address string) (string, error) {
 		return "", errors.New("无效连接路径")
 	}
 }
-func checkRelay(ctx context.Context, addr string) error {
+func probeRelay(ctx context.Context, addr string) (engine.RelayStatus, error) {
+	start := time.Now()
+	v := engine.RelayStatus{Address: addr, State: "offline", ObservedAt: start.UnixMilli()}
+	fail := func(e error) (engine.RelayStatus, error) { v.Message = e.Error(); return v, e }
 	client, base, e := relay.HTTPClient(addr, 4*time.Second)
 	if e != nil {
-		return e
+		return fail(e)
 	}
 	r, e := http.NewRequestWithContext(ctx, "GET", base+"/healthz", nil)
 	if e != nil {
-		return e
+		return fail(e)
 	}
 	resp, e := client.Do(r)
 	if e != nil {
-		return errors.New("中继网关不可达")
+		return fail(errors.New("中继网关不可达或 HTTPS 身份验证失败"))
 	}
 	defer resp.Body.Close()
-	var v struct{ Role, Status string }
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&v) != nil || v.Role != "magterm-relay" || v.Status != "ok" {
-		return errors.New("地址不是兼容的 Magterm 中继网关")
+	var health struct{ Role, Status, Version string }
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health) != nil || health.Role != "magterm-relay" || health.Status != "ok" {
+		return fail(errors.New("地址不是兼容的 Magterm 中继网关"))
 	}
-	return nil
+	v.Online = true
+	v.State = "online"
+	v.LatencyMS = time.Since(start).Milliseconds()
+	v.Version = health.Version
+	return v, nil
+}
+func checkRelay(ctx context.Context, addr string) error { _, e := probeRelay(ctx, addr); return e }
+func (s Server) observeRelay(ctx context.Context, addr string) (engine.RelayStatus, error) {
+	v, e := probeRelay(ctx, addr)
+	if s.relayAddress() == addr {
+		s.Store.RelayStatus.Remember(v)
+	}
+	return v, e
 }
 func (s Server) makeRelayInvite(ctx context.Context, p engine.Principal, name, label, role, addr string) (engine.DeviceInvite, string, error) {
 	var inv engine.DeviceInvite
@@ -324,8 +339,12 @@ func (s Server) registerRelaySettings(mux *http.ServeMux) {
 			return
 		}
 		addr := s.relayAddress()
-		online := addr != "" && checkRelay(r.Context(), addr) == nil
-		write(w, 200, map[string]any{"address": addr, "online": online})
+		if addr == "" {
+			write(w, 200, engine.RelayStatus{State: "unknown"})
+			return
+		}
+		status, _ := s.observeRelay(r.Context(), addr)
+		write(w, 200, status)
 	}))
 	mux.HandleFunc("PUT /api/v1/device-relay", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
@@ -360,10 +379,15 @@ func (s Server) saveRelayAddress(ctx context.Context, raw string) (string, error
 	if e != nil {
 		return "", e
 	}
-	if e = checkRelay(ctx, addr); e != nil {
+	status, e := probeRelay(ctx, addr)
+	if e != nil {
 		return "", e
 	}
-	return s.persistRelayAddress(addr)
+	saved, e := s.persistRelayAddress(addr)
+	if e == nil {
+		s.Store.RelayStatus.Remember(status)
+	}
+	return saved, e
 }
 func (s Server) persistRelayAddress(addr string) (string, error) {
 	file := filepath.Join(s.Store.Dir, "device-relay")

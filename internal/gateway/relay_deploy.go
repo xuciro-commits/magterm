@@ -298,7 +298,8 @@ func (s Server) deployRelay(ctx context.Context, v relayDeployInput, report ...f
 		}
 	}
 	emit("public")
-	if e = checkRelay(ctx, addr); e != nil {
+	status, e := probeRelay(ctx, addr)
+	if e != nil {
 		return "", fmt.Errorf("服务器已部署，但 %s:%d 未通过 HTTPS 身份及可达性验证；请检查云安全组、防火墙或公网地址后重试。已保留服务，未更改中继配置", host, v.Port)
 	}
 	emit("register")
@@ -306,6 +307,7 @@ func (s Server) deployRelay(ctx context.Context, v relayDeployInput, report ...f
 	if e != nil {
 		return "", errors.New("中继已通过公网验证，但本机保存配置失败；请重试")
 	}
+	s.Store.RelayStatus.Remember(status)
 	emit("done")
 	return saved, nil
 }

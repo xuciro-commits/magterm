@@ -261,7 +261,7 @@ function panel(name, view="") {
   if(name==="gateway")refreshRelaySettings().catch(showError);
   syncNavigation();
   clearError();
-  if (name === "workspaces" || name === "gateway") { refreshFleet(true).catch(() => {}); if (name === "workspaces" && currentView !== "directories") refreshNodeTelemetry(deviceSelection.includes("/")?"":deviceSelection); }
+  if (name === "workspaces" || name === "gateway") { refreshFleet(true).catch(() => {}); if (name === "workspaces" && currentView !== "directories") refreshNodeTelemetry(deviceSelection===relaySelectionID||deviceSelection.includes("/")?"":deviceSelection); }
   if (name === "clients") {renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);refreshRoutedDevices().then(()=>{const selected=collectCheckedNodes($("new-grant-nodes"));renderGrantNodeCheckboxes($("new-grant-nodes"),selected);if(me?.admin)renderClients(clientsCache)});}
   if (name === "desktop") refreshDesktop().catch(() => {});
   if (name === "capabilities") refreshCapabilities().catch(showError);
@@ -332,7 +332,7 @@ function logout() {
   expandedAgents.clear();
   tunnels = []; locals = []; clientsCache = []; fleetNodes = [];
   activeNode = "local";
-  gatewayPending.clear();deviceMetricsExpanded.clear();collapsedGateways.clear();treeRenderKey="";deviceSelection="local";routedDevices=[];topologyErrors={};relayGroups={};configuredRelay="";clearInviteResult();
+  gatewayPending.clear();deviceMetricsExpanded.clear();collapsedGateways.clear();treeRenderKey="";deviceSelection="local";routedDevices=[];topologyErrors={};relayGroups={};configuredRelay="";relayStatus=null;clearInviteResult();
   token = ""; me = null;
   stopJobSSE();
   selected = ""; offset = 0;
@@ -768,14 +768,37 @@ function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
 const deviceMetricsExpanded=new Set();
 const gatewayPending = new Set();
 const collapsedGateways=new Set();
+const relaySelectionID="@public-relay";
+function relayHost(addr){try{return new URL(addr).host}catch{return addr.split("#")[0]}}
+function selectRegisteredRelay(addr,online=true){configuredRelay=addr;relayStatus={address:addr,state:online?"online":"unknown",online};deviceSelection=relaySelectionID;collapsedGateways.delete(relaySelectionID);renderNodesMatrix()}
+function openRelayInvite(){if(!configuredRelay||!relayStatus?.online||wizardDialog.open)return;openDeviceWizard();setWizardRoute("relay");showWizardStep(1)}
+function renderRelayDetail(box){
+ const card=node("article",undefined,"node-card");
+ const head=node("div",undefined,"node-card-head");
+ const id=node("div",undefined,"node-card-id");
+ const icon=node("div",undefined,"node-card-ic");icon.textContent="↔";
+ const titles=node("div",undefined,"node-card-titles");
+ titles.append(node("div","公网中继 · "+relayHost(configuredRelay),"node-card-name"),node("div","纯 HTTPS 中继 · 不提供终端执行","node-card-sub"));id.append(icon,titles);
+ const right=node("div",undefined,"node-card-head-right");
+ const state=node("span",undefined,"node-conn-pill "+(relayStatus?.online?"on":""));
+ state.append(node("i",undefined,"node-dot "+(relayStatus?.online?"online":"offline")),node("span",relayStatus?.online?("在线"+(Number.isFinite(relayStatus.latency_ms)?" · "+relayStatus.latency_ms+"ms":"")):deviceStatus(relayStatus||{state:"unknown"})));right.append(state);head.append(id,right);card.append(head);
+ card.append(node("p",configuredRelay.split("#")[0],"ag-ver"),node("p",relayStatus?.version?"Magterm Relay v"+relayStatus.version:relayStatus?.message||"等待连接状态刷新","ag-ver"),node("p","通过此中继连接的设备："+fleetNodes.filter(n=>relayGroups[n.name]===configuredRelay).length,"ag-ver"));
+ const acts=node("div",undefined,"cap-controls");
+ const refresh=node("button","检查连接","secondary");refresh.type="button";refresh.onclick=async()=>{refresh.disabled=true;try{const v=await api("/device-relay");if(v.address===configuredRelay)relayStatus=v;renderNodesMatrix()}catch(e){showError(e)}finally{refresh.disabled=false}};acts.append(refresh);
+ if(me?.admin){
+  const add=node("button","＋ 邀请设备","primary");add.type="button";add.disabled=!relayStatus?.online;add.onclick=openRelayInvite;acts.append(add);
+  const remove=node("button","取消登记","quiet");remove.type="button";remove.onclick=async()=>{if(!confirm("取消登记此公网中继？不会停止服务器，也不会删除现有设备。"))return;try{await api("/device-relay","PUT",{address:""});configuredRelay="";relayStatus=null;deviceSelection="local";renderNodesMatrix();await refreshFleet(false)}catch(e){showError(e)}};acts.append(remove)
+ }
+ card.append(acts);box.append(card);
+}
 let treeRenderKey="";
 function deviceStatus(n){return n.online?"在线":n.state==="auth_error"?"认证失败":n.state==="unknown"||n.conn_state==="unknown"?"待刷新":"离线"}
 const isGateway = n => !n.is_local && !["ssh","reliable_ssh","callback_terminal"].includes(n.mode);
 const isCallback=n=>["callback_terminal","callback_gateway"].includes(n.mode);
-let routedDevices=[],deviceSelection="local",topologyErrors={},relayGroups={},configuredRelay="";
+let routedDevices=[],deviceSelection="local",topologyErrors={},relayGroups={},configuredRelay="",relayStatus=null;
 function deviceGrantNames(){return [...new Set(["local",...fleetNodes.filter(n=>!n.is_local).map(n=>n.name),...routedDevices.map(n=>n.name)])]}
 function applyTopology(t){
- fleetNodes=t.devices||[];routedDevices=t.routed||[];topologyErrors=t.errors||{};relayGroups=t.relay_by_node||{};configuredRelay=t.configured_relay||"";
+ fleetNodes=t.devices||[];routedDevices=t.routed||[];topologyErrors=t.errors||{};relayGroups=t.relay_by_node||{};configuredRelay=t.configured_relay||"";relayStatus=t.relay_status?.address===configuredRelay?t.relay_status:null;
 }
 async function refreshRoutedDevices(){try{applyTopology(await api("/topology"));renderNodesMatrix()}catch{}}
 
@@ -805,7 +828,7 @@ function treeRow(n,depth=0,parent=null){
  const state=node("span",deviceStatus(n),"device-tree-state "+(n.online?"online":n.state==="auth_error"?"error":""));
  state.title=n.message||deviceStatus(n);
  row.append(kind,label,state);
- row.onclick=()=>{deviceSelection=id;renderNodesMatrix();if(!parent&&n.online&&!nodeTelemetry[n.name]&&!nodeTelemetryLoading.has(n.name))refreshNodeTelemetry(n.name);if(g)refreshPendingInvites().catch(()=>{})};
+ row.onclick=()=>{deviceSelection=id;renderNodesMatrix();if(n.mode!=="public_relay"&&!parent&&n.online&&!nodeTelemetry[n.name]&&!nodeTelemetryLoading.has(n.name))refreshNodeTelemetry(n.name);if(g&&n.mode!=="public_relay")refreshPendingInvites().catch(()=>{})};
  return row;
 }
 function renderDeviceTree(){
@@ -814,11 +837,11 @@ function renderDeviceTree(){
  const match=n=>!q||((n.label||"")+" "+n.name).toLowerCase().includes(q);
  const children=routedDevices.map(childInfo);
  const roots=[...fleetNodes].sort((a,b)=>Number(b.is_local)-Number(a.is_local)||a.name.localeCompare(b.name));
- if(![...roots,...routedDevices].some(n=>n.name===deviceSelection))deviceSelection=roots[0]?.name||routedDevices[0]?.name||"local";
+ if(!(configuredRelay&&deviceSelection===relaySelectionID)&&![...roots,...routedDevices].some(n=>n.name===deviceSelection))deviceSelection=roots[0]?.name||routedDevices[0]?.name||"local";
  const statusFields=n=>[n.name,n.identity,n.label,n.mode,n.online,n.state,n.conn_state,n.message];
- const key=JSON.stringify([roots.map(statusFields),routedDevices.map(statusFields),relayGroups,configuredRelay,topologyErrors,[...collapsedGateways],deviceSelection,q,!!me?.admin]);
+ const key=JSON.stringify([roots.map(statusFields),routedDevices.map(statusFields),relayGroups,configuredRelay,relayStatus?.state,relayStatus?.online,topologyErrors,[...collapsedGateways],deviceSelection,q,!!me?.admin]);
  const count=roots.length+routedDevices.length,online=[...roots,...routedDevices].filter(n=>n.online).length;
- $("device-summary").textContent=count+" 台设备 · "+online+" 台在线";
+ $("device-summary").textContent=count+" 台设备 · "+online+" 台在线"+(configuredRelay?" · 1 个公网中继":"");
  if(key===treeRenderKey)return;
  treeRenderKey=key;
  const focused=box.contains(document.activeElement)?{device:document.activeElement.dataset.device,fold:document.activeElement.dataset.fold}:null;
@@ -834,10 +857,29 @@ function renderDeviceTree(){
  }
  if(configuredRelay&&!byRelay.has(configuredRelay))byRelay.set(configuredRelay,[]);
  for(const [addr,items] of byRelay){
-  const label=node("div",addr===configuredRelay?"公网网关":"公网网关（历史连接）","device-tree-heading");
-  label.title=addr.split("#")[0];box.append(label);
-  for(const n of items)appendRoot(n,1);
-  if(!items.length)box.append(node("p","尚无设备","ag-ver device-tree-empty"));
+  if(addr===configuredRelay){
+   const carrier={name:relaySelectionID,label:"公网中继 · "+relayHost(addr),mode:"public_relay",online:!!relayStatus?.online,state:relayStatus?.state||"unknown",message:relayStatus?.message};
+   const matches=match(carrier)||items.some(match)||items.some(n=>children.some(c=>c.parent===n.name&&match(c)));
+   if(!matches)continue;
+   visibleCount++;
+   box.append(node("div","公网网关","device-tree-heading"));
+   const row=treeRow(carrier,0);
+   row.dataset.relay="configured";box.append(row);
+   const expanded=q||!collapsedGateways.has(relaySelectionID);
+   const fold=node("button",expanded?"▾":"▸","device-fold");
+   fold.type="button";fold.dataset.fold=relaySelectionID;fold.setAttribute("aria-expanded",String(!!expanded));fold.setAttribute("aria-label",(expanded?"收起":"展开")+" 公网中继");fold.disabled=!!q;
+   fold.onclick=()=>{if(collapsedGateways.has(relaySelectionID))collapsedGateways.delete(relaySelectionID);else collapsedGateways.add(relaySelectionID);renderDeviceTree()};
+   const wrap=node("div",undefined,"device-gateway-row");row.replaceWith(wrap);wrap.append(fold,row);
+   if(expanded){
+    for(const n of items)appendRoot(n,1);
+    if(!items.length)box.append(node("p","尚无下属设备","ag-ver device-tree-empty"));
+    if(me?.admin){const add=node("button","＋ 邀请设备","device-tree-add");add.type="button";add.style.marginLeft="18px";add.disabled=!relayStatus?.online;add.onclick=openRelayInvite;box.append(add)}
+   }
+  }else{
+   const label=node("div","公网网关（历史连接） · "+relayHost(addr),"device-tree-heading");
+   label.title=addr.split("#")[0];box.append(label);
+   for(const n of items)appendRoot(n,1);
+  }
  }
  // Child-only authorizations do not grant access to the parent gateway.
  for(const n of children.filter(c=>!roots.some(r=>r.name===c.parent))){if(match(n)){box.append(treeRow(n,0,n.parent));visibleCount++}}
@@ -884,7 +926,7 @@ function renderRoutedDetail(v,box){
 }
 $("device-search").oninput=renderDeviceTree;
 $("device-expand-all").onclick=()=>{collapsedGateways.clear();renderDeviceTree()};
-$("device-collapse-all").onclick=()=>{for(const n of fleetNodes.filter(isGateway))collapsedGateways.add(n.name);renderDeviceTree()};
+$("device-collapse-all").onclick=()=>{for(const n of fleetNodes.filter(isGateway))collapsedGateways.add(n.name);if(configuredRelay)collapsedGateways.add(relaySelectionID);renderDeviceTree()};
 $("device-details-back").onclick=()=>panel("workspaces");
 function renderNodesMatrix() {
   const listEl = $("node-cards");
@@ -895,6 +937,7 @@ function renderNodesMatrix() {
   renderDeviceTree();
   const child=routedDevices.find(n=>n.name===deviceSelection);
   if(child){renderRoutedDetail(child,detailEl);return}
+  if(deviceSelection===relaySelectionID&&configuredRelay){renderRelayDetail(detailEl);return}
   const ordered=fleetNodes.filter(n=>n.name===deviceSelection);
   for (const n of ordered) {
     const isCur = activeNode === n.name;
@@ -1357,7 +1400,7 @@ $("wizard-relay-deploy-form").onsubmit=async e=>{
  relayStageRow=null;
  try{
   const v=await streamRelayDeploy(body);
-  configuredRelay=v.address;wizardBusy=false;wizardSettled=true;
+  selectRegisteredRelay(v.address);wizardBusy=false;wizardSettled=true;
   $("wizard-progress").classList.add("settled");$("wizard-progress-title").textContent="公网中继已连接";
   $("wizard-progress-note").textContent=v.address.split("#")[0];
   showWizardStep(5);await refreshFleet(false);
@@ -1373,7 +1416,7 @@ $("wizard-relay-form").onsubmit=async e=>{
  wizardProgress("正在验证中继…","检查公网入口是否为可达的 Magterm 中继。");
  try{
   const v=await api("/device-relay","PUT",{address:$("wizard-relay-url").value.trim()});
-  configuredRelay=v.address;closeDeviceWizard();await refreshFleet(false);toast("公网中继已登记");
+  selectRegisteredRelay(v.address);closeDeviceWizard();await refreshFleet(false);toast("公网中继已登记");
  }catch(e){wizardBusy=false;showWizardStep(4);wizardError(e)}
  finally{wizardBusy=false}
 };
@@ -1408,8 +1451,8 @@ async function refreshRelaySettings(){
  $("relay-setting-url").value=v.address||"";
  $("relay-setting-status").textContent=v.address?(v.online?"网关可达":"网关不可达"):"未配置";
 }
-$("relay-setting-form").onsubmit=async e=>{e.preventDefault();try{await api("/device-relay","PUT",{address:$("relay-setting-url").value.trim()});await refreshRelaySettings();toast("跨网网关设置已保存")}catch(e){showError(e)}};
-$("relay-setting-clear").onclick=async()=>{try{await api("/device-relay","PUT",{address:""});await refreshRelaySettings()}catch(e){showError(e)}};
+$("relay-setting-form").onsubmit=async e=>{e.preventDefault();try{await api("/device-relay","PUT",{address:$("relay-setting-url").value.trim()});await refreshRelaySettings();await refreshFleet(false);toast("跨网网关设置已保存")}catch(e){showError(e)}};
+$("relay-setting-clear").onclick=async()=>{try{await api("/device-relay","PUT",{address:""});await refreshRelaySettings();await refreshFleet(false)}catch(e){showError(e)}};
 function renderDeviceIngress(v){
  $("device-ingress-badge").textContent=v.online?"· 本机可达":"· 未就绪";
  $("device-ingress-status").textContent=(v.address?v.address+" · ":"")+(v.source==="saved"?"已保存 · ":"")+(v.online?"本机探测 "+v.latency_ms+"ms；远端连通性以接入时验证为准。":v.error||"未配置");

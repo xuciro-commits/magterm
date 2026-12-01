@@ -63,3 +63,51 @@ func TestTopologyReadsDoNotDial(t *testing.T) {
 		t.Fatal("expired state not marked stale", v, e)
 	}
 }
+
+// Registering an empty pure relay must create a visible carrier observation,
+// but never a shell-capable node. Topology remains a read-only projection.
+func TestConfiguredRelayVisibleWithoutChildren(t *testing.T) {
+	store, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer store.Close()
+	var calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Write([]byte(`{"role":"magterm-relay","status":"ok","version":"fixture"}`))
+	}))
+	defer remote.Close()
+	s := Server{Store: store}
+	ctx := context.Background()
+	if _, e = s.saveRelayAddress(ctx, remote.URL); e != nil {
+		t.Fatal(e)
+	}
+	before := calls.Load()
+	for i := 0; i < 100; i++ {
+		v, e := s.topology(ctx, engine.Admin)
+		if e != nil || v.ConfiguredRelay != remote.URL || v.RelayStatus == nil || !v.RelayStatus.Online || v.RelayStatus.Version != "fixture" || len(v.Devices) != 1 || len(v.Routed) != 0 {
+			t.Fatal(v, e)
+		}
+	}
+	if calls.Load() != before {
+		t.Fatal("topology dialed relay")
+	}
+	v, e := s.topology(ctx, engine.Principal{Name: "restricted", Grants: engine.ClientGrants{AllowedNodes: []string{"local"}}})
+	if e != nil || v.RelayStatus != nil || v.ConfiguredRelay != "" {
+		t.Fatal("relay admin configuration leaked", v, e)
+	}
+	remote.Close()
+	RefreshTopology(ctx, store, "")
+	v, e = s.topology(ctx, engine.Admin)
+	if e != nil || v.RelayStatus == nil || v.RelayStatus.Online || v.RelayStatus.State != "offline" {
+		t.Fatal("offline relay disappeared or was marked online", v, e)
+	}
+	if _, e = s.saveRelayAddress(ctx, ""); e != nil {
+		t.Fatal(e)
+	}
+	v, e = s.topology(ctx, engine.Admin)
+	if e != nil || v.RelayStatus != nil || v.ConfiguredRelay != "" {
+		t.Fatal("removed relay visible", v, e)
+	}
+}

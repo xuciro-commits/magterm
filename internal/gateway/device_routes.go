@@ -28,11 +28,12 @@ func splitDeviceRoute(id string) (string, string, bool) {
 // MCP discovery. The gateway remains the sole owner of child configuration.
 // A cached child is never considered online or used as execution authority.
 type topologyDirectory struct {
-	Devices         []engine.NodeView `json:"devices"`
-	Routed          []engine.NodeView `json:"routed"`
-	Errors          map[string]string `json:"errors"`
-	RelayByNode     map[string]string `json:"relay_by_node"`
-	ConfiguredRelay string            `json:"configured_relay,omitempty"`
+	Devices         []engine.NodeView   `json:"devices"`
+	Routed          []engine.NodeView   `json:"routed"`
+	Errors          map[string]string   `json:"errors"`
+	RelayByNode     map[string]string   `json:"relay_by_node"`
+	ConfiguredRelay string              `json:"configured_relay,omitempty"`
+	RelayStatus     *engine.RelayStatus `json:"relay_status,omitempty"`
 }
 
 func readGatewayDirectory(ctx context.Context, s *engine.Store, n engine.Node) ([]engine.NodeView, error) {
@@ -101,6 +102,12 @@ func RefreshTopology(ctx context.Context, s *engine.Store, base string) {
 	}
 	slots := make(chan struct{}, 8)
 	var wg sync.WaitGroup
+	// Probe independently; topology reads remain local and do not dial.
+	srv := Server{Store: s}
+	if addr := srv.relayAddress(); addr != "" {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = srv.observeRelay(ctx, addr) }()
+	}
 	for _, n := range list {
 		if ctx.Err() != nil {
 			break
@@ -210,6 +217,10 @@ func (s Server) topology(ctx context.Context, p engine.Principal) (topologyDirec
 	}
 	if p.Admin {
 		v.ConfiguredRelay = s.relayAddress()
+		if v.ConfiguredRelay != "" {
+			status := s.Store.RelayStatus.View(v.ConfiguredRelay)
+			v.RelayStatus = &status
+		}
 	}
 	return v, e
 }

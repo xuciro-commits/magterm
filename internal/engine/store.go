@@ -228,6 +228,7 @@ func (j Job) Active() bool { return j.State == "starting" || j.State == "running
 type Store struct {
 	Callbacks         CallbackBroker
 	FleetStatus       FleetStatusCache
+	RelayStatus       RelayStatusCache
 	Routes            RouteTrace
 	MCP               MCPObservations
 	CapabilityRuntime capability.Runtime
