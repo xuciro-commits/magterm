@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {routeTarget,disposition} from "./runner-routing.mjs";
+import {routeTarget,disposition,retryRead} from "./runner-routing.mjs";
 const ok={status:"completed",conclusion:"success"}, passed={status:"completed",conclusion:"success"};
 const pending={status:"queued",conclusion:null},queued={status:"queued",steps:[]};
 function fixture(mode,release=false){
@@ -33,3 +33,19 @@ test("an existing release or draft blocks fallback",async()=>{
 });
 test("a running local worker is not a queued worker",()=>assert.equal(disposition({status:"in_progress"},[{status:"in_progress"}],99999),"wait"));
 test("a skipped worker cannot satisfy CI",()=>assert.equal(disposition(ok,[{status:"completed",conclusion:"skipped"}],0),"fail"));
+
+test("eventually consistent job reads retry without re-dispatching",async()=>{
+ let attempts=0;
+ const result=await retryRead(async()=>{if(++attempts<3){const e=Error("transient");e.status=404;throw e}return "ok"},{pause:async()=>{}});
+ assert.equal(result,"ok");assert.equal(attempts,3);
+});
+test("permanent permission failure is not retried",async()=>{
+ let attempts=0;
+ await assert.rejects(retryRead(async()=>{attempts++;const e=Error("forbidden");e.status=403;throw e},{pause:async()=>{}}),/forbidden/);
+ assert.equal(attempts,1);
+});
+test("completed run with delayed job metadata waits",()=>assert.equal(disposition(ok,[],0),"wait"));
+test("release coordinator adopts existing worker rather than signing twice",async()=>{
+ const f=fixture("ok");f.args.workflow="release-worker.yml";f.args.api.activeRelease=async()=>[{id:8,display_title:"Release v1.0.14 local-release original"}];
+ await routeTarget(f.args);assert.deepEqual(f.targets,[]);
+});

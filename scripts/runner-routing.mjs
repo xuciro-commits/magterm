@@ -9,7 +9,7 @@ const pollMs=3000;
 const completed=r=>r.status==="completed";
 export function disposition(run,jobs,elapsed,limit=queueMs){
  if(completed(run)){
-  if(run.conclusion==="success")return jobs.length===1&&jobs[0].conclusion==="success"?"success":"fail";
+  if(run.conclusion==="success"){if(!jobs.length||jobs.some(j=>j.status!=="completed"))return "wait";return jobs.length===1&&jobs[0].conclusion==="success"?"success":"fail";}
   // A failed check or signing step is not a machine outage. Only explicitly
   // infrastructure-only outcomes before steps ran permit another worker.
   if(["startup_failure","stale"].includes(run.conclusion)&&!jobs.some(j=>j.steps?.some(s=>s.started_at&&s.status!=="queued")))return "fallback";
@@ -57,25 +57,51 @@ export async function routeTarget({local,cloud,api,inputs,workflow,clock=Date.no
    await pause(pollMs);
   }
  }
+ if(workflow==="release-worker.yml"&&api.activeRelease){
+  const active=await api.activeRelease(inputs.tag);
+  if(active.length>1)throw Error("Multiple active release workers; inspect before dispatch");
+  if(active.length===1){
+   const r=active[0],target=r.display_title.split(" ")[2];
+   if(![local,cloud,"local-release"].includes(target))throw Error("Unexpected existing release worker");
+   log("Resuming existing "+target+" run "+r.id);
+   if(await watch(r.id,target,target==="local-release"))return;
+   local=null;
+  }
+ }
  if(local&&await watch(await start(local),local,true))return;
  if(workflow==="release-worker.yml"&&await api.releaseExists(inputs.tag))throw Error("Release/draft already exists; refusing duplicate publication");
  if(!await watch(await start(cloud),cloud,false))throw Error("Hosted worker did not succeed");
+}
+// GitHub Actions read endpoints are eventually consistent after dispatch.
+// Never retry a mutating request: a lost response can mean it already ran.
+export async function retryRead(read,{pause=sleep,attempts=7}={}){
+ for(let i=0;;i++){
+  try{return await read()}catch(e){
+   const retryable=e.status===404||e.status===429||e.status>=500||e.name==="TimeoutError"||e.name==="AbortError"||e instanceof TypeError;
+   if(!retryable||i>=attempts-1)throw e;
+   await pause(Math.min(5000,500*2**i));
+  }
+ }
 }
 function githubAPI(){
  const repo=process.env.GITHUB_REPOSITORY,token=process.env.GH_TOKEN;
  if(!/^[\w.-]+\/[\w.-]+$/.test(repo||"")||!token)throw Error("Missing repository or workflow token");
  async function request(path,method="GET",body,allow404=false){
-  const r=await fetch("https://api.github.com/repos/"+repo+path,{method,headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10","Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20_000),redirect:"error"});
-  if(allow404&&r.status===404)return null;
-  if(!r.ok)throw Error(method+" "+path+" failed: "+r.status);
-  return r.status===204||r.status===202?{}:await r.json();
+  const once=async()=>{
+   const r=await fetch("https://api.github.com/repos/"+repo+path,{method,headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10","Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20_000),redirect:"error"});
+   if(allow404&&r.status===404)return null;
+   if(!r.ok){const e=Error(method+" "+path+" failed: "+r.status);e.status=r.status;throw e}
+   return r.status===204||r.status===202?{}:await r.json();
+  };
+  return method==="GET"?retryRead(once):once();
  }
  return {
   dispatch:(workflow,inputs)=>request("/actions/workflows/"+workflow+"/dispatches","POST",{ref:"main",inputs,return_run_details:true}),
   run:id=>request("/actions/runs/"+id),
   jobs:async id=>(await request("/actions/runs/"+id+"/jobs?per_page=100")).jobs,
   cancel:id=>request("/actions/runs/"+id+"/cancel","POST"),
-  releaseExists:async tag=>!!await request("/releases/tags/"+encodeURIComponent(tag),"GET",undefined,true)
+  releaseExists:async tag=>!!await request("/releases/tags/"+encodeURIComponent(tag),"GET",undefined,true),
+  activeRelease:async tag=>(await request("/actions/workflows/release-worker.yml/runs?event=workflow_dispatch&per_page=100")).workflow_runs.filter(r=>!completed(r)&&r.display_title?.startsWith("Release "+tag+" "))
  };
 }
 async function main(){
