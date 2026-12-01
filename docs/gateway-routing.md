@@ -26,7 +26,7 @@ SSH 跳板可使用 OpenSSH 配置（如 ProxyJump）；实际连接取决于网
 
 新设备只选择类型、接入方式和（SSH 终端）经由本机或指定网关。新建网关默认由 SSH 投递与手动邀请完全相同的引导命令，检测 macOS/Linux AMD64/ARM64，使用同版本发布制品及 SHA256 清单校验，启动后台连接；不需要用户手填远端 HTTP 地址或管理员 Token。现有 HTTP、Tailnet 与 SSH 隧道保留兼容编辑和原 API。密码仅用于本次 SSH，需长期 SSH 时登记独立公钥并保存私钥，不存密码。删除节点清除本地生成私钥，远端公钥记录可由设备所有者移除。
 
-自动探测受限 HTTPS 入口并从远端验证；若不通且未指定入口，则在已有 SSH 上建立只绑定远端 loopback 的反向端口转发，仍使用一次性邀请码和设备凭据。桥配置保存在邀请方，服务运行时自动重连；删除网关清理桥。SSH 服务器须允许反向转发；目标无 Magterm 时需可访问 GitHub Release，支持的架构为 darwin/linux amd64/arm64。复制邀请需要可达 HTTPS 入口，后台 join 启动服务不保证 OS 重启后自启动。
+自动探测受限 HTTPS 入口并从远端验证；若不通且未指定入口，则在已有 SSH 上建立只绑定远端 loopback 的反向端口转发，仍使用一次性邀请码和设备凭据。桥配置保存在邀请方，服务运行时自动重连；删除网关清理桥。SSH 服务器须允许反向转发；目标无 Magterm 时优先由网关获取签名发行制品并通过已授权 SSH 传输；手动终端安装仍需可访问 GitHub Release。支持的架构为 darwin/linux amd64/arm64。复制邀请需要可达 HTTPS 入口，后台 join 启动服务不保证 OS 重启后自启动。
 
 网关下的 SSH 终端归网关持有，主机名与认证均以网关所在环境为准。MCP 使用 `node="gateway/terminal"`；nodes 按授权发现、exec/session/io/jobs 路由到真实目标，任务续读检查所属终端。不复制远端配置；单独授权该标识不授予网关本机 Shell。保留现有全节点授权 *，完整 Shell 仍是 OS 账户权限而非网络沙箱。当前支持一跳 SSH 或邀请型子终端，不支持层层嵌套网关。
 
@@ -87,3 +87,11 @@ SSH 跳板可使用 OpenSSH 配置（如 ProxyJump）；实际连接取决于网
 部署进度通过经过认证的 NDJSON 响应逐条回传：SSH 连接、环境检查、下载、签名与能力校验、安装、启动、身份、公网探测、登记。只有真实完成的前序阶段标记成功，失败保留已确认回执及重试入口，不把网络断开视为已登记。正式二进制提供 `magterm relay --capabilities` 机器可读能力协定，不解析帮助文本。
 
 已登记公网中继作为独立、可选中的网关显示在设备树，即使没有下属设备也显示中继本身；状态来自后台真实 HTTPS 探测的短期缓存，拓扑读取不触发网络访问。纯中继不属于可执行节点和授权目录。详情提供连接检查、邀请设备与取消登记；取消登记不停止远端服务，不删除历史连接或已登记设备。登记成功自动选中中继。
+
+### 与运行环境解耦的邀请（第一阶段）
+
+邀请创建 API 另返回统一的 `invitation`（`mti1_` 前缀、base64url JSON，含入口或原加密中继票据、设备标识、角色、一次性代码、有效期）。它是敏感承载凭据，不是安装脚本或公开链接。默认界面只复制此令牌；已有 Magterm 使用 `magterm join --invite TOKEN`，宿主可将令牌作为 UTF-8 字节经 stdin 交付给 `magterm join --invite-stdin`，避免放入命令参数。服务端仍是授权、角色、过期、撤销和单次消费的权威。既有 `--hub/--name/--role/--code` 及高级安装命令继续兼容。
+
+对显式授权的 SSH 部署，先探测现有兼容二进制和系统、架构、签名校验工具及传输能力；兼容执行器优先复用，否则优先由网关获取、验证正式签名制品并经现有 SSH stdin 投递，在远端独立验签、验证版本和 SHA256。若网关获取制品发生网络故障且目标具备已授权下载通道，才使用原下载方式；认证拒绝、限流、签名错误、执行被拒绝或执行结果未知不触发自动改换执行入口或重放。已安装执行器与 SSH 身份保持原有语义。
+
+面向受限宿主，`magterm bootstrap-probe --runtime shell|python|node` 输出该宿主已允许的只读探测源文本，可通过既有执行 API 传入，不自行联网、不启动子进程或写文件。`magterm bootstrap-plan` 读取 JSON：`{"capabilities":{"native_ready":false,"os":"linux","arch":"amd64","stream":true,"download":false},"policy":{"native":true,"install":true,"stream":true,"download":false,"host_adapter":false}}`。能力与明确授权分开；返回 native_existing、native_stream、native_download、host_adapter_required 或 manual。仅探测到解释器不等于允许启动进程、联网或执行远程代码。无明确授权时默认停止。宿主对接需要另行提供受控执行与生命周期 API；当前 Python/Node 仅实现探测源及计划契约，尚非完整五原语解释器 Runner，不将其登记为在线执行设备，也不绕过沙箱拒绝的操作。

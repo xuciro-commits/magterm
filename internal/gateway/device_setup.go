@@ -28,11 +28,29 @@ func shellWord(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\
 // One version-pinned bootstrap, used verbatim by both SSH and copy/paste.
 // The signed manifest is verified against the embedded public release root before extraction.
 func deviceBootstrap(hub string, v engine.DeviceInvite) string {
+	return deviceBootstrapMode(hub, v, nil, false)
+}
+
+func deviceBootstrapArtifact(hub string, v engine.DeviceInvite, artifact *relayArtifact) string {
+	return deviceBootstrapMode(hub, v, artifact, false)
+}
+
+func deviceBootstrapMode(hub string, v engine.DeviceInvite, artifact *relayArtifact, existingOnly bool) string {
 	pub, e := signing.PublicKeyPEM()
 	if e != nil {
 		panic(e)
 	}
-	return "sh -c " + shellWord(`set -eu
+	delivery := `base="https://github.com/xuciro-commits/magterm/releases/download/v$version"
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 "$base/$asset" -o "$tmp/$asset"
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig"`
+	if artifact != nil {
+		delivery = artifact.shellPayload()
+	}
+	if existingOnly {
+		delivery = `fail "已探测的兼容执行器不再可用；请重新确认，未安装或切换执行器"`
+	}
+	script := `set -eu
 umask 077
 version="$1"
 hub="$2"
@@ -40,20 +58,20 @@ name="$3"
 role="$4"
 release_key="$5"
 code="$6"
+fail(){ printf '%s\n' "$1" >&2; exit 1; }
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$(uname -m)" in arm64|aarch64) arch=arm64;; x86_64|amd64) arch=amd64;; *) echo "Unsupported CPU architecture" >&2; exit 1;; esac
 case "$os" in darwin|linux) ;; *) echo "Unsupported operating system" >&2; exit 1;; esac
 bin=$(command -v magterm 2>/dev/null || true)
 if [ -z "$bin" ] && [ -x "$HOME/.local/bin/magterm" ]; then bin="$HOME/.local/bin/magterm"; fi
 if [ -z "$bin" ] && [ -x /Applications/Magterm.app/Contents/MacOS/magterm ]; then bin=/Applications/Magterm.app/Contents/MacOS/magterm; fi
-if [ -z "$bin" ] || [ "$("$bin" --version 2>/dev/null || true)" != "$version" ]; then
+actual=""
+if [ -n "$bin" ]; then actual=$("$bin" --version) || fail "已发现的执行器无法运行；未尝试替代执行方式"; fi
+if [ "$actual" != "$version" ]; then
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-  base="https://github.com/xuciro-commits/magterm/releases/download/v$version"
   asset="magterm-$os-$arch.tar.gz"
-  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 "$base/$asset" -o "$tmp/$asset"
-  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
-  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig"
+  ` + delivery + `
   printf '%s\n' "$release_key" > "$tmp/release.pub"
   openssl dgst -sha256 -verify "$tmp/release.pub" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS.txt" >/dev/null
   [ "$(head -n 1 "$tmp/SHA256SUMS.txt")" = "# magterm release v$version" ] || { echo "Signed release version mismatch" >&2; exit 1; }
@@ -68,7 +86,13 @@ if [ -z "$bin" ] || [ "$("$bin" --version 2>/dev/null || true)" != "$version" ];
   bin="$HOME/.local/bin/magterm"
 fi
 "$bin" join --background --hub "$hub" --name "$name" --role "$role" --code "$code"
-`) + " magterm-bootstrap " + shellWord(engine.Version) + " " + shellWord(hub) + " " + shellWord(v.Name) + " " + shellWord(v.Role) + " " + shellWord(pub) + " " + shellWord(v.Code)
+`
+	args := " " + shellWord(engine.Version) + " " + shellWord(hub) + " " + shellWord(v.Name) + " " + shellWord(v.Role) + " " + shellWord(pub) + " " + shellWord(v.Code)
+	if artifact != nil {
+		// Send large scripts over stdin, never as a single OS argv.
+		return "sh -s --" + args + " <<'MAGTERM_DEVICE_BOOTSTRAP'\n" + script + "\nMAGTERM_DEVICE_BOOTSTRAP\n"
+	}
+	return "sh -c " + shellWord(script) + " magterm-bootstrap" + args
 }
 
 func checkLinkHub(hub string) error {
@@ -252,7 +276,7 @@ func runSSHSetupOutput(ctx context.Context, v engine.NodeCreate, password, scrip
 	}
 	// Legacy setup never captures remote enrollment output. Strict relay setup
 	// consumes only the explicit result marker.
-	if !strict {
+	if !strict && len(onLine) == 0 {
 		if e = cmd.Run(); e != nil {
 			return "", errors.New("SSH 连接或远端安装失败；请检查认证、远端网络和发行制品")
 		}
@@ -393,7 +417,7 @@ func (s Server) setupDevice(ctx context.Context, p engine.Principal, v deviceSet
 			if e != nil {
 				return nil, e
 			}
-			if e = runSSHSetup(ctx, v.NodeCreate, v.Password, deviceBootstrap(bundle, inv)); e != nil {
+			if e = s.bootstrapSSHDevice(ctx, v.NodeCreate, v.Password, bundle, inv); e != nil {
 				_, _ = s.Store.CancelPendingInvite(p, inv.Name, inv.Code)
 				return nil, e
 			}
@@ -434,7 +458,7 @@ func (s Server) setupDevice(ctx context.Context, p engine.Principal, v deviceSet
 		if e != nil {
 			return nil, e
 		}
-		if e = runSSHSetup(ctx, v.NodeCreate, v.Password, deviceBootstrap(hub, inv)); e != nil {
+		if e = s.bootstrapSSHDevice(ctx, v.NodeCreate, v.Password, hub, inv); e != nil {
 			_, _ = s.Store.CancelPendingInvite(p, inv.Name, inv.Code)
 			return nil, e
 		}

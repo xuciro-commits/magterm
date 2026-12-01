@@ -94,7 +94,11 @@ func usage() {
   magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR]
+  magterm join --invite TOKEN [--background] [--autostart]
+  magterm join --invite-stdin [--background] [--autostart]
   magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE [--background] [--autostart]
+  magterm bootstrap-probe --runtime shell|python|node
+  magterm bootstrap-plan (JSON via stdin)
   magterm leave NAME
   magterm tailscale
   magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
@@ -238,8 +242,38 @@ func run(args []string) error {
 			return srv.ListenAndServeTLS(*cert, *key)
 		}
 		return srv.ListenAndServe()
+	case "bootstrap-probe":
+		f := flag.NewFlagSet("bootstrap-probe", flag.ContinueOnError)
+		runtime := f.String("runtime", "", "宿主已授权的探测入口")
+		if e := f.Parse(args[1:]); e != nil {
+			return e
+		}
+		source, e := gateway.BootstrapProbeSource(*runtime)
+		if e != nil {
+			return e
+		}
+		_, e = fmt.Print(source)
+		return e
+	case "bootstrap-plan":
+		if len(args) != 1 {
+			return errors.New("bootstrap-plan 接收标准输入 JSON")
+		}
+		var request struct {
+			Capabilities gateway.BootstrapCapabilities `json:"capabilities"`
+			Policy       gateway.BootstrapPolicy       `json:"policy"`
+		}
+		raw, e := io.ReadAll(io.LimitReader(os.Stdin, 16385))
+		if e != nil || len(raw) > 16384 {
+			return errors.New("能力报告无效或超长")
+		}
+		if e = json.Unmarshal(raw, &request); e != nil {
+			return errors.New("能力报告无效")
+		}
+		return json.NewEncoder(os.Stdout).Encode(gateway.PlanBootstrap(request.Capabilities, request.Policy))
 	case "join":
 		f := flag.NewFlagSet("join", flag.ContinueOnError)
+		invitation := f.String("invite", "", "统一邀请令牌")
+		inviteStdin := f.Bool("invite-stdin", false, "从标准输入读取统一邀请令牌")
 		hub := f.String("hub", "", "邀请方 HTTPS 入口")
 		name := f.String("name", "", "设备标识")
 		role := f.String("role", "terminal", "设备类型")
@@ -248,6 +282,23 @@ func run(args []string) error {
 		autostart := f.Bool("autostart", false, "显式登记为当前用户的系统服务，支持登录后自动恢复")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
+		}
+		if *invitation != "" || *inviteStdin {
+			if (*invitation != "" && *inviteStdin) || *hub != "" || *name != "" || *code != "" || *role != "terminal" {
+				return errors.New("统一邀请不能与旧式连接参数混用")
+			}
+			if *inviteStdin {
+				raw, e := io.ReadAll(io.LimitReader(os.Stdin, 8193))
+				if e != nil || len(raw) > 8192 {
+					return errors.New("邀请输入无效或超长")
+				}
+				*invitation = string(raw)
+			}
+			v, e := gateway.DecodeInvitation(*invitation, time.Now())
+			if e != nil {
+				return e
+			}
+			*hub, *name, *role, *code = v.Hub, v.Name, v.Role, v.Code
 		}
 		if *name == "" || *code == "" {
 			return errors.New("缺少设备标识或邀请码")

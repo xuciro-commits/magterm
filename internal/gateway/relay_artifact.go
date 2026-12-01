@@ -95,6 +95,9 @@ func fetchRelayAsset(ctx context.Context, client *http.Client, url string, limit
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, fmt.Errorf("发行服务明确拒绝或限流 (HTTP %d)，不自动改换下载入口", resp.StatusCode)
+		}
 		return nil, relayDownloadError{fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 	if resp.ContentLength > limit {
@@ -111,12 +114,19 @@ func fetchRelayAsset(ctx context.Context, client *http.Client, url string, limit
 }
 
 func prepareRelayArtifact(ctx context.Context, dir, arch string, emit func(string)) (relayArtifact, error) {
-	if arch != "amd64" && arch != "arm64" {
-		return relayArtifact{}, errors.New("不支持的服务器架构")
+	return prepareDeviceArtifact(ctx, dir, "linux", arch, emit)
+}
+
+func prepareDeviceArtifact(ctx context.Context, dir, osName, arch string, emit func(string)) (relayArtifact, error) {
+	if (arch != "amd64" && arch != "arm64") || (osName != "linux" && osName != "darwin") {
+		return relayArtifact{}, errors.New("不支持的设备系统或架构")
 	}
-	name := "magterm-linux-" + arch + ".tar.gz"
+	name := "magterm-" + osName + "-" + arch + ".tar.gz"
 	root := filepath.Join(dir, "relay-artifacts", engine.Version)
 	cache := filepath.Join(root, arch)
+	if osName != "linux" {
+		cache = filepath.Join(root, osName, arch)
+	}
 	if a, e := readRelayArtifact(cache, name); e == nil && a.verify(engine.Version, name) == nil {
 		emit("cache")
 		return a, nil

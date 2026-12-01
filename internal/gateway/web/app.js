@@ -1427,7 +1427,7 @@ function generatedDeviceName(label,target=""){
 }
 function clearInviteResult(){
   if(inviteTimer){clearInterval(inviteTimer);inviteTimer=null}
-  currentInvite=null;$("invite-command").textContent="";$("invite-result").hidden=true;
+  currentInvite=null;renderInviteCredential(null);$("invite-result").hidden=true;
 }
 function populateDeviceVia(){
  const select=$("device-via"),prev=select.value;
@@ -1485,16 +1485,16 @@ function updateInviteCountdown(){
  const inv=currentInvite;if(!inv||inv.invalid||inv.registered||!inv.code)return;
  const seconds=Math.max(0,Math.ceil((inv.expires-Date.now())/1000));
  if(!seconds){
-  $("invite-command").textContent="";$("copy-invite-command").hidden=true;
+  renderInviteCredential(null);
   $("invite-result-title").textContent="邀请有效期已结束";
   $("invite-result-status").textContent="正在确认设备是否已登记。";
- }else if(!inv.unconfirmed)$("invite-result-status").textContent="剩余 "+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+" · 等待目标执行命令";
+ }else if(!inv.unconfirmed)$("invite-result-status").textContent="剩余 "+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+" · 等待目标确认邀请";
 }
 function invalidateWizardInvite(inv,reason){
  inv.invalid=true;
  $("invite-result-title").textContent=reason;
  $("invite-result-status").textContent="请关闭窗口，再从设备列表确认或重新生成邀请。";
- $("invite-command").textContent="";$("copy-invite-command").hidden=true;
+ renderInviteCredential(null);
  $("cancel-node-edit").textContent="关闭";
  if(inviteTimer){clearInterval(inviteTimer);inviteTimer=null}
 }
@@ -1520,7 +1520,7 @@ async function refreshPendingInvites(){
   $("cancel-node-edit").textContent="关闭";
   $("invite-result-title").textContent="设备已登记，等待在线";
   $("invite-result-status").textContent="目标服务启动后将自动连接。";
-  $("invite-command").textContent="";$("copy-invite-command").hidden=true;
+  renderInviteCredential(null);
  }else{
   const pending=data.find(v=>v.name===active.name);
   if(pending&&active.revision&&pending.revision&&active.revision!==pending.revision){
@@ -1529,12 +1529,12 @@ async function refreshPendingInvites(){
   if(!pending&&Date.now()>=active.expires){invalidateWizardInvite(active,"邀请已过期或撤销");return;}
   if(!pending){
    active.unconfirmed=true;
-   $("invite-command").textContent="";$("copy-invite-command").hidden=true;
+   renderInviteCredential(null);
    $("invite-result-title").textContent="邀请已消费或撤销";
    $("invite-result-status").textContent="正在确认设备登记状态。";
    return;
   }
-  if(active.unconfirmed&&Date.now()<active.expires){active.unconfirmed=false;$("invite-result-title").textContent="等待设备回连";$("invite-command").textContent=active.command;$("copy-invite-command").hidden=false}
+  if(active.unconfirmed&&Date.now()<active.expires){active.unconfirmed=false;$("invite-result-title").textContent="等待设备回连";renderInviteCredential(active)}
   updateInviteCountdown();
  }
 }
@@ -1554,13 +1554,24 @@ $("device-invite-form").onsubmit=async e=>{
   $("wizard-progress").hidden=true;
   $("invite-result-title").textContent="等待设备回连";
   $("invite-result-status").textContent="有效至 "+new Date(v.expires).toLocaleTimeString();
-  $("invite-command").textContent=v.command;$("invite-result").hidden=false;$("copy-invite-command").hidden=false;
+  renderInviteCredential(v);$("invite-result").hidden=false;
   showWizardStep(5);
   let busy=false;inviteTimer=setInterval(async()=>{updateInviteCountdown();if(busy||!me?.admin||!currentInvite)return;busy=true;try{await refreshFleet(false)}catch{}finally{busy=false}},1000);
   await refreshPendingInvites();
  }catch(e){if(attempt!==wizardAttempt)return;wizardBusy=false;if(currentInvite){wizardError(e)}else if(!e.status){currentInvite={name:payload.name,parent,expires:Date.now()+600000};$("invite-result").hidden=true;$("wizard-progress-title").textContent="邀请结果未知";$("wizard-progress-note").textContent="服务请求没有返回结果。关闭后请在待连接列表中核对可能已创建的邀请。";$("wizard-progress").classList.add("settled");showWizardStep(5);wizardError(e)}else{showWizardStep(4);wizardError(e)}}
 };
-$("copy-invite-command").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-command").textContent);toast("已复制邀请命令")}catch(e){wizardError(e)}};
+function renderInviteCredential(v){
+ const modern=!!v?.invitation;
+ $("invite-command").textContent=v?(v.invitation||v.command||""):"";
+ $("copy-invite-command").hidden=!v;
+ $("copy-invite-command").textContent=modern?"复制邀请":"复制命令";
+ $("invite-help").textContent=modern?"将邀请交给目标设备或其已授权的执行宿主。已有 Magterm 可执行 magterm join --invite TOKEN；邀请码十分钟有效、仅可登记一次。":"请在目标设备终端执行完整命令。邀请码十分钟有效、仅可登记一次。";
+ $("invite-bootstrap-options").hidden=!modern||!v?.command;
+ $("invite-bootstrap-options").open=false;
+ $("invite-bootstrap-command").textContent=modern?(v.command||""):"";
+}
+$("copy-invite-command").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-command").textContent);toast("已复制邀请")}catch(e){wizardError(e)}};
+$("copy-invite-bootstrap").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-bootstrap-command").textContent);toast("已复制安装命令")}catch(e){wizardError(e)}};
 $("cancel-node-edit").onclick=cancelDeviceWizard;
 $("node-remote-port").oninput=()=>{if(nodeFormMode==="ssh_tunnel")selectNodeMode("ssh_tunnel")};
 $("refresh-nodes-btn").onclick = () => refreshFleet(true).then(()=>toast("已刷新设备状态")).catch(showError);

@@ -126,9 +126,10 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 		}
 		respond(w, struct {
 			engine.DeviceInvite
-			Command string `json:"command"`
-			Hub     string `json:"hub"`
-		}{invite, deviceBootstrap(hub, invite), func() string {
+			Command    string `json:"command"`
+			Invitation string `json:"invitation"`
+			Hub        string `json:"hub"`
+		}{invite, deviceBootstrap(hub, invite), EncodeInvitation(hub, invite), func() string {
 			if strings.HasPrefix(hub, relayBundlePrefix) {
 				return addr
 			}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"magterm/internal/engine"
 )
@@ -61,6 +62,11 @@ func TestWizardInvitePathAndCancellation(t *testing.T) {
 	status, created := request("POST", "/api/v1/device-invites", `{"name":"wizard-direct","label":"直连","role":"terminal","transport":"direct","hub":"`+hub.URL+`"}`)
 	if status != 200 || strings.Contains(created["command"].(string), "mtr_") {
 		t.Fatal(status)
+	}
+	token, _ := created["invitation"].(string)
+	v, err := DecodeInvitation(token, time.Now())
+	if err != nil || v.Hub != hub.URL || v.Name != "wizard-direct" || v.Code != created["code"] {
+		t.Fatal("unified invitation missing or mismatched", err)
 	}
 	if created["revision"] == nil || created["revision"] == created["code"] {
 		t.Fatal("missing independent invite revision")

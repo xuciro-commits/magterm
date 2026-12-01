@@ -616,7 +616,8 @@ try {
       await page.locator("#create-invite-btn").click();
       await page.locator("#invite-result").waitFor({state:"visible"});
       const cancelledCommand=await page.locator("#invite-command").textContent();
-      const cancelledCode=cancelledCommand.match(/'([a-f0-9]{48})'$/)?.[1];assert.ok(cancelledCode);
+      assert.match(cancelledCommand,/^mti1_/);
+      const cancelledCode=JSON.parse(Buffer.from(cancelledCommand.slice(5),"base64url").toString()).c;assert.ok(cancelledCode);
       await page.locator("#cancel-node-edit").click();
       await page.locator("#node-editor-card").waitFor({state:"hidden"});
       const cancelledClaim=await request("/api/v1/device-link/claim",{baseUrl:scopedBase,method:"POST",body:{name:"callback-ui",role:"terminal",code:cancelledCode,secret:"a".repeat(64)}});
@@ -654,9 +655,11 @@ try {
       await page.locator("#invite-result").waitFor({state:"visible"});
       console.log("PASS: renewed invitation invalidates stale wizard without revoking the replacement");
       console.log("PASS: wizard cancellation revokes actual invitation");
-      const command=await page.locator("#invite-command").textContent();
-      const code=command.match(/'([a-f0-9]{48})'$/)?.[1];assert.ok(code);
-      execFileSync("/bin/sh",["-c",command],{env:{...remEnv,PATH:resolve("bin")+":"+remEnv.PATH},timeout:20000,stdio:"pipe"});
+      const invitation=await page.locator("#invite-command").textContent();
+      assert.match(invitation,/^mti1_/);
+      const code=JSON.parse(Buffer.from(invitation.slice(5),"base64url").toString()).c;assert.ok(code);
+      assert.match(await page.locator("#invite-bootstrap-command").textContent(),/magterm-bootstrap/);
+      execFileSync(bin,["join","--invite-stdin","--background"],{input:invitation,env:remEnv,timeout:20000,stdio:"pipe"});
       const linked=page.locator('#device-tree [data-device="callback-ui"]');
       await linked.waitFor({timeout:15000});
       await page.locator("#node-editor-card").waitFor({state:"hidden",timeout:20000});

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -211,18 +210,18 @@ func TestRelayChildTopology(t *testing.T) {
 	}
 	var invite struct {
 		engine.DeviceInvite
-		Command string `json:"command"`
+		Invitation string `json:"invitation"`
 	}
 	e = json.NewDecoder(resp.Body).Decode(&invite)
 	resp.Body.Close()
 	if e != nil || resp.StatusCode != 200 {
 		t.Fatal("invite", resp.StatusCode, e)
 	}
-	m := regexp.MustCompile(`mtr_[A-Za-z0-9_-]+`).FindString(invite.Command)
-	if m == "" {
-		t.Fatal("relay bundle missing")
+	v, e := DecodeInvitation(invite.Invitation, time.Now())
+	if e != nil || !strings.HasPrefix(v.Hub, relayBundlePrefix) || v.Name != invite.Name || v.Code != invite.Code {
+		t.Fatal("delegated unified invitation missing", e)
 	}
-	if e = EnrollDeviceLink(ctx, leaf.Dir, m, invite.Name, invite.Role, invite.Code); e != nil {
+	if e = EnrollDeviceLink(ctx, leaf.Dir, v.Hub, v.Name, v.Role, v.Code); e != nil {
 		t.Fatal(e)
 	}
 	stopLeaf := link(leaf, leafHTTP)

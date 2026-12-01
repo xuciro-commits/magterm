@@ -614,8 +614,9 @@
           <div id="invite-result" class="device-invite-result" hidden>
             <b id="invite-result-title">等待设备回连</b><p id="invite-result-status" role="status"></p>
             <pre class="pg-pre" id="invite-command"></pre>
-            <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制命令</button></div>
-            <p class="ag-ver">请在目标设备的终端中执行完整命令。邀请码十分钟有效、仅可登记一次。连接成功后此窗口自动关闭。</p>
+            <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制邀请</button></div>
+            <p class="ag-ver" id="invite-help">将邀请交给目标设备或其已授权的执行宿主。已有 Magterm 可执行 magterm join --invite TOKEN；邀请码十分钟有效、仅可登记一次。</p>
+            <details class="device-advanced" id="invite-bootstrap-options" hidden><summary>普通电脑首次接入（终端安装命令）</summary><pre class="pg-pre" id="invite-bootstrap-command"></pre><div class="cap-controls"><button class="secondary" type="button" id="copy-invite-bootstrap">复制安装命令</button></div></details>
           </div>
             </section>
           </div>
