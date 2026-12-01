@@ -22,10 +22,10 @@ func TestDelegatedCallerIsolationAndDeviceReplacement(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer target.Close()
-	if _, e = target.AddWorkspace(engine.Admin, engine.Workspace{Name: "remote", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = target.AddWorkspace(engine.Admin, engine.Workspace{Name: "remote", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = root.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = root.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	tok, _ := target.AdminToken()

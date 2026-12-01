@@ -87,7 +87,7 @@ func RunAssistance(parent context.Context, v Invitation) error {
 	if e != nil {
 		return e
 	}
-	if _, e = store.AddWorkspace(engine.Admin, engine.Workspace{Name: "remote", Root: cwd, Shell: true}); e != nil {
+	if _, e = store.AddWorkspace(engine.Admin, engine.Workspace{Name: "remote", Root: cwd}); e != nil {
 		return e
 	}
 	base := "http://127.0.0.1"

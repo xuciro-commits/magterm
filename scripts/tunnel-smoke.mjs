@@ -23,7 +23,7 @@ try{
  let ready=false;for(let i=0;i<50;i++){try{ready=(await fetch(env.MAGTERM_URL+"/healthz")).ok;if(ready)break}catch{}await pause(100)}assert.ok(ready);
  const admin=readFileSync(join(env.MAGTERM_HOME,"admin.token"),"utf8").trim();
  async function post(p,b){const r=await fetch(env.MAGTERM_URL+p,{method:"POST",headers:{Authorization:"Bearer "+admin,"Content-Type":"application/json"},body:JSON.stringify(b)});assert.equal(r.status,200);return r.json()}
- await post("/api/v1/workspaces",{name:"fixture",root:dir,programs:["printf"],shell:false});
+ await post("/api/v1/workspaces",{name:"fixture",root:dir});
  token=(await post("/api/v1/clients",{name:"fixture",workspace:"fixture"})).token;
  const keyPath=join(dir,"runtime.key"),tokenPath=join(dir,"mcp.token"),healthPath=join(dir,"health.url"),profile=join(dir,"profile.yaml");
  writeFileSync(keyPath,"sk-fixture-local-only-not-real\n",{mode:0o600});

@@ -67,7 +67,7 @@ func StoreMCP(s *engine.Store, p engine.Principal, d Dispatch) *mcp.Server {
 			s.MCP.RecordCatalog(p.Name, method, failed, observedCatalogHash(ctx))
 		}
 	}
-	return ObserveMCP(NewMCPForClient(d, ObservedMCPOptions(nil, observe), p.Grants.ConfirmBeforeExec), observe)
+	return ObserveMCP(NewMCPWithOptions(d, ObservedMCPOptions(nil, observe)), observe)
 }
 func (r Remote) ObserveMCP(ctx context.Context, method string, failed bool) {
 	// A monitoring failure must not change the tool result.

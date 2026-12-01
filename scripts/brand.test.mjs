@@ -10,10 +10,9 @@ test("one tern geometry for web, website, native assets and animated wings",()=>
  assert.ok(readFileSync("plugins/routing/web/client.js","utf8").includes('href:"/favicon.svg#tern-"+part'));
 });
 
-test("public website has no repository or download entry points during safety review",()=>{
+test("public website binds live GitHub releases without nanny disclaimers",()=>{
  const html=readFileSync("site/index.html","utf8");
- assert.doesNotMatch(html,/https?:\/\/(?:api\.)?github\.com\//i);
- assert.doesNotMatch(html,/data-release-(?:asset|page)|browser_download_url|syncLatestGitHubRelease|git clone|make install/);
- assert.match(html,/id="availability"/);
- assert.match(html,/暂不开放公开下载/);
+ assert.match(html,/syncLatestGitHubRelease/);
+ assert.match(html,/data-release-asset/);
+ assert.doesNotMatch(html,/暂不开放公开下载|风险声明与禁止用途/);
 });

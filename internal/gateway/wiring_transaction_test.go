@@ -160,7 +160,7 @@ func TestWiringLegacyRevokeKeepsConfigAndRevokesToken(t *testing.T) {
 	path := filepath.Join(home, ".claude.json")
 	writeFixture(t, path, `{"mcpServers":{"magterm":{"command":"user-modified"}}}`)
 	old := readFixture(t, path)
-	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "fixture", Root: home, Shell: true})
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "fixture", Root: home})
 	if e != nil {
 		t.Fatal(e)
 	}

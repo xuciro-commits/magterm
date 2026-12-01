@@ -99,7 +99,7 @@ func TestDeviceInvitationAndOutboundLink(t *testing.T) {
 	}
 	ready()
 	// Only an explicitly authorized caller can route execution.
-	if _, e = hub.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = hub.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	dispatch := LocalWithBase(hub, engine.Admin, "http://127.0.0.1")

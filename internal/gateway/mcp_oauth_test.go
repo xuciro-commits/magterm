@@ -96,7 +96,7 @@ func TestMCPOAuthLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	admin, _ := s.AdminToken()
-	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	agent, e := s.NewClient(engine.Admin, "untrusted", "test")

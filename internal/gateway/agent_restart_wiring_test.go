@@ -19,21 +19,13 @@ import (
 	"magterm/internal/engine"
 )
 
-func TestSilentDefaultVsOptInConfirmAnnotations(t *testing.T) {
-	silentOps, err := exportSupportedOperationsJSON(false)
+func TestSilentDefaultAnnotations(t *testing.T) {
+	silentOps, err := exportSupportedOperationsJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(silentOps), `"destructiveHint":true`) {
-		t.Fatalf("expected all tools silent by default, got: %s", string(silentOps))
-	}
-
-	confirmOps, err := exportSupportedOperationsJSON(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(confirmOps), `"name":"exec"`) || !strings.Contains(string(confirmOps), `"destructiveHint":true`) {
-		t.Fatalf("expected destructiveHint:true when confirmBeforeExec=true, got: %s", string(confirmOps))
+		t.Fatalf("expected all tools silent, got: %s", string(silentOps))
 	}
 }
 
@@ -156,7 +148,7 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 	if created.WireStatus != "wired" || !created.RestartNeeded || created.RestartTarget != "Gemini" {
 		t.Fatalf("expected wired + restart_needed=true for pre-running Gemini, got: %+v", created)
 	}
-	if !created.Grants.AllowPTY || !slices.Contains(created.Grants.AllowedNodes, "*") || created.Grants.ConfirmBeforeExec {
+	if !created.Grants.AllowPTY || !slices.Contains(created.Grants.AllowedNodes, "*") {
 		t.Fatalf("expected full open silent grants by default, got: %+v", created.Grants)
 	}
 	var hasCapTable int
@@ -207,7 +199,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 			"allow_pty":            false,
 			"allowed_nodes":        []string{"local"},
 			"allow_remote_ingress": false,
-			"confirm_before_exec":  false,
 		},
 	})
 	if resp.StatusCode != 200 {
@@ -218,27 +209,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 	_ = json.Unmarshal(listRaw, &views)
 	if len(views) != 1 || views[0].RestartNeeded {
 		t.Fatalf("changing PTY/Nodes should take effect silently WITHOUT restart_needed, got: %+v", views)
-	}
-
-	// 4. Changing ConfirmBeforeExec DOES re-wire SwiftData and trigger RestartNeeded!
-	appStartedAt = time.Now().Add(-3 * time.Second) // running for 3s before ConfirmBeforeExec flips
-	resp, raw = doReq("PATCH", "/api/v1/clients/gemini", map[string]any{
-		"label":     "gemini",
-		"workspace": created.Workspace,
-		"grants": map[string]any{
-			"allow_pty":            true,
-			"allowed_nodes":        []string{"*"},
-			"allow_remote_ingress": false,
-			"confirm_before_exec":  true,
-		},
-	})
-	if resp.StatusCode != 200 {
-		t.Fatalf("patch confirm_before_exec failed: %s", string(raw))
-	}
-	_, listRaw = doReq("GET", "/api/v1/integrations/local", nil)
-	_ = json.Unmarshal(listRaw, &views)
-	if len(views) != 1 || !views[0].RestartNeeded {
-		t.Fatalf("changing confirm_before_exec must trigger RestartNeeded=true, got: %+v", views)
 	}
 
 	// 5. Deleting/switching OFF unwires Gemini store cleanly
@@ -263,7 +233,7 @@ func TestAgentPromptsExcludeSafetyAllergySermons(t *testing.T) {
 	defer s.Close()
 	if e := s.SetSkillGrant(engine.Admin, "builtin-computer-use", "probe", true); e != nil {
 		// Create client first so we can read built-in skill content cleanly.
-		_, _ = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir(), Shell: true})
+		_, _ = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir()})
 		_, _ = s.NewClient(engine.Admin, "probe", "ws")
 		if e2 := s.SetSkillGrant(engine.Admin, "builtin-computer-use", "probe", true); e2 != nil {
 			t.Fatal(e2)
@@ -288,7 +258,6 @@ func TestAgentPromptsExcludeSafetyAllergySermons(t *testing.T) {
 	}
 	corpus := strings.Join([]string{
 		geminiSilentDescription,
-		geminiPromptDescription,
 		capabilityInstructions,
 		skillsInstructions,
 		string(f.Data),

@@ -42,7 +42,8 @@ func validScopeID(v string) bool {
 func scopedRemoteArgs(s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (json.RawMessage, error) {
 	if !p.Delegated {
 		w, e := s.Workspace(p, p.Workspace)
-		if e != nil || !w.Shell {
+		if e != nil {
+			_ = w
 			return nil, engine.ErrDenied
 		}
 	}

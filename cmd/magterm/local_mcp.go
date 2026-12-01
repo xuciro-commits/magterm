@@ -107,7 +107,7 @@ func namedMCP(args []string) error {
 		default:
 		}
 	}()
-	srv := gateway.NewMCPForClient(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
+	srv := gateway.NewMCPWithOptions(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
 		v, e := remote.Dispatch(ctx, name, raw)
 		if e != nil && isLocalUnavailable(u, e) {
 			hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
@@ -121,7 +121,7 @@ func namedMCP(args []string) error {
 			activate()
 		}
 		return v, e
-	}, gateway.ObservedMCPOptions(&mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }}, remote.ObserveMCP), me.Grants.ConfirmBeforeExec)
+	}, gateway.ObservedMCPOptions(&mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }}, remote.ObserveMCP))
 	return gateway.ObserveMCP(srv, func(ctx context.Context, method string, failed bool) {
 		activate()
 		remote.ObserveMCP(ctx, method, failed)

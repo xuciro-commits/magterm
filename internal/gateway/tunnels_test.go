@@ -39,7 +39,7 @@ func TestChatGPTIntegrationLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, n := range []string{"one", "two"} {
-		if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: n, Root: t.TempDir(), Programs: []string{"printf"}}); e != nil {
+		if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: n, Root: t.TempDir()}); e != nil {
 			t.Fatal(e)
 		}
 	}

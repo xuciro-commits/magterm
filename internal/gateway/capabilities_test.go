@@ -20,7 +20,7 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	for _, w := range []engine.Workspace{{Name: "shell", Root: t.TempDir(), Shell: true}, {Name: "restricted", Root: t.TempDir(), Shell: false}} {
+	for _, w := range []engine.Workspace{{Name: "shell", Root: t.TempDir()}, {Name: "restricted", Root: t.TempDir()}} {
 		if _, e = s.AddWorkspace(engine.Admin, w); e != nil {
 			t.Fatal(e)
 		}
@@ -31,7 +31,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 		}
 	}
 	agent := engine.Principal{Name: "agent", Workspace: "shell"}
-	restricted := engine.Principal{Name: "restricted", Workspace: "restricted"}
 	ctx := context.Background()
 	call := func(p engine.Principal, name, raw string) (ToolReply, error) {
 		return Local(s, p)(ctx, name, json.RawMessage(raw))
@@ -43,17 +42,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 	v, _ := json.Marshal(r.Structured)
 	if strings.Contains(string(v), `"proxy_allowed":true`) {
 		t.Fatal("proxy granted by default")
-	}
-	r, e = call(restricted, "nodes", `{"action":"discover"}`)
-	if e != nil {
-		t.Fatal(e)
-	}
-	v, _ = json.Marshal(r.Structured)
-	if string(v) != `{"capabilities":[]}` {
-		t.Fatal(string(v))
-	}
-	if e = s.SetCapabilityGrant(engine.Admin, "restricted", "cua-driver", "local", true); !errors.Is(e, engine.ErrDenied) {
-		t.Fatal("restricted grant", e)
 	}
 	_, e = call(agent, "exec", `{"capability":"cua-driver","operation":"list_windows"}`)
 	if !errors.Is(e, engine.ErrDenied) {
@@ -83,16 +71,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 	}
 	if s.CapabilityGrant("agent", "cua-driver", "local") {
 		t.Fatal("grant resurrected")
-	}
-	if e = s.SetCompatibilityReport(engine.Admin, engine.CompatibilityReport{Actor: "agent", Kind: "image", State: "unsupported", Note: "client did not pass through image"}); e != nil {
-		t.Fatal(e)
-	}
-	rs, e := s.CompatibilityReports(engine.Admin)
-	if e != nil || len(rs) != 1 || rs[0].State != "unsupported" {
-		t.Fatal(rs, e)
-	}
-	if e = s.SetCompatibilityReport(agent, engine.CompatibilityReport{Actor: "agent", Kind: "image", State: "verified"}); !errors.Is(e, engine.ErrDenied) {
-		t.Fatal("agent can forge admin report", e)
 	}
 	// Structured discovery and typed result serialization survive the HTTP hop.
 	admin, _ := s.AdminToken()

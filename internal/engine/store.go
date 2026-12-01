@@ -79,17 +79,14 @@ var validEnvKey = asciiMatcher(func(s string) bool {
 })
 
 type Workspace struct {
-	Name     string   `json:"name"`
-	Root     string   `json:"root"`
-	Shell    bool     `json:"shell"`
-	Programs []string `json:"programs"`
+	Name string `json:"name"`
+	Root string `json:"root"`
 }
 
 type ClientGrants struct {
 	AllowPTY           bool     `json:"allow_pty"`
 	AllowedNodes       []string `json:"allowed_nodes"`
 	AllowRemoteIngress bool     `json:"allow_remote_ingress"`
-	ConfirmBeforeExec  bool     `json:"confirm_before_exec"`
 }
 
 func DefaultClientGrants() ClientGrants {
@@ -97,7 +94,6 @@ func DefaultClientGrants() ClientGrants {
 		AllowPTY:           true,
 		AllowedNodes:       []string{"local"},
 		AllowRemoteIngress: false,
-		ConfirmBeforeExec:  false,
 	}
 }
 
@@ -106,7 +102,6 @@ func OpenClientGrants() ClientGrants {
 		AllowPTY:           true,
 		AllowedNodes:       []string{"*"},
 		AllowRemoteIngress: false,
-		ConfirmBeforeExec:  false,
 	}
 }
 
@@ -163,10 +158,7 @@ func (p Principal) AllowsNode(node string) bool {
 	return slices.Contains(p.Grants.AllowedNodes, "*") || slices.Contains(p.Grants.AllowedNodes, node)
 }
 
-func (p Principal) CanUsePTY(w Workspace) bool {
-	if !w.Shell {
-		return false
-	}
+func (p Principal) CanUsePTY(_ Workspace) bool {
 	return (p.Admin && !p.Delegated) || p.Grants.AllowPTY
 }
 
@@ -310,10 +302,10 @@ func Open(dir string) (*Store, error) {
 		Broker:  NewStreamBroker(),
 		ownsMux: true,
 	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL, shell INTEGER NOT NULL, programs TEXT NOT NULL);
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS client_metadata(name TEXT PRIMARY KEY REFERENCES clients(name), label TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
- CREATE TABLE IF NOT EXISTS client_grants(name TEXT PRIMARY KEY REFERENCES clients(name) ON DELETE CASCADE, allow_pty INTEGER NOT NULL DEFAULT 1, allowed_nodes TEXT NOT NULL DEFAULT '["local"]', allow_remote_ingress INTEGER NOT NULL DEFAULT 0, confirm_before_exec INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS client_grants(name TEXT PRIMARY KEY REFERENCES clients(name) ON DELETE CASCADE, allow_pty INTEGER NOT NULL DEFAULT 1, allowed_nodes TEXT NOT NULL DEFAULT '["local"]', allow_remote_ingress INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS local_clients(name TEXT PRIMARY KEY REFERENCES clients(name), provider TEXT NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS local_sessions(name TEXT NOT NULL REFERENCES local_clients(name) ON DELETE CASCADE, id TEXT NOT NULL, last_seen INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name,id));
  CREATE INDEX IF NOT EXISTS local_sessions_name_seen ON local_sessions(name,last_seen);
@@ -373,7 +365,6 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS mcp_history(server_id TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,revision INTEGER NOT NULL,snapshot BLOB NOT NULL,PRIMARY KEY(server_id,revision));
  CREATE TABLE IF NOT EXISTS mcp_oauth(id TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,revision INTEGER NOT NULL,issuer TEXT NOT NULL,authorization_url TEXT NOT NULL,token_url TEXT NOT NULL,client_id TEXT NOT NULL,scope TEXT NOT NULL,resource TEXT NOT NULL,redirect TEXT NOT NULL,state_hash TEXT NOT NULL DEFAULT '',verifier TEXT NOT NULL DEFAULT '',deadline INTEGER NOT NULL DEFAULT 0,access TEXT NOT NULL DEFAULT '',refresh TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,require_issuer INTEGER NOT NULL DEFAULT 0);
  CREATE UNIQUE INDEX IF NOT EXISTS mcp_oauth_state ON mcp_oauth(state_hash) WHERE state_hash<>'';
- CREATE TABLE IF NOT EXISTS compatibility_reports(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,kind TEXT NOT NULL,state TEXT NOT NULL,note TEXT NOT NULL,at INTEGER NOT NULL,version TEXT NOT NULL,PRIMARY KEY(actor,kind));
  CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;
  CREATE TRIGGER IF NOT EXISTS capability_client_revoked AFTER UPDATE OF revoked ON clients WHEN NEW.revoked=1 BEGIN DELETE FROM capability_grants WHERE actor=NEW.name; END;
  INSERT OR IGNORE INTO capability_bindings VALUES('cua-driver','local',1,'unknown','',0);
@@ -430,7 +421,10 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "topology_cache", "observed_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
-	ensureColumn(db, "client_grants", "confirm_before_exec INTEGER NOT NULL DEFAULT 0")
+	_, _ = db.Exec("DROP TABLE IF EXISTS compatibility_reports")
+	_, _ = db.Exec("ALTER TABLE workspaces DROP COLUMN shell")
+	_, _ = db.Exec("ALTER TABLE workspaces DROP COLUMN programs")
+	_, _ = db.Exec("ALTER TABLE client_grants DROP COLUMN confirm_before_exec")
 
 	if _, err = db.Exec(`CREATE TRIGGER IF NOT EXISTS node_identity_changed AFTER UPDATE OF mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,remote_port ON nodes
  WHEN OLD.mode<>NEW.mode OR OLD.url<>NEW.url OR OLD.ssh_target<>NEW.ssh_target OR OLD.ssh_port<>NEW.ssh_port OR OLD.ssh_identity<>NEW.ssh_identity OR OLD.ssh_config<>NEW.ssh_config OR OLD.remote_port<>NEW.remote_port
@@ -442,7 +436,7 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 
-	_, _ = db.Exec("INSERT OR IGNORE INTO workspaces(name,root,shell,programs) VALUES(?,?,1,'[]')", InternalSSHWorkspace, "/")
+	_, _ = db.Exec("INSERT OR IGNORE INTO workspaces(name,root) VALUES(?,?)", InternalSSHWorkspace, "/")
 
 	if err = os.Chmod(dbPath, 0600); err != nil {
 		db.Close()
@@ -531,11 +525,10 @@ func (s *Store) Auth(token, admin string) (Principal, error) {
 	err := s.DB.QueryRow(`SELECT c.name, c.workspace,
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
-		COALESCE(g.allow_remote_ingress, 0),
-		COALESCE(g.confirm_before_exec, 0)
+		COALESCE(g.allow_remote_ingress, 0)
 		FROM clients c LEFT JOIN client_grants g ON g.name = c.name
 		WHERE c.digest=? AND c.revoked=0`, digest(token)).Scan(
-		&p.Name, &p.Workspace, &p.Grants.AllowPTY, &rawNodes, &p.Grants.AllowRemoteIngress, &p.Grants.ConfirmBeforeExec,
+		&p.Name, &p.Workspace, &p.Grants.AllowPTY, &rawNodes, &p.Grants.AllowRemoteIngress,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrDenied
@@ -572,22 +565,6 @@ func normalizeWorkspace(w Workspace) (Workspace, error) {
 		return w, errors.New("不能将整个文件系统根目录设为工作区")
 	}
 	w.Root = root
-	clean := make([]string, 0, len(w.Programs))
-	seen := map[string]bool{}
-	for _, prog := range w.Programs {
-		prog = strings.TrimSpace(prog)
-		if prog == "" {
-			continue
-		}
-		if filepath.Base(prog) != prog || strings.ContainsAny(prog, "/\\ \t\n") {
-			return w, errors.New("程序名称不能包含路径或空白字符")
-		}
-		if !seen[prog] {
-			seen[prog] = true
-			clean = append(clean, prog)
-		}
-	}
-	w.Programs = clean
 	return w, nil
 }
 
@@ -599,13 +576,12 @@ func (s *Store) AddWorkspace(p Principal, w Workspace) (Workspace, error) {
 	if w, err = normalizeWorkspace(w); err != nil {
 		return w, err
 	}
-	raw, _ := json.Marshal(w.Programs)
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return w, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("INSERT INTO workspaces(name,root,shell,programs) VALUES(?,?,?,?)", w.Name, w.Root, w.Shell, string(raw)); err != nil {
+	if _, err = tx.Exec("INSERT INTO workspaces(name,root) VALUES(?,?)", w.Name, w.Root); err != nil {
 		return w, err
 	}
 	if _, err = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", time.Now().UnixMilli(), p.Name, "workspace.create", w.Name); err != nil {
@@ -626,8 +602,7 @@ func (s *Store) UpdateWorkspace(p Principal, name string, w Workspace) (Workspac
 	if w, err = normalizeWorkspace(w); err != nil {
 		return w, err
 	}
-	raw, _ := json.Marshal(w.Programs)
-	if _, err = s.DB.Exec("UPDATE workspaces SET root=?,shell=?,programs=? WHERE name=?", w.Root, w.Shell, string(raw), name); err != nil {
+	if _, err = s.DB.Exec("UPDATE workspaces SET root=? WHERE name=?", w.Root, name); err != nil {
 		return w, err
 	}
 	_ = s.Audit(p.Name, "workspace.update", name)
@@ -669,15 +644,10 @@ func (s *Store) DeleteWorkspace(p Principal, name string) error {
 
 func scanWorkspace(row interface{ Scan(...any) error }) (Workspace, error) {
 	var w Workspace
-	var raw string
-	err := row.Scan(&w.Name, &w.Root, &w.Shell, &raw)
+	err := row.Scan(&w.Name, &w.Root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, ErrNotFound
 	}
-	if err != nil {
-		return w, err
-	}
-	err = json.Unmarshal([]byte(raw), &w.Programs)
 	return w, err
 }
 
@@ -688,11 +658,11 @@ func (s *Store) Workspace(p Principal, name string) (Workspace, error) {
 	if !p.Allows(name) {
 		return Workspace{}, ErrDenied
 	}
-	return scanWorkspace(s.DB.QueryRow("SELECT name,root,shell,programs FROM workspaces WHERE name=?", name))
+	return scanWorkspace(s.DB.QueryRow("SELECT name,root FROM workspaces WHERE name=?", name))
 }
 
 func (s *Store) Workspaces(p Principal) ([]Workspace, error) {
-	q := "SELECT name,root,shell,programs FROM workspaces WHERE name!=?"
+	q := "SELECT name,root FROM workspaces WHERE name!=?"
 	args := []any{InternalSSHWorkspace}
 	if !p.Admin {
 		q += " AND name=?"
@@ -718,9 +688,9 @@ func saveGrantsTx(tx *sql.Tx, name string, g ClientGrants) error {
 	g = normalizeGrants(g)
 	rawNodes, _ := json.Marshal(g.AllowedNodes)
 	_, err := tx.Exec(
-		`INSERT INTO client_grants(name, allow_pty, allowed_nodes, allow_remote_ingress, confirm_before_exec) VALUES(?,?,?,?,?)
-		 ON CONFLICT(name) DO UPDATE SET allow_pty=excluded.allow_pty, allowed_nodes=excluded.allowed_nodes, allow_remote_ingress=excluded.allow_remote_ingress, confirm_before_exec=excluded.confirm_before_exec`,
-		name, g.AllowPTY, string(rawNodes), g.AllowRemoteIngress, g.ConfirmBeforeExec,
+		`INSERT INTO client_grants(name, allow_pty, allowed_nodes, allow_remote_ingress) VALUES(?,?,?,?)
+		 ON CONFLICT(name) DO UPDATE SET allow_pty=excluded.allow_pty, allowed_nodes=excluded.allowed_nodes, allow_remote_ingress=excluded.allow_remote_ingress`,
+		name, g.AllowPTY, string(rawNodes), g.AllowRemoteIngress,
 	)
 	if err != nil {
 		return err
@@ -790,8 +760,7 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 		COALESCE(m.label, c.name),
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
-		COALESCE(g.allow_remote_ingress, 0),
-		COALESCE(g.confirm_before_exec, 0)
+		COALESCE(g.allow_remote_ingress, 0)
 		FROM clients c
 		LEFT JOIN client_metadata m ON m.name = c.name
 		LEFT JOIN client_grants g ON g.name = c.name
@@ -805,7 +774,7 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 	for rows.Next() {
 		var c Client
 		var rawNodes string
-		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked, &c.Label, &c.Grants.AllowPTY, &rawNodes, &c.Grants.AllowRemoteIngress, &c.Grants.ConfirmBeforeExec); err != nil {
+		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked, &c.Label, &c.Grants.AllowPTY, &rawNodes, &c.Grants.AllowRemoteIngress); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(rawNodes), &c.Grants.AllowedNodes)

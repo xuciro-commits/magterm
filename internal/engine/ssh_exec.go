@@ -916,7 +916,7 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, ws *workerEventState, onPromptMark func(int, string)) error {
 	pidFile := "/tmp/qr-pid-" + id[:16]
 	sudoPass := ""
-	if !j.Persistent && CommandUsesSudo(j.Spec) && s.NodeSudoEnabled(n.Name) {
+	if !j.Persistent && CommandUsesSudo(j.Spec) {
 		if pw, ok := s.readSudoPassword(n.Name); ok && pw != "" {
 			sudoPass = pw
 		}
@@ -1156,7 +1156,7 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	keepLiveStdin := (j.Mode == "stream" || j.Persistent) && !j.Spec.StdinEOF
 	hasStaticStdin := !keepLiveStdin && len(initStdin) > 0
 	sudoPass := ""
-	if CommandUsesSudo(j.Spec) && s.NodeSudoEnabled(n.Name) {
+	if CommandUsesSudo(j.Spec) {
 		if pw, ok := s.readSudoPassword(n.Name); ok && pw != "" {
 			sudoPass = pw
 		}

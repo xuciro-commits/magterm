@@ -227,7 +227,7 @@ func (s Server) Handler() http.Handler {
 		}))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		write(w, 200, map[string]string{"status": "ok", "version": engine.Version, "protocol_version": ProtocolVersion, "catalog_hash": ProtocolCatalogHash(false), "device_link": "1"})
+		write(w, 200, map[string]string{"status": "ok", "version": engine.Version, "protocol_version": ProtocolVersion, "catalog_hash": ProtocolCatalogHash(), "device_link": "1"})
 	})
 
 	mux.HandleFunc("GET /api/v1/me", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -421,20 +421,8 @@ func (s Server) Handler() http.Handler {
 		} else {
 			e = s.Store.EditClientWithGrants(p, name, v.Label, v.Workspace, v.Grants)
 		}
-		// Only re-wire host startup config (and trigger Restart badge) if ConfirmBeforeExec changed!
-		// PTY, AllowedNodes, RemoteIngress, and Workspace changes take effect silently in 0ms on the gateway.
 		var outcomes []wiringOutcome
-		if e == nil && prevLocal != nil && v.Grants != nil && prevLocal.Grants.ConfirmBeforeExec != v.Grants.ConfirmBeforeExec {
-			if ls, err := s.Store.LocalClients(p); err == nil {
-				for _, cur := range ls {
-					if cur.Name == name {
-						s.wireLocalAgent(s.localView(r, cur))
-						outcomes = loadWiringOutcomes(s.Store.Dir, name)
-						break
-					}
-				}
-			}
-		}
+		_ = prevLocal
 		respond(w, map[string]any{"updated": e == nil, "wiring_outcomes": outcomes}, e)
 	}))
 	mux.HandleFunc("DELETE /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

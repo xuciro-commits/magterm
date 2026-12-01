@@ -122,9 +122,9 @@ try {
   // 1. Auth boundaries & Workspace setup
   assert.equal((await request("/api/v1/jobs", { token: "" })).status, 401);
   assert.equal((await request("/api/v1/jobs", { headers: { Origin: "https://example.com" } })).status, 403);
-  await ok("/api/v1/workspaces", { method: "POST", body: { name: "alpha", root: a, shell: false, programs: ["printf", "sleep"] } });
-  await ok("/api/v1/workspaces", { method: "POST", body: { name: "beta", root: b, shell: true, programs: [] } });
-  await ok("/api/v1/workspaces", { baseUrl: remBase, token: remAdmin, method: "POST", body: { name: "beta", root: remDir, shell: true, programs: [] } });
+  await ok("/api/v1/workspaces", { method: "POST", body: { name: "alpha", root: a } });
+  await ok("/api/v1/workspaces", { method: "POST", body: { name: "beta", root: b } });
+  await ok("/api/v1/workspaces", { baseUrl: remBase, token: remAdmin, method: "POST", body: { name: "beta", root: remDir } });
 
   client = (await ok("/api/v1/clients", { method: "POST", body: { name: "test-client", workspace: "alpha" } })).token;
   shellLocalOnlyTok = (await ok("/api/v1/clients", {

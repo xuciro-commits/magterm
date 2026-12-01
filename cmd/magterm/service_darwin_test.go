@@ -19,7 +19,7 @@ import (
 func TestWaitGatewayVersion(t *testing.T) {
 	var calls atomic.Int32
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v := map[string]string{"status": "ok", "version": engine.Version, "protocol_version": gateway.ProtocolVersion, "catalog_hash": gateway.ProtocolCatalogHash(false)}
+		v := map[string]string{"status": "ok", "version": engine.Version, "protocol_version": gateway.ProtocolVersion, "catalog_hash": gateway.ProtocolCatalogHash()}
 		if calls.Add(1) == 1 {
 			v["catalog_hash"] = "stale"
 		}

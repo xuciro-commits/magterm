@@ -140,9 +140,6 @@ func validateCommonSpec(p Principal, w Workspace, s Spec, isRemote bool) (Spec, 
 		return s, errors.New("执行模式须为 exec、stream 或 pty")
 	}
 	if s.Persistent {
-		if !w.Shell {
-			return s, errors.New("持久化会话需要该工作区开启完整 Shell 权限")
-		}
 		if s.Command == "" && len(s.Argv) == 0 {
 			if isRemote {
 				s.Command = ""
@@ -177,14 +174,6 @@ func validateCommonSpec(p Principal, w Workspace, s Spec, isRemote bool) (Spec, 
 	}
 	if envSize > 65536 {
 		return s, errors.New("自定义环境变量总长度超过上限")
-	}
-	if !s.Persistent {
-		if s.Command != "" && !w.Shell {
-			return s, errors.New("此工作区未启用完整 Shell，请使用允许列表中的程序 argv 或在工作区开启 Shell")
-		}
-		if len(s.Argv) > 0 && !w.Shell && !slices.Contains(w.Programs, s.Argv[0]) {
-			return s, errors.New("此程序不在工作区允许列表中")
-		}
 	}
 	if _, err := decodeInitialStdin(s); err != nil {
 		return s, err
@@ -341,7 +330,7 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) 
 		}
 		var effectiveWs Workspace
 		if p.Admin {
-			effectiveWs = Workspace{Name: "remote", Root: n.DefaultCwd, Shell: true}
+			effectiveWs = Workspace{Name: "remote", Root: n.DefaultCwd}
 			dbWorkspace = InternalSSHWorkspace
 			if spec.Workspace == "" || spec.Workspace == InternalSSHWorkspace {
 				spec.Workspace = "remote"
@@ -649,10 +638,6 @@ func (s *Store) Worker(id string) error {
 	if targetNode == "" {
 		targetNode = "local"
 	}
-	if CommandUsesSudo(j.Spec) && !s.NodeSudoEnabled(targetNode) {
-		return s.finish(id, "failed", nil, "", "节点 "+targetNode+" 未允许直接 sudo 命令：请在 Magterm「终端」检查系统现有 sudo 权限及开关", false)
-	}
-
 	if j.Node != "" && j.Node != "local" {
 		n, nErr := s.Node(j.Node)
 		if nErr != nil {
@@ -663,7 +648,7 @@ func (s *Store) Worker(id string) error {
 
 	envBase := mergeEnv(LoginEnv(), j.Spec.Env)
 	localCmd := j.Spec.Command
-	if CommandUsesSudo(j.Spec) && s.NodeSudoEnabled("local") {
+	if CommandUsesSudo(j.Spec) {
 		if pw, ok := s.readSudoPassword("local"); ok && pw != "" {
 			if sudoDir, cleanup, err := PrepareLocalSudoShim(pw); err == nil {
 				defer cleanup()

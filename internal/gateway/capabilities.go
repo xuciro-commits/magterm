@@ -75,8 +75,8 @@ func capabilityShell(s *engine.Store, p engine.Principal) bool {
 	if p.Admin {
 		return true
 	}
-	w, e := s.Workspace(p, p.Workspace)
-	return e == nil && w.Shell
+	_, e := s.Workspace(p, p.Workspace)
+	return e == nil
 }
 func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, error) {
 	bindings, e := s.CapabilityBindings()
@@ -570,36 +570,6 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 			return
 		}
 		e := s.Store.SetCapabilityGrant(p, x.Actor, "cua-driver", "local", x.Enabled)
-		respond(w, map[string]bool{"ok": true}, e)
-	}))
-	mux.HandleFunc("GET /api/v1/capabilities/compatibility", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		reports, e := s.Store.CompatibilityReports(p)
-		if e != nil {
-			fail(w, e)
-			return
-		}
-		cs, e := s.Store.Clients(p)
-		if e != nil {
-			fail(w, e)
-			return
-		}
-		obs := map[string]engine.MCPObservation{}
-		protocols := map[string]ProtocolStatus{}
-		for _, c := range cs {
-			if !c.Revoked {
-				obs[c.Name] = s.Store.MCP.Get(c.Name)
-				protocols[c.Name] = protocolStatus(s.Store, c.Name, c.Grants.ConfirmBeforeExec)
-			}
-		}
-		write(w, 200, map[string]any{"reports": reports, "observations": obs, "version": engine.Version, "protocols": protocols})
-	}))
-	mux.HandleFunc("PUT /api/v1/capabilities/compatibility", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		var v engine.CompatibilityReport
-		if e := decode(w, r, &v); e != nil {
-			fail(w, e)
-			return
-		}
-		e := s.Store.SetCompatibilityReport(p, v)
 		respond(w, map[string]bool{"ok": true}, e)
 	}))
 }

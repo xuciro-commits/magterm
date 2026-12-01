@@ -40,7 +40,7 @@ func TestExecGracefulYieldAndIOAutoFollow(t *testing.T) {
 	defer s.Close()
 
 	wsDir := t.TempDir()
-	if _, err := s.AddWorkspace(engine.Admin, engine.Workspace{Name: "work", Root: wsDir, Shell: true}); err != nil {
+	if _, err := s.AddWorkspace(engine.Admin, engine.Workspace{Name: "work", Root: wsDir}); err != nil {
 		t.Fatal(err)
 	}
 

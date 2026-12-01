@@ -1681,21 +1681,9 @@ $("node-form").onsubmit = async e => {
 };
 
 /* ==================== WORKSPACE ROWS (MAGPIE STYLE) ==================== */
-async function toggleWorkspaceShell(w) {
-  try {
-    await api(nodePath("/workspaces/" + encodeURIComponent(w.name)), "PATCH", {
-      root: w.root,
-      shell: !w.shell,
-      programs: w.programs || []
-    });
-    toast((!w.shell ? "已开启完整原生 Shell：" : "已切换为白名单模式：") + w.name);
-    await refresh(true);
-  } catch (e) { showError(e); }
-}
-
 async function startNewSession(mode = "pty", wsName = "") {
   clearError();
-  const targetWs = wsName || $("workspace").value || workspaces.find(w => w.shell)?.name || workspaces[0]?.name;
+  const targetWs = wsName || $("workspace").value || workspaces[0]?.name;
   if (!targetWs) { showError(new Error("没有可用的工作区目录")); return; }
   try {
     const res = await api(nodePath("/sessions"), "POST", { workspace: targetWs, mode: mode === "pty" ? "pty" : "stream", cols: 120, rows: 36 });
@@ -1728,20 +1716,12 @@ function renderWorkspaces() {
     const who = node("div", undefined, "who");
     const tLine = node("div", undefined, "title-line");
     tLine.append(node("span", w.name, "name"), node("span", w.root, "ag-ver"));
-    const st = node("div", undefined, "ag-st " + (w.shell ? "on" : "wait"));
-    st.append(
-      node("i", undefined, "ag-dot"),
-      node("span", w.shell ? "已授予完整登录 Shell 与 PTY 权限" : ("仅白名单程序: " + ((w.programs || []).join(", ") || "无")), "ag-st-t")
-    );
-    who.append(tLine, st);
+    who.append(tLine);
     row.append(who);
-
-    if (w.shell) {
-      const ptyBtn = node("button", "开启终端", "secondary");
-      ptyBtn.type = "button";
-      ptyBtn.onclick = () => startNewSession("pty", w.name);
-      row.append(ptyBtn);
-    }
+    const ptyBtn = node("button", "开启终端", "secondary");
+    ptyBtn.type = "button";
+    ptyBtn.onclick = () => startNewSession("pty", w.name);
+    row.append(ptyBtn);
 
     if (me?.admin) {
       const editBtn = node("button", "编辑", "ag-link");
@@ -1758,7 +1738,7 @@ function renderWorkspaces() {
           await refresh(true);
         } catch (e) { showError(e); }
       };
-      row.append(editBtn, delBtn, makeSwitch(!!w.shell, "完整 Shell 权限", () => toggleWorkspaceShell(w)));
+      row.append(editBtn, delBtn);
     }
     listEl.append(row);
   }
@@ -1772,8 +1752,6 @@ function startEditWorkspace(w) {
   $("ws-name").value = w.name;
   $("ws-name").disabled = true;
   $("ws-root").value = w.root;
-  $("ws-programs").value = (w.programs || []).join(", ");
-  $("ws-shell").checked = !!w.shell;
   $("ws-submit-btn").textContent = "保存修改";
 }
 
@@ -1782,7 +1760,6 @@ function resetWorkspaceEditor() {
   $("ws-form-title").textContent = "添加工作区目录";
   $("ws-name").disabled = false;
   $("workspace-form").reset();
-  $("ws-shell").checked = true;
   $("ws-submit-btn").textContent = "保存工作区";
   $("ws-editor-box").hidden = true;
 }
@@ -1801,9 +1778,7 @@ $("workspace-form").onsubmit = async e => {
   const editing = $("ws-editing-name").value;
   const payload = {
     name: (editing || $("ws-name").value).trim(),
-    root: $("ws-root").value.trim(),
-    shell: $("ws-shell").checked,
-    programs: $("ws-programs").value.split(",").map(x => x.trim()).filter(Boolean)
+    root: $("ws-root").value.trim()
   };
   try {
     if (editing) {
@@ -2242,15 +2217,14 @@ async function removeLocalOrClient(c) {
  return result.deleted!==false;
 }
 async function patchClientGrants(c, nextPatch) {
-  const g = c.grants || { allow_pty: true, allowed_nodes: ["*"], allow_remote_ingress: false, confirm_before_exec: false };
+  const g = c.grants || { allow_pty: true, allowed_nodes: ["*"], allow_remote_ingress: false };
   const result=await api("/clients/" + encodeURIComponent(c.name), "PATCH", {
     label: nextPatch.label ?? (c.label || c.name),
     workspace: nextPatch.workspace ?? c.workspace,
     grants: {
       allow_pty: nextPatch.allow_pty ?? !!g.allow_pty,
       allow_remote_ingress: nextPatch.allow_remote_ingress ?? !!g.allow_remote_ingress,
-      allowed_nodes: nextPatch.allowed_nodes ?? (g.allowed_nodes || ["*"]),
-      confirm_before_exec: nextPatch.confirm_before_exec ?? !!g.confirm_before_exec
+      allowed_nodes: nextPatch.allowed_nodes ?? (g.allowed_nodes || ["*"])
     }
   });
   await refreshClients();
@@ -2575,7 +2549,6 @@ function renderClients(clients) {
     const nodeSummary = (g.allowed_nodes || []).includes("*") ? "全部终端" : ("节点: " + (g.allowed_nodes || ["local"]).join(","));
     st.append(
       node("span", statusStr, "ag-st-t"),
-      node("span", g.confirm_before_exec ? "弹窗确认" : "静默 ✓", "ag-acc"),
       node("span", g.allow_pty ? "PTY ✓" : "无 PTY", "ag-acc"),
       node("span", nodeSummary, "ag-acc"),
       node("span", g.allow_remote_ingress ? ":18781 已开" : "仅本机口", "ag-acc")
@@ -2678,7 +2651,7 @@ function renderClients(clients) {
           provider: pr.provider,
           workspace: chosenWs,
           auto_grant: true,
-          grants: { allow_pty: true, allow_remote_ingress: false, allowed_nodes: ["*"], confirm_before_exec: false }
+          grants: { allow_pty: true, allow_remote_ingress: false, allowed_nodes: ["*"] }
         });
         if (v.wire_status !== "wired") {
           expandedAgents.add(v.name);

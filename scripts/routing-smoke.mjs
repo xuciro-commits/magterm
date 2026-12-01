@@ -25,7 +25,7 @@ try {
     const r=await fetch(base+path,{method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
     const data=await r.json();assert.equal(r.status,200,JSON.stringify(data));return data;
   }
-  await call("/api/v1/workspaces",admin,{name:"route-demo",root:workspace,shell:true});
+  await call("/api/v1/workspaces",admin,{name:"route-demo",root:workspace});
   const created=await call("/api/v1/clients",admin,{name:"route-agent",workspace:"route-demo"});
   const token=created.token;assert.ok(token,"client token");
   const chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";

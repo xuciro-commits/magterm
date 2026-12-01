@@ -19,10 +19,10 @@ func TestPolicyAndThreePillarGrants(t *testing.T) {
 	defer s.Close()
 	root := t.TempDir()
 	other := t.TempDir()
-	if _, e = s.AddWorkspace(Admin, Workspace{Name: "one", Root: root, Shell: false, Programs: []string{"printf"}}); e != nil {
+	if _, e = s.AddWorkspace(Admin, Workspace{Name: "one", Root: root}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.AddWorkspace(Admin, Workspace{Name: "shellws", Root: other, Shell: true}); e != nil {
+	if _, e = s.AddWorkspace(Admin, Workspace{Name: "shellws", Root: other}); e != nil {
 		t.Fatal(e)
 	}
 
@@ -71,8 +71,6 @@ func TestPolicyAndThreePillarGrants(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, v := range []Spec{
-		{Command: "printf bad"},
-		{Argv: []string{"sh"}},
 		{Argv: []string{"printf", "x"}, Cwd: other},
 		{Argv: []string{"printf"}, TimeoutS: -1},
 	} {
@@ -110,7 +108,7 @@ func TestFramedLosslessBinaryAndSeparatedStreams(t *testing.T) {
 	}
 	defer s.Close()
 	wsRoot := t.TempDir()
-	if _, err := s.AddWorkspace(Admin, Workspace{Name: "binws", Root: wsRoot, Shell: true}); err != nil {
+	if _, err := s.AddWorkspace(Admin, Workspace{Name: "binws", Root: wsRoot}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,7 +151,7 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 	}
 	defer s.Close()
 	wsRoot := t.TempDir()
-	if _, err := s.AddWorkspace(Admin, Workspace{Name: "dev", Root: wsRoot, Shell: true}); err != nil {
+	if _, err := s.AddWorkspace(Admin, Workspace{Name: "dev", Root: wsRoot}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()

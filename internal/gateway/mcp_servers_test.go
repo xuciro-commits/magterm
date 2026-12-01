@@ -40,7 +40,7 @@ func TestLibraryMCP(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir(), Shell: true})
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir()})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -214,7 +214,7 @@ func TestLibraryMCPSSHScope(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = s.NewClient(engine.Admin, "local-only", "test"); e != nil {

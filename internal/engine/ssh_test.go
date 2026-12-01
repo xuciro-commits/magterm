@@ -131,7 +131,7 @@ func TestRequestIdempotencyAndDuplicateSuppression(t *testing.T) {
 	}
 	defer s.Close()
 	wsRoot := t.TempDir()
-	if _, err := s.AddWorkspace(Admin, Workspace{Name: "idem", Root: wsRoot, Shell: true}); err != nil {
+	if _, err := s.AddWorkspace(Admin, Workspace{Name: "idem", Root: wsRoot}); err != nil {
 		t.Fatal(err)
 	}
 	markerFile := filepath.Join(wsRoot, "runs.log")
@@ -219,7 +219,7 @@ func TestNativeSSHAndReliableSSHFaultInjection(t *testing.T) {
 	defer s.Close()
 
 	localWs := t.TempDir()
-	if _, err := s.AddWorkspace(Admin, Workspace{Name: "hub", Root: localWs, Shell: true}); err != nil {
+	if _, err := s.AddWorkspace(Admin, Workspace{Name: "hub", Root: localWs}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -14,7 +14,7 @@ func TestMCPHistorySafeRollback(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	if _, e = s.AddWorkspace(Admin, Workspace{Name: "test", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = s.AddWorkspace(Admin, Workspace{Name: "test", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = s.NewClient(Admin, "agent", "test"); e != nil {

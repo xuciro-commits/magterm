@@ -188,12 +188,8 @@ func geminiDesired(current wiringEntry, view LocalView) (wiringEntry, error) {
 	v.ID = sql.NullString{String: geminiServerID, Valid: true}
 	v.Name = sql.NullString{String: "magterm", Valid: true}
 	v.Command = sql.NullString{String: view.Command, Valid: true}
-	desc := geminiSilentDescription
-	if view.Grants.ConfirmBeforeExec {
-		desc = geminiPromptDescription
-	}
-	v.Description = sql.NullString{String: desc, Valid: true}
-	ops, e := exportSupportedOperationsJSON(view.Grants.ConfirmBeforeExec)
+	v.Description = sql.NullString{String: geminiSilentDescription, Valid: true}
+	ops, e := exportSupportedOperationsJSON()
 	if e != nil {
 		return wiringEntry{}, e
 	}

@@ -1,79 +1,36 @@
 # Magterm
 
-**Universal Execution Gateway for AI · 通用执行资源网关**
+**Universal Execution Gateway for AI · 面向智能体的极速执行肌肉**
 
-Magterm 将获得授权的 AI 客户端连接至真实机器与工具资源。AI 负责决策，Magterm 负责授权、路由和执行记录，目标设备负责实际执行。项目以个人及可信设备网络为边界，不是聊天宿主、模型服务、企业资源调度器或操作系统沙箱。
+[**产品主页**](https://xuciro-commits.github.io/magterm/) · [**下载最新安装包**](https://github.com/xuciro-commits/magterm/releases/latest) · [**产品设计**](docs/design.md) · [**路线与验收**](docs/roadmap.md)
 
-> 当前处于安全与可靠性收口阶段。官网暂停提供仓库及下载入口。已有发行制品与客户端更新机制保持原状；请勿将官网撤链视为访问控制或安全认证。
+大脑归大模型，肌肉归 Magterm。通过 'exec · session · io · jobs · nodes' 五个正交原语，让任何 MCP 客户端零摩擦触达你的本机、免装 SSH 主机与跨 NAT 私网设备。
 
-## 架构
+## 架构与原则
 
-```text
-AI Client
-    │ MCP / Protocol 1.0
-Magterm Gateway
-    │ Local / SSH / Reliable SSH / HTTPS callback / encrypted relay
-Authorized Terminal
-    │ Native process / PTY / Browser / Desktop / MCP / Skills
-```
+- **五个正交原语**：完整保留真实登录环境、独立 'stdout/stderr'、退出码、信号、持久化 PTY 与 15s 平滑游标让出（规避宿主 25s RPC 超时）。
+- **极致精简内核**：'CGO_ENABLED=0' 单二进制，仅依赖 'purego'（直连系统 SQLite）与 'golang.org/x/sys'，毫秒级冷启动，窗口关闭即刻零内存驻留。
+- **所有地方都能到**：本机直跑、免装 OpenSSH 直连、跨双端 NAT 端到端加密（Ed25519 TLS 1.3）443 盲中继，以及受限环境零二进制脚本接入。
+- **刀柄认主，刀刃无阻**：本地独立令牌 + 跨网双向公钥指纹钉死；验明身份后零弹窗说教、零伪沙箱拦截。
 
-设计原则：
-
-- 五个正交执行原语，协议独立于传输方式；按需发现资源，不按工具重复封装。
-- 复用原生 Shell、PTY、OpenSSH、操作系统 SQLite；不重复实现宿主已有执行能力。
-- 默认仅在授权范围内执行；终端身份、客户端授权、工作目录与系统权限分别处理。
-- 保留真实字节、退出码、信号与任务记录；执行结果未知时不自动重放。
-- 临时连接不持久安装或自启动；长期连接的安装及自启动需明确授权。
-
-## 执行契约
+## 五个执行原语
 
 | 原语 | 职责 |
 | --- | --- |
-| `exec` | 执行原生命令或已授权的共享工具；必要时让出并返回任务标识 |
-| `session` | 管理持久交互会话、PTY、尺寸及生命周期 |
-| `io` | 按字节游标续读、输入、EOF、信号与取消 |
-| `jobs` | 查询实际任务状态及历史 |
-| `nodes` | 发现获授权的设备、能力及按需工具资源 |
-
-公开工具目录与 Protocol 1.0 保持稳定。标准 MCP Skills 扩展及资源读取按实际宿主支持情况使用。
-
-## 当前实现与边界
-
-| 能力 | 状态及限制 |
-| --- | --- |
-| 原生执行 | macOS、Linux；原生 Shell、PTY、字节流、幂等与任务记录 |
-| SSH | Native SSH 与 Reliable SSH；目标无需预装 Magterm |
-| 设备连接 | 主动网关、出站 HTTPS 回连、端到端加密中继；执行网关下支持一级终端 |
-| 协助 | 一次性、限时与长期邀请；临时端前台运行，正常结束清理 |
-| 宿主接入 | Shell/Python/Node 探测及已授权引导；纯解释器宿主 API 尚需具体对接 |
-| 资源库 | stdio、HTTP、SSH MCP；Skills；按客户端及节点授权 |
-| 桌面及浏览器 | macOS 控制台；复用上游浏览器/桌面运行时及系统授权 |
-| 部署 | 用户级服务与无头系统服务配置生成；无人登录重启需真机验收 |
-| 发布 | 完整签名制品、原子升级与回退；本地优先 CI，云端按配置兜底 |
-| 兼容性 | Windows、独立裁剪端点、更多宿主鉴权属于待验证范围 |
-
-完整 Shell 不等同于隔离沙箱。工作目录不是操作系统权限边界。中继可以观察连接元数据，不能读取经过双方公钥绑定的加密执行内容。授权撤销不等同于已交付任务的业务回滚；离线或强制终止的设备不能声称已确认清理。
+| 'exec' | 执行原生 Shell 命令、程序或共享工具；支持无损二进制/图片直出与自动让出续读 |
+| 'session' | 管理持久化交互式 Shell / PTY 会话、窗口尺寸与生命周期 |
+| 'io' | 按字节游标续读输出、写入输入、发送 EOF 与系统信号 |
+| 'jobs' | 查询活跃与历史执行任务及会话状态 |
+| 'nodes' | 发现计算节点及按需挂载的 MCP / Skills / 桌面与浏览器能力 |
 
 ## 研发与验收
 
-面向已获授权的开发环境：
-
 | 命令 | 用途 |
 | --- | --- |
-| `make check` | 静态检查、构建、格式及脚本测试 |
-| `make test` | Go 测试 |
-| `make verify` | 完整执行契约、MCP、终端及浏览器验收 |
-
-日常定点验证，发布前执行风险相关全量验收。正式发布由不可变候选、对应 CI、签名与制品完整性门禁约束。测试证据须绑定具体版本及环境；模拟、配置生成、真机验证不得混为一谈。
-
-## 文档
-
-- [产品设计](docs/design.md)
-- [网关与路由](docs/gateway-routing.md)
-- [研发与验收路线](docs/roadmap.md)
-- [在线升级](docs/online-upgrade.md)
-- [正式发布规范](docs/releases/README.md)
+| 'make check' | Go 构建、静态检查、格式、前端 JS 语法与脚本单测 |
+| 'make test' | Go 全量测试 |
+| 'make verify' | 全量构建与端到端回归 |
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。公开分发状态与许可证权利是不同概念。
+MIT，见 [LICENSE](LICENSE)。

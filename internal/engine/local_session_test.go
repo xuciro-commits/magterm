@@ -14,7 +14,7 @@ func TestLocalSessionLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer func() { s.Close() }()
-	if _, e = s.AddWorkspace(Admin, Workspace{Name: "ws", Root: t.TempDir(), Programs: []string{"printf"}}); e != nil {
+	if _, e = s.AddWorkspace(Admin, Workspace{Name: "ws", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	for _, name := range []string{"gemini", "claude"} {

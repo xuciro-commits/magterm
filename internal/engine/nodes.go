@@ -110,10 +110,8 @@ func (n Node) RemoteWorkspaces(probedHome string) []Workspace {
 		}
 	}
 	return []Workspace{{
-		Name:     "remote",
-		Root:     root,
-		Shell:    true,
-		Programs: []string{},
+		Name: "remote",
+		Root: root,
 	}}
 }
 

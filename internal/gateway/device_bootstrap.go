@@ -75,15 +75,10 @@ func (s Server) bootstrapSSHDevice(ctx context.Context, n engine.NodeCreate, pas
 	if e != nil {
 		return e
 	}
-	// An explicitly authorized SSH installer may run a native program and
-	// deliver verified release files over the same connection.
-	caps := BootstrapCapabilities{NativeReady: plan.existing, OS: plan.os, Arch: plan.arch, Stream: plan.transfer, Download: plan.download}
-	policy := BootstrapPolicy{Native: true, Install: true, Stream: true, Download: true}
-	decision := PlanBootstrap(caps, policy)
-	if decision.Method == "native_existing" {
+	if plan.existing {
 		return runSSHSetup(ctx, n, password, deviceBootstrapMode(hub, inv, nil, true))
 	}
-	if decision.Method == "native_stream" {
+	if plan.transfer {
 		a, e := prepareDeviceArtifact(ctx, s.Store.Dir, plan.os, plan.arch, func(string) {})
 		if e == nil {
 			return runSSHSetup(ctx, n, password, deviceBootstrapArtifact(hub, inv, &a))
@@ -93,9 +88,8 @@ func (s Server) bootstrapSSHDevice(ctx context.Context, n engine.NodeCreate, pas
 			return e
 		}
 	}
-	caps.Stream = false
-	if PlanBootstrap(caps, policy).Method == "native_download" {
+	if plan.download {
 		return runSSHSetup(ctx, n, password, deviceBootstrap(hub, inv))
 	}
-	return errors.New("没有可用的已授权制品交付方式；请宿主提供受信执行器或允许的安装通道")
+	return errors.New("目标缺少可用的制品传输或下载工具")
 }

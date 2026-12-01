@@ -35,7 +35,7 @@ func TestGatewayChildDirectoryRealSSH(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = hub.AddWorkspace(engine.Admin, engine.Workspace{Name: "localws", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = hub.AddWorkspace(engine.Admin, engine.Workspace{Name: "localws", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	clientToken, e := hub.NewClientWithGrants(engine.Admin, "tree-agent", "localws", engine.ClientGrants{AllowedNodes: []string{"local", "edge-gateway"}})

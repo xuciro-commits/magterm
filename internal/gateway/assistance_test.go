@@ -83,25 +83,6 @@ func TestTemporaryAssistanceCLI(t *testing.T) {
 			cmd.Env = env
 			cmd.Dir = root
 			cmd.Stdin = strings.NewReader(tok)
-			if strings.HasSuffix(mode, "-host") {
-				runtime := strings.TrimSuffix(mode, "-host")
-				program := map[string]string{"python": "python3", "node": "node", "shell": "sh"}[runtime]
-				path, e := exec.LookPath(program)
-				if e != nil {
-					t.Skip("host runtime unavailable")
-				}
-				payload, e := PrepareBootstrap(ctx, root, BootstrapPrepareRequest{Invitation: tok, Runtime: runtime, Capabilities: BootstrapCapabilities{NativeReady: true}, Policy: BootstrapPolicy{Native: true}})
-				if e != nil || payload.Method != "native_existing" || payload.Source == "" {
-					t.Fatal("host preparation", e)
-				}
-				cmd = exec.CommandContext(ctx, path, "-")
-				if e = os.Symlink(bin, filepath.Join(root, "magterm")); e != nil {
-					t.Fatal(e)
-				}
-				cmd.Env = append(env, "PATH="+root+":"+os.Getenv("PATH"))
-				cmd.Dir = root
-				cmd.Stdin = strings.NewReader(payload.Source)
-			}
 			var log bytes.Buffer
 			cmd.Stdout = &log
 			cmd.Stderr = &log

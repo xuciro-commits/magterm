@@ -20,7 +20,7 @@ func TestConnectionEventStream(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir(), Shell: true})
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir()})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -87,7 +87,7 @@ func TestConnectionEventStream(t *testing.T) {
 	if _, e = cs.ListTools(ctx, nil); e != nil {
 		t.Fatal(e)
 	}
-	if got := s.MCP.Get("observer").CatalogHash; got != ProtocolCatalogHash(false) {
+	if got := s.MCP.Get("observer").CatalogHash; got != ProtocolCatalogHash() {
 		t.Fatal("catalog observation mismatch", got)
 	}
 	r.ObserveMCP(ctx, "tools/call", false)

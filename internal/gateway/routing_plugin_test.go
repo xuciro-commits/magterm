@@ -18,7 +18,7 @@ func TestRoutingPluginRealCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "demo", Root: t.TempDir(), Shell: true}); err != nil {
+	if _, err = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "demo", Root: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	token, err := s.AdminToken()

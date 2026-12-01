@@ -102,8 +102,8 @@ func (s *Store) SetCapabilityGrant(p Principal, actor, id, node string, enabled 
 		for _, c := range clients {
 			if c.Name == actor && !c.Revoked {
 				principal := Principal{Name: c.Name, Workspace: c.Workspace, Grants: c.Grants}
-				w, err := s.Workspace(principal, c.Workspace)
-				eligible = principal.AllowsNode(node) && err == nil && w.Shell
+				_, err := s.Workspace(principal, c.Workspace)
+				eligible = principal.AllowsNode(node) && err == nil
 			}
 		}
 		if !eligible {
@@ -212,8 +212,8 @@ func (s *Store) CurrentCapabilityPrincipal(p Principal) (Principal, error) {
 	var fresh Principal
 	fresh.Name = p.Name
 	var nodes string
-	e := s.DB.QueryRow(`SELECT c.workspace,COALESCE(g.allow_pty,1),COALESCE(g.allowed_nodes,'["local"]'),COALESCE(g.allow_remote_ingress,0),COALESCE(g.confirm_before_exec,0)
- FROM clients c LEFT JOIN client_grants g ON g.name=c.name WHERE c.name=? AND c.revoked=0`, p.Name).Scan(&fresh.Workspace, &fresh.Grants.AllowPTY, &nodes, &fresh.Grants.AllowRemoteIngress, &fresh.Grants.ConfirmBeforeExec)
+	e := s.DB.QueryRow(`SELECT c.workspace,COALESCE(g.allow_pty,1),COALESCE(g.allowed_nodes,'["local"]'),COALESCE(g.allow_remote_ingress,0)
+ FROM clients c LEFT JOIN client_grants g ON g.name=c.name WHERE c.name=? AND c.revoked=0`, p.Name).Scan(&fresh.Workspace, &fresh.Grants.AllowPTY, &nodes, &fresh.Grants.AllowRemoteIngress)
 	if errors.Is(e, sql.ErrNoRows) {
 		return Principal{}, ErrDenied
 	}

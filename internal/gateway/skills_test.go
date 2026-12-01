@@ -23,7 +23,7 @@ func TestSkillsExtension(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir(), Shell: true})
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir()})
 	if e != nil {
 		t.Fatal(e)
 	}

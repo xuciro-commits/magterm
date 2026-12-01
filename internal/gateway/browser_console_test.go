@@ -64,7 +64,7 @@ func TestBrowserConsoleLifecycle(t *testing.T) {
 	check("GET", main.URL+"/", "MagtermDesktop/1", "", "", 200)
 	check("GET", main.URL+"/healthz", "", "", "", 200)
 	check("PUT", main.URL+"/api/v1/web-console", "", "", `{"enabled":true}`, 401)
-	ws, err := store.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir(), Shell: true})
+	ws, err := store.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

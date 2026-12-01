@@ -691,7 +691,7 @@ func RunDeviceLinks(ctx context.Context, store *engine.Store, base, admin string
 				if err != nil {
 					continue
 				}
-				if _, err = store.AddWorkspace(engine.Admin, engine.Workspace{Name: "remote", Root: home, Shell: true}); err != nil {
+				if _, err = store.AddWorkspace(engine.Admin, engine.Workspace{Name: "remote", Root: home}); err != nil {
 					continue
 				}
 			}

@@ -227,7 +227,7 @@ func TestRelayChildTopology(t *testing.T) {
 	stopLeaf := link(leaf, leafHTTP)
 	defer stopLeaf()
 	wait(edge, "leaf")
-	if _, e = root.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir(), Shell: true}); e != nil {
+	if _, e = root.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
 	grants := engine.DefaultClientGrants()

@@ -48,7 +48,7 @@ func TestGeminiSetupAdminBoundary(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "fixture", Root: t.TempDir(), Programs: []string{"printf"}})
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "fixture", Root: t.TempDir()})
 	if e != nil {
 		t.Fatal(e)
 	}

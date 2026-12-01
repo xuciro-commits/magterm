@@ -91,15 +91,12 @@ func usage() {
   magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web]
   magterm server-service-config --user USER --binary /absolute/path/magterm [--state /absolute/path]
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
-  magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
+  magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR]
   magterm join --invite TOKEN [--background] [--autostart]
   magterm join --invite-stdin [--background] [--autostart]
   magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE [--background] [--autostart]
-  magterm bootstrap-probe --runtime shell|python|node
-  magterm bootstrap-plan (JSON via stdin)
-  magterm bootstrap-prepare (JSON via stdin; returns authorized host payload)
   magterm leave NAME
   magterm tailscale
   magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
@@ -243,58 +240,6 @@ func run(args []string) error {
 			return srv.ListenAndServeTLS(*cert, *key)
 		}
 		return srv.ListenAndServe()
-	case "bootstrap-probe":
-		f := flag.NewFlagSet("bootstrap-probe", flag.ContinueOnError)
-		runtime := f.String("runtime", "", "宿主已授权的探测入口")
-		if e := f.Parse(args[1:]); e != nil {
-			return e
-		}
-		source, e := gateway.BootstrapProbeSource(*runtime)
-		if e != nil {
-			return e
-		}
-		_, e = fmt.Print(source)
-		return e
-	case "bootstrap-plan":
-		if len(args) != 1 {
-			return errors.New("bootstrap-plan 接收标准输入 JSON")
-		}
-		var request struct {
-			Capabilities gateway.BootstrapCapabilities `json:"capabilities"`
-			Policy       gateway.BootstrapPolicy       `json:"policy"`
-			Lifetime     engine.AssistancePolicy       `json:"lifetime"`
-		}
-		raw, e := io.ReadAll(io.LimitReader(os.Stdin, 16385))
-		if e != nil || len(raw) > 16384 {
-			return errors.New("能力报告无效或超长")
-		}
-		if e = json.Unmarshal(raw, &request); e != nil {
-			return errors.New("能力报告无效")
-		}
-		life, e := request.Lifetime.Normalize("terminal")
-		if e != nil {
-			return e
-		}
-		return json.NewEncoder(os.Stdout).Encode(gateway.PlanInvitationBootstrap(request.Capabilities, request.Policy, life))
-	case "bootstrap-prepare":
-		if len(args) != 1 {
-			return errors.New("bootstrap-prepare 接收标准输入 JSON")
-		}
-		var request gateway.BootstrapPrepareRequest
-		raw, e := io.ReadAll(io.LimitReader(os.Stdin, 16385))
-		if e != nil || len(raw) > 16384 {
-			return errors.New("接入报告无效或超长")
-		}
-		if e = json.Unmarshal(raw, &request); e != nil {
-			return errors.New("接入报告无效")
-		}
-		ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer stop()
-		payload, e := gateway.PrepareBootstrap(ctx, engine.DefaultDir(), request)
-		if e != nil {
-			return e
-		}
-		return json.NewEncoder(os.Stdout).Encode(payload)
 	case "join":
 		f := flag.NewFlagSet("join", flag.ContinueOnError)
 		invitation := f.String("invite", "", "统一邀请令牌")
@@ -480,18 +425,12 @@ func run(args []string) error {
 			return e
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		raw, e := remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
+		_, e = remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
 		cancel()
 		if e != nil {
 			return e
 		}
-		var me struct {
-			Grants engine.ClientGrants `json:"grants"`
-		}
-		if e = json.Unmarshal(raw, &me); e != nil {
-			return e
-		}
-		return gateway.ObserveMCP(gateway.NewMCPForClient(remote.Dispatch, gateway.ObservedMCPOptions(nil, remote.ObserveMCP), me.Grants.ConfirmBeforeExec), remote.ObserveMCP).Run(context.Background(), &mcp.StdioTransport{})
+		return gateway.ObserveMCP(gateway.NewMCPWithOptions(remote.Dispatch, gateway.ObservedMCPOptions(nil, remote.ObserveMCP)), remote.ObserveMCP).Run(context.Background(), &mcp.StdioTransport{})
 	}
 
 	remote, e := localRemote(false)
@@ -542,20 +481,10 @@ func run(args []string) error {
 		if len(args) == 3 && args[1] == "delete" {
 			return request("DELETE", "/api/v1/workspaces/"+url.PathEscape(args[2]), nil)
 		}
-		if len(args) < 4 || (args[1] != "add" && args[1] != "edit") {
-			return errors.New("workspace add|edit NAME /path [--shell] [--programs list] | delete NAME | list")
+		if len(args) != 4 || (args[1] != "add" && args[1] != "edit") {
+			return errors.New("workspace add|edit NAME /path | delete NAME | list")
 		}
-		f := flag.NewFlagSet("workspace", flag.ContinueOnError)
-		shell := f.Bool("shell", false, "允许原生完整 Shell 与 PTY 执行")
-		progs := f.String("programs", "", "允许执行的程序名称")
-		if e = f.Parse(args[4:]); e != nil {
-			return e
-		}
-		var programs []string
-		if *progs != "" {
-			programs = strings.Split(*progs, ",")
-		}
-		ws := engine.Workspace{Name: args[2], Root: args[3], Shell: *shell, Programs: programs}
+		ws := engine.Workspace{Name: args[2], Root: args[3]}
 		if args[1] == "edit" {
 			return request("PATCH", "/api/v1/workspaces/"+url.PathEscape(args[2]), ws)
 		}

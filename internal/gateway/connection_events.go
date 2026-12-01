@@ -46,7 +46,7 @@ func (s Server) connections(r *http.Request, p engine.Principal) ConnectionSnaps
 		for _, c := range cs {
 			if !c.Revoked {
 				v.Observations[c.Name] = s.Store.MCP.Get(c.Name)
-				v.Protocols[c.Name] = protocolStatus(s.Store, c.Name, c.Grants.ConfirmBeforeExec)
+				v.Protocols[c.Name] = protocolStatus(s.Store, c.Name)
 			}
 		}
 	}

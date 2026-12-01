@@ -34,7 +34,7 @@ func TestHTTPBoundary(t *testing.T) {
 		{"GET", "/api/v1/jobs", "127.0.0.1:18780", "https://evil.example", token, "", 403},
 		{"GET", "/api/v1/jobs", "127.0.0.1:18780", "", token, "", 200},
 		{"POST", "/api/v1/jobs", "127.0.0.1:18780", "", token, `{"workspace":"missing","argv":["printf"]}`, 404},
-		{"POST", "/api/v1/workspaces", "127.0.0.1:18780", "", token, `{"name":"x","root":"/","shell":true}`, 400},
+		{"POST", "/api/v1/workspaces", "127.0.0.1:18780", "", token, `{"name":"x","root":"/"}`, 400},
 	}
 	for _, c := range cases {
 		r := httptest.NewRequest(c.method, "http://"+c.host+c.path, strings.NewReader(c.body))
@@ -83,7 +83,7 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 	defer remStore.Close()
 	remAdmin, _ := remStore.AdminToken()
 	remRoot := t.TempDir()
-	if _, err := remStore.AddWorkspace(engine.Admin, engine.Workspace{Name: "edge", Root: remRoot, Shell: true}); err != nil {
+	if _, err := remStore.AddWorkspace(engine.Admin, engine.Workspace{Name: "edge", Root: remRoot}); err != nil {
 		t.Fatal(err)
 	}
 	remSrv := httptest.NewServer(Server{Store: remStore, AdminToken: remAdmin, AllowRemote: true}.Handler())
@@ -97,7 +97,7 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 	defer hubStore.Close()
 	hubAdmin, _ := hubStore.AdminToken()
 	hubRoot := t.TempDir()
-	if _, err := hubStore.AddWorkspace(engine.Admin, engine.Workspace{Name: "localws", Root: hubRoot, Shell: true}); err != nil {
+	if _, err := hubStore.AddWorkspace(engine.Admin, engine.Workspace{Name: "localws", Root: hubRoot}); err != nil {
 		t.Fatal(err)
 	}
 

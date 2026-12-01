@@ -28,7 +28,7 @@ func TestResourceDiscoveryImportLifecycle(t *testing.T) {
 	skill := filepath.Join(home, ".claude", "skills", "sample")
 	writeFixture(t, filepath.Join(skill, "SKILL.md"), "---\nname: sample\ndescription: A sample skill\n---\nhello\n")
 	writeFixture(t, filepath.Join(skill, "guide.txt"), "guide")
-	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "fixture", Root: home, Shell: true})
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "fixture", Root: home})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -181,7 +181,7 @@ func TestResourceDiscoveryProjectAndScope(t *testing.T) {
 	defer s.Close()
 	writeFixture(t, filepath.Join(project, ".mcp.json"), `{"mcpServers":{"remote":{"url":"https://example.com/mcp"},"relative":{"command":"./server"}}}`)
 	writeFixture(t, filepath.Join(project, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Demo\n---\nbody\n")
-	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "project", Root: project, Shell: true})
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "project", Root: project})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -295,7 +295,7 @@ func TestResourceDiscoveryMigratesRuntimeConfig(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "project", Root: project, Shell: true}); e != nil {
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "project", Root: project}); e != nil {
 		t.Fatal(e)
 	}
 	cfg := map[string]any{"mcpServers": map[string]any{

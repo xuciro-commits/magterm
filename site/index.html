@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Magterm — 通用执行资源网关 | Universal Execution Gateway</title>
-  <meta name="description" content="Magterm 是智能体与真实计算世界之间的执行资源网关。让智能跨越模型、设备与网络边界，使用获授权的工具与算力，完成实际工作。" />
-  <meta property="og:title" content="Magterm — 通用执行资源网关" />
-  <meta property="og:description" content="智能在云端，行动在获授权的真实世界。" />
-  <meta property="og:image" content="https://magterm.msru.cn/assets/page-hero.jpg" />
+  <title>Magterm — 通用智能体执行网关 | Universal Agent Execution Gateway</title>
+  <meta name="description" content="Magterm 是轻量开源的通用智能体执行网关。一键打通 Claude、Gemini、ChatGPT、Cursor 与 Codex，直连本机登录态 Shell、持久 PTY 会话、免装 SSH 远端主机与共享 MCP / Skills 资源库。" />
+  <meta property="og:title" content="Magterm — 通用智能体执行网关" />
+  <meta property="og:description" content="鸢飞戾天，鱼跃于渊。一键打通 Claude、Gemini、ChatGPT、Cursor 与 Codex，直连本机与免装 SSH 远端终端。" />
+  <meta property="og:image" content="https://xuciro-commits.github.io/magterm/assets/page-hero.jpg" />
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
   <style>
     /* ==================== REAL TACTILE SKEUOMORPHIC PALETTE ==================== */
@@ -1122,22 +1122,23 @@
           <span class="brand-bird" aria-hidden="true"></span>
         </span>
         <span class="brand-name">Magterm</span>
-        <span class="version-pill">安全审查中</span>
+        <span class="version-pill" id="live-version-pill">v0.8.4 · MIT</span>
       </a>
 
       <nav class="nav-links" aria-label="主导航">
-        <a href="#use-cases">应用场景</a>
         <a href="#features">核心能力</a>
+        <a href="#benchmarks">体积与内存</a>
         <a href="#architecture">连接架构</a>
         <a href="#primitives">五个原语</a>
-        <a href="#vision">未来愿景</a>
+        <a href="#download">下载与安装</a>
       </nav>
 
       <div class="nav-actions">
         <button type="button" class="keycap keycap-cream" id="theme-toggle">
           <span id="theme-label">炭麻深色</span>
         </button>
-        <a class="keycap keycap-cream" href="#availability">开放状态</a>
+        <a class="keycap keycap-cream" href="https://github.com/xuciro-commits/magterm" target="_blank" rel="noopener">GitHub</a>
+        <a class="keycap keycap-dark" data-release-asset="Magterm-macos-arm64.zip" href="https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip">下载 macOS 版</a>
       </div>
     </header>
   </div>
@@ -1168,25 +1169,37 @@
       <div class="container">
         <div class="hero-inner">
           <div class="epigraph-groove">
-            <span class="epigraph-verse">Universal Execution Gateway</span>
+            <span class="epigraph-verse">《诗经·大雅》· 鸢飞戾天，鱼跃于渊</span>
             <span>·</span>
-            <span>通用执行资源网关</span>
+            <span>通用智能体执行网关</span>
           </div>
 
-          <h1>让智能抵达，<br />每一个获授权的执行环境。</h1>
+          <h1>把真实的本机与远端终端，<br />稳妥交给每一个智能体。</h1>
 
           <p class="hero-lead">
-            <strong>Magterm</strong> 是智能体与真实计算世界之间的执行资源网关（<code>Agent → Magterm → Terminal</code>）。
-            让云端智能体使用本机的工具、远端的算力和已有的软件，在获授权的环境中完成实际工作，并获得真实结果。
+            <strong>Magterm</strong> 是面向 macOS 与 Linux 的轻量开源执行网关（<code>Agent → Magterm → Terminal</code>）。
+            一键接入 Claude、Gemini、ChatGPT、Cursor 与 Codex，统一调度本机登录态 Shell、持久 PTY 交互会话、免装 SSH 远端主机与共享 MCP / Skills 资源库。
           </p>
 
           <div class="hero-cta-row">
-            <a class="keycap keycap-dark keycap-lg" href="#use-cases">探索应用场景</a>
-            <a class="keycap keycap-cream keycap-lg" href="#vision">理解设计愿景</a>
+            <a class="keycap keycap-dark keycap-lg" data-release-asset="Magterm-macos-arm64.zip" href="https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip">
+              <span>下载 Magterm for macOS</span>
+              <span class="btn-divider">|</span>
+              <span class="btn-mono" data-asset-meta="Magterm-macos-arm64.zip">arm64 · 3.39 MiB</span>
+            </a>
+            <a class="keycap keycap-cream keycap-lg" href="https://github.com/xuciro-commits/magterm" target="_blank" rel="noopener">
+              <span>浏览源码与文档</span>
+            </a>
           </div>
-          <p class="hero-lead" style="font-size:13px;margin-top:12px;">正在进行安全与可靠性审查，官网暂不提供源码入口及安装包下载。</p>
 
-          <div class="agent-strip" aria-label="客户端接入示例">
+          <div class="terminal-slot-bezel">
+            <div class="terminal-slot-screen">
+              <code><span class="prompt-dollar">$</span>git clone https://github.com/xuciro-commits/magterm.git &amp;&amp; cd magterm &amp;&amp; make install</code>
+              <button type="button" class="keycap keycap-cream copy-cap" id="copy-btn">复制命令</button>
+            </div>
+          </div>
+
+          <div class="agent-strip" aria-label="已支持的智能体客户端">
             <span class="agent-chip"><img src="./assets/icons/claude-color.svg" alt="" />Claude Desktop</span>
             <span class="agent-chip"><img src="./assets/icons/claudecode-color.svg" alt="" />Claude Code</span>
             <span class="agent-chip"><img src="./assets/icons/gemini-color.svg" alt="" />Gemini</span>
@@ -1208,115 +1221,25 @@
             </div>
 
             <div class="rocker-well" role="tablist" aria-label="Magterm 控制台三视图预览">
-              <button type="button" class="rocker-btn active" role="tab" aria-selected="true" data-shot="./assets/ui-agents.png" data-desc="智能体视图：发现客户端、管理独立凭据与资源授权；撤销后停止新调用。">1 · 智能体接入</button>
-              <button type="button" class="rocker-btn" role="tab" aria-selected="false" data-shot="./assets/ui-terminals.png" data-desc="终端视图：管理本机、SSH、远端网关与回连设备，区分连接状态、授权范围和协助生命周期。">2 · 本机与远端终端</button>
-              <button type="button" class="rocker-btn" role="tab" aria-selected="false" data-shot="./assets/ui-library.png" data-desc="资源库视图：组织 stdio、HTTP、SSH MCP 服务与 Skills，按客户端及节点授权。">3 · MCP 与 Skills 资源库</button>
+              <button type="button" class="rocker-btn active" role="tab" aria-selected="true" data-shot="./assets/ui-agents.png" data-desc="智能体视图：自动识别本机已安装的智能体客户端，拨动开关即刻写入独立令牌配置，关闭或卸载时无损回退。">1 · 智能体接入</button>
+              <button type="button" class="rocker-btn" role="tab" aria-selected="false" data-shot="./assets/ui-terminals.png" data-desc="终端视图：管理本机工作目录权限与免装 SSH 远端主机（支持 Reliable SSH 断网续跑与 ControlMaster 毫秒级复用）。">2 · 本机与远端终端</button>
+              <button type="button" class="rocker-btn" role="tab" aria-selected="false" data-shot="./assets/ui-library.png" data-desc="资源库视图：集中托管本地 stdio、远程 HTTP 与跨机 SSH 三类 MCP 服务及 Skills 技能包，按智能体勾选分配。">3 · MCP 与 Skills 资源库</button>
             </div>
 
             <div class="chassis-led-tag">
               <span class="led-bulb"></span>
-              <span>macOS · 原生 WKWebView 控制台</span>
+              <span>127.0.0.1:18780 · 原生 WKWebView 控制台</span>
             </div>
           </div>
 
           <div class="chassis-screen-gasket">
-            <img id="ui-shot-img" src="./assets/ui-agents.png" alt="Magterm 控制台历史版本界面示例" width="1200" height="740" />
+            <img id="ui-shot-img" src="./assets/ui-agents.png" alt="Magterm 控制台实机界面截图" width="1200" height="740" />
           </div>
 
           <div class="chassis-foot">
-            <span id="ui-shot-desc">智能体视图：发现客户端、管理独立凭据与资源授权；撤销后停止新调用。</span>
-            <span><strong>历史版本界面示例</strong> · 以实际客户端为准</span>
+            <span id="ui-shot-desc">智能体视图：自动识别本机已安装的智能体客户端，拨动开关即刻写入独立令牌配置，关闭或卸载时无损回退。</span>
+            <span>名称释义：<strong>Magpie（喜鹊搭桥）+ Terminal（真实终端）</strong></span>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="use-cases">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">Real Workflows</span>
-          <h2>从回答问题，到完成真实工作</h2>
-          <p>以下场景来自实际开发、部署及端到端验证。各项能力仍受节点、宿主、凭据及用户授权约束；不是任意环境下的自动执行承诺。</p>
-        </div>
-        <div class="stitched-grid">
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="3.2"/>
-                <path d="M12 3.5a8.5 8.5 0 0 1 7.4 4.2M19.4 7.7a8.5 8.5 0 0 1 0 8.6M19.4 16.3a8.5 8.5 0 0 1-7.4 4.2M12 20.5a8.5 8.5 0 0 1-7.4-4.2M4.6 16.3a8.5 8.5 0 0 1 0-8.6M4.6 7.7A8.5 8.5 0 0 1 12 3.5"/>
-              </svg></div>
-            <h3>从对话到软件交付</h3>
-            <p>在云端对话中提出需求，智能体通过获授权的本机终端读取项目、修改代码、运行测试、提交变更，并检查 CI 与发布记录。真实案例：Magterm 自身的研发与发布。</p>
-            <ul class="plaque-tags">
-              <li>真实项目与本机开发环境</li>
-              <li>测试、提交、构建及发布验收</li>
-              <li>由用户决定交付范围与权限</li>
-            </ul>
-          </article>
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="16" rx="3"/>
-                <path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>
-              </svg></div>
-            <h3>让个人设备成为计算网络</h3>
-            <p>在同一个执行入口使用笔记本、Mac 服务器与远端 Linux 主机；按任务选择合适节点，不必把所有计算搬到模型所在的云端。</p>
-            <ul class="plaque-tags">
-              <li>真实跨设备 Shell 执行</li>
-              <li>本地构建与服务器验证</li>
-              <li>SSH 免装接入及连接复用</li>
-            </ul>
-          </article>
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 8.5 6.4 4h11.2L20 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-10Z"/>
-                <path d="M4 9h5.2a2.8 2.8 0 0 0 5.6 0H20"/>
-              </svg></div>
-            <h3>从自然语言到云服务操作</h3>
-            <p>智能体通过本机已登录的云服务 CLI 查询资源、检查部署及运行状态，不需要把云平台凭据复制到对话中。真实案例：查询 MIOSA 静态网站部署。</p>
-            <ul class="plaque-tags">
-              <li>复用获授权的 CLI 登录环境</li>
-              <li>跨平台资源与部署状态核验</li>
-              <li>修改和发布遵循用户授权</li>
-            </ul>
-          </article>
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="3.2"/>
-                <path d="M12 3.5a8.5 8.5 0 0 1 7.4 4.2M19.4 7.7a8.5 8.5 0 0 1 0 8.6M19.4 16.3a8.5 8.5 0 0 1-7.4 4.2M12 20.5a8.5 8.5 0 0 1-7.4-4.2M4.6 16.3a8.5 8.5 0 0 1 0-8.6M4.6 7.7A8.5 8.5 0 0 1 12 3.5"/>
-              </svg></div>
-            <h3>让软件成为智能体的感知与行动入口</h3>
-            <p>当任务需要图形界面时，可复用目标机器上的浏览器与桌面控制能力读取界面、操作受控页面并获取结果。浏览器表单交互与图片返回已有验证。</p>
-            <ul class="plaque-tags">
-              <li>浏览器界面与截图反馈</li>
-              <li>macOS 桌面控制需系统授权</li>
-              <li>复用宿主已有工具而非复制软件</li>
-            </ul>
-          </article>
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="16" rx="3"/>
-                <path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>
-              </svg></div>
-            <h3>按需建立一次执行关系</h3>
-            <p>通过邀请建立一次性、限时或长期连接。短时协助无需持久安装，完成后可由双方停止；长期设备可作为稳定执行节点。</p>
-            <ul class="plaque-tags">
-              <li>真实 CLI 与测试中继验证</li>
-              <li>限时授权与撤销确认</li>
-              <li>异常终止不等同于已清理</li>
-            </ul>
-          </article>
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 8.5 6.4 4h11.2L20 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-10Z"/>
-                <path d="M4 9h5.2a2.8 2.8 0 0 0 5.6 0H20"/>
-              </svg></div>
-            <h3>一次接入，多个智能体使用</h3>
-            <p>已有 MCP 服务和 Skills 可以纳入同一个资源目录，再按客户端与节点分配。模型可以不同，工具所在的机器与授权关系不必重复构建。</p>
-            <ul class="plaque-tags">
-              <li>统一资源发现与调用入口</li>
-              <li>按需加载工具定义</li>
-              <li>独立客户端授权与撤销</li>
-            </ul>
-          </article>
         </div>
       </div>
     </section>
@@ -1342,8 +1265,8 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">Core Product Design</span>
-          <h2>三类资源，统一执行关系</h2>
-          <p>将客户端身份、终端连接与工具资源分别管理。网关负责授权、路由和执行记录，目标宿主保留实际执行能力。</p>
+          <h2>只留三个核心视图，消除多客户端重复配置</h2>
+          <p>把繁琐的配置文件路径、进程保活、SSH 隧道与权限范围收敛进同一座本地网关，日常只需管好「智能体、终端、资源库」三件事。</p>
         </div>
 
         <div class="stitched-grid">
@@ -1354,12 +1277,12 @@
                 <path d="M12 3.5a8.5 8.5 0 0 1 7.4 4.2M19.4 7.7a8.5 8.5 0 0 1 0 8.6M19.4 16.3a8.5 8.5 0 0 1-7.4 4.2M12 20.5a8.5 8.5 0 0 1-7.4-4.2M4.6 16.3a8.5 8.5 0 0 1 0-8.6M4.6 7.7A8.5 8.5 0 0 1 12 3.5"/>
               </svg>
             </div>
-            <h3>智能体接入与授权</h3>
-            <p>支持发现本机客户端、配置独立凭据与授权范围，并按宿主能力接入。关闭接入后撤销对应调用权限。</p>
+            <h3>智能体零心智接入</h3>
+            <p>自动发现本机已装客户端，拨动开关即写入独立 Bearer 令牌，默认采用顺畅静默执行，关闭或卸载时按三态比对安全还原。</p>
             <ul class="plaque-tags">
-              <li>客户端独立身份与凭据</li>
-              <li>受限 MCP 入口与远程接入</li>
-              <li>配置变更与撤销记录</li>
+              <li>直连 Claude / Gemini / Cursor / Codex</li>
+              <li>内置受限入口支持 ChatGPT / Tailscale</li>
+              <li>不覆盖用户后续手改的宿主配置项</li>
             </ul>
           </article>
 
@@ -1370,12 +1293,12 @@
                 <path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>
               </svg>
             </div>
-            <h3>原生终端与跨网络连接</h3>
-            <p>复用操作系统 Shell、PTY 和 OpenSSH。支持免装 SSH、HTTPS 回连与加密中继；按授权建立临时、限时或长期连接。</p>
+            <h3>本机与免装 SSH 终端</h3>
+            <p>完整继承本机登录态环境变量与交互式 PTY 伪终端；连接远端 Linux 或 Mac 服务器零依赖免安装，复用系统 SSH 长连接。</p>
             <ul class="plaque-tags">
-              <li>保留交互式会话与原生进程语义</li>
-              <li>SSH 连接复用与任务状态追踪</li>
-              <li>完整 Shell 与受限程序授权</li>
+              <li>保留 cd / export / 虚拟环境与 REPL 状态</li>
+              <li>ControlMaster 复用跨机会话低至 13ms</li>
+              <li>支持完整 Shell 与受限程序白名单模式</li>
             </ul>
           </article>
 
@@ -1387,11 +1310,11 @@
               </svg>
             </div>
             <h3>共享 MCP 与 Skills 资源库</h3>
-            <p>注册 MCP 服务或导入 Skills 后，按客户端与节点授权分配；采用按需发现方式减少工具定义占用。</p>
+            <p>一次注册 MCP 服务或导入技能包，即可按需勾选分配给任意智能体；采用按需检索机制，避免数十个工具挤爆模型上下文。</p>
             <ul class="plaque-tags">
               <li>统一代理 stdio / HTTP / 远端 SSH MCP</li>
               <li>支持标准 MCP Skills 扩展与旧版回退</li>
-              <li>连接生命周期与运行状态管理</li>
+              <li>空闲连接池自动回收，零僵尸进程残留</li>
             </ul>
           </article>
         </div>
@@ -1400,17 +1323,17 @@
         <div id="benchmarks" style="padding-top:78px;">
           <div class="section-head" style="margin-bottom:34px;">
             <span class="section-kicker">Footprint &amp; Performance</span>
-            <h2>轻量化设计与可核验指标</h2>
-            <p>Go 原生实现，复用系统 SQLite 与 macOS 原生界面。以下为 v1.0.19 已发布制品的压缩大小，不代表常驻内存或公网性能。</p>
+            <h2>作为常驻基础设施，轻到几乎感觉不到存在</h2>
+            <p>零 CGO 静态编译，直接绑定系统共享缓存中的 <code>libsqlite3</code> 与原生 <code>AppKit / WKWebView</code>，全仓仅保留 2 个直接依赖。</p>
           </div>
 
           <div class="meter-grid">
             <div class="meter-housing">
               <div class="meter-face">
                 <svg class="meter-dial-svg" data-dial="1" viewBox="0 0 220 108"></svg>
-                <div class="meter-readout">4.12<span class="meter-unit">MiB</span></div>
+                <div class="meter-readout">3.39<span class="meter-unit">MiB</span></div>
                 <div class="meter-title">macOS 发行压缩包</div>
-                <div class="meter-note">macOS arm64 · ZIP</div>
+                <div class="meter-note">完整签名 .app 解压仅 8.30 MiB</div>
                 <div class="meter-micro-bar">
                   <span class="micro-dots"><i></i><i></i><i></i><i></i></span>
                   <span class="micro-slot"></span>
@@ -1422,9 +1345,9 @@
             <div class="meter-housing enamel">
               <div class="meter-face">
                 <svg class="meter-dial-svg" data-dial="2" viewBox="0 0 220 108"></svg>
-                <div class="meter-readout">4.09<span class="meter-unit">MiB</span></div>
-                <div class="meter-title">macOS arm64 CLI</div>
-                <div class="meter-note">tar.gz · v1.0.19</div>
+                <div class="meter-readout">8.36<span class="meter-unit">MiB</span></div>
+                <div class="meter-title">网关核心常驻内存</div>
+                <div class="meter-note">magterm serve 实测物理占用</div>
                 <div class="meter-micro-bar">
                   <span class="micro-dots"><i></i><i></i><i></i><i></i></span>
                   <span class="micro-slot"></span>
@@ -1436,9 +1359,9 @@
             <div class="meter-housing">
               <div class="meter-face">
                 <svg class="meter-dial-svg" data-dial="3" viewBox="0 0 220 108"></svg>
-                <div class="meter-readout">4.31<span class="meter-unit">MiB</span></div>
-                <div class="meter-title">Linux amd64 CLI</div>
-                <div class="meter-note">tar.gz · v1.0.19</div>
+                <div class="meter-readout">4.59<span class="meter-unit">MiB</span></div>
+                <div class="meter-title">单个 MCP 桥接内存</div>
+                <div class="meter-note">主窗口关闭即刻归零 UI 内存</div>
                 <div class="meter-micro-bar">
                   <span class="micro-dots"><i></i><i></i><i></i><i></i></span>
                   <span class="micro-slot"></span>
@@ -1450,9 +1373,9 @@
             <div class="meter-housing enamel">
               <div class="meter-face">
                 <svg class="meter-dial-svg" data-dial="4" viewBox="0 0 220 108"></svg>
-                <div class="meter-readout">3.91<span class="meter-unit">MiB</span></div>
-                <div class="meter-title">Linux arm64 CLI</div>
-                <div class="meter-note">tar.gz · v1.0.19</div>
+                <div class="meter-readout">8.6<span class="meter-unit">ms</span></div>
+                <div class="meter-title">CLI 冷启动耗时</div>
+                <div class="meter-note">SSH 持久 PTY 轮次仅 13 ms</div>
                 <div class="meter-micro-bar">
                   <span style="width:12px;"></span>
                   <span class="micro-slot"></span>
@@ -1464,26 +1387,26 @@
 
           <div class="compare-plaque">
             <div>
-              <strong style="color:var(--ink-strong);font-size:15px;">macOS arm64 · 制品组成</strong>
+              <strong style="color:var(--ink-strong);font-size:15px;">应用包体对比（macOS arm64）</strong>
               <div class="bar-row">
-                <div class="bar-meta"><span><strong>Magterm.app</strong>（完整应用压缩包）</span><span><strong>4.12 MiB</strong></span></div>
-                <div class="bar-groove"><div class="bar-fill good" style="width:100%;"></div></div>
+                <div class="bar-meta"><span><strong>Magterm.app</strong>（原生 Go + 系统动态库）</span><span><strong>8.3 MiB</strong></span></div>
+                <div class="bar-groove"><div class="bar-fill good" style="width:9%;"></div></div>
               </div>
               <div class="bar-row">
-                <div class="bar-meta"><span>原生 CLI 压缩包</span><span>4.09 MiB</span></div>
-                <div class="bar-groove"><div class="bar-fill heavy" style="width:99%;"></div></div>
+                <div class="bar-meta"><span>常见 Electron / 重型运行时桌面外壳</span><span>91 – 220 MiB</span></div>
+                <div class="bar-groove"><div class="bar-fill heavy" style="width:92%;"></div></div>
               </div>
             </div>
 
             <div>
-              <strong style="color:var(--ink-strong);font-size:15px;">Linux · 分架构制品</strong>
+              <strong style="color:var(--ink-strong);font-size:15px;">后台常驻物理内存对比（关闭主窗口后）</strong>
               <div class="bar-row">
-                <div class="bar-meta"><span><strong>amd64</strong>（CLI 压缩包）</span><span><strong>4.31 MiB</strong></span></div>
-                <div class="bar-groove"><div class="bar-fill good" style="width:100%;"></div></div>
+                <div class="bar-meta"><span><strong>Magterm</strong>（serve + 菜单栏托盘 + MCP 桥接）</span><span><strong>~32 MiB</strong></span></div>
+                <div class="bar-groove"><div class="bar-fill good" style="width:16%;"></div></div>
               </div>
               <div class="bar-row">
-                <div class="bar-meta"><span>arm64（CLI 压缩包）</span><span>3.91 MiB</span></div>
-                <div class="bar-groove"><div class="bar-fill heavy" style="width:91%;"></div></div>
+                <div class="bar-meta"><span>长驻浏览器渲染器或重复拉起多套 MCP 进程</span><span>150 – 380 MiB</span></div>
+                <div class="bar-groove"><div class="bar-fill heavy" style="width:90%;"></div></div>
               </div>
             </div>
           </div>
@@ -1496,8 +1419,8 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">Execution Topology</span>
-          <h2>分离决策、通信与执行</h2>
-          <p>客户端通过网关获得已授权的执行能力。中继转发加密执行请求，不持有终端执行权限；完整 Shell 权限等价于运行账户权限。</p>
+          <h2>一条干净透明的执行链路</h2>
+          <p>智能体不直接接触 SSH 私钥或下游服务凭证；所有调用统一经由本地回环网关鉴权、路由并写入 SQLite 审计日志。</p>
         </div>
 
         <div class="arch-plaque">
@@ -1524,7 +1447,7 @@
 
                 <rect x="20" y="220" width="224" height="52" rx="11" fill="var(--well-bg)" stroke="var(--engrave-stroke)" stroke-width="1.3"/>
                 <text x="42" y="243" font-size="14" font-weight="700" fill="var(--ink-strong)">ChatGPT / 远程客户端</text>
-                <text x="42" y="260" font-size="11.5" fill="var(--ink-muted)">受限 MCP · Streamable HTTP</text>
+                <text x="42" y="260" font-size="11.5" fill="var(--ink-muted)">受限入口 :18781 Streamable HTTP</text>
               </g>
 
               <g fill="none" stroke="#8f341e" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arr)">
@@ -1538,10 +1461,10 @@
                 <rect x="370" y="64" width="220" height="168" rx="18" fill="#23201c" stroke="#0d0c0a" stroke-width="2"/>
                 <rect x="379" y="73" width="202" height="150" rx="12" fill="none" stroke="#6c5f4d" stroke-width="1.2" stroke-dasharray="3.5 3.5"/>
                 <text x="480" y="106" text-anchor="middle" font-size="17" font-weight="800" fill="#faf4e8">Magterm 网关内核</text>
-                <text x="480" y="127" text-anchor="middle" font-family="SF Mono, monospace" font-size="12" fill="#e2967e">Protocol 1.0</text>
+                <text x="480" y="127" text-anchor="middle" font-family="SF Mono, monospace" font-size="12" fill="#e2967e">127.0.0.1:18780</text>
                 <text x="480" y="154" text-anchor="middle" font-size="12.5" fill="#d7cebf">独立客户端令牌鉴权</text>
-                <text x="480" y="175" text-anchor="middle" font-size="12.5" fill="#d7cebf">任务生命周期与执行路由</text>
-                <text x="480" y="196" text-anchor="middle" font-size="12.5" fill="#d7cebf">任务记录与字节游标</text>
+                <text x="480" y="175" text-anchor="middle" font-size="12.5" fill="#d7cebf">15s 自动分段防超时监督</text>
+                <text x="480" y="196" text-anchor="middle" font-size="12.5" fill="#d7cebf">SQLite 审计与流偏移缓存</text>
               </g>
 
               <g fill="none" stroke="#265942" stroke-width="1.7" stroke-dasharray="4 4">
@@ -1557,8 +1480,8 @@
                 <text x="738" y="62" font-size="11.5" fill="var(--forest)">Login Shell · 独立流 · 信号控制</text>
 
                 <rect x="716" y="88" width="224" height="52" rx="11" fill="var(--well-bg)" stroke="var(--forest)" stroke-opacity="0.45" stroke-width="1.3"/>
-                <text x="738" y="111" font-size="14" font-weight="700" fill="var(--ink-strong)">SSH 与回连设备</text>
-                <text x="738" y="128" font-size="11.5" fill="var(--forest)">SSH · HTTPS · 加密中继</text>
+                <text x="738" y="111" font-size="14" font-weight="700" fill="var(--ink-strong)">免装 SSH 远端主机集群</text>
+                <text x="738" y="128" font-size="11.5" fill="var(--forest)">ControlMaster 复用 · 断网续跑</text>
 
                 <rect x="716" y="154" width="224" height="52" rx="11" fill="var(--well-bg)" stroke="var(--forest)" stroke-opacity="0.45" stroke-width="1.3"/>
                 <text x="738" y="177" font-size="14" font-weight="700" fill="var(--ink-strong)">共享 MCP 服务池与 Skills</text>
@@ -1573,16 +1496,16 @@
 
           <div class="arch-pillars">
             <div class="arch-pillar">
-              <strong>明确的权限边界</strong>
-              <span>授权与宿主权限分别管理。Magterm 不是操作系统沙箱，工作目录不构成系统隔离。</span>
+              <strong>默认 Auto 顺畅模式</strong>
+              <span>安全由用户在网关侧通过目录边界、节点授权与开关掌控，不在工具描述中注入让模型自我设限的安全说教。</span>
             </div>
             <div class="arch-pillar">
-              <strong>可观测的任务生命周期</strong>
-              <span>长任务支持让出与游标续读；区分运行、退出、取消和未知结果，未知执行结果不自动重放。</span>
+              <strong>长任务永不超时断连</strong>
+              <span>默认 15s 自动平滑让出并返回运行态游标，彻底避开主流智能体客户端 25s–30s 的硬性 RPC 超时红线。</span>
             </div>
             <div class="arch-pillar">
-              <strong>可核验的执行结果</strong>
-              <span>保留标准输出、标准错误、退出码和原始字节；按支持的格式返回图片、音频、资源与 JSON。</span>
+              <strong>原生多模态结果直通</strong>
+              <span>支持将命令标准输出无损封装为标准 MCP 图片、音频、二进制资源或精确 JSON 对象返回（最高 4 MiB）。</span>
             </div>
           </div>
         </div>
@@ -1594,8 +1517,8 @@
       <div class="container">
         <div class="section-head">
           <span class="section-kicker">Five Orthogonal Primitives</span>
-          <h2>五个稳定的执行原语</h2>
-          <p>统一执行、会话、流、任务和资源发现契约，协议与承载方式分离。实际能力受宿主接口及授权范围约束。</p>
+          <h2>五个稳定原语，覆盖从单条命令到跨机编排</h2>
+          <p>不为每个命令行工具包装碎片的胶水函数；仅靠五个正交 MCP 原语，让模型发挥完整的原生 Unix 与远端操控能力。</p>
         </div>
 
         <div class="prim-layout">
@@ -1647,15 +1570,16 @@
                 <pre id="prim-code">{
   "name": "exec",
   "arguments": {
-    "node": "local",
-    "command": "printf hello",
+    "node": "tokyo-gpu",
+    "command": "nvidia-smi --query-gpu=name,memory.used --format=csv",
     "yield_ms": 15000
   }
 }
 
-// 示例结果：
-// 示例：state=succeeded exit=0
-// hello</pre>
+// 返回结果：
+// state=succeeded exit=0 elapsed=31ms cwd=/srv/app job=8f3c91...
+// name, memory.used [MiB]
+// NVIDIA H100 80GB HBM3, 14208 MiB</pre>
               </div>
               <div class="prim-detail-foot" id="prim-foot">
                 支持 <code>request_id</code> 幂等去重、<code>background=true</code> 守护运行，以及 <code>encoding="image|audio|resource|json"</code> 原生多模态载荷直出。
@@ -1666,112 +1590,59 @@
       </div>
     </section>
 
-    <section class="section" id="vision">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">The Action Layer</span>
-          <h2>为智能体铺设可授权的外周神经系统</h2>
-          <p>神经网络负责推理，外周神经系统负责感知、行动与反馈。Magterm 希望成为智能体与既有计算世界之间的行动层：不创造新的大脑，不接管宿主，而是让真实能力可以被发现、授权、调用、验证和撤销。以下为设计愿景，并非已经实现的产品承诺。</p>
-        </div>
-        <div class="stitched-grid">
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="3.2"/>
-                <path d="M12 3.5a8.5 8.5 0 0 1 7.4 4.2M19.4 7.7a8.5 8.5 0 0 1 0 8.6M19.4 16.3a8.5 8.5 0 0 1-7.4 4.2M12 20.5a8.5 8.5 0 0 1-7.4-4.2M4.6 16.3a8.5 8.5 0 0 1 0-8.6M4.6 7.7A8.5 8.5 0 0 1 12 3.5"/>
-              </svg></div>
-            <h3>模型可以更换，执行能力可以延续</h3>
-            <p>将模型的推理能力与用户拥有的执行环境解耦。未来更换智能体或模型供应商，仍可复用已有的终端和工具授权，而不必重建整个工作环境。</p>
-            <ul class="plaque-tags">
-              <li>模型与执行资源分离</li>
-              <li>能力不依附于单一聊天产品</li>
-              <li>任务语义与授权保持稳定</li>
-            </ul>
-          </article>
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="16" rx="3"/>
-                <path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/>
-              </svg></div>
-            <h3>让计算抵达数据，而不是搬走全部数据</h3>
-            <p>在受控节点上运行分析、构建、检索或转换，只返回必要的结果。源数据可留在原处，但是否外传仍取决于宿主和数据策略。</p>
-            <ul class="plaque-tags">
-              <li>数据就地处理的设计方向</li>
-              <li>本地与远端算力互补</li>
-              <li>不承诺自动防止数据外传</li>
-            </ul>
-          </article>
-          <article class="stitched-plaque">
-            <div class="stamp-well"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 8.5 6.4 4h11.2L20 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-10Z"/>
-                <path d="M4 9h5.2a2.8 2.8 0 0 0 5.6 0H20"/>
-              </svg></div>
-            <h3>从数字世界延伸到现实基础设施</h3>
-            <p>未来可通过获授权的专用接口连接实验仪器、生产系统与其他设备，让智能体读取状态、分析异常或提出操作方案。涉及物理动作必须由宿主实施独立安全联锁与审批。</p>
-            <ul class="plaque-tags">
-              <li>设备能力通过明确接口暴露</li>
-              <li>先感知、再判断、后授权执行</li>
-              <li>不是工业控制系统或安全联锁</li>
-            </ul>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Availability: public distribution entry points are temporarily suspended. -->
-    <section class="section" id="availability">
+    <!-- Section 5: Download & Quickstart -->
+    <section class="section" id="download">
       <div class="container">
         <div class="release-plaque">
           <div>
-            <span class="section-kicker">Availability</span>
-            <h2 style="font-size:30px;font-weight:800;color:var(--ink-strong);margin-bottom:8px;">安全审查与可靠性完善</h2>
-            <p style="font-size:15px;">Magterm 正在完善远程执行的授权、撤销、连接恢复与安全交付机制。官网暂时停止提供源码入口及安装包下载，保留产品与技术介绍。</p>
+            <span class="section-kicker">Get Started</span>
+            <h2 style="font-size:30px;font-weight:800;color:var(--ink-strong);margin-bottom:8px;">三分钟完成接入，立即投入日常研发</h2>
+            <p style="font-size:15px;">以最友好的 MIT 协议完全开源，无账号体系、无云端遥测，所有凭证与审计数据仅保存在你的本机 <code>~/.magterm</code>。</p>
+
+            <ol class="step-list">
+              <li>
+                <span class="step-num">1</span>
+                <div>
+                  <strong>安装并启动本地网关</strong>
+                  <span>macOS 用户直接下载 <code>Magterm.app</code> 拖入应用程序；Linux 或源码用户执行 <code>make install</code>。</span>
+                </div>
+              </li>
+              <li>
+                <span class="step-num">2</span>
+                <div>
+                  <strong>拨动开关接入智能体</strong>
+                  <span>点击菜单栏飞鹊图标打开控制台，在「智能体」页面一键勾选 Claude、Gemini、Cursor 或 Codex。</span>
+                </div>
+              </li>
+              <li>
+                <span class="step-num">3</span>
+                <div>
+                  <strong>挂载远端节点与共享 MCP（可选）</strong>
+                  <span>在「终端」添加 SSH 主机，或在「资源库」统一注册常用 MCP 服务与团队 Skills。</span>
+                </div>
+              </li>
+            </ol>
           </div>
+
           <div class="download-well">
-            <div style="font-weight:800;font-size:16.5px;color:var(--ink-strong);">暂不开放公开下载</div>
-            <p style="font-size:14px;">当前原生支持 macOS / Linux。Windows 与纯解释器宿主接入仍待验证；恢复开放前需完成独立安全审查及生产验收。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-    <section class="section" id="responsible-use">
-      <div class="container">
-        <div class="section-head">
-          <span class="section-kicker">Principles &amp; Responsible Use</span>
-          <h2>风险声明与禁止用途</h2>
-          <p>能力越强，边界越重要。我们以三个原则约束 Magterm 的使用：授权先于行动，风险先于效率，事实先于结论。</p>
-        </div>
-        <div class="stitched-grid">
-          <article class="stitched-plaque">
-            <h3>原则一 · 权限不等于授权</h3>
-            <p>能够执行，不代表有权执行。仅在设备所有者及相关服务明确许可的范围内使用；同意连接不等于同意所有操作。</p>
-          </article>
-          <article class="stitched-plaque">
-            <h3>原则二 · 能力不能消解边界</h3>
-            <p>Magterm 不是安全沙箱。完整 Shell 权限等价于运行账户权限，不得以智能体、外部执行环境或任何工具为由规避原有安全策略。</p>
-          </article>
-          <article class="stitched-plaque">
-            <h3>原则三 · 不确定时停止</h3>
-            <p>远程执行可能导致数据泄露、服务中断、费用及不可逆变化。对高风险操作实施最小权限、独立审批、隔离与审计；结果未知时不得擅自重复执行。</p>
-          </article>
-        </div>
-        <div class="release-plaque" style="margin-top:28px;">
-          <div>
-            <span class="section-kicker">Prohibited Uses</span>
-            <h2 style="font-size:30px;font-weight:800;color:var(--ink-strong);margin-bottom:8px;">以下用途一律禁止</h2>
-            <p style="font-size:15px;">禁止行为不因技术可行性、研究名义、自动化程度或模型生成的指令而获得豁免。不得利用 Magterm：</p>
-            <ul class="plaque-tags">
-              <li>协助 AI 或其他程序逃逸沙箱，绕过宿主权限、网络策略、内容安全控制、人工审批或其他安全限制。</li>
-              <li>未经授权访问、控制、扫描或破坏设备、账户、网络、系统和服务，或者扩大既有授权范围。</li>
-              <li>窃取凭据、隐私、商业秘密及其他受保护数据；实施未经许可的数据传输、监控或跟踪。</li>
-              <li>传播恶意软件、建立未授权持久控制、实施勒索、欺诈、攻击或规避安全检测与审计。</li>
-              <li>实施危害人身安全、关键基础设施或公共安全的操作，或绕过物理设备的独立安全联锁与监督。</li>
-              <li>违反适用法律、第三方服务条款及设备所有者明确规定的使用边界。</li>
-            </ul>
-          </div>
-          <div class="download-well">
-            <div style="font-weight:800;font-size:16.5px;color:var(--ink-strong);">安全责任</div>
-            <p style="font-size:14px;">操作者应在授权、可控、可审计的环境中使用。限制凭据、定期复核权限、保留必要记录，并对高风险行动实施人工确认。发现异常时停止执行并撤销连接；离线撤销与远端清理须以实际确认为准。</p>
-            <p style="font-size:14px;">本声明是产品使用原则，不是安全认证、沙箱保证或法律意见，也不替代实际技术控制。软件许可证中的免责声明仍然适用。</p>
+            <div id="live-release-heading" style="font-weight:800;font-size:16.5px;color:var(--ink-strong);">最新发布版本 · v0.8.4</div>
+            <div class="dl-meta-row">
+              <span>macOS 13+ (arm64 / x64) · Linux (x64 / arm64)</span>
+              <span>MIT License</span>
+            </div>
+            <a class="keycap keycap-dark keycap-lg" style="width:100%;" data-release-asset="Magterm-macos-arm64.zip" href="https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip">
+              <span data-asset-label="Magterm-macos-arm64.zip">下载 Magterm-macos-arm64.zip (3.39 MiB)</span>
+            </a>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <a class="keycap keycap-cream" style="font-size:12.2px;padding:7px 10px;" data-release-asset="magterm-linux-amd64.tar.gz" href="https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-amd64.tar.gz">Linux x86_64</a>
+              <a class="keycap keycap-cream" style="font-size:12.2px;padding:7px 10px;" data-release-asset="magterm-linux-arm64.tar.gz" href="https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-arm64.tar.gz">Linux ARM64</a>
+            </div>
+            <a class="keycap keycap-cream" style="width:100%;" data-release-page href="https://github.com/xuciro-commits/magterm/releases/latest" target="_blank" rel="noopener">
+              查看当前 Release 详情与 SHA256SUMS
+            </a>
+            <a class="keycap keycap-cream" style="width:100%;" href="https://github.com/xuciro-commits/magterm/issues" target="_blank" rel="noopener">
+              提交 Issue 建议或参与贡献
+            </a>
           </div>
         </div>
       </div>
@@ -1781,12 +1652,13 @@
   <footer class="footer">
     <div class="container footer-inner">
       <div>
-        <strong style="color:var(--ink-strong);">Magterm</strong> · 通用执行资源网关 · 产品与技术说明
+        <strong style="color:var(--ink-strong);">Magterm</strong> · 通用智能体执行网关 · 由 Xu Qiang (Ciro) 发起并以 MIT 协议开源
       </div>
       <div class="footer-links">
-        <a href="#availability">开放状态</a>
-        <a href="#responsible-use">风险声明与禁止用途</a>
-        <span>MIT License</span>
+        <a href="https://github.com/xuciro-commits/magterm" target="_blank" rel="noopener">GitHub 仓库</a>
+        <a href="https://github.com/xuciro-commits/magterm/releases" target="_blank" rel="noopener">版本制品</a>
+        <a href="https://github.com/xuciro-commits/magterm/issues" target="_blank" rel="noopener">问题反馈</a>
+        <a href="https://github.com/xuciro-commits/magterm/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
       </div>
     </div>
   </footer>
@@ -1917,6 +1789,17 @@
       renderBurlapWeave(isDark);
     });
 
+    // Copy CLI Command
+    const copyBtn = document.getElementById("copy-btn");
+    copyBtn.addEventListener("click", async () => {
+      const cmd = "git clone https://github.com/xuciro-commits/magterm.git && cd magterm && make install";
+      try {
+        await navigator.clipboard.writeText(cmd);
+        copyBtn.textContent = "已复制 ✓";
+        setTimeout(() => { copyBtn.textContent = "复制命令"; }, 1800);
+      } catch {}
+    });
+
     // Console Screenshot Switcher
     const shotImg = document.getElementById("ui-shot-img");
     const shotDesc = document.getElementById("ui-shot-desc");
@@ -1941,15 +1824,16 @@
         code: `{
   "name": "exec",
   "arguments": {
-    "node": "local",
-    "command": "printf hello",
+    "node": "tokyo-gpu",
+    "command": "nvidia-smi --query-gpu=name,memory.used --format=csv",
     "yield_ms": 15000
   }
 }
 
-// 示例结果：
-// 示例：state=succeeded exit=0
-// hello`,
+// 返回结果：
+// state=succeeded exit=0 elapsed=31ms cwd=/srv/app job=8f3c91...
+// name, memory.used [MiB]
+// NVIDIA H100 80GB HBM3, 14208 MiB`,
         foot: '支持 request_id 幂等去重、background=true 守护运行，以及 encoding="image|audio|resource|json" 原生多模态载荷直出。'
       },
       session: {
@@ -1966,7 +1850,7 @@
 }
 
 // 完整保留 cd、export、Python/Node REPL 与 PTY 伪终端行列尺寸`,
-        foot: "持久会话可跨多次调用复用；连接与任务状态以实际宿主返回为准。"
+        foot: "持久会话跨多次工具调用持续保活；远端节点自动走 SSH ControlMaster 复用，单轮交互延迟低至 13ms。"
       },
       io: {
         title: "io — 无损流续读、标准输入与信号控制",
@@ -1981,8 +1865,8 @@
   }
 }
 
-// 长命令超过 15s 自动让出后，通过 cursor 续读后续输出或发送 Ctrl+C`,
-        foot: "支持 UTF-8 安全窗口与 Base64 原始字节切片，支持分页读取及经授权的交互输入。"
+// 长命令超过 15s 自动让出后，通过 cursor 零丢失续读后续输出或发送 Ctrl+C`,
+        foot: "支持 UTF-8 安全窗口与 Base64 原始字节切片，彻底解决大日志截断与交互式密码/确认输入。"
       },
       jobs: {
         title: "jobs — 运行中会话与历史任务观测",
@@ -2029,6 +1913,52 @@
       });
     });
 
+    // Automatically bind all download links & version badges to the live GitHub Release
+    (async function syncLatestGitHubRelease() {
+      let repo = "xuciro-commits/magterm";
+      if (location.hostname.endsWith(".github.io")) {
+        const owner = location.hostname.replace(/\.github\.io$/, "");
+        const seg = location.pathname.split("/").filter(Boolean)[0];
+        if (owner && seg) repo = `${owner}/${seg}`;
+      }
+      const fallbackBase = `https://github.com/${repo}/releases/latest/download/`;
+      document.querySelectorAll("[data-release-asset]").forEach(el => {
+        el.href = fallbackBase + el.getAttribute("data-release-asset");
+      });
+      document.querySelectorAll("[data-release-page]").forEach(el => {
+        el.href = `https://github.com/${repo}/releases/latest`;
+      });
+      try {
+        const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers: { Accept: "application/vnd.github+json" }
+        });
+        if (!r.ok) return;
+        const rel = await r.json();
+        if (rel.tag_name) {
+          const pill = document.getElementById("live-version-pill");
+          if (pill) pill.textContent = `${rel.tag_name} · MIT`;
+          const heading = document.getElementById("live-release-heading");
+          if (heading) heading.textContent = `最新发布版本 · ${rel.tag_name}`;
+        }
+        if (rel.html_url) {
+          document.querySelectorAll("[data-release-page]").forEach(el => { el.href = rel.html_url; });
+        }
+        if (Array.isArray(rel.assets)) {
+          const byName = new Map(rel.assets.map(a => [a.name, a]));
+          document.querySelectorAll("[data-release-asset]").forEach(el => {
+            const name = el.getAttribute("data-release-asset");
+            const asset = byName.get(name);
+            if (!asset || !asset.browser_download_url) return;
+            el.href = asset.browser_download_url;
+            const mib = (asset.size / 1048576).toFixed(2);
+            const meta = el.querySelector(`[data-asset-meta="${name}"]`);
+            if (meta) meta.textContent = `arm64 · ${mib} MiB`;
+            const lbl = el.querySelector(`[data-asset-label="${name}"]`);
+            if (lbl) lbl.textContent = `下载 ${name} (${mib} MiB)`;
+          });
+        }
+      } catch {}
+    })();
   </script>
 </body>
 </html>

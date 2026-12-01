@@ -644,7 +644,6 @@ func scanResources(ctx context.Context, s Server, req resourceScope) (discoveryR
 				return out, e
 			}
 			root = w.Root
-			programs = w.Programs
 		} else {
 			root = s.wiringHome()
 			if root == "" {

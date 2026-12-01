@@ -392,7 +392,7 @@ func reload() error {
 	if err = waitGatewayVersion(ctx, defaultURL); err != nil {
 		return err
 	}
-	fmt.Printf("reloaded %s | product %s | Protocol %s | %s\n", label, engine.Version, gateway.ProtocolVersion, gateway.ProtocolCatalogHash(false))
+	fmt.Printf("reloaded %s | product %s | Protocol %s | %s\n", label, engine.Version, gateway.ProtocolVersion, gateway.ProtocolCatalogHash())
 	return nil
 }
 
@@ -414,7 +414,7 @@ func waitGatewayVersion(ctx context.Context, base string) error {
 			}
 			err := json.NewDecoder(r.Body).Decode(&h)
 			r.Body.Close()
-			if r.StatusCode == http.StatusOK && err == nil && h.Status == "ok" && h.Version == engine.Version && h.Protocol == gateway.ProtocolVersion && h.Catalog == gateway.ProtocolCatalogHash(false) {
+			if r.StatusCode == http.StatusOK && err == nil && h.Status == "ok" && h.Version == engine.Version && h.Protocol == gateway.ProtocolVersion && h.Catalog == gateway.ProtocolCatalogHash() {
 				return nil
 			}
 		}
