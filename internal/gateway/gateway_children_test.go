@@ -145,4 +145,9 @@ func TestGatewayChildDirectoryRealSSH(t *testing.T) {
 	if _, e = remote.Node(child.Name); e != engine.ErrNotFound {
 		t.Fatal("remote child not removed", e)
 	}
+	call(hubHTTP, "POST", path, hubToken, child, 200)
+	if _, e = run(context.Background(), "exec", args); e == nil {
+		t.Fatal("same-name child inherited prior grant")
+	}
+
 }

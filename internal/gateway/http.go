@@ -172,6 +172,7 @@ func (s Server) Handler() http.Handler {
 	s.registerDeviceSetup(mux)
 	s.registerRelaySettings(mux)
 	s.registerTerminalScope(mux)
+	s.registerDelegatedTools(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)
@@ -514,6 +515,10 @@ func (s Server) Handler() http.Handler {
 				return
 			}
 			if sshNode == nil {
+				if !p.Admin {
+					fail(w, engine.ErrDenied)
+					return
+				}
 				rem, rErr := s.remoteForNode(p, v.Node)
 				if rErr != nil {
 					fail(w, rErr)
@@ -576,6 +581,10 @@ func (s Server) Handler() http.Handler {
 				return
 			}
 			if sshNode == nil {
+				if !p.Admin {
+					fail(w, engine.ErrDenied)
+					return
+				}
 				rem, rErr := s.remoteForNode(p, v.Node)
 				if rErr != nil {
 					fail(w, rErr)
@@ -671,6 +680,10 @@ func (s Server) Handler() http.Handler {
 				fail(w, err)
 				return
 			} else if sshNode == nil {
+				if !p.Admin {
+					fail(w, engine.ErrDenied)
+					return
+				}
 				q := r.URL.Query()
 				q.Del("node")
 				q.Set("wait_ms", "8000")

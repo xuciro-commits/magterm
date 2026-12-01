@@ -203,7 +203,17 @@ func TestRelayChildTopology(t *testing.T) {
 	}
 	grants := engine.DefaultClientGrants()
 	grants.AllowedNodes = []string{"factory/leaf"}
-	p := engine.Principal{Name: "child-only", Workspace: "ws", Grants: grants}
+	if _, e = (Server{Store: root}).topology(ctx, engine.Admin); e != nil {
+		t.Fatal(e)
+	}
+	token, e := root.NewClientWithGrants(engine.Admin, "child-only", "ws", grants)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := root.Auth(token, "")
+	if e != nil {
+		t.Fatal(e)
+	}
 	topology, e := (Server{Store: root}).topology(ctx, p)
 	if e != nil || len(topology.Routed) != 1 || topology.Routed[0].Name != "factory/leaf" || !topology.Routed[0].Online {
 		t.Fatal("child topology", topology, e)

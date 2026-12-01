@@ -73,7 +73,7 @@
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3 17 7v6l-7 4-7-4V7zM3 7l7 4 7-4M10 11v6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
           <span>工具箱</span><span class="nav-count" id="badge-capabilities"></span>
         </button>
-        <button type="button" data-panel="jobs" data-group="工作台" data-crumb="动态" data-nav-root="true" class="nav">
+        <button type="button" id="activity-nav" data-panel="jobs" data-group="工作台" data-crumb="动态" data-nav-root="true" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>动态</span>
           <span class="nav-count" id="badge-jobs">0</span>
@@ -289,6 +289,10 @@
       </section>
 
       <!-- ==================== VIEW 2: SESSIONS & LIVE TERMINAL ==================== -->
+      <div id="activity-tabs" class="seg-tabs resource-page-tabs" hidden>
+        <button type="button" class="nav" data-panel="routing" data-group="工作台" data-crumb="动态">实时路由</button>
+        <button type="button" class="nav" data-panel="jobs" data-group="工作台" data-crumb="执行记录">执行记录</button>
+      </div>
       <section id="jobs" class="panel" hidden>
         <div class="ag-lead">
           <span>任务与会话</span>

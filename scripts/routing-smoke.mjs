@@ -93,9 +93,8 @@ try {
   assert.equal(await page.locator("#crumb-title").textContent(),"高级目录配置");
   await page.locator("#device-details-back").click();
   assert.equal(await page.locator("#nav-terminal").count(),0);
-  await page.locator('.nav[data-panel="gateway"]').click();
-  if(await page.locator("#nav-observation").getAttribute("open")===null)await page.locator("#nav-observation summary").click();
-  await page.locator('.nav[data-panel="routing"]').click();
+  await page.locator('#activity-nav[data-panel="routing"]').click();
+  assert.equal(await page.locator("#activity-tabs").isVisible(),true);
   await page.locator("#routing .rt-live").getByText("实时").waitFor();
   const release=join(workspace,"route-release");
   const request=call("/api/v1/tools/exec",token,{workspace:"route-demo",argv:["/bin/sh","-c",'while [ ! -f "$1" ]; do sleep .1; done; printf route-smoke',"sh",release],wait_ms:12000,timeout_s:15});
@@ -252,7 +251,8 @@ try {
   assert.equal(slow.structured.state,"running");
   await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
 
-  await page.locator('.nav[data-panel="jobs"]').click();
+  await page.locator('#activity-nav').click();
+  await page.locator('#activity-tabs [data-panel="jobs"]').click();
   await page.locator("#job-list .row").filter({hasText:"MCP · result"}).getByRole("button",{name:"查看调用"}).click();
   await page.locator("#rpc-result").getByText("RPC browser result",{exact:true}).waitFor();
   assert.match(await page.locator("#rpc-result").textContent(),/"answer": 42/);

@@ -69,6 +69,10 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 	if n, err := s.Store.Node(node); err == nil && n.IsNativeSSH() {
 		return false
 	}
+	if !p.Admin && remotePath != "/api/v1/runtime" && remotePath != "/api/v1/workspaces" {
+		fail(w, engine.ErrDenied)
+		return true
+	}
 	rem, err := s.remoteForNode(p, node)
 	if err != nil {
 		fail(w, err)
@@ -170,6 +174,12 @@ func (s Server) registerGatewayChildren(mux *http.ServeMux) {
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		if n, e := s.Store.Node(r.PathValue("name")); e == nil {
+			if views, e := readGatewayDirectory(r.Context(), s.Store, n); e == nil {
+				b, _ := json.Marshal(views)
+				_, _ = s.Store.DB.Exec("INSERT INTO topology_cache(gateway,views,created) VALUES(?,?,?) ON CONFLICT(gateway) DO UPDATE SET views=excluded.views,created=excluded.created", n.Name, string(b), n.Created)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(raw)

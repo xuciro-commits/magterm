@@ -216,7 +216,15 @@ func Local(s *engine.Store, p engine.Principal) Dispatch {
 
 func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch {
 	return func(ctx context.Context, name string, raw json.RawMessage) (reply ToolReply, retErr error) {
+		p := p
 		dispatchStart := time.Now()
+		if !p.Admin {
+			fresh, e := s.CurrentCapabilityPrincipal(p)
+			if e != nil {
+				return ToolReply{}, e
+			}
+			p = fresh
+		}
 		defer func() {
 			if retErr != nil || reply.IsError || p.Admin {
 				return
@@ -336,6 +344,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return ToolReply{}, engine.ErrDenied
 		}
 		if strings.Contains(targetNode, "/") {
+			if traceID != 0 {
+				s.Routes.Route(traceID)
+			}
 			return dispatchDeviceRoute(ctx, s, p, targetNode, name, cleanedRaw)
 		}
 		if name == "exec" {
@@ -402,7 +413,13 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 				remote := NewRemote(base, tok)
 				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
-				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
+				var rep ToolReply
+				var dErr error
+				if !p.Admin || p.Delegated {
+					rep, dErr = dispatchDelegated(ctx, s, p, remote, targetNode+":"+n.Identity, "local", "", name, cleanedRaw)
+				} else {
+					rep, dErr = remote.Dispatch(ctx, name, cleanedRaw)
+				}
 				if dErr != nil {
 					return ToolReply{}, dErr
 				}

@@ -131,7 +131,7 @@ func normalizeGrants(g ClientGrants) ClientGrants {
 			nodes = append(nodes, n)
 		}
 	}
-	if len(nodes) == 0 {
+	if g.AllowedNodes == nil {
 		nodes = []string{"local"}
 	}
 	g.AllowedNodes = nodes
@@ -143,6 +143,8 @@ type Principal struct {
 	Workspace string
 	Admin     bool
 	Grants    ClientGrants
+	// Delegated is an internal, authenticated transport principal, not a client token.
+	Delegated bool
 }
 
 func (p Principal) Allows(workspace string) bool { return p.Admin || p.Workspace == workspace }
@@ -152,10 +154,10 @@ func (p Principal) AllowsNode(node string) bool {
 	if node == "" {
 		node = "local"
 	}
-	if p.Admin {
+	if p.Admin && !p.Delegated {
 		return true
 	}
-	if len(p.Grants.AllowedNodes) == 0 {
+	if p.Grants.AllowedNodes == nil {
 		return node == "local"
 	}
 	return slices.Contains(p.Grants.AllowedNodes, "*") || slices.Contains(p.Grants.AllowedNodes, node)
@@ -165,7 +167,7 @@ func (p Principal) CanUsePTY(w Workspace) bool {
 	if !w.Shell {
 		return false
 	}
-	return p.Admin || p.Grants.AllowPTY
+	return (p.Admin && !p.Delegated) || p.Grants.AllowPTY
 }
 
 type Client struct {
@@ -320,6 +322,14 @@ func Open(dir string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS jobs_actor_state ON jobs(actor,state);
  CREATE TABLE IF NOT EXISTS idempotency_keys(actor TEXT NOT NULL, request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, created INTEGER NOT NULL, PRIMARY KEY(actor, request_id));
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, url TEXT NOT NULL, ssh_target TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 22, remote_port INTEGER NOT NULL DEFAULT 18780, tags TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS node_identity(name TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,id TEXT NOT NULL UNIQUE);
+ INSERT OR IGNORE INTO node_identity(name,id) SELECT name,lower(hex(randomblob(16))) FROM nodes;
+ CREATE TRIGGER IF NOT EXISTS node_identity_create AFTER INSERT ON nodes BEGIN INSERT INTO node_identity(name,id) VALUES(NEW.name,lower(hex(randomblob(16)))); END;
+ CREATE TRIGGER IF NOT EXISTS node_identity_remove AFTER DELETE ON nodes BEGIN DELETE FROM node_identity WHERE name=OLD.name;
+ UPDATE client_grants SET allowed_nodes=(SELECT json_group_array(value) FROM json_each(allowed_nodes) WHERE value<>OLD.name AND substr(value,1,length(OLD.name)+1)<>OLD.name||'/') WHERE EXISTS(SELECT 1 FROM json_each(allowed_nodes) WHERE value=OLD.name OR substr(value,1,length(OLD.name)+1)=OLD.name||'/');
+ END;
+ CREATE TABLE IF NOT EXISTS child_grant_identity(actor TEXT NOT NULL,route TEXT NOT NULL,parent_id TEXT NOT NULL,child_id TEXT NOT NULL,PRIMARY KEY(actor,route));
+ CREATE TRIGGER IF NOT EXISTS child_grant_node_removed AFTER DELETE ON nodes BEGIN DELETE FROM child_grant_identity WHERE substr(route,1,length(OLD.name)+1)=OLD.name||'/'; END;
  CREATE TABLE IF NOT EXISTS device_invites(name TEXT PRIMARY KEY,label TEXT NOT NULL,role TEXT NOT NULL,digest TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS callback_peers(name TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,role TEXT NOT NULL,digest TEXT UNIQUE NOT NULL);
  CREATE TABLE IF NOT EXISTS topology_cache(gateway TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,views TEXT NOT NULL,created INTEGER NOT NULL);
@@ -394,6 +404,16 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
 	ensureColumn(db, "client_grants", "confirm_before_exec INTEGER NOT NULL DEFAULT 0")
+
+	if _, err = db.Exec(`CREATE TRIGGER IF NOT EXISTS node_identity_changed AFTER UPDATE OF mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,remote_port ON nodes
+ WHEN OLD.mode<>NEW.mode OR OLD.url<>NEW.url OR OLD.ssh_target<>NEW.ssh_target OR OLD.ssh_port<>NEW.ssh_port OR OLD.ssh_identity<>NEW.ssh_identity OR OLD.ssh_config<>NEW.ssh_config OR OLD.remote_port<>NEW.remote_port
+ BEGIN UPDATE node_identity SET id=lower(hex(randomblob(16))) WHERE name=NEW.name;
+ DELETE FROM topology_cache WHERE gateway=NEW.name;
+ DELETE FROM child_grant_identity WHERE substr(route,1,length(NEW.name)+1)=NEW.name||'/';
+ UPDATE client_grants SET allowed_nodes=(SELECT json_group_array(value) FROM json_each(allowed_nodes) WHERE value<>NEW.name AND substr(value,1,length(NEW.name)+1)<>NEW.name||'/') WHERE EXISTS(SELECT 1 FROM json_each(allowed_nodes) WHERE value=NEW.name OR substr(value,1,length(NEW.name)+1)=NEW.name||'/'); END;`); err != nil {
+		db.Close()
+		return nil, err
+	}
 
 	_, _ = db.Exec("INSERT OR IGNORE INTO workspaces(name,root,shell,programs) VALUES(?,?,1,'[]')", InternalSSHWorkspace, "/")
 
@@ -675,6 +695,26 @@ func saveGrantsTx(tx *sql.Tx, name string, g ClientGrants) error {
 		 ON CONFLICT(name) DO UPDATE SET allow_pty=excluded.allow_pty, allowed_nodes=excluded.allowed_nodes, allow_remote_ingress=excluded.allow_remote_ingress, confirm_before_exec=excluded.confirm_before_exec`,
 		name, g.AllowPTY, string(rawNodes), g.AllowRemoteIngress, g.ConfirmBeforeExec,
 	)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM child_grant_identity WHERE actor=?", name); err != nil {
+		return err
+	}
+	for _, route := range g.AllowedNodes {
+		parent, _, ok := strings.Cut(route, "/")
+		if !ok {
+			continue
+		}
+		var parentID, childID string
+		e := tx.QueryRow(`SELECT ni.id,json_extract(j.value,'$.identity') FROM topology_cache t JOIN node_identity ni ON ni.name=t.gateway JOIN json_each(t.views) j WHERE t.gateway=? AND json_extract(j.value,'$.name')=?`, parent, route).Scan(&parentID, &childID)
+		if e != nil || parentID == "" || childID == "" {
+			return errors.New("请先刷新设备目录，再授权下属终端：" + route)
+		}
+		if _, err = tx.Exec("INSERT INTO child_grant_identity(actor,route,parent_id,child_id) VALUES(?,?,?,?)", name, route, parentID, childID); err != nil {
+			return err
+		}
+	}
 	return err
 }
 
@@ -827,7 +867,7 @@ func (s *Store) Job(p Principal, id string) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	if !p.AllowsNode(j.Node) {
+	if !p.AllowsNode(j.Node) || (p.Delegated && j.Actor != p.Name) {
 		return Job{}, ErrDenied
 	}
 	if !p.Admin && !p.Allows(j.Spec.Workspace) {
@@ -846,6 +886,10 @@ func (s *Store) JobsByNode(p Principal, nodeFilter string) ([]Job, error) {
 	if !p.Admin {
 		q += " AND workspace=?"
 		args = append(args, p.Workspace)
+	}
+	if p.Delegated {
+		q += " AND actor=?"
+		args = append(args, p.Name)
 	}
 	nodeFilter = strings.TrimSpace(nodeFilter)
 	if nodeFilter != "" && nodeFilter != "*" {
@@ -880,6 +924,10 @@ func (s *Store) SessionsByNode(p Principal, nodeFilter string) ([]Job, error) {
 	if !p.Admin {
 		q += " AND workspace=?"
 		args = append(args, p.Workspace)
+	}
+	if p.Delegated {
+		q += " AND actor=?"
+		args = append(args, p.Name)
 	}
 	nodeFilter = strings.TrimSpace(nodeFilter)
 	if nodeFilter != "" && nodeFilter != "*" {

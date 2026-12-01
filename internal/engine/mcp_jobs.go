@@ -62,7 +62,7 @@ func (s *Store) MCPJob(p Principal, id string) (MCPJob, error) {
 	if e != nil {
 		return j, e
 	}
-	if (!fresh.Admin && j.Actor != fresh.Name) || !fresh.AllowsNode(j.Node) {
+	if ((!fresh.Admin || fresh.Delegated) && j.Actor != fresh.Name) || !fresh.AllowsNode(j.Node) {
 		return MCPJob{}, ErrDenied
 	}
 	return j, nil
@@ -74,7 +74,7 @@ func (s *Store) MCPJobs(p Principal, node string, active bool, limit int) ([]MCP
 	}
 	q := "SELECT " + mcpJobCols + " FROM mcp_jobs WHERE 1=1"
 	var args []any
-	if !fresh.Admin {
+	if !fresh.Admin || fresh.Delegated {
 		q += " AND actor=?"
 		args = append(args, fresh.Name)
 	}

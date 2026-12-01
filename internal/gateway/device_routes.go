@@ -122,6 +122,10 @@ func routedDirectory(ctx context.Context, s *engine.Store, p engine.Principal) (
 			}
 			for _, v := range views {
 				if p.AllowsNode(v.Name) {
+					pin, pe := childGrantPin(s, p, v.Name, n.Identity)
+					if pe != nil || (pin != "" && pin != v.Identity) {
+						continue
+					}
 					out = append(out, v)
 				}
 			}
@@ -178,22 +182,35 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 	if e != nil || !n.IsGateway() {
 		return ToolReply{}, engine.ErrNotFound
 	}
-	if !p.Admin {
-		w, e := s.Workspace(p, p.Workspace)
-		if e != nil || !w.Shell {
+	if !p.Admin || p.Delegated {
+		pin, e := childGrantPin(s, p, route, n.Identity)
+		if e != nil {
+			return ToolReply{}, e
+		}
+		remote, e := (Server{Store: s}).remoteForNode(engine.Admin, parent)
+		if e != nil {
+			return ToolReply{}, e
+		}
+		if pin == "" {
+			views, e := readGatewayDirectory(ctx, s, n)
+			if e != nil {
+				return ToolReply{}, e
+			}
+			for _, v := range views {
+				if v.Name == route {
+					pin = v.Identity
+					break
+				}
+			}
+		}
+		if pin == "" {
 			return ToolReply{}, engine.ErrDenied
 		}
-		var v struct {
-			PTY                   bool
-			Capability, Operation string
-			Arguments             json.RawMessage
+		rep, e := dispatchDelegated(ctx, s, p, remote, route, child, pin, tool, raw)
+		if e == nil {
+			rep.Text = "route=" + route + "\n" + rep.Text
 		}
-		if len(raw) > 0 && json.Unmarshal(raw, &v) != nil {
-			return ToolReply{}, engine.ErrDenied
-		}
-		if (v.PTY || tool == "session") && !p.Grants.AllowPTY {
-			return ToolReply{}, engine.ErrDenied
-		}
+		return rep, e
 	}
 	var args map[string]json.RawMessage
 	if len(raw) > 0 && json.Unmarshal(raw, &args) != nil {

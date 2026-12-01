@@ -47,7 +47,13 @@
     const nav = el("button", "nav nav-child admin-only", part.title || m.name); nav.type = "button";
     nav.dataset.panel = part.key; nav.dataset.group = "运行观测"; nav.dataset.crumb = part.title || m.name;
     if (part.icon) { const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 20 20"); icon.setAttribute("class", "nav-ic"); icon.innerHTML = part.icon; nav.prepend(icon); }
-    nav.onclick = () => navigate(part.key); document.querySelector('template[data-slot="nav"]').before(nav);
+    nav.onclick = () => navigate(part.key);
+    if(part.key==="routing"){
+      nav.hidden=true;delete nav.dataset.panel; // existing activity tab is the only navigation entry
+      document.querySelector("#activity-nav").dataset.panel="routing";
+      document.querySelector("#activity-nav").onclick=()=>navigate("routing");
+    }
+    document.querySelector('template[data-slot="nav"]').before(nav);
     const p = { main, nav, part, disposers: [], broken: false }; pages.set(part.key,p);
     run(p, "mount", main);
     return p;
@@ -87,6 +93,6 @@
       current = key; const page = pages.get(key); if(page) run(page,"open");
     },
     pages() { return [...pages.values()].map(p=>p.part); },
-    reset() { epoch++; for(const p of pages.values()){ disposePage(p); p.main.remove(); p.nav.remove(); } pages.clear(); active.clear(); current=""; }
+    reset() { epoch++; for(const p of pages.values()){ disposePage(p); p.main.remove(); p.nav.remove(); } pages.clear(); active.clear(); current=""; const n=document.querySelector("#activity-nav");n.dataset.panel="jobs";n.onclick=()=>{document.querySelector("#activity-tabs [data-panel=jobs]").click()}; }
   };
 })();

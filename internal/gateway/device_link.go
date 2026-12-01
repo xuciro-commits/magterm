@@ -339,6 +339,11 @@ func allowedLinkRequest(role string, r engine.CallbackRequest) bool {
 		if json.Unmarshal(r.Body, &v) != nil || v.Role != "terminal" {
 			return false
 		}
+	case strings.HasPrefix(p, "delegated-tools/"):
+		parts := strings.Split(p, "/")
+		if r.Method != "POST" || len(parts) != 3 || (!gateway && parts[1] != "local") {
+			return false
+		}
 	case strings.HasPrefix(p, "routed-tools/"):
 		if !gateway || r.Method != "POST" || len(strings.Split(p, "/")) != 3 {
 			return false
@@ -348,6 +353,9 @@ func allowedLinkRequest(role string, r engine.CallbackRequest) bool {
 			return false
 		}
 	case p == "workspaces", strings.HasPrefix(p, "workspaces/"), p == "jobs", strings.HasPrefix(p, "jobs/"), p == "sessions":
+		if !gateway && (strings.HasPrefix(p, "jobs/") || r.Method != "GET") {
+			return false
+		}
 	case p == "nodes", strings.HasPrefix(p, "nodes/"):
 		if !gateway {
 			return false

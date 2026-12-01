@@ -70,6 +70,7 @@ type Node struct {
 	RemotePort  int      `json:"remote_port,omitempty"`
 	Tags        []string `json:"tags"`
 	Created     int64    `json:"created"`
+	Identity    string   `json:"identity"`
 }
 
 func (n Node) IsCallback() bool { return n.Mode == "callback_terminal" || n.Mode == "callback_gateway" }
@@ -444,7 +445,7 @@ func (s *Store) AddNode(p Principal, v NodeCreate) (Node, error) {
 		return Node{}, err
 	}
 	committed = true
-	return n, nil
+	return s.Node(n.Name)
 }
 
 func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error) {
@@ -497,7 +498,7 @@ func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error)
 		s.Mux.Stop(name, &existing)
 	}
 	_ = s.Audit(p.Name, "node.edit", name)
-	return n, nil
+	return s.Node(name)
 }
 
 func (s *Store) DeleteNode(p Principal, name string) error {
@@ -526,14 +527,14 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	return nil
 }
 
-const nodeSelectCols = "name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created"
+const nodeSelectCols = "name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created,(SELECT id FROM node_identity WHERE name=nodes.name)"
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	var rawTags string
 	err := row.Scan(
 		&n.Name, &n.Label, &n.Mode, &n.URL, &n.SSHTarget, &n.SSHPort,
-		&n.SSHIdentity, &n.SSHConfig, &n.DefaultCwd, &n.RemotePort, &rawTags, &n.Created,
+		&n.SSHIdentity, &n.SSHConfig, &n.DefaultCwd, &n.RemotePort, &rawTags, &n.Created, &n.Identity,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return n, ErrNotFound

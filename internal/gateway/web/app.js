@@ -211,11 +211,11 @@ function syncNavigation() {
   const matching = navs.filter(el=>el.dataset.panel===currentPanel);
   const exact = matching.find(el=>currentView && el.dataset.view===currentView);
   const selectedNav=exact || matching.find(el=>!el.dataset.view);
- const settingsPage=["routing","playground","overview"].includes(currentPanel);
+ const settingsPage=["playground","overview"].includes(currentPanel);
   for(const el of navs){
     const on=el===selectedNav;
     el.classList.toggle("selected",on);
-    el.classList.toggle("nav-parent-active",!on&&el.dataset.navRoot==="true"&&(el.dataset.panel===currentPanel||(currentPanel==="desktop"&&el.dataset.panel==="capabilities")||(settingsPage&&el.dataset.panel==="gateway")));
+    el.classList.toggle("nav-parent-active",!on&&el.dataset.navRoot==="true"&&(el.dataset.panel===currentPanel||(currentPanel==="desktop"&&el.dataset.panel==="capabilities")||(settingsPage&&el.dataset.panel==="gateway")||(currentPanel==="jobs"&&el.id==="activity-nav")));
     if(on)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");
   }
   if(!selectedNav)return;
@@ -238,7 +238,7 @@ function triggerEnterMotion(el) {
   el.classList.add("mt-enter");
 }
 function panel(name, view="") {
-  if (["clients", "gateway", "desktop", "capabilities"].includes(name) && !me?.admin) {name="overview";view="";}
+  if (["clients", "gateway", "desktop", "capabilities","routing"].includes(name) && !me?.admin) {name="overview";view="";}
   const prevPanel = currentPanel;
   const prevView = currentView;
   currentPanel=name;
@@ -256,6 +256,8 @@ function panel(name, view="") {
   const sw = $("node-switcher-wrap");
   if (sw) sw.hidden = !NODE_SCOPED_PANELS.has(name);
   $("resource-tabs").hidden=!(name==="desktop"||name==="capabilities");
+ $("activity-tabs").hidden=!(me?.admin&&(name==="routing"||name==="jobs")&&document.getElementById("routing"));
+
   if(name==="gateway")refreshRelaySettings().catch(showError);
   syncNavigation();
   clearError();
