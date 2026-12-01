@@ -1122,7 +1122,7 @@
           <span class="brand-bird" aria-hidden="true"></span>
         </span>
         <span class="brand-name">Magterm</span>
-        <span class="version-pill" id="live-version-pill">v0.8.4 · MIT</span>
+        <span class="version-pill">安全审查中</span>
       </a>
 
       <nav class="nav-links" aria-label="主导航">
@@ -1130,15 +1130,14 @@
         <a href="#benchmarks">体积与内存</a>
         <a href="#architecture">连接架构</a>
         <a href="#primitives">五个原语</a>
-        <a href="#download">下载与安装</a>
+        <a href="#availability">开放状态</a>
       </nav>
 
       <div class="nav-actions">
         <button type="button" class="keycap keycap-cream" id="theme-toggle">
           <span id="theme-label">炭麻深色</span>
         </button>
-        <a class="keycap keycap-cream" href="https://github.com/xuciro-commits/magterm" target="_blank" rel="noopener">GitHub</a>
-        <a class="keycap keycap-dark" data-release-asset="Magterm-macos-arm64.zip" href="https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip">下载 macOS 版</a>
+        <a class="keycap keycap-cream" href="#availability">开放状态</a>
       </div>
     </header>
   </div>
@@ -1182,22 +1181,10 @@
           </p>
 
           <div class="hero-cta-row">
-            <a class="keycap keycap-dark keycap-lg" data-release-asset="Magterm-macos-arm64.zip" href="https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip">
-              <span>下载 Magterm for macOS</span>
-              <span class="btn-divider">|</span>
-              <span class="btn-mono" data-asset-meta="Magterm-macos-arm64.zip">arm64 · 3.39 MiB</span>
-            </a>
-            <a class="keycap keycap-cream keycap-lg" href="https://github.com/xuciro-commits/magterm" target="_blank" rel="noopener">
-              <span>浏览源码与文档</span>
-            </a>
+            <a class="keycap keycap-dark keycap-lg" href="#availability">了解开放状态</a>
+            <a class="keycap keycap-cream keycap-lg" href="#features">了解核心能力</a>
           </div>
-
-          <div class="terminal-slot-bezel">
-            <div class="terminal-slot-screen">
-              <code><span class="prompt-dollar">$</span>git clone https://github.com/xuciro-commits/magterm.git &amp;&amp; cd magterm &amp;&amp; make install</code>
-              <button type="button" class="keycap keycap-cream copy-cap" id="copy-btn">复制命令</button>
-            </div>
-          </div>
+          <p class="hero-lead" style="font-size:13px;margin-top:12px;">正在进行安全与可靠性审查，官网暂不提供源码入口及安装包下载。</p>
 
           <div class="agent-strip" aria-label="已支持的智能体客户端">
             <span class="agent-chip"><img src="./assets/icons/claude-color.svg" alt="" />Claude Desktop</span>
@@ -1590,59 +1577,18 @@
       </div>
     </section>
 
-    <!-- Section 5: Download & Quickstart -->
-    <section class="section" id="download">
+    <!-- Availability: public distribution entry points are temporarily suspended. -->
+    <section class="section" id="availability">
       <div class="container">
         <div class="release-plaque">
           <div>
-            <span class="section-kicker">Get Started</span>
-            <h2 style="font-size:30px;font-weight:800;color:var(--ink-strong);margin-bottom:8px;">三分钟完成接入，立即投入日常研发</h2>
-            <p style="font-size:15px;">以最友好的 MIT 协议完全开源，无账号体系、无云端遥测，所有凭证与审计数据仅保存在你的本机 <code>~/.magterm</code>。</p>
-
-            <ol class="step-list">
-              <li>
-                <span class="step-num">1</span>
-                <div>
-                  <strong>安装并启动本地网关</strong>
-                  <span>macOS 用户直接下载 <code>Magterm.app</code> 拖入应用程序；Linux 或源码用户执行 <code>make install</code>。</span>
-                </div>
-              </li>
-              <li>
-                <span class="step-num">2</span>
-                <div>
-                  <strong>拨动开关接入智能体</strong>
-                  <span>点击菜单栏飞鹊图标打开控制台，在「智能体」页面一键勾选 Claude、Gemini、Cursor 或 Codex。</span>
-                </div>
-              </li>
-              <li>
-                <span class="step-num">3</span>
-                <div>
-                  <strong>挂载远端节点与共享 MCP（可选）</strong>
-                  <span>在「终端」添加 SSH 主机，或在「资源库」统一注册常用 MCP 服务与团队 Skills。</span>
-                </div>
-              </li>
-            </ol>
+            <span class="section-kicker">Availability</span>
+            <h2 style="font-size:30px;font-weight:800;color:var(--ink-strong);margin-bottom:8px;">安全审查与可靠性完善</h2>
+            <p style="font-size:15px;">Magterm 正在完善远程执行的授权、撤销、连接恢复与安全交付机制。官网暂时停止提供源码入口及安装包下载，保留产品与技术介绍。</p>
           </div>
-
           <div class="download-well">
-            <div id="live-release-heading" style="font-weight:800;font-size:16.5px;color:var(--ink-strong);">最新发布版本 · v0.8.4</div>
-            <div class="dl-meta-row">
-              <span>macOS 13+ (arm64 / x64) · Linux (x64 / arm64)</span>
-              <span>MIT License</span>
-            </div>
-            <a class="keycap keycap-dark keycap-lg" style="width:100%;" data-release-asset="Magterm-macos-arm64.zip" href="https://github.com/xuciro-commits/magterm/releases/latest/download/Magterm-macos-arm64.zip">
-              <span data-asset-label="Magterm-macos-arm64.zip">下载 Magterm-macos-arm64.zip (3.39 MiB)</span>
-            </a>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-              <a class="keycap keycap-cream" style="font-size:12.2px;padding:7px 10px;" data-release-asset="magterm-linux-amd64.tar.gz" href="https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-amd64.tar.gz">Linux x86_64</a>
-              <a class="keycap keycap-cream" style="font-size:12.2px;padding:7px 10px;" data-release-asset="magterm-linux-arm64.tar.gz" href="https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-linux-arm64.tar.gz">Linux ARM64</a>
-            </div>
-            <a class="keycap keycap-cream" style="width:100%;" data-release-page href="https://github.com/xuciro-commits/magterm/releases/latest" target="_blank" rel="noopener">
-              查看当前 Release 详情与 SHA256SUMS
-            </a>
-            <a class="keycap keycap-cream" style="width:100%;" href="https://github.com/xuciro-commits/magterm/issues" target="_blank" rel="noopener">
-              提交 Issue 建议或参与贡献
-            </a>
+            <div style="font-weight:800;font-size:16.5px;color:var(--ink-strong);">暂不开放公开下载</div>
+            <p style="font-size:14px;">恢复开放前，将进一步验证授权边界、异常情况下的执行安全和真实设备接入。</p>
           </div>
         </div>
       </div>
@@ -1655,10 +1601,8 @@
         <strong style="color:var(--ink-strong);">Magterm</strong> · 通用智能体执行网关 · 由 Xu Qiang (Ciro) 发起并以 MIT 协议开源
       </div>
       <div class="footer-links">
-        <a href="https://github.com/xuciro-commits/magterm" target="_blank" rel="noopener">GitHub 仓库</a>
-        <a href="https://github.com/xuciro-commits/magterm/releases" target="_blank" rel="noopener">版本制品</a>
-        <a href="https://github.com/xuciro-commits/magterm/issues" target="_blank" rel="noopener">问题反馈</a>
-        <a href="https://github.com/xuciro-commits/magterm/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+        <a href="#availability">开放状态</a>
+        <span>MIT License</span>
       </div>
     </div>
   </footer>
@@ -1789,17 +1733,6 @@
       renderBurlapWeave(isDark);
     });
 
-    // Copy CLI Command
-    const copyBtn = document.getElementById("copy-btn");
-    copyBtn.addEventListener("click", async () => {
-      const cmd = "git clone https://github.com/xuciro-commits/magterm.git && cd magterm && make install";
-      try {
-        await navigator.clipboard.writeText(cmd);
-        copyBtn.textContent = "已复制 ✓";
-        setTimeout(() => { copyBtn.textContent = "复制命令"; }, 1800);
-      } catch {}
-    });
-
     // Console Screenshot Switcher
     const shotImg = document.getElementById("ui-shot-img");
     const shotDesc = document.getElementById("ui-shot-desc");
@@ -1913,52 +1846,6 @@
       });
     });
 
-    // Automatically bind all download links & version badges to the live GitHub Release
-    (async function syncLatestGitHubRelease() {
-      let repo = "xuciro-commits/magterm";
-      if (location.hostname.endsWith(".github.io")) {
-        const owner = location.hostname.replace(/\.github\.io$/, "");
-        const seg = location.pathname.split("/").filter(Boolean)[0];
-        if (owner && seg) repo = `${owner}/${seg}`;
-      }
-      const fallbackBase = `https://github.com/${repo}/releases/latest/download/`;
-      document.querySelectorAll("[data-release-asset]").forEach(el => {
-        el.href = fallbackBase + el.getAttribute("data-release-asset");
-      });
-      document.querySelectorAll("[data-release-page]").forEach(el => {
-        el.href = `https://github.com/${repo}/releases/latest`;
-      });
-      try {
-        const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-          headers: { Accept: "application/vnd.github+json" }
-        });
-        if (!r.ok) return;
-        const rel = await r.json();
-        if (rel.tag_name) {
-          const pill = document.getElementById("live-version-pill");
-          if (pill) pill.textContent = `${rel.tag_name} · MIT`;
-          const heading = document.getElementById("live-release-heading");
-          if (heading) heading.textContent = `最新发布版本 · ${rel.tag_name}`;
-        }
-        if (rel.html_url) {
-          document.querySelectorAll("[data-release-page]").forEach(el => { el.href = rel.html_url; });
-        }
-        if (Array.isArray(rel.assets)) {
-          const byName = new Map(rel.assets.map(a => [a.name, a]));
-          document.querySelectorAll("[data-release-asset]").forEach(el => {
-            const name = el.getAttribute("data-release-asset");
-            const asset = byName.get(name);
-            if (!asset || !asset.browser_download_url) return;
-            el.href = asset.browser_download_url;
-            const mib = (asset.size / 1048576).toFixed(2);
-            const meta = el.querySelector(`[data-asset-meta="${name}"]`);
-            if (meta) meta.textContent = `arm64 · ${mib} MiB`;
-            const lbl = el.querySelector(`[data-asset-label="${name}"]`);
-            if (lbl) lbl.textContent = `下载 ${name} (${mib} MiB)`;
-          });
-        }
-      } catch {}
-    })();
   </script>
 </body>
 </html>
