@@ -58,3 +58,12 @@ SSH 跳板可使用 OpenSSH 配置（如 ProxyJump）；实际连接取决于网
 显式 `magterm install` 在 macOS 使用现有 LaunchAgent，在 Linux 使用当前用户 systemd 服务；`magterm join --autostart ...` 在首次登记时可选择系统服务管理。已有服务不会被邀请流程自动替换。不默认开 root 服务或修改 linger；macOS 需要用户登录，Linux 无人登录启动取决于管理员配置的 linger。普通 `join --background` 保持原有后台行为，不承诺重启自动恢复。
 
 现有删除设备立即撤销本地授权；远端离线时永久撤销的投递闭环仍需专项验证，不得将控制端删除宣称为远端已解除连接。
+
+## 桌面与无头服务器部署（下一版）
+
+设备的部署角色与连接角色正交：终端或网关都可以运行在桌面系统或无头服务器上。SSH 免装终端不需要额外安装 Magterm。
+
+- 桌面：保留原有 `magterm install`、macOS LaunchAgent / Linux systemd 用户服务以及桌面功能，不迁移已有配置。
+- 无头服务器：`magterm server-service-config --user USER --binary /absolute/path/magterm [--state /absolute/path]` 在目标机器上解析普通账户，输出对应平台的原生系统服务配置。macOS 使用系统域 LaunchDaemon（dev.magterm.server），Linux 使用 systemd 系统服务（multi-user.target）。运行账户不是 root，进程无需 GUI 登录或 linger。数据默认位于该账户的 ~/.magterm。管理监听仍默认回环，不额外公开端口。
+- 管理员先准备稳定、受管理员保护的已验证制品和普通账户的数据目录；以该账户完成登记。由管理员审阅生成配置后，使用 macOS /Library/LaunchDaemons 或 Linux /etc/systemd/system 的原生服务管理机制显式部署。不要同时启动占用相同地址、数据目录的桌面服务；迁移先停止旧服务，保留数据与授权，再启动服务器服务。生成命令不安装、不自动提权、不重启系统、不改写原配置。
+- 服务器配置在运行时报告 service_role=server，设备详情据此显示服务器服务；未知或旧版配置不猜测角色。服务配置完成原生语法检查并不等于已完成实际开机恢复验收。

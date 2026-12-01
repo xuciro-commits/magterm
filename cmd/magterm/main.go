@@ -89,6 +89,7 @@ func usage() {
 	fmt.Print(`Magterm — 透明的本地与跨网络原生执行基础设施
 
   magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web]
+  magterm server-service-config --user USER --binary /absolute/path/magterm [--state /absolute/path]
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
@@ -303,7 +304,12 @@ func run(args []string) error {
 		return gateway.RemoveDeviceLink(engine.DefaultDir(), args[1])
 	case "permissions":
 		return runPermissions(args[1:])
+	case "server-service-config":
+		return runServerServiceConfig(args[1:], os.Stdout)
 	case "install":
+		if len(args) != 1 {
+			return errors.New("桌面安装：magterm install；无头服务器：magterm server-service-config --help")
+		}
 		return install()
 	case "reload":
 		return reload()

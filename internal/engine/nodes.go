@@ -32,9 +32,21 @@ type RuntimeSummary struct {
 	CPUs          int    `json:"cpus"`
 	Shell         string `json:"shell"`
 	Version       string `json:"version"`
+	ServiceRole   string `json:"service_role,omitempty"`
 	ActiveJobs    int    `json:"active_jobs"`
 	ActiveSession int    `json:"active_sessions"`
 	MaxActive     int    `json:"max_active"`
+}
+
+func serviceRole() string {
+	switch os.Getenv("MAGTERM_SERVICE_ROLE") {
+	case "server":
+		return "server"
+	case "desktop":
+		return "desktop"
+	default:
+		return ""
+	}
 }
 
 func (s *Store) RuntimeInfo() RuntimeSummary {
@@ -51,6 +63,7 @@ func (s *Store) RuntimeInfo() RuntimeSummary {
 		CPUs:          runtime.NumCPU(),
 		Shell:         UserShell(),
 		Version:       Version,
+		ServiceRole:   serviceRole(),
 		ActiveJobs:    activeJobs,
 		ActiveSession: activeSessions,
 		MaxActive:     MaxActive,
