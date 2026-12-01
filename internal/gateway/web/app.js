@@ -1312,11 +1312,11 @@ function populateRelayHosts(){
  if(!manual)$("wizard-relay-password").value="";
 }
 $("wizard-relay-node").onchange=()=>{const manual=!$("wizard-relay-node").value;$("wizard-relay-node").dataset.manual=manual?"1":"0";$("wizard-relay-new-host").hidden=!manual;$("wizard-relay-ssh-port-row").hidden=!manual;$("wizard-relay-ssh").required=manual;$("wizard-relay-password").value="";};
-const relayStageLabels={resolve:"解析服务器与公网地址",connecting:"连接可信 SSH 服务器",ssh:"SSH 已连接，检查系统及权限",environment:"确认系统环境与端口",reuse:"复用已有中继服务",download:"下载当前正式发行制品",verify:"校验签名、校验和与 HTTPS 能力",install:"安装独立中继二进制",service:"启动 systemd 后台服务",identity:"获取可信 HTTPS 公钥",public:"验证公网连通性与 HTTPS 身份",register:"保存中继配置",done:"部署并登记成功"};
+const relayStageLabels={resolve:"解析服务器与公网地址",connecting:"连接可信 SSH 服务器",ssh:"SSH 已连接，检查系统及权限",environment:"确认系统环境与端口",reuse:"复用已有中继服务",cache:"复用已验证的本机制品缓存",local_download:"本机下载正式发行制品",local_verify:"本机验证发行签名与校验和",transfer:"通过可信 SSH 传输制品",upload:"服务器接收制品",remote_fallback:"本机下载失败，尝试远端下载",download:"服务器下载正式发行制品",verify:"校验签名、校验和与 HTTPS 能力",install:"安装独立中继二进制",service:"启动 systemd 后台服务",identity:"获取可信 HTTPS 公钥",public:"验证公网连通性与 HTTPS 身份",register:"保存中继配置",done:"部署并登记成功"};
 let relayStageRow=null,relayStageStart=0;
 function relayStage(stage){
  const label=relayStageLabels[stage];if(!label)return;
- if(relayStageRow){relayStageRow.dataset.state="ok";relayStageRow.lastChild.textContent=((performance.now()-relayStageStart)/1000).toFixed(1)+"s"}
+ if(relayStageRow){relayStageRow.dataset.state=stage==="remote_fallback"?"failed":"ok";relayStageRow.lastChild.textContent=((performance.now()-relayStageStart)/1000).toFixed(1)+"s";if(stage==="remote_fallback")relayStageRow.firstChild.textContent="!"}
  const row=node("li",undefined,"relay-log-row");
  row.dataset.state=stage==="done"?"ok":"running";
  row.append(node("span",stage==="done"?"✓":"›","relay-log-icon"),node("span",label),node("span",stage==="done"?"完成":"进行中","relay-log-time"));

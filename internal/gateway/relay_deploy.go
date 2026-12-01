@@ -90,14 +90,22 @@ func relayPublicHost(ctx context.Context, n engine.NodeCreate, override string) 
 
 // Explicit Linux installation. Never overwrite another product, service or
 // unknown listener. The unit uses a dedicated dynamic user and private state.
-func relayDeployScript(port int) string {
+func relayDeployScript(port int, options ...string) string {
+	mode := "remote"
+	payload := ""
+	if len(options) > 0 {
+		mode = options[0]
+	}
+	if len(options) > 1 {
+		payload = options[1]
+	}
 	pub, e := signing.PublicKeyPEM()
 	if e != nil {
 		panic(e)
 	}
-	return "sh -s -- " + shellWord(engine.Version) + " " + shellWord(strconv.Itoa(port)) + " " + shellWord(pub) + " <<'MAGTERM_RELAY_INSTALL'\n" + `set -eu
+	return "sh -s -- " + shellWord(engine.Version) + " " + shellWord(strconv.Itoa(port)) + " " + shellWord(pub) + " " + shellWord(mode) + " <<'MAGTERM_RELAY_INSTALL'\n" + `set -eu
 umask 077
-version="$1"; port="$2"; release_key="$3"
+version="$1"; port="$2"; release_key="$3"; mode="$4"
 step(){ printf 'MAGTERM_STEP:%s\n' "$1"; }
 fail(){ printf 'MAGTERM_ERROR:%s\n' "$1"; exit 1; }
 step ssh
@@ -105,7 +113,7 @@ step ssh
 [ "$(id -u)" = 0 ] || fail "安装系统服务需要已有管理员 SSH 账号（root）"
 command -v systemctl >/dev/null || fail "服务器未运行 systemd"
 case "$(uname -m)" in aarch64|arm64) arch=arm64;; x86_64|amd64) arch=amd64;; *) fail "不支持的 CPU 架构";; esac
-for tool in curl openssl sha256sum tar flock ss; do command -v "$tool" >/dev/null || fail "缺少必要工具：$tool"; done
+for tool in openssl sha256sum tar flock ss base64; do command -v "$tool" >/dev/null || fail "缺少必要工具：$tool"; done
 exec 9>/run/lock/magterm-relay-install.lock
 flock -n 9 || fail "已有中继部署任务正在运行，请稍后重试"
 dir=/usr/local/lib/magterm-relay
@@ -149,11 +157,21 @@ else
   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$dir/.managed-install" ] && [ "$(cat "$dir/.managed-install")" = "magterm-personal-relay-v1" ] || fail "已有未知安装目录，不覆盖"
  fi
  if ss -H -lnt "sport = :$port" | grep -q .; then fail "目标端口已被占用，不会覆盖现有服务"; fi
- step download
- base="https://github.com/xuciro-commits/magterm/releases/download/v$version"
+ if [ "$mode" = probe ]; then
+  printf 'MAGTERM_ARCH:%s\n' "$arch"
+  exit 0
+ fi
  asset="magterm-linux-$arch.tar.gz"
- curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 "$base/$asset" -o "$tmp/$asset" || fail "服务器无法下载正式发行制品"
+ if [ "$mode" = upload ]; then
+  step upload
+  ` + payload + `
+ else
+  step download
+  command -v curl >/dev/null || fail "远端缺少 curl，本机也无法获取制品"
+ base="https://github.com/xuciro-commits/magterm/releases/download/v$version"
+ curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 "$base/$asset" -o "$tmp/$asset" || fail "服务器无法下载正式发行制品"
  for f in SHA256SUMS.txt SHA256SUMS.sig; do curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 "$base/$f" -o "$tmp/$f" || fail "无法下载签名清单"; done
+ fi
  step verify
  printf '%s\n' "$release_key" > "$tmp/release.pub"
  openssl dgst -sha256 -verify "$tmp/release.pub" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS.txt" >/dev/null || fail "发行签名无效"
@@ -214,14 +232,43 @@ func (s Server) deployRelay(ctx context.Context, v relayDeployInput, report ...f
 		return "", e
 	}
 	emit("connecting")
-	out, e := runSSHSetupOutput(ctx, n, v.Password, relayDeployScript(v.Port), true, func(line string) {
-		if code, ok := strings.CutPrefix(line, "MAGTERM_STEP:"); ok {
-			switch code {
-			case "ssh", "environment", "reuse", "download", "verify", "install", "service", "identity":
-				emit(code)
+	run := func(script string, repeat bool) (string, error) {
+		return runSSHSetupOutput(ctx, n, v.Password, script, true, func(line string) {
+			if code, ok := strings.CutPrefix(line, "MAGTERM_STEP:"); ok {
+				switch code {
+				case "ssh", "environment":
+					if !repeat {
+						emit(code)
+					}
+				case "reuse", "download", "upload", "verify", "install", "service", "identity":
+					emit(code)
+				}
+			}
+		})
+	}
+	out, e := run(relayDeployScript(v.Port, "probe"), false)
+	if e == nil {
+		arch := ""
+		for _, line := range strings.Split(out, "\n") {
+			if a, ok := strings.CutPrefix(line, "MAGTERM_ARCH:"); ok {
+				arch = a
 			}
 		}
-	})
+		if arch != "" {
+			a, err := prepareRelayArtifact(ctx, s.Store.Dir, arch, emit)
+			if err == nil {
+				emit("transfer")
+				out, e = run(relayDeployScript(v.Port, "upload", a.shellPayload()), true)
+			} else {
+				var network relayDownloadError
+				if !errors.As(err, &network) || ctx.Err() != nil {
+					return "", err
+				}
+				emit("remote_fallback")
+				out, e = run(relayDeployScript(v.Port, "remote"), true)
+			}
+		}
+	}
 	if e != nil {
 		for _, line := range strings.Split(out, "\n") {
 			if strings.HasPrefix(line, "MAGTERM_ERROR:") {
@@ -276,7 +323,7 @@ func (s Server) registerRelayDeploy(mux *http.ServeMux) {
 		}
 		// This long-running operation alone may exceed the usual console deadline.
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(250 * time.Second))
-		ctx, cancel := context.WithTimeout(r.Context(), 240*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
 		defer cancel()
 		if r.Header.Get("Accept") == "application/x-ndjson" {
 			w.Header().Set("Content-Type", "application/x-ndjson")

@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"magterm/internal/engine"
 	"magterm/internal/testfixture"
 	"net/http"
@@ -135,5 +138,36 @@ func TestRelayDeployStreamRealSSHFailure(t *testing.T) {
 	}
 	if (Server{Store: store}).relayAddress() != "" {
 		t.Fatal("failed deployment registered a relay")
+	}
+}
+
+// Exercise the actual shell payload over a real SSH connection; the
+// receiver decodes bytes independently and reports their hashes.
+func TestRelayArtifactSSHPayload(t *testing.T) {
+	a := relayArtifact{archive: bytes.Repeat([]byte{0, 1, 2, 255, 10, 13, 127}, 40000), sums: []byte("manifest\n"), sig: []byte{0, 255, 1, 10}}
+	cmd := exec.Command("sh", "-n")
+	cmd.Stdin = strings.NewReader(relayDeployScript(18444, "upload", a.shellPayload()))
+	if out, e := cmd.CombinedOutput(); e != nil {
+		t.Fatal("upload installer syntax", string(out), e)
+	}
+	if a.verify(engine.Version, "magterm-linux-amd64.tar.gz") == nil {
+		t.Fatal("unsigned artifact accepted")
+	}
+	port, key, cfg, _ := testfixture.StartEphemeralSSHD(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	n := engine.NodeCreate{SSHTarget: "testbox", SSHPort: port, SSHIdentity: key, SSHConfig: cfg}
+	if e := runSSHSetup(ctx, n, "", "true"); e != nil {
+		t.Fatal(e)
+	}
+	// macOS and Linux both provide the BSD/GNU-compatible shasum command.
+	script := "set -eu\ntmp=$(mktemp -d)\ntrap 'rm -rf \"$tmp\"' EXIT\nasset=magterm-linux-amd64.tar.gz\nfail(){ exit 1; }\n" + a.shellPayload() + "\nfor f in \"$asset\" SHA256SUMS.txt SHA256SUMS.sig; do if command -v sha256sum >/dev/null; then sha256sum \"$tmp/$f\"; else shasum -a 256 \"$tmp/$f\"; fi | awk '{print $1}'; done"
+	out, e := runSSHSetupOutput(ctx, n, "", script, true)
+	if e != nil {
+		t.Fatal(e, out)
+	}
+	want := fmt.Sprintf("%x\n%x\n%x", sha256.Sum256(a.archive), sha256.Sum256(a.sums), sha256.Sum256(a.sig))
+	if out != want {
+		t.Fatal("SSH payload corrupted", out, want)
 	}
 }
