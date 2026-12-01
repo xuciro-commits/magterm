@@ -45,7 +45,7 @@ type ExecArgs struct {
 	WaitMs      *int              `json:"wait_ms,omitempty"`
 	Cols        uint16            `json:"cols,omitempty"`
 	Rows        uint16            `json:"rows,omitempty"`
-	Encoding    string            `json:"encoding,omitempty" jsonschema:"stdout format: utf8 (default), base64 (lossless slices), image (PNG/JPEG/GIF), audio, resource, resource_link (HTTPS link JSON), json (object). Typed formats require completed non-PTY exec, max 4 MiB; use io with same encoding after yield."` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
+	Encoding    string            `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
 }
 
 type SessionArgs struct {
@@ -72,8 +72,8 @@ type IOArgs struct {
 	EOF         bool   `json:"eof,omitempty"`
 	Signal      string `json:"signal,omitempty"` // SIGINT, SIGTSTP, SIGCONT, SIGTERM, SIGKILL, SIGHUP, SIGQUIT, EOF
 	Cursor      *int64 `json:"cursor,omitempty"`
-	Stream      string `json:"stream,omitempty"`                                                                                                                                                                                                                                                                // "all" | "stdout" | "stderr"
-	Encoding    string `json:"encoding,omitempty" jsonschema:"stdout format: utf8 (default), base64 (lossless slices), image (PNG/JPEG/GIF), audio, resource, resource_link (HTTPS link JSON), json (object). Typed formats require completed non-PTY exec, max 4 MiB; use io with same encoding after yield."` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
+	Stream      string `json:"stream,omitempty"`                                                                    // "all" | "stdout" | "stderr"
+	Encoding    string `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
 	YieldMs     *int   `json:"yield_ms,omitempty"`
 	WaitMs      *int   `json:"wait_ms,omitempty"`
 }
@@ -335,7 +335,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 			}
 			lines = append(lines, resourceDiscoverySummary(ctx, s, p)...)
-			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text + "\nCapabilities: nodes(action=discover); use nodes(action=describe,capability=ID,node=NODE). Skills: skills/list, skills/get, resources/read or nodes(action=skills/list|skills/get|skills/read). Shared MCP: nodes(action=mcp/list|mcp/tools|mcp/describe)."}, nil
+			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text}, nil
 		}
 
 		targetNode, cleanedRaw := stripNodeField(raw)
@@ -881,11 +881,11 @@ func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
 	copyOpts.Capabilities.Tools = &mcp.ToolCapabilities{ListChanged: true}
 	copyOpts.Capabilities.AddExtension(SkillsExtensionID, map[string]any{})
 	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, &copyOpts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或任意免装 SSH 远端节点(node)直接执行原生登录 Shell 命令(command)或程序(argv)。保留真实登录环境、独立 stdout/stderr、退出码、信号及 Base64 无损二进制；encoding=image/audio/resource/resource_link/json 可将完整 stdout 作为标准 MCP 图片、音频、内嵌资源或 JSON 对象返回（非 PTY，最多 4 MiB，后台任务完成后通过 io 同 encoding 读取）；默认 15s 自动平滑让出(yield_ms/wait_ms，避开客户端 25s RPC 超时并返回 state=running、job 与 next_cursor 供 io 续读)，支持 request_id 幂等去重与 timeout_s=0 无限后台运行。Computer Use: exec argv=[cua-driver,list-tools] / describe TOOL / list_windows / get_window_state, use AX/background only. Approved local Cua MCP: capability=cua-driver, operation, arguments. See nodes(action=discover/describe).", false, false)
-	addPrimitive[SessionArgs](s, d, "session", "管理本机或免装 SSH 远端节点的持久化交互式 Shell / PTY 伪终端会话(open / exec / resize / list / close)。完整保留 cd、export、alias、作业控制及 vim/top/REPL 交互终端语义；长命令默认 15s 自动平滑让出(yield_ms/wait_ms)。", false, false)
-	addPrimitive[IOArgs](s, d, "io", "对运行中的任务或持久会话进行事件驱动的原始流读写与信号控制：写入文本或 Base64 二进制 stdin、关闭 EOF、发送 SIGINT(Ctrl+C)/SIGTSTP(Ctrl+Z)/SIGCONT/SIGTERM/SIGKILL，以及按 cursor 分流续读 stdout/stderr；encoding=image/audio/resource/resource_link/json 可读取已完成非 PTY exec 的完整 stdout（最多 4 MiB）(跟进运行中任务默认等待至多 15s 直至完成或新输出到达)。", false, false)
-	addPrimitive[JobsArgs](s, d, "jobs", "查看当前活跃或近期的持久化会话与后台进程状态。", true, false)
-	addPrimitive[NodesArgs](s, d, "nodes", "列出获准访问的计算节点。action=discover: 能力目录；action=describe,node=local,capability=cua-driver,operation=get_window_state: 用法及 Schema。Computer Use 通过 exec 调用 Cua Driver，优先 AX/background。MCP: action=mcp/list, mcp/tools, mcp/describe; exec with capability ID and operation. Skills: action=skills/list 查找分配的技能；skills/get 和 skills/read 带 uri 读取。", true, false)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)执行原生 Shell(command)、程序(argv)或共享能力(capability/operation/arguments)。默认 15s 自动让出返回 job 与 next_cursor 供 io 续读；支持 encoding=base64/image/resource/json。", false, false)
+	addPrimitive[SessionArgs](s, d, "session", "管理本机或远端节点的持久化交互式 PTY 会话(open / exec / resize / list / close)，默认 15s 自动让出。", false, false)
+	addPrimitive[IOArgs](s, d, "io", "按 cursor 续读任务或会话输出、写入 stdin/EOF，以及发送 SIGINT/SIGTERM/SIGKILL 等信号。", false, false)
+	addPrimitive[JobsArgs](s, d, "jobs", "列出活跃或近期的任务与持久会话状态。", true, false)
+	addPrimitive[NodesArgs](s, d, "nodes", "列出计算节点，或按需发现能力、MCP 与技能(action=discover | describe | mcp/list | mcp/tools | mcp/describe | skills/list | skills/get | skills/read)。", true, false)
 	addSkillsExtension(s, d)
 	return s
 }

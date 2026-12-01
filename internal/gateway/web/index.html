@@ -47,28 +47,22 @@
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
             <rect class="st-pane" x="2.5" y="3.5" width="4" height="9" rx="1"/>
             <g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
-              <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25"/>
-              <path d="M6.75 2.75v10.5"/>
+              <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25"/><path d="M6.75 2.75v10.5"/>
             </g>
           </svg>
         </button>
-        <div class="brand">
-          <span class="bird-mark" aria-hidden="true"></span>
-          <span>magterm</span>
-        </div>
+        <div class="brand"><span class="bird-mark" aria-hidden="true"></span><span>magterm</span></div>
       </div>
 
       <nav class="side-scroll" aria-label="主导航">
         <span class="nav-gl">工作台</span>
         <button type="button" data-panel="clients" data-group="工作台" data-crumb="智能体" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>智能体</span>
-          <span class="nav-count" id="badge-clients">0</span>
+          <span>智能体</span><span class="nav-count" id="badge-clients">0</span>
         </button>
         <button type="button" data-panel="workspaces" data-group="设备" data-crumb="设备" data-nav-root="true" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M6 6.5h.01M6 13.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          <span>设备</span>
-          <span class="nav-count" id="badge-infra">1</span>
+          <span>设备</span><span class="nav-count" id="badge-infra">1</span>
         </button>
         <button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="工具箱" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3 17 7v6l-7 4-7-4V7zM3 7l7 4 7-4M10 11v6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
@@ -76,9 +70,9 @@
         </button>
         <button type="button" id="activity-nav" data-panel="jobs" data-group="工作台" data-crumb="动态" data-nav-root="true" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>动态</span>
-          <span class="nav-count" id="badge-jobs">0</span>
+          <span>动态</span><span class="nav-count" id="badge-jobs">0</span>
         </button>
+        <template data-slot="nav"></template>
       </nav>
 
       <div class="side-foot">
@@ -86,9 +80,8 @@
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>设置</span>
         </button>
-        <button type="button" class="side-gw" id="daemon-pill" title="点击查看网关与受限远程入口">
-          <i aria-hidden="true"></i>
-          <span id="daemon-label">本机服务运行中</span>
+        <button type="button" class="side-gw" id="daemon-pill" title="服务状态">
+          <i aria-hidden="true"></i><span id="daemon-label">本机服务运行中</span>
         </button>
       </div>
       <div class="side-edge" id="side-edge" role="separator" aria-orientation="vertical" tabindex="-1"></div>
@@ -96,59 +89,36 @@
 
     <header class="top">
       <button type="button" class="icon side-toggle" id="side-toggle-top" hidden title="展开侧栏">
-        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-          <g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
-            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25"/>
-            <path d="M6.75 2.75v10.5"/>
-          </g>
-        </svg>
+        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25"/><path d="M6.75 2.75v10.5"/></g></svg>
       </button>
-      <div class="crumb" id="crumb">
-        <span id="crumb-group">工作台</span>
-        <i>/</i>
-        <b id="crumb-title">智能体</b>
-      </div>
-
+      <div class="crumb" id="crumb"><span id="crumb-group">工作台</span><i>/</i><b id="crumb-title">智能体</b></div>
       <div class="top-actions" id="top-omnibox-wrap">
-        <div class="field node-switcher" id="node-switcher-wrap" title="切换当前查看与操作的设备">
+        <div class="field node-switcher" id="node-switcher-wrap" hidden title="切换当前终端节点">
           <i class="node-dot online" id="active-node-dot" aria-hidden="true"></i>
-          <select id="active-node-select" aria-label="当前计算节点">
-            <option value="local">本机 (local)</option>
-          </select>
+          <select id="active-node-select" aria-label="当前计算节点"><option value="local">本机 (local)</option></select>
         </div>
-        <button type="button" class="quiet admin-only" id="check-update-btn" hidden title="检查 GitHub Release" aria-label="检查更新">检查更新</button>
-        <button type="button" class="update-pill" id="update-btn" hidden title="发现新版本">
-          <i class="update-dot" aria-hidden="true"></i>
-          <span id="update-btn-label">更新</span>
-        </button>
-        <button type="button" class="icon" id="refresh" title="刷新状态并检查更新" aria-label="刷新状态">
+        <button type="button" class="quiet admin-only" id="check-update-btn" hidden>检查更新</button>
+        <button type="button" class="update-pill" id="update-btn" hidden><i class="update-dot" aria-hidden="true"></i><span id="update-btn-label">更新</span></button>
+        <button type="button" class="icon" id="refresh" title="刷新状态" aria-label="刷新状态">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <button type="button" class="icon" id="open-cmdk" title="搜索与快速命令 (⌘K)">
-          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.25" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
         </button>
         <button type="button" class="icon" id="theme-toggle" title="切换暗色 / 亮色外观">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6M12.6 3.4L11.5 4.5M4.5 11.5L3.4 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
         </button>
         <span id="identity" class="ag-ver" style="padding:0 4px"></span>
-        <button type="button" class="quiet" id="logout" title="退出登录">退出</button>
+        <button type="button" class="quiet" id="logout">退出</button>
       </div>
     </header>
 
     <div class="view-host">
       <div id="remote-context-bar" class="remote-banner" hidden>
-        <div>
-          <strong id="remote-banner-title">当前观测远端节点</strong>
-          <span id="remote-banner-sub" style="margin-left:8px;opacity:.85"></span>
-        </div>
+        <div><strong id="remote-banner-title">当前观测远端节点</strong><span id="remote-banner-sub" style="margin-left:8px;opacity:.85"></span></div>
         <button type="button" class="secondary" id="switch-back-local">切回本机 (local)</button>
       </div>
-
       <div id="error" class="error-banner" role="alert" hidden></div>
 
-      <!-- ==================== VIEW 1: AGENT (MAGPIE BENCHMARK VIEW) ==================== -->
+      <!-- VIEW 1: AGENTS -->
       <section id="clients" class="panel">
-
         <div class="list" id="agents-list">
           <div id="agents-wired"></div>
           <div class="agent-bar">
@@ -159,73 +129,34 @@
             <button type="button" class="agent-manage" id="add-client">☰ 自定义接入</button>
           </div>
           <div class="agent-fold" id="agent-fold-wrap">
-            <div class="agent-fold-inner">
-              <div class="agent-fold-cap">未设置</div>
-              <div id="agents-unwired"></div>
-            </div>
+            <div class="agent-fold-inner"><div class="agent-fold-cap">未设置</div><div id="agents-unwired"></div></div>
           </div>
         </div>
-
-        <!-- Custom / ChatGPT Tunnel / Edit Inspectors (cleanly tucked when closed) -->
         <div id="client-detail" class="editor-card" hidden></div>
-
         <div id="edit-client-card" class="editor-card" hidden>
-          <div class="card-head">
-            <div>
-              <h2>编辑智能体</h2>
-              <p id="edit-client-id"></p>
-            </div>
-            <button type="button" id="edit-client-cancel" class="quiet">收起</button>
-          </div>
+          <div class="card-head"><div><h2>编辑智能体</h2><p id="edit-client-id"></p></div><button type="button" id="edit-client-cancel" class="quiet">收起</button></div>
           <form id="edit-client-form">
             <div class="form-row two-col">
-              <div>
-                <label for="edit-client-label">显示名称</label>
-                <input id="edit-client-label" maxlength="100" required>
-              </div>
-              <div>
-                <label for="edit-client-workspace">默认目录</label>
-                <select id="edit-client-workspace" class="std-select" required></select>
-              </div>
+              <div><label for="edit-client-label">显示名称</label><input id="edit-client-label" maxlength="100" required></div>
+              <div><label for="edit-client-workspace">默认目录</label><select id="edit-client-workspace" class="std-select" required></select></div>
             </div>
             <div class="grant-box">
               <label class="check"><input type="checkbox" id="edit-grant-pty"> <span>允许交互式终端</span></label>
-              <label class="check"><input type="checkbox" id="edit-grant-ingress"> <span>允许通过远程受限入口 (<code>:18781/mcp</code> Funnel / Aperture) 调用</span></label>
-              <div class="ag-ver">允许访问的终端：</div>
-              <div id="edit-grant-nodes" class="chip-row"></div>
+              <label class="check"><input type="checkbox" id="edit-grant-ingress"> <span>允许通过远程受限入口 (<code>:18781/mcp</code>) 调用</span></label>
+              <div class="ag-ver">允许访问的终端：</div><div id="edit-grant-nodes" class="chip-row"></div>
             </div>
-            <div class="client-actions">
-              <button class="primary" type="submit">保存权限修改</button>
-            </div>
+            <div class="client-actions"><button class="primary" type="submit">保存权限修改</button></div>
           </form>
         </div>
-
         <div id="rotate-card" class="editor-card" hidden>
-          <div class="card-head">
-            <div>
-              <h2>更新 ChatGPT 运行时密钥</h2>
-              <p id="rotate-name"></p>
-            </div>
-            <button type="button" id="rotate-cancel" class="quiet">取消</button>
-          </div>
+          <div class="card-head"><div><h2>更新 ChatGPT 运行时密钥</h2><p id="rotate-name"></p></div><button type="button" id="rotate-cancel" class="quiet">取消</button></div>
           <form id="rotate-form">
-            <label for="rotate-key">新的运行时 API Key</label>
-            <input type="password" id="rotate-key" autocomplete="off" required>
-            <div class="client-actions" style="margin-top:8px">
-              <button class="primary" type="submit">更新密钥并重启</button>
-            </div>
+            <label for="rotate-key">新的运行时 API Key</label><input type="password" id="rotate-key" autocomplete="off" required>
+            <div class="client-actions" style="margin-top:8px"><button class="primary" type="submit">更新密钥并重启</button></div>
           </form>
         </div>
-
         <div id="client-editor" class="editor-card" hidden>
-          <div class="card-head">
-            <div>
-              <h2>自定义接入 / 隧道配置</h2>
-              <p>配置 OpenAI 官方隧道、额外本地实例或签发远程 Bearer 令牌。</p>
-            </div>
-            <button type="button" class="quiet" id="cancel-client">关闭</button>
-          </div>
-
+          <div class="card-head"><div><h2>自定义接入 / 隧道配置</h2><p>配置 OpenAI 隧道、本地实例或签发远程 Bearer 令牌。</p></div><button type="button" class="quiet" id="cancel-client">关闭</button></div>
           <div class="provider-grid">
             <button type="button" class="provider selected" data-provider="chatgpt"><strong>ChatGPT</strong><small>OpenAI 安全隧道</small></button>
             <button type="button" class="provider" data-provider="gemini"><strong>Gemini</strong><small>Mac App 直连</small></button>
@@ -233,78 +164,58 @@
             <button type="button" class="provider" data-provider="codex"><strong>Codex</strong><small>CLI · TOML</small></button>
             <button type="button" class="provider" data-provider="cursor"><strong>Cursor</strong><small>本地 stdio</small></button>
             <button type="button" class="provider" data-provider="vscode"><strong>VS Code</strong><small>本地 stdio</small></button>
-            <button type="button" class="provider" data-provider="generic"><strong>远程 / Aperture</strong><small>:18781 令牌</small></button>
+            <button type="button" class="provider" data-provider="generic"><strong>远程网关</strong><small>:18781 令牌</small></button>
           </div>
-
           <form id="client-form">
             <div class="form-row two-col">
-              <div>
-                <label for="client-name">连接标识 ID</label>
-                <input id="client-name" required placeholder="gemini-local" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}">
-              </div>
-              <div>
-                <label for="client-workspace">默认目录</label>
-                <select id="client-workspace" class="std-select" required></select>
-              </div>
+              <div><label for="client-name">连接标识 ID</label><input id="client-name" required placeholder="gemini-local" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+              <div><label for="client-workspace">默认目录</label><select id="client-workspace" class="std-select" required></select></div>
             </div>
-
             <div class="grant-box">
               <label class="check"><input type="checkbox" id="new-grant-pty" checked> <span>允许交互式 PTY 伪终端与持久化会话</span></label>
               <label class="check"><input type="checkbox" id="new-grant-ingress"> <span>允许通过远程受限入口 (<code>:18781/mcp</code>) 接入</span></label>
-              <div class="ag-ver">跨节点执行范围：</div>
-              <div id="new-grant-nodes" class="chip-row"></div>
+              <div class="ag-ver">跨节点执行范围：</div><div id="new-grant-nodes" class="chip-row"></div>
             </div>
-
             <div id="local-fields" hidden class="grant-box">
               <p id="local-guide" class="ag-ver"></p>
-              <label class="check"><input id="local-consent" type="checkbox"> <span>确认按上方显式权限启用本地连接</span></label>
+              <label class="check"><input id="local-consent" type="checkbox"> <span>确认启用本地连接</span></label>
             </div>
-
             <div id="chatgpt-fields" class="grant-box">
               <div class="form-row two-col">
-                <div>
-                  <label for="tunnel-id">OpenAI 隧道 ID</label>
-                  <input id="tunnel-id" placeholder="tunnel_..." autocomplete="off">
-                </div>
-                <div>
-                  <label for="runtime-key">运行时 API Key</label>
-                  <input id="runtime-key" type="password" placeholder="sk-..." autocomplete="off">
-                </div>
+                <div><label for="tunnel-id">OpenAI 隧道 ID</label><input id="tunnel-id" placeholder="tunnel_..." autocomplete="off"></div>
+                <div><label for="runtime-key">运行时 API Key</label><input id="runtime-key" type="password" placeholder="sk-..." autocomplete="off"></div>
               </div>
               <p id="tunnel-availability" class="ag-ver">正在检测官方 tunnel-client…</p>
               <label class="check"><input id="tunnel-consent" type="checkbox"> <span>确认启用 ChatGPT 隧道接入</span></label>
             </div>
-
             <button id="client-submit" class="primary" type="submit">创建连接</button>
           </form>
-
           <div id="issued" hidden class="issued">
-            <span class="ag-ver">请立即复制此客户端令牌（关闭后不再显示）：</span>
+            <span class="ag-ver">请立即复制此客户端令牌：</span>
             <input id="issued-token" readonly>
             <div class="client-actions"><button type="button" id="copy-token" class="secondary">复制令牌</button></div>
           </div>
         </div>
-
-        <table hidden><tbody id="client-rows"></tbody></table>
         <p id="clients-empty" hidden></p>
       </section>
 
-      <!-- ==================== VIEW 2: SESSIONS & LIVE TERMINAL ==================== -->
+      <!-- VIEW 2: ACTIVITY & LIVE TERMINAL -->
       <div id="activity-tabs" class="seg-tabs resource-page-tabs" hidden>
         <button type="button" class="nav" data-panel="routing" data-group="工作台" data-crumb="动态">实时路由</button>
         <button type="button" class="nav" data-panel="jobs" data-group="工作台" data-crumb="执行记录">执行记录</button>
       </div>
+      <template data-slot="page"></template>
       <section id="jobs" class="panel" hidden>
         <div class="ag-lead">
-          <span>任务与会话</span>
+          <span>任务与持久终端</span>
           <div class="ag-lead-acts">
+            <select id="workspace" class="std-select" aria-label="默认工作目录"></select>
             <button type="button" class="secondary" id="new-pipe-session">＋ 流式会话</button>
             <button type="button" class="primary" id="new-pty-session">＋ 新建终端</button>
           </div>
         </div>
-
         <div class="filter-bar">
-          <input id="job-search" type="search" placeholder="搜索命令、会话 ID、PID 或工作目录…">
+          <input id="job-search" type="search" placeholder="搜索命令、会话 ID、PID 或目录…">
           <div class="seg-tabs" id="job-state-tabs">
             <button type="button" class="seg active" data-state="all">全部</button>
             <button type="button" class="seg" data-state="session">持久会话</button>
@@ -313,17 +224,11 @@
           </div>
           <select id="job-ws-filter" class="std-select"><option value="">全部目录</option></select>
         </div>
-
         <div class="list" id="job-list"></div>
         <p id="jobs-empty" class="empty" hidden>当前节点暂无会话或执行记录。</p>
-        <table hidden><tbody id="job-rows"></tbody></table>
-
         <div class="terminal-card" id="detail" hidden>
           <div class="term-chrome">
-            <div class="term-title-wrap">
-              <h2 id="detail-title">终端输出</h2>
-              <p id="detail-meta"></p>
-            </div>
+            <div class="term-title-wrap"><h2 id="detail-title">终端输出</h2><p id="detail-meta"></p></div>
             <div class="client-actions">
               <div class="seg-tabs" id="stream-filter-tabs">
                 <button type="button" class="seg active" data-stream="all">合并流</button>
@@ -334,9 +239,8 @@
               <button type="button" class="chip-btn active" id="toggle-autoscroll">跟随底部</button>
             </div>
           </div>
-
           <div class="term-signal-bar" id="term-signal-bar" hidden>
-            <span class="term-sig-label">信号控制：</span>
+            <span class="term-sig-label">信号：</span>
             <button type="button" class="chip-btn" data-sig="SIGINT">Ctrl+C</button>
             <button type="button" class="chip-btn" data-sig="SIGTSTP">Ctrl+Z</button>
             <button type="button" class="chip-btn" data-sig="SIGCONT">SIGCONT</button>
@@ -344,480 +248,187 @@
             <button type="button" class="chip-btn" id="resize-pty-btn">120×36</button>
             <button type="button" class="danger push-right" id="stop-job">终止 (SIGTERM)</button>
           </div>
-
           <pre id="output" aria-live="polite"></pre><div id="rpc-result" class="rpc-result" hidden></div>
           <button type="button" class="danger" id="rpc-cancel" hidden>请求取消 MCP 调用</button>
-
           <form id="term-input-form" class="term-input-bar" hidden>
             <span class="term-prompt-glyph" id="term-prompt-cwd">$</span>
-            <input id="term-stdin-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入命令或交互应答按 Enter 发送…">
+            <input id="term-stdin-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入命令按 Enter 发送…">
             <button type="submit" class="primary">发送</button>
           </form>
           <p id="log-note" class="term-foot"></p>
         </div>
       </section>
 
-      <!-- ==================== VIEW 3: COMMAND CONSOLE & OVERVIEW ==================== -->
-      <section id="overview" class="panel" hidden>
-        <div class="ag-lead">
-          <span>命令台</span>
-          <div class="ag-lead-acts">
-            <button type="button" class="primary" id="quick-new-pty">＋ 新建终端</button>
-          </div>
-        </div>
-
-        <div class="list">
-          <div class="row" id="stat-session-card" style="cursor:pointer">
-            <span class="ic"><svg viewBox="0 0 20 20" fill="none"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <div class="who">
-              <div class="title-line"><span class="name">活跃会话与并发槽位</span><span class="ag-ver" id="slot-label">0 / 16</span></div>
-              <div class="ag-st on"><i class="ag-dot"></i><span class="ag-st-t" id="stat-active-sub">0 个持久会话待命</span></div>
-            </div>
-            <span class="ag-ver" id="stat-active">0</span>
-          </div>
-          <div class="row" id="stat-client-card" style="cursor:pointer">
-            <span class="ic"><svg viewBox="0 0 20 20" fill="none"><circle cx="7" cy="10" r="3" stroke="currentColor" stroke-width="1.5"/><path d="M10 10h7M14 10v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-            <div class="who">
-              <div class="title-line"><span class="name">已接入 Agent</span></div>
-              <div class="ag-st on"><i class="ag-dot"></i><span class="ag-st-t" id="stat-clients-sub">本地 stdio 与安全隧道</span></div>
-            </div>
-            <span class="ag-ver" id="stat-clients">0</span>
-          </div>
-          <div class="row" id="stat-node-card" style="cursor:pointer">
-            <span class="ic"><svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg></span>
-            <div class="who">
-              <div class="title-line"><span class="name">计算节点集群</span><span class="ag-ver" id="stat-shell">zsh</span></div>
-              <div class="ag-st on"><i class="ag-dot"></i><span class="ag-st-t" id="stat-nodes-sub">ControlMaster 长连接复用</span></div>
-            </div>
-            <span class="ag-ver" id="stat-nodes">1 / 1</span>
-          </div>
-          <div class="row" id="stat-ingress-card">
-            <span class="ic"><svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5 15.5 4.5v4.5c0 3.4-2.3 6.1-5.5 7.4-3.2-1.3-5.5-4-5.5-7.4V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></span>
-            <div class="who">
-              <div class="title-line"><span class="name">管理口与受限远程入口</span><code class="ag-code" id="admin-listen-url">127.0.0.1:18780</code></div>
-              <div class="ag-st"><i class="ag-dot"></i><span class="ag-st-t" id="stat-ingress-sub">受限 MCP 入口隔离</span></div>
-            </div>
-            <button type="button" class="secondary" id="copy-scoped-endpoint"><code id="scoped-mcp-url">127.0.0.1:18781/mcp</code></button>
-          </div>
-        </div>
-
-        <div class="editor-card">
-          <div class="card-head">
-            <div>
-              <h2>执行原生命令</h2>
-              <p id="policy">继承用户真实登录 Shell 环境。</p>
-            </div>
-            <span class="pill" id="launcher-mode-pill">Exec</span>
-          </div>
-          <form id="execute-form">
-            <div class="form-row">
-              <div>
-                <label for="workspace">工作区目录</label>
-                <select id="workspace" class="std-select" required></select>
-              </div>
-              <div>
-                <label for="mode">执行模式</label>
-                <select id="mode" class="std-select">
-                  <option value="shell">登录 Shell ($SHELL -lc)</option>
-                  <option value="pty">伪终端单次执行 (PTY)</option>
-                  <option value="stream">标准输入流 (Stream)</option>
-                  <option value="argv">程序参数直调 (Argv)</option>
-                </select>
-              </div>
-              <div>
-                <label for="timeout">超时秒数 (0=不限)</label>
-                <input id="timeout" type="number" min="0" value="600" required>
-              </div>
-            </div>
-            <div class="form-row two-col">
-              <div>
-                <label for="cwd">相对子目录</label>
-                <input id="cwd" placeholder="." value=".">
-              </div>
-              <div>
-                <label for="exec-stdin">初始标准输入 stdin（可选）</label>
-                <input id="exec-stdin" placeholder="留空为 /dev/null">
-              </div>
-            </div>
-            <label for="command">命令内容</label>
-            <textarea id="command" rows="3" spellcheck="false" required placeholder="如 uname -a && git status -sb"></textarea>
-            <div class="client-actions" style="margin-top:8px">
-              <button class="primary" type="submit">执行命令 ⌘↵</button>
-              <button type="button" class="quiet push-right" id="goto-all-jobs">查看全部会话 ›</button>
-            </div>
-          </form>
-        </div>
-
-        <div class="list" id="recent-feed"></div>
-        <div hidden id="slot-leds"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <span hidden id="slot-title"></span>
-        <div hidden id="circuit-clients"></div><div hidden id="circuit-nodes"></div><div hidden id="circuit-workspaces"></div>
-      </section>
-
-      <!-- ==================== VIEW 4: COMPUTE NODES & WORKSPACES ==================== -->
+      <!-- VIEW 3: COMPUTE NODES & WORKSPACES -->
       <section id="workspaces" class="panel" hidden>
         <div id="terminal-nodes">
-        <div class="ag-lead">
-          <div class="device-page-title"><h2>我的设备</h2><span id="device-summary" class="ag-ver" role="status"></span></div>
-          <div class="ag-lead-acts admin-only">
-            <button type="button" class="quiet" id="refresh-nodes-btn">刷新</button>
-            <button type="button" class="primary" id="open-add-node">＋ 添加设备</button>
+          <div class="ag-lead">
+            <div class="device-page-title"><h2>我的设备</h2><span id="device-summary" class="ag-ver" role="status"></span></div>
+            <div class="ag-lead-acts admin-only">
+              <button type="button" class="quiet" id="refresh-nodes-btn">刷新</button>
+              <button type="button" class="primary" id="open-add-node">＋ 添加设备</button>
+            </div>
           </div>
-        </div>
 
-        <dialog id="node-editor-card" class="device-wizard" aria-labelledby="node-editor-title">
-          <header class="wizard-head">
-            <div><h3 id="node-editor-title">添加设备</h3><p id="node-editor-hint"></p></div>
-            <button type="button" class="quiet wizard-close" id="wizard-close" aria-label="关闭">×</button>
-          </header>
-          <ol class="wizard-steps" id="wizard-steps" aria-label="接入进度">
-            <li>类型</li><li>路径</li><li>方式</li><li>配置</li><li>连接</li>
-          </ol>
-          <div class="wizard-body" id="wizard-body">
-            <div id="device-add-choices">
-              <section data-wizard-step="1">
-                <h4>你想添加什么？</h4>
-                <div class="wizard-options">
-                  <button type="button" data-device-role="terminal" aria-pressed="true"><b>终端</b><small>让 AI 在这台电脑或服务器上执行任务。</small></button>
-                  <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接另一处网络，或提供公网中继。</small></button>
+          <dialog id="node-editor-card" class="device-wizard" aria-labelledby="node-editor-title">
+            <header class="wizard-head">
+              <div><h3 id="node-editor-title">添加设备</h3><p id="node-editor-hint">局域网/公网直连走免装 SSH，无公网设备走端到端加密中继</p></div>
+              <button type="button" class="quiet wizard-close" id="wizard-close" aria-label="关闭">×</button>
+            </header>
+            <div class="wizard-body">
+              <div class="seg-tabs" id="add-node-tabs" style="margin-bottom:14px">
+                <button type="button" class="seg active" data-addtab="ssh">SSH 免装直连</button>
+                <button type="button" class="seg" data-addtab="relay">跨网一键接入（无公网穿透）</button>
+              </div>
+
+              <div id="add-pane-ssh">
+                <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
+                  <div class="ag-ver" style="margin-bottom:5px">从 <code>~/.ssh/config</code> 发现的主机（点击填入）：</div>
+                  <div id="ssh-hosts-list" class="chip-row"></div>
                 </div>
-                <div id="wizard-gateway-kind" hidden>
-                  <h4>这台网关的用途</h4>
-                  <div class="wizard-options">
-                    <button type="button" data-gateway-kind="execution" aria-pressed="true"><b>执行网关</b><small>管理另一处网络中的终端，也可在网关自身执行任务。</small></button>
-                    <button type="button" data-gateway-kind="relay" aria-pressed="false"><b>公网中继</b><small>只承载加密连接，不负责执行任务。</small></button>
+                <form id="node-form">
+                  <input type="hidden" id="node-editing-id" value="">
+                  <div class="form-row two-col">
+                    <div><label for="node-label">设备名称</label><input id="node-label" required maxlength="80" placeholder="家里 MacServer"></div>
+                    <div><label for="node-name">标识 ID（可选）</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+                  </div>
+                  <div id="node-ssh-fields">
+                    <div class="form-row two-col">
+                      <div><label for="node-ssh-target">SSH 目标</label><input id="node-ssh-target" placeholder="user@host 或 SSH 别名" required></div>
+                      <div><label for="node-mode">直连模式</label><select id="node-mode" class="std-select"><option value="reliable_ssh">稳定直连（断网续跑）</option><option value="ssh">极速直连（原生 SSH）</option></select></div>
+                    </div>
+                    <details class="device-advanced"><summary>端口与默认目录（可选）</summary>
+                      <div class="form-row two-col" style="margin-top:8px">
+                        <div><label for="node-ssh-port">SSH 端口（0=默认）</label><input id="node-ssh-port" type="number" value="0" min="0" max="65535"></div>
+                        <div><label for="node-default-cwd">默认目录</label><input id="node-default-cwd" placeholder="~" value="~"></div>
+                      </div>
+                    </details>
+                  </div>
+                  <div class="client-actions" style="margin-top:12px">
+                    <button type="submit" class="primary" id="node-submit-btn">保存并连接</button>
+                  </div>
+                </form>
+              </div>
+
+              <div id="add-pane-relay" hidden>
+                <form id="relay-join-form">
+                  <div class="form-row two-col">
+                    <div><label for="relay-node-label">设备名称</label><input id="relay-node-label" required maxlength="80" placeholder="家里 Mac / 容器"></div>
+                    <div><label for="relay-node-name">标识 ID（可选）</label><input id="relay-node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+                  </div>
+                  <label for="relay-join-url">公网盲中继地址（HTTPS）</label>
+                  <input id="relay-join-url" type="url" required placeholder="https://relay.example.com">
+                  <div class="client-actions" style="margin-top:10px">
+                    <button type="submit" class="primary" id="relay-mint-btn">生成一键接入命令</button>
+                  </div>
+                </form>
+                <div id="relay-join-result" class="device-invite-result" hidden>
+                  <div class="seg-tabs" id="poly-runtime-tabs" style="margin-bottom:8px">
+                    <button type="button" class="seg active" data-rt="sh_cmd">自适应 sh</button>
+                    <button type="button" class="seg" data-rt="python_cmd">Python 零二进制</button>
+                    <button type="button" class="seg" data-rt="node_cmd">Node 零二进制</button>
+                    <button type="button" class="seg" data-rt="native_cmd">原生常驻</button>
+                  </div>
+                  <pre class="pg-pre" id="poly-cmd-box"></pre>
+                  <div class="cap-controls" style="margin-top:8px">
+                    <button type="button" class="primary" id="copy-poly-cmd">复制接入命令</button>
                   </div>
                 </div>
-              </section>
-              <section data-wizard-step="2" hidden>
-                <h4 id="wizard-route-title">如何连接？</h4>
-                <div class="wizard-options">
-                  <button type="button" data-device-route="local" aria-pressed="true"><b>本机直连</b><small>本机与目标之间有可用的直接网络路径，无需中间网关。</small></button>
-                  <button type="button" data-device-route="gateway" aria-pressed="false"><b>经执行网关</b><small>让另一处网络中的网关管理这台终端。</small></button>
-                  <button type="button" data-device-route="relay" aria-pressed="false"><b>经公网中继</b><small>目标无法被主动访问，由它向公网中继建立加密连接。</small></button>
-                  <button type="button" data-device-route="deploy-relay" aria-pressed="false" hidden><b>主动部署（推荐）</b><small>选择已有 SSH 服务器，自动安装独立 HTTPS 中继并登记。</small></button>
-                  <button type="button" data-device-route="register-relay" aria-pressed="false" hidden><b>登记已部署的公网中继</b><small>填写现有 HTTPS 入口，验证并设为默认中继。</small></button>
-                </div>
-                <div id="device-via-row" hidden>
-                  <label for="device-via">选择执行网关（必填）</label><select id="device-via" class="std-select"><option value="">请选择网关</option></select>
-                  <p id="device-via-hint" class="ag-ver"></p>
-                  <label class="wizard-check"><input id="device-via-relay" type="checkbox"> 目标只能通过公网中继回连此网关</label>
-                </div>
-                <div id="wizard-relay-summary" class="wizard-context" hidden></div>
-              </section>
-              <section data-wizard-step="3" hidden>
-                <h4>怎样建立连接？</h4>
-                <div class="wizard-options">
-                  <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>知道目标的地址和账号，由 Magterm 发起 SSH。</small></button>
-                  <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连</b><small>生成一次性命令，在目标设备执行后自动连接。</small></button>
-                </div>
-                <p id="wizard-method-note" class="ag-ver"></p>
-              </section>
-            </div>
-            <section data-wizard-step="4" hidden>
-              <p id="wizard-context" class="wizard-context"></p>
-              <form id="wizard-relay-deploy-form" hidden>
-                <label for="wizard-relay-node">选择 SSH 服务器</label>
-                <select id="wizard-relay-node" class="std-select"></select>
-                <div id="wizard-relay-new-host" hidden>
-                  <label for="wizard-relay-ssh">SSH 地址（必填）</label><input id="wizard-relay-ssh" placeholder="root@公网IP 或 SSH 别名" autocomplete="off">
-                  <label for="wizard-relay-password">SSH 密码（可选）</label><input id="wizard-relay-password" type="password" autocomplete="new-password" placeholder="留空使用已有密钥">
-                  <p class="ag-ver">首次连接请先核实 SSH 主机身份；部署需要 Linux systemd 管理员账号。</p>
-                </div>
-                <p class="ag-ver">自动下载正式签名制品、生成 HTTPS 身份并安装独立系统服务。不会覆盖其他中继，不需要域名或证书。</p>
-                <details id="wizard-relay-advanced" class="device-advanced"><summary>高级：公网地址与端口</summary>
-                  <label for="wizard-relay-host">公网 IP / 域名（自动推断）</label><input id="wizard-relay-host" placeholder="默认使用 SSH 实际主机地址" autocomplete="off">
-                  <label for="wizard-relay-port">HTTPS 端口</label><input id="wizard-relay-port" type="number" min="1024" max="65535" value="18444">
-                  <div id="wizard-relay-ssh-port-row" hidden><label for="wizard-relay-ssh-port">SSH 端口（0 = 默认）</label><input id="wizard-relay-ssh-port" type="number" min="0" max="65535" value="0"></div>
-                  <p class="ag-ver">云安全组需允许所选 TCP 端口。系统验证可达后才登记。</p>
-                </details>
-              </form>
-              <form id="wizard-relay-form" hidden>
-                <label for="wizard-relay-url">公网中继地址（必填）</label>
-                <input id="wizard-relay-url" type="url" required placeholder="https://relay.example.com" autocomplete="off">
-                <p class="ag-ver">必须是已运行、可达的 Magterm 中继 HTTPS 入口。登记后作为新设备的默认公网中继，不改变已建立的连接。</p>
-                <details class="device-advanced"><summary>如何部署中继</summary><p class="ag-ver">已有公开可信 HTTPS 或通过可信 SSH 获取公钥的 Magterm 中继可在此登记。首次安装推荐返回上一步选择主动部署。</p><code>magterm relay --addr :18444 --tls-state /path/to/private-state</code></details>
-              </form>
-          <div id="device-direct-form">
-          <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
-            <div class="ag-ver" style="margin-bottom:5px">从本机 <code>~/.ssh/config</code> 与 Tailscale 自动发现的主机（点击填入）：</div>
-            <div id="ssh-hosts-list" class="chip-row"></div>
-          </div>
-
-          <details id="node-connection-options" class="device-advanced"><summary>高级连接选项</summary><div class="seg-tabs" id="node-mode-tabs" style="margin:8px 0 10px">
-            <button type="button" class="seg active" data-nmode="reliable_ssh">稳定直连（推荐 · 断网续跑）</button>
-            <button type="button" class="seg" data-nmode="ssh">极速直连（普通 SSH）</button>
-            <button type="button" class="seg" data-nmode="direct" hidden>HTTP / HTTPS</button>
-            <button type="button" class="seg" data-nmode="tailscale" hidden>Tailnet</button>
-            <button type="button" class="seg" data-nmode="ssh_tunnel" hidden>SSH 隧道</button>
-          </div>
-
-          </details>
-          <div id="remote-boot-bar" class="token-tools" hidden>
-            <code id="remote-boot-hint">magterm serve --addr 127.0.0.1:18780</code>
-            <button type="button" class="chip-btn" id="copy-remote-boot">复制启动命令</button>
-            <button type="button" class="chip-btn" id="copy-remote-token">复制取令牌命令</button>
-            <p id="remote-boot-note" class="ag-ver"></p>
-          </div>
-
-          <form id="node-form">
-            <input type="hidden" id="node-editing-id" value="">
-            <input type="hidden" id="node-parent-gateway" value="">
-            <label for="node-label">设备名称</label><input id="node-label" required maxlength="80" placeholder="例如：我的服务器">
-            <details id="node-identity-options" class="device-advanced"><summary>设备标识与标签（可选）</summary>
-              <div class="form-row"><div><label for="node-name">设备标识</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
-              <div id="node-tags-field"><label for="node-tags">标签</label><input id="node-tags" placeholder="m6, lan"></div></div>
-            </details>
-            <div id="node-ssh-row" class="form-row">
-              <div>
-                <label for="node-ssh-target">SSH 地址（或已有别名）</label>
-                <input id="node-ssh-target" placeholder="主机地址或 SSH 别名" required>
               </div>
-              <div id="node-user-field"><label for="node-ssh-user">账号（可选）</label><input id="node-ssh-user" autocomplete="off" placeholder="已有 SSH 配置可留空"></div>
-              <div id="node-password-field"><label for="node-ssh-password">密码（可选）</label><input id="node-ssh-password" type="password" autocomplete="new-password" placeholder="留空使用已有 SSH 密钥"></div>
+              <div id="wizard-error" class="wizard-error" role="alert" hidden></div>
             </div>
-            <div id="node-remote-port-row" hidden><label for="node-remote-port">网关监听端口</label><input id="node-remote-port" type="number" value="18780" min="1" max="65535"></div>
-            <details id="node-ssh-advanced" hidden><summary>SSH 高级设置</summary><div class="form-row">              <div id="node-cwd-field">
-                <label for="node-default-cwd">默认目录（高级）</label>
-                <input id="node-default-cwd" placeholder="~" value="~">
-              </div>
-              <div>
-                <label for="node-ssh-port">SSH 端口（0=默认）</label>
-                <input id="node-ssh-port" type="number" value="0" min="0" max="65535">
-              </div>
-</div><div class="form-row"><div><label for="node-ssh-identity">私钥路径（可选）</label><input id="node-ssh-identity"></div><div><label for="node-ssh-config">SSH 配置路径（可选）</label><input id="node-ssh-config"></div></div></details>
-            <div id="node-url-row" hidden style="margin-bottom:8px">
-              <label for="node-url">远端 Magterm 网关地址</label>
-              <input id="node-url" placeholder="http://100.64.0.8:18780">
-            </div>
-            <div id="node-token-wrap" hidden style="margin-bottom:8px">
-              <label for="node-token">远端网关令牌</label>
-              <input id="node-token" type="password" autocomplete="off" placeholder="粘贴远端令牌">
-            </div>
-            <p id="node-setup-note" class="ag-ver" hidden></p>
-          </form>
-          </div>
-          <form id="device-invite-form" hidden>
-            <label for="invite-label">设备名称</label><input id="invite-label" required maxlength="80" placeholder="我的服务器">
-            <details class="device-advanced" id="invite-identity-options"><summary>设备标识（自动生成）</summary><label for="invite-name">标识</label><input id="invite-name" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="my-server"></details>
-            <div id="invite-lifetime-options">
-              <label for="invite-lifetime">连接有效期</label>
-              <select id="invite-lifetime">
-                <option value="once" selected>一次性协助</option>
-                <option value="3600">1 小时</option>
-                <option value="7200">2 小时</option>
-                <option value="custom">自定义时间</option>
-                <option value="persistent">长期连接</option>
-              </select>
-              <div id="invite-custom-duration" hidden><label for="invite-hours">协助时间（小时，1–24）</label><input id="invite-hours" type="number" min="1" max="24" step="1" value="2"></div>
-            </div>
-            <div class="invite-policy-summary"><div><span>执行环境</span><b>自动识别</b></div><div><span>交付方式</span><b>自动协商</b></div><div><span>安装策略</span><b id="invite-install-policy">不持久安装</b></div><div><span>自启动</span><b id="invite-autostart-policy">关闭</b></div></div>
-            <p id="invite-lifetime-note" class="ag-ver">目标仅需接受一次邀请；临时协助在前台运行，最长 8 小时。双方可停止。</p>
+          </dialog>
 
-          </form>
-          <details id="device-hub-options" class="device-advanced" hidden><summary>高级：回连地址 <span id="device-ingress-badge" class="ag-ver"></span></summary>
-            <label for="invite-hub">可达 HTTPS 入口（留空自动发现）</label><input id="invite-hub" type="url" placeholder="https://你的网关.ts.net">
-            <p id="device-ingress-status" class="ag-ver" role="status"></p><p class="ag-ver">仅用于本次接入。留空使用默认入口；主动部署网关也可自动建立 SSH 反向转发。</p>
-          </details>
-            </section>
-            <section data-wizard-step="5" hidden>
-              <ol id="wizard-relay-log" class="wizard-relay-log" aria-live="polite" hidden></ol>
-              <div id="wizard-progress" class="wizard-progress" role="status"><span class="wizard-spinner"></span><b id="wizard-progress-title">正在连接…</b><p id="wizard-progress-note"></p></div>
-          <div id="invite-result" class="device-invite-result" hidden>
-            <b id="invite-result-title">等待设备回连</b><p id="invite-result-status" role="status"></p>
-            <pre class="pg-pre" id="invite-command"></pre>
-            <div class="cap-controls"><button class="primary" type="button" id="copy-invite-command">复制邀请</button></div>
-            <p class="ag-ver" id="invite-help">将邀请交给目标设备或其已授权的执行宿主。已有 Magterm 可执行 magterm join --invite TOKEN；邀请码十分钟有效、仅可登记一次。</p>
-            <details class="device-advanced" id="invite-bootstrap-options" hidden><summary>普通电脑首次接入（自动引导命令）</summary><pre class="pg-pre" id="invite-bootstrap-command"></pre><div class="cap-controls"><button class="secondary" type="button" id="copy-invite-bootstrap">复制引导命令</button></div></details>
-          </div>
-            </section>
-          </div>
-          <div id="wizard-error" class="wizard-error" role="alert" hidden></div>
-          <footer class="wizard-footer">
-            <button type="button" class="quiet" id="cancel-node-edit">取消</button>
-            <div>
-              <button type="button" class="secondary" id="wizard-back" hidden>上一步</button>
-              <button type="button" class="primary" id="wizard-next">下一步</button>
-              <button type="submit" class="primary" form="node-form" id="node-submit-btn" hidden>连接</button>
-              <button type="submit" class="primary" form="device-invite-form" id="create-invite-btn" hidden>生成邀请</button>
-              <button type="submit" class="primary" form="wizard-relay-deploy-form" id="wizard-relay-deploy-submit" hidden>部署并连接</button>
-              <button type="submit" class="primary" form="wizard-relay-form" id="wizard-relay-submit" hidden>验证并登记</button>
-              <button type="button" class="secondary" id="wizard-relay-retry" hidden>返回配置并重试</button>
-              <button type="button" class="primary" id="wizard-done" hidden>完成</button>
+          <div class="device-browser">
+            <div class="device-tree-pane">
+              <input id="device-search" type="search" placeholder="搜索设备" aria-label="搜索设备" autocomplete="off">
+              <div id="device-tree" role="group" aria-label="设备列表"></div>
             </div>
-          </footer>
-        </dialog>
-        <div id="pending-invites" class="device-invites" hidden></div>
-        <div id="pending-revocations" class="device-invites" hidden role="status"></div>
-
-        <div class="device-browser">
-          <div class="device-tree-pane">
-            <input id="device-search" type="search" placeholder="搜索设备" aria-label="搜索设备" autocomplete="off">
-            <div class="device-list-tools"><button type="button" class="quiet" id="device-expand-all">展开全部</button><button type="button" class="quiet" id="device-collapse-all">收起网关</button></div>
-            <div id="device-tree" role="group" aria-label="设备列表"></div>
-          </div>
-          <div id="device-detail" class="device-detail-pane">
-            <div id="node-cards" class="node-grid"></div>
-            <div id="gateway-cards" class="gateway-grid"></div>
-            <div id="routed-device-detail"></div>
+            <div id="device-detail" class="device-detail-pane">
+              <div id="node-cards" class="node-grid"></div>
+            </div>
           </div>
         </div>
-        </div>
+
         <div id="terminal-directories" hidden>
-        <div class="ag-lead">
-          <span>高级目录配置 · <b id="ws-layer-node">local</b></span><button type="button" id="device-details-back" class="quiet">返回设备</button>
-          <div class="ag-lead-acts admin-only">
-            <button type="button" class="secondary" id="focus-add-ws">＋ 添加目录</button>
+          <div class="ag-lead">
+            <span>高级目录配置 · <b id="ws-layer-node">local</b></span>
+            <button type="button" id="device-details-back" class="quiet">返回设备</button>
+            <div class="ag-lead-acts admin-only"><button type="button" class="secondary" id="focus-add-ws">＋ 添加目录</button></div>
           </div>
-        </div>
-
-        <div class="list" id="workspace-cards"></div>
-
-        <div class="editor-card admin-only" id="ws-editor-box" hidden>
-          <div class="card-head">
-            <h3 id="ws-form-title">添加工作区目录</h3>
-            <button type="button" class="quiet" id="ws-cancel-edit">收起</button>
+          <div class="list" id="workspace-cards"></div>
+          <div class="editor-card admin-only" id="ws-editor-box" hidden>
+            <div class="card-head"><h3 id="ws-form-title">添加工作区目录</h3><button type="button" class="quiet" id="ws-cancel-edit">收起</button></div>
+            <form id="workspace-form">
+              <input type="hidden" id="ws-editing-name" value="">
+              <div class="form-row two-col">
+                <div><label for="ws-name">目录标识名</label><input id="ws-name" placeholder="platform" required></div>
+                <div><label for="ws-root">节点上的绝对路径</label><input id="ws-root" placeholder="/Users/ciro/Developer/platform" required></div>
+              </div>
+              <button class="primary" type="submit" id="ws-submit-btn">保存工作区</button>
+            </form>
           </div>
-          <form id="workspace-form">
-            <input type="hidden" id="ws-editing-name" value="">
-            <div class="form-row two-col">
-              <div>
-                <label for="ws-name">目录标识名</label>
-                <input id="ws-name" placeholder="platform" required>
-              </div>
-              <div>
-                <label for="ws-root">节点上的绝对路径</label>
-                <input id="ws-root" placeholder="/Users/ciro/Developer/platform" required>
-              </div>
-            </div>
-            <button class="primary" type="submit" id="ws-submit-btn">保存工作区</button>
-          </form>
-        </div>
         </div>
       </section>
 
-      <!-- ==================== VIEW 5: GATEWAY & TAILSCALE ==================== -->
+      <!-- VIEW 4: SETTINGS -->
       <section id="gateway" class="panel" hidden>
-        <div class="ag-lead">
-          <span>远程接入 · <code id="ts-scoped-port">:18781/mcp</code></span>
-          <span class="tag" id="ts-state-badge">检测中…</span>
-        </div>
-
-        <div class="list" id="ts-card">
-          <div class="row conn">
-            <span class="ic"><svg viewBox="0 0 20 20" fill="none"><circle cx="6" cy="6" r="2" fill="currentColor"/><circle cx="10" cy="6" r="2" fill="currentColor" opacity=".4"/><circle cx="14" cy="6" r="2" fill="currentColor"/><circle cx="6" cy="10" r="2" fill="currentColor" opacity=".4"/><circle cx="10" cy="10" r="2" fill="currentColor"/><circle cx="14" cy="10" r="2" fill="currentColor" opacity=".4"/><circle cx="10" cy="14" r="2" fill="currentColor"/></svg></span>
-            <div class="who">
-              <div class="title-line"><span class="name">Tailscale Serve / Funnel 受限暴露</span></div>
-              <div class="ag-st"><i class="ag-dot"></i><code class="ag-code" id="ts-funnel-cmd">tailscale funnel --bg http://127.0.0.1:18781</code></div>
+        <div class="editor-card admin-only">
+          <div class="card-head"><h3>默认跨网盲中继</h3><span id="relay-setting-status" class="ag-ver" role="status"></span></div>
+          <p class="cap-hint">双端无公网 IP 时，通过你自己的零数据库 HTTPS 盲中继建立双向 TLS 端到端加密通道（<code>magterm relay --addr 127.0.0.1:18443</code> 配合 443 反代）。</p>
+          <form id="relay-setting-form">
+            <div class="cap-controls">
+              <input id="relay-setting-url" type="url" placeholder="https://relay.example.com">
+              <button type="submit" class="primary">保存</button>
+              <button type="button" id="relay-setting-clear" class="quiet">清空</button>
             </div>
-            <div class="client-actions">
-              <button type="button" class="secondary" id="copy-serve-cmd">复制 Serve</button>
-              <button type="button" class="secondary" id="copy-funnel-cmd">复制 Funnel</button>
-            </div>
-          </div>
-          <div class="row conn">
-            <span class="ic"><svg viewBox="0 0 20 20" fill="none"><path d="M3 10h5l4-5h5M8 10l4 5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <div class="who">
-              <div class="title-line"><span class="name">Tailscale Aperture 统一 AI 网关接入片段</span></div>
-              <pre id="ts-aperture-pre" class="ag-code" style="margin-top:6px"></pre>
-            </div>
-            <button type="button" class="secondary" id="copy-aperture-btn">复制配置</button>
-          </div>
-        </div>
-
-        <div id="ts-peers-wrap" class="editor-card" hidden>
-          <div class="ag-ver" style="margin-bottom:6px">同网 Tailnet 设备（点击直接跳转挂载计算节点）：</div>
-          <div id="ts-peers-list" class="chip-row"></div>
+          </form>
         </div>
         <div class="editor-card admin-only">
-          <div class="card-head"><h3>跨网连接</h3><span id="relay-setting-status" class="ag-ver" role="status"></span></div>
-          <p class="cap-hint">配置自己的公网网关后，内网设备和本机都可以主动连接它，无需直接互通。留空使用原有直连或回连方式。</p>
-          <form id="relay-setting-form"><label for="relay-setting-url">网关地址</label><div class="cap-controls"><input id="relay-setting-url" type="url" placeholder="https://gateway.example.com"><button type="submit" class="primary">保存</button><button type="button" id="relay-setting-clear" class="quiet">取消配置</button></div></form>
-          <details class="device-advanced"><summary>如何部署自己的网关</summary><p class="cap-hint">在服务器运行 magterm relay（默认仅本机监听），通过可信 HTTPS 反向代理转发 HTTP Upgrade，或指定 TLS 证书及私钥。不要直接公开管理端口。</p></details>
-        </div>
-        <div class="editor-card admin-only"><h3>应用与更新</h3>
-        <button type="button" class="side-foot-btn admin-only" id="release-history-open"><span>更新历史</span></button>
-        <div class="side-web admin-only" id="web-console-control" hidden>
-          <button type="button" class="side-foot-btn" id="web-console-toggle" role="switch" aria-checked="false" title="独立浏览器入口，不影响 MCP 网关">
-            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c4 4 4 10 0 14M10 3c-4 4-4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>
-            <span>Web 控制台</span><i class="web-switch" aria-hidden="true"></i>
-          </button>
-          <a id="web-console-link" hidden target="_blank" rel="noopener noreferrer">打开浏览器 ↗</a>
-        </div>
-        <button type="button" class="side-foot-btn admin-only" id="refresh-env-btn" title="重新读取用户的 .zprofile 登录环境变量">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-          <span>同步环境变量</span>
-        </button>
-        </div>
-                <details class="nav-section" id="nav-observation">
-          <summary>开发者工具</summary>
-          <div class="nav-children-details">
-            <template data-slot="nav"></template>
-            <button type="button" data-panel="overview" data-group="开发者工具" data-crumb="原生命令台" class="nav nav-child">
-              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              <span>原生命令台</span>
+          <h3>运行环境与更新</h3>
+          <div class="side-web admin-only" id="web-console-control" hidden>
+            <button type="button" class="side-foot-btn" id="web-console-toggle" role="switch" aria-checked="false">
+              <span>独立浏览器控制台</span><i class="web-switch" aria-hidden="true"></i>
             </button>
-            <button type="button" data-panel="playground" data-group="开发者工具" data-crumb="协议调试" class="nav nav-child">
-              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-              <span>协议调试</span>
-              <span class="nav-count">5</span>
-            </button>
+            <a id="web-console-link" hidden target="_blank" rel="noopener noreferrer">打开浏览器 ↗</a>
           </div>
-        </details>
+          <div class="cap-controls" style="margin-top:8px">
+            <button type="button" class="secondary" id="refresh-env-btn">同步登录 Shell 环境变量</button>
+            <button type="button" class="secondary" id="copy-scoped-endpoint">复制远程受限口 <code id="scoped-mcp-url">127.0.0.1:18781/mcp</code></button>
+          </div>
+        </div>
       </section>
 
-      <template data-slot="page"></template>
-      <!-- ==================== VIEW 6: CUA DRIVER & MACOS TCC ==================== -->
-      <div id="resource-tabs" class="seg-tabs resource-page-tabs" hidden><button type="button" data-panel="desktop" data-group="工具箱" data-crumb="内置工具" class="nav nav-child admin-only">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>内置工具</span>
-        </button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="技能" data-view="skills" class="nav nav-child admin-only"><span>技能</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button></div>
+      <!-- VIEW 5: CAPABILITIES & LIBRARY -->
+      <div id="resource-tabs" class="seg-tabs resource-page-tabs" hidden>
+        <button type="button" data-panel="desktop" data-group="工具箱" data-crumb="内置工具" class="nav nav-child admin-only"><span>内置工具</span></button>
+        <button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button>
+        <button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="技能" data-view="skills" class="nav nav-child admin-only"><span>技能</span></button>
+        <button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button>
+      </div>
       <section id="capabilities" class="panel" hidden>
         <div class="lib-head">
-          <div class="cap-controls lib-headacts"><button class="secondary" id="resource-discover-open" type="button">发现资源</button><button class="secondary" id="cap-refresh" type="button">刷新</button></div>
-        </div>
-        <div id="resource-discover-pane" class="editor-card" hidden>
-          <div class="card-head"><h3>发现并导入资源</h3><button type="button" class="quiet" id="resource-discover-close">关闭</button></div>
-          <p class="cap-hint">仅在点击扫描后读取所选来源的已知配置和技能目录；不会启动 MCP、修改源文件或自动授权。</p>
-          <form id="resource-discover-form">
-            <div class="form-row two-col"><label>终端<select id="resource-discover-node"></select></label><label>来源<select id="resource-discover-scope"><option value="terminal">终端</option><option value="project">项目目录</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini CLI</option><option value="cursor">Cursor</option><option value="vscode">VS Code</option></select></label></div>
-            <label id="resource-discover-workspace-row" hidden>项目<select id="resource-discover-workspace"></select></label>
-            <button class="primary" type="submit">扫描所选来源</button>
-          </form>
-          <p id="resource-discover-status" role="status" class="cap-hint"></p>
-          <div id="resource-discover-list" class="list cap-list"></div>
-          <button class="primary" type="button" id="resource-discover-import" disabled>导入 / 更新所选（默认关闭）</button>
+          <div class="cap-controls lib-headacts"><button class="secondary" id="cap-refresh" type="button">刷新</button></div>
         </div>
         <div class="cap-section" id="cap-library-pane">
           <div class="cap-controls lib-filters"><input type="search" id="cap-search" placeholder="搜索资源" aria-label="搜索资源"><select id="cap-node" aria-label="能力节点"></select><label><input type="checkbox" id="cap-enabled-only"> 只看已启用</label></div>
           <div id="mcp-library" hidden>
-            <div class="cap-controls lib-filters"><strong>共享服务器</strong><button type="button" class="primary" id="mcp-add">＋ 添加 MCP</button></div>
+            <div class="cap-controls lib-filters"><strong>共享 MCP 服务器</strong><button type="button" class="primary" id="mcp-add">＋ 添加 MCP</button></div>
             <form id="mcp-form" class="editor-card" hidden>
               <div class="card-head"><h3 id="mcp-form-title">添加 MCP 服务器</h3><button class="quiet" type="button" id="mcp-cancel">取消</button></div>
               <div class="form-row two-col"><label>名称<input id="mcp-name" required maxlength="100" placeholder="我的工具"></label><label>连接方式<select id="mcp-transport"><option value="stdio">本机程序</option><option value="http">HTTP 服务</option><option value="ssh">远端程序（SSH）</option></select></label></div>
               <div id="mcp-ssh-fields" hidden><label>执行终端<select id="mcp-node"></select></label></div>
-              <div id="mcp-stdio-fields"><label>启动程序<input id="mcp-command" required placeholder="/path/to/server"></label><label>启动参数（每行一个）<textarea id="mcp-args" rows="3" placeholder="--stdio"></textarea></label><label>工作目录（可选，绝对路径）<input id="mcp-cwd" placeholder="/path/to/project"></label><label>新增或替换环境变量（JSON 对象，不显示已保存值）<textarea id="mcp-env" rows="3" autocomplete="off" placeholder='{"KEY":"value"}'></textarea></label><label id="mcp-env-remove-row" hidden>删除环境变量（每行一个名称）<textarea id="mcp-env-remove" rows="2"></textarea></label></div>
+              <div id="mcp-stdio-fields"><label>启动程序<input id="mcp-command" required placeholder="/path/to/server"></label><label>启动参数（每行一个）<textarea id="mcp-args" rows="3" placeholder="--stdio"></textarea></label><label>工作目录（可选）<input id="mcp-cwd" placeholder="/path/to/project"></label><label>环境变量（JSON 对象）<textarea id="mcp-env" rows="2" autocomplete="off" placeholder='{"KEY":"value"}'></textarea></label><label id="mcp-env-remove-row" hidden>删除环境变量（每行一个）<textarea id="mcp-env-remove" rows="2"></textarea></label></div>
               <div id="mcp-http-fields" hidden><label>服务地址<input id="mcp-endpoint" type="url" placeholder="https://example.com/mcp"></label><label>访问令牌（可选）<input id="mcp-bearer" type="password" autocomplete="off"></label><label id="mcp-bearer-clear-row" hidden><input id="mcp-bearer-clear" type="checkbox"> 清除已保存令牌</label></div>
-              <p class="cap-hint">仅添加可信程序。保存后默认关闭。</p>
               <button type="submit" class="primary">保存</button>
             </form>
             <div id="mcp-list" class="list cap-list"></div>
           </div>
           <div id="cap-list" class="list cap-list"></div>
-        <button type="button" class="ag-install-plugins" id="goto-desktop-strip">
-          <svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <b>内置工具</b>
-          <span class="ag-install-pnames" id="cua-strip-summary">Agent Browser · Cua Driver</span>
-          <span class="ag-ver">›</span>
-        </button>
-
-        <div class="profiles-bar">
-          <span id="agents-foot-summary"></span>
-          <span id="footer-ver" class="ag-ver">—</span>
-        </div>
-
-
-          <div class="cap-hint">关闭资源不撤销已有终端权限。</div>
+          <button type="button" class="ag-install-plugins" id="goto-desktop-strip">
+            <b>内置工具</b><span class="ag-install-pnames" id="cua-strip-summary">Agent Browser · Cua Driver</span><span class="ag-ver">›</span>
+          </button>
+          <div class="profiles-bar"><span id="agents-foot-summary"></span><span id="footer-ver" class="ag-ver">—</span></div>
         </div>
         <div class="cap-section" id="cap-skills-pane" hidden>
           <div class="cap-controls lib-filters">
@@ -826,112 +437,31 @@
             <input id="skill-folder" type="file" webkitdirectory multiple hidden>
           </div>
           <div id="skill-import-preview" class="editor-card" hidden>
-            <h3>确认导入</h3><p id="skill-import-summary"></p>
-            <pre id="skill-import-files" class="pg-pre"></pre>
-            <div class="cap-controls"><button type="button" class="primary" id="skill-import-confirm">导入（默认关闭）</button><button type="button" class="secondary" id="skill-import-cancel">取消</button></div>
+            <h3>确认导入</h3><p id="skill-import-summary"></p><pre id="skill-import-files" class="pg-pre"></pre>
+            <div class="cap-controls"><button type="button" class="primary" id="skill-import-confirm">导入</button><button type="button" class="secondary" id="skill-import-cancel">取消</button></div>
           </div>
           <div id="skill-list" class="list cap-list"></div>
-          <div class="cap-hint">导入后先检查内容，再启用。技能不授予执行权限。</div>
         </div>
         <div class="cap-section" id="cap-agent-pane" hidden>
-          <div class="card-head"><div><h2>桌面操作 · 本机</h2><p>后台操作，不抢占鼠标。仅授权可信 Agent。</p></div><button type="button" class="secondary" id="cap-test">检查是否可用</button></div>
+          <div class="card-head"><div><h2>桌面操作授权 · 本机</h2><p>后台 AX 操控，按智能体独立开关。</p></div><button type="button" class="secondary" id="cap-test">检查是否可用</button></div>
           <div id="cap-grants" class="list cap-list"></div>
-          <div class="cap-hint">仅适用于已经允许访问本机及完整终端的 Agent。关闭这里不撤销其原有终端权限。</div>
           <p id="cap-test-status" class="cap-hint" role="status" hidden></p>
-        </div>
-        <details class="cap-section cap-advanced" id="cap-advanced">
-          <summary>高级 · 使用指南与开发者诊断</summary>
-          <div class="card-head"><div><h2>使用指南</h2><p>供 Agent 与开发者排查接入问题</p></div><button type="button" class="secondary" id="cap-copy-guide">复制指南</button></div>
-          <div id="cap-guide" class="cap-guide"></div>
-          <div class="cap-controls"><label for="cap-op">Cua Driver 操作</label><select id="cap-op" aria-label="操作 Schema"></select><button type="button" class="secondary" id="cap-schema">查看参数 Schema</button><button type="button" class="secondary" id="cap-playground">在原语验证中打开</button></div>
-          <pre id="cap-schema-output" class="pg-pre" hidden></pre>
           <pre id="cap-test-output" class="pg-pre" hidden></pre>
-        </details>
-        <div class="cap-section" id="cap-compat-pane" hidden>
-          <div class="card-head"><div><h2>客户端兼容性</h2><p>图片、文件与桌面操作的实际验收记录</p></div><button type="button" class="secondary" id="cap-copy-test">复制验收提示</button></div>
-          <div id="cap-compat" class="cap-table-wrap"></div>
-          <form id="cap-report" class="cap-report">
-            <label>Agent<select id="cap-report-actor" required></select></label>
-            <label>能力<select id="cap-report-kind"><option value="image">图片</option><option value="audio">音频</option><option value="resource">内嵌资源</option><option value="resource_link">资源链接</option><option value="json">结构化数据</option><option value="schema">工具说明</option><option value="computer_use">桌面操作</option></select></label>
-            <label>客户端实测<select id="cap-report-state"><option value="unknown">待验收</option><option value="verified">已验证</option><option value="unsupported">未透传 / 不支持</option></select></label>
-            <label class="cap-report-note">证据说明<input id="cap-report-note" maxlength="1024" placeholder="客户端、模型、测试现象"></label>
-            <button class="primary" type="submit" id="cap-report-save">保存验收</button>
-          </form>
         </div>
       </section>
-      <section id="desktop" class="panel" hidden>
-        <div class="ag-lead">
-          <span>内置工具 · 本机</span>
-          <div class="ag-lead-acts">
-            <button type="button" class="secondary" id="refresh-desktop-btn">↻ 刷新工具状态</button>
-          </div>
-        </div>
 
+      <section id="desktop" class="panel" hidden>
+        <div class="ag-lead"><span>内置工具 · 本机</span><div class="ag-lead-acts"><button type="button" class="secondary" id="refresh-desktop-btn">↻ 刷新状态</button></div></div>
         <div class="list" id="desktop-list"></div>
       </section>
-
-      <!-- ==================== VIEW 7: 5 PURE PRIMITIVES INSPECTOR ==================== -->
-      <section id="playground" class="panel" hidden>
-        <div class="ag-lead">
-          <span>网关响应测试（不代表客户端实际接收）</span>
-        </div>
-
-        <div class="playground-split">
-          <div class="list tool-catalog" id="mcp-tool-list"></div>
-          <div class="editor-card">
-            <div class="card-head">
-              <div>
-                <h2 id="pg-tool-title">exec</h2>
-                <p id="pg-tool-desc">原生登录 Shell 或程序执行。</p>
-              </div>
-              <span class="pill" id="pg-latency">就绪</span>
-            </div>
-            <form id="pg-form">
-              <label for="pg-args">输入参数 (JSON)</label>
-              <textarea id="pg-args" rows="6" spellcheck="false">{}</textarea>
-              <div class="client-actions" style="margin:8px 0 10px">
-                <button class="primary" type="submit" id="pg-submit">▶ 发送调用 ⌘↵</button>
-                <button type="button" class="secondary" id="pg-reset-sample">重置示例</button>
-                <button type="button" class="secondary" id="pg-copy-res">复制输出</button>
-              </div>
-            </form>
-            <pre id="pg-output" class="pg-pre" style="border-radius:8px">// 点击「发送调用」查看网关生成的 MCP 结果</pre>
-          </div>
-        </div>
-      </section>
-    </div>
-  </div>
-
-  <!-- ⌘K Global Command Palette -->
-  <div id="cmdk-backdrop" class="cmdk-backdrop" hidden>
-    <div class="cmdk-dialog" role="dialog" aria-modal="true" aria-label="快速搜索与执行">
-      <div class="cmdk-input-row">
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.25" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <input id="cmdk-input" type="text" autocomplete="off" placeholder="跳转页面、切换节点，或输入 &gt; 原生命令立即执行…">
-        <kbd id="cmdk-esc">ESC</kbd>
-      </div>
-      <div id="cmdk-results" class="cmdk-results"></div>
-    </div>
-  </div>
-
-  <div id="release-history-backdrop" class="cmdk-backdrop" hidden>
-    <div class="cmdk-dialog update-dialog" role="dialog" aria-modal="true" aria-label="更新历史">
-      <div class="update-head"><strong>更新历史</strong><select id="release-history-limit" aria-label="版本数量"><option value="10">最近 10 个版本</option><option value="20">最近 20 个版本</option><option value="50">最近 50 个版本</option><option value="100">最近 100 个版本</option></select></div>
-      <p class="hint" id="release-history-status"></p>
-      <div class="update-notes" id="release-history-content"></div>
-      <div class="update-actions"><button type="button" class="secondary" id="release-history-close">关闭</button></div>
     </div>
   </div>
 
   <div id="update-backdrop" class="cmdk-backdrop" hidden>
     <div class="cmdk-dialog update-dialog" role="dialog" aria-modal="true" aria-label="在线升级 Magterm">
-      <div class="update-head">
-        <strong id="update-modal-title">发现新版本</strong>
-        <span class="ag-ver" id="update-modal-ver"></span>
-      </div>
+      <div class="update-head"><strong id="update-modal-title">发现新版本</strong><span class="ag-ver" id="update-modal-ver"></span></div>
       <p class="hint" id="update-modal-meta" style="margin:6px 0 10px"></p>
       <div id="update-modal-notes" class="update-notes"></div>
-      <p class="hint" id="update-history-status" hidden></p>
       <div class="update-actions">
         <a id="update-modal-link" class="secondary" target="_blank" rel="noopener noreferrer" hidden>查看 Release ↗</a>
         <div class="update-actions-right">
@@ -944,20 +474,12 @@
 
   <div id="sudo-backdrop" class="cmdk-backdrop" hidden>
     <div id="sudo-dialog" class="cmdk-dialog update-dialog" role="dialog" aria-modal="true" aria-labelledby="sudo-title">
-      <div class="update-head">
-        <strong id="sudo-title">开启管理员权限</strong>
-        <span class="ag-ver" id="sudo-node"></span>
-      </div>
-      <p class="hint" id="sudo-description" style="margin:6px 0 10px">首次开启需验证一次管理员密码，验证通过后自动加密存入系统钥匙串，以后随手开关即可。</p>
+      <div class="update-head"><strong id="sudo-title">开启管理员权限</strong><span class="ag-ver" id="sudo-node"></span></div>
+      <p class="hint" style="margin:6px 0 10px">验证一次管理员密码后加密存入系统钥匙串，供后台非交互命令自动提权。</p>
       <form id="sudo-form">
         <input id="sudo-password" type="password" autocomplete="current-password" required placeholder="输入管理员密码" style="width:100%;margin-bottom:8px">
         <p class="hint" id="sudo-status" role="status" aria-live="polite" style="margin:0 0 10px"></p>
-        <div class="update-actions">
-          <div class="update-actions-right">
-            <button type="button" class="secondary" id="sudo-cancel">取消</button>
-            <button type="submit" class="primary" id="sudo-confirm">验证并开启</button>
-          </div>
-        </div>
+        <div class="update-actions"><div class="update-actions-right"><button type="button" class="secondary" id="sudo-cancel">取消</button><button type="submit" class="primary" id="sudo-confirm">验证并开启</button></div></div>
       </form>
     </div>
   </div>

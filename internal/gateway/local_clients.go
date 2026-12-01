@@ -62,7 +62,6 @@ func (s Server) localView(r *http.Request, v engine.LocalClient) LocalView {
 }
 
 func (s Server) registerLocalClients(mux *http.ServeMux) {
-	s.registerGeminiSetup(mux)
 	for _, action := range []string{"heartbeat", "close"} {
 		mux.HandleFunc("POST /api/v1/integrations/local/sessions/"+action, s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 			var req struct {

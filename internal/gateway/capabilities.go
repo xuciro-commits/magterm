@@ -18,7 +18,7 @@ import (
 	"magterm/internal/mcp"
 )
 
-const capabilityInstructions = "Magterm exposes five execution primitives. Call nodes with action=discover to list enabled node capabilities; nodes(action=describe, capability=ID, node=local, operation=TOOL) returns usage and parameter schemas. When Cua Driver is listed, use exec(capability=\"cua-driver\", operation=TOOL, arguments={...}) if proxy_allowed is true, or exec argv=[\"cua-driver\",\"list-tools\"] / describe TOOL otherwise. Use fresh AX element_token and delivery_mode=background without foreground escalation. Report image content based only on actual ImageContent blocks returned. " + browserGuide
+const capabilityInstructions = "Use nodes(action=discover|describe) for desktop/browser/MCP/skills discovery. Cua Driver prefers AX/background delivery. " + browserGuide
 
 type CapabilityDescriptor struct {
 	ID          string `json:"id"`
@@ -34,12 +34,6 @@ const browserGuide = "Browser Use: on the approved node use exec argv=[agent-bro
 var capabilityCatalog = []CapabilityDescriptor{
 	{"agent-browser", "Agent Browser", "cli", "浏览器操作、网页快照与登录会话", "agent-browser", browserGuide},
 	{"cua-driver", "Cua Driver", "mcp", "后台桌面操控、AX 控件树与单窗口截图", "cua-driver", "Native proxy: exec capability=cua-driver, operation=list_windows|get_window_state|click|type_text|press_key|set_value|invoke_menu|check_permissions|get_guide, arguments=JSON object. CLI fallback: exec argv=[\"cua-driver\",\"list-tools\"]; exec argv=[\"cua-driver\",\"describe\",\"get_window_state\"]; list_windows '{}' finds pid/window_id. get_window_state with include_screenshot=false returns AX tree; include_screenshot=true with screenshot_out_file writes a PNG readable via exec cat encoding=image. Use fresh element_token and delivery_mode=background."},
-	{"git", "Git", "cli", "版本控制", "git", "exec argv=[\"git\",\"status\",\"--short\"]"},
-	{"gh", "GitHub CLI", "cli", "GitHub 仓库与 PR", "gh", "exec argv=[\"gh\",\"--help\"]"},
-	{"go", "Go", "cli", "Go 构建与测试", "go", "exec argv=[\"go\",\"version\"]; go test ./..."},
-	{"node", "Node.js", "cli", "JavaScript 运行时", "node", "exec argv=[\"node\",\"--version\"]"},
-	{"docker", "Docker", "cli", "容器运行时", "docker", "exec argv=[\"docker\",\"--version\"]"},
-	{"rustc", "Rust", "cli", "Rust 编译器", "rustc", "exec argv=[\"rustc\",\"--version\"]"},
 }
 var cuaOperations = []string{"list_windows", "get_window_state", "click", "type_text", "press_key", "set_value", "invoke_menu", "check_permissions", "get_guide"}
 

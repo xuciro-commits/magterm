@@ -4,7 +4,7 @@ if (navigator.userAgent.includes("MagtermDesktop/1")) document.documentElement.c
 const $ = id => document.getElementById(id);
 
 let token = "", me = null, activeNode = "local";
-let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], tsInfo = null, sshHosts = [], desktopInfo = null;
+let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], sshHosts = [], desktopInfo = null;
 const sudoRequests = new Set();
 let sudoTarget = null;
 let clientsCache = [], tunnels = [], locals = [];
@@ -13,7 +13,6 @@ let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = nu
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
 let expandedAgents = new Set(), agentFoldOpen = false;
-const geminiSetupFeedback = new Map();
 
 const sessionKey = "magterm.console.session";
 const themeKey = "magterm.console.theme";
@@ -192,90 +191,72 @@ async function api(path, method = "GET", body) {
 
 /* ==================== NAVIGATION & BREADCRUMB ==================== */
 let currentPanel = "", currentView = "";
-function setNavDisclosure(button, open) {
-  button.setAttribute("aria-expanded", String(open));
-  const child = $(button.getAttribute("aria-controls"));
-  if (!child) return;
-  if (open) {
-    child.hidden = false;
-    void child.offsetHeight;
-    child.classList.add("open");
-  } else {
-    child.classList.remove("open");
-    child.hidden = true;
-  }
-}
-for (const b of document.querySelectorAll(".nav-disclosure")) b.onclick = () => setNavDisclosure(b,b.getAttribute("aria-expanded")!=="true");
+let configuredRelay = "", deviceSelection = "local", mintedPoly = null, activePolyTab = "sh_cmd";
+const deviceMetricsExpanded = new Set();
+
 function syncNavigation() {
   const navs = [...document.querySelectorAll(".nav[data-panel]")];
-  const matching = navs.filter(el=>el.dataset.panel===currentPanel);
-  const exact = matching.find(el=>currentView && el.dataset.view===currentView);
-  const selectedNav=exact || matching.find(el=>!el.dataset.view);
- const settingsPage=["playground","overview"].includes(currentPanel);
-  for(const el of navs){
-    const on=el===selectedNav;
-    el.classList.toggle("selected",on);
-    el.classList.toggle("nav-parent-active",!on&&el.dataset.navRoot==="true"&&(el.dataset.panel===currentPanel||(currentPanel==="desktop"&&el.dataset.panel==="capabilities")||(settingsPage&&el.dataset.panel==="gateway")||(currentPanel==="jobs"&&el.id==="activity-nav")));
-    if(on)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");
+  const matching = navs.filter(el => el.dataset.panel === currentPanel);
+  const selectedNav = matching.find(el => currentView && el.dataset.view === currentView) || matching.find(el => !el.dataset.view);
+  for (const el of navs) {
+    const on = el === selectedNav;
+    el.classList.toggle("selected", on);
+    el.classList.toggle("nav-parent-active", !on && el.dataset.navRoot === "true" && (
+      el.dataset.panel === currentPanel ||
+      (currentPanel === "desktop" && el.dataset.panel === "capabilities") ||
+      (currentPanel === "routing" && el.id === "activity-nav")
+    ));
+    if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
   }
-  if(!selectedNav)return;
-  $("crumb-group").textContent=selectedNav.dataset.group||"使用";
-  $("crumb-title").textContent=currentPanel==="workspaces"&&currentView==="directories"?"高级目录配置":selectedNav.dataset.crumb||selectedNav.textContent.trim();
-  // A direct link, shortcut or plugin route opens only the selected item's ancestors.
-  for(let el=selectedNav.parentElement;el;el=el.parentElement){
-    if(el.tagName==="DETAILS")el.open=true;
-    if(el.classList.contains("nav-children")&&el.id){
-      const toggle=document.querySelector('.nav-disclosure[aria-controls="'+el.id+'"]');
-      if(toggle)setNavDisclosure(toggle,true);
-    }
-  }
+  if (!selectedNav) return;
+  $("crumb-group").textContent = selectedNav.dataset.group || "工作台";
+  $("crumb-title").textContent = currentPanel === "workspaces" && currentView === "directories" ? "高级目录配置" : (selectedNav.dataset.crumb || selectedNav.textContent.trim());
 }
-const NODE_SCOPED_PANELS = new Set(["jobs", "overview", "playground"]);
+
 function triggerEnterMotion(el) {
   if (!el || el.hidden) return;
   el.classList.remove("mt-enter");
   void el.offsetWidth;
   el.classList.add("mt-enter");
 }
-function panel(name, view="") {
-  if (["clients", "gateway", "desktop", "capabilities","routing"].includes(name) && !me?.admin) {name="overview";view="";}
-  const prevPanel = currentPanel;
-  const prevView = currentView;
-  currentPanel=name;
-  currentView=name==="workspaces"?(view==="directories"?"directories":""):name==="capabilities"?(view||"mcp"):"";
+
+function panel(name, view = "") {
+  if (["clients", "gateway", "desktop", "capabilities", "routing"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
+  const prevPanel = currentPanel, prevView = currentView;
+  currentPanel = name;
+  currentView = name === "workspaces" ? (view === "directories" ? "directories" : "") : name === "capabilities" ? (view || "mcp") : "";
   for (const el of document.querySelectorAll(".panel")) {
     const show = el.id === name;
     el.hidden = !show;
     if (show && (prevPanel !== name || prevView !== currentView)) triggerEnterMotion(el);
   }
-  const showDirs = name==="workspaces" && currentView==="directories";
+  const showDirs = name === "workspaces" && currentView === "directories";
   $("terminal-nodes").hidden = showDirs;
   $("terminal-directories").hidden = !showDirs;
-  if (name === "workspaces" && prevView !== currentView) triggerEnterMotion(showDirs ? $("terminal-directories") : $("terminal-nodes"));
-  if(name==="capabilities")selectLibraryTab(currentView);
-  const sw = $("node-switcher-wrap");
-  if (sw) sw.hidden = !NODE_SCOPED_PANELS.has(name);
-  $("resource-tabs").hidden=!(name==="desktop"||name==="capabilities");
- $("activity-tabs").hidden=!(me?.admin&&(name==="routing"||name==="jobs")&&document.getElementById("routing"));
-
-  if(name==="gateway")refreshRelaySettings().catch(showError);
+  if (name === "capabilities") selectLibraryTab(currentView);
+  if ($("node-switcher-wrap")) $("node-switcher-wrap").hidden = name !== "jobs";
+  $("resource-tabs").hidden = !(name === "desktop" || name === "capabilities");
+  $("activity-tabs").hidden = !(me?.admin && (name === "routing" || name === "jobs") && document.getElementById("routing"));
+  if (name === "gateway") refreshRelaySettings().catch(showError);
   syncNavigation();
   clearError();
-  if (name === "workspaces" || name === "gateway") { refreshFleet(true).catch(() => {}); if (name === "workspaces" && currentView !== "directories") refreshNodeTelemetry(deviceSelection===relaySelectionID||deviceSelection.includes("/")?"":deviceSelection); }
-  if (name === "clients") {renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);refreshRoutedDevices().then(()=>{const selected=collectCheckedNodes($("new-grant-nodes"));renderGrantNodeCheckboxes($("new-grant-nodes"),selected);if(me?.admin)renderClients(clientsCache)});}
+  if (name === "workspaces" || name === "gateway") {
+    refreshFleet(true).catch(() => {});
+    if (name === "workspaces" && !showDirs) refreshNodeTelemetry(deviceSelection);
+  }
+  if (name === "clients") {
+    renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
+    if (me?.admin) renderClients(clientsCache);
+  }
   if (name === "desktop") refreshDesktop().catch(() => {});
   if (name === "capabilities") refreshCapabilities().catch(showError);
-  if (name === "playground") renderPlaygroundCatalog();
   window.magterm?.navigate(name);
 }
-for (const el of document.querySelectorAll(".nav[data-panel]")) el.onclick = () => {
-  panel(el.dataset.panel,el.dataset.view||"");
-  if(el.dataset.navRoot==="true"){
-    const b=el.parentElement.querySelector(".nav-disclosure");
-    if(b)setNavDisclosure(b,true);
-  }
-};
-$("daemon-pill").onclick = () => panel(me?.admin ? "gateway" : "overview");
+
+for (const el of document.querySelectorAll(".nav[data-panel]")) {
+  el.onclick = () => panel(el.dataset.panel, el.dataset.view || "");
+}
+$("daemon-pill").onclick = () => panel(me?.admin ? "gateway" : "jobs");
 $("goto-desktop-strip").onclick = () => panel("desktop");
 
 function syncActiveNodeChrome() {
@@ -283,12 +264,7 @@ function syncActiveNodeChrome() {
   const info = fleetNodes.find(n => n.name === activeNode);
   $("active-node-dot").className = "node-dot " + (!info || info.online ? (isRemote ? "remote" : "online") : "offline");
   $("daemon-pill").classList.toggle("is-remote", isRemote);
-  $("daemon-label").textContent = isRemote
-    ? ("当前设备 · " + (info?.label || activeNode))
-    : "本机服务运行中";
-  $("daemon-pill").title = isRemote
-    ? ("当前操作远端：" + (info?.ssh_target || info?.url || activeNode) + "（点击管理网关）")
-    : ("本机网关 " + (location.host || "127.0.0.1:18780") + "（点击查看远程入口）");
+  $("daemon-label").textContent = isRemote ? ("当前设备 · " + (info?.label || activeNode)) : "本机服务运行中";
   $("ws-layer-node").textContent = activeNode;
   $("remote-context-bar").hidden = !isRemote;
   if (isRemote) {
@@ -314,47 +290,28 @@ async function switchActiveNode(nextNode) {
     toast(activeNode === "local" ? "已切回本机 (local)" : ("已切换至节点：" + activeNode));
   } catch (e) { showError(e); }
 }
-
 $("active-node-select").onchange = e => switchActiveNode(e.target.value);
 $("switch-back-local").onclick = () => switchActiveNode("local");
 
 /* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
   window.magterm?.reset();
-  stopConnectionEvents(); connectionSeen=0; tunnelStale=localStale=true; observations={}; protocols={};
+  stopConnectionEvents(); connectionSeen = 0; tunnelStale = localStale = true; observations = {}; protocols = {};
   rememberToken("");
   closeEditClient();
   closeRotate();
   resetWorkspaceEditor();
-  wizardAttempt++;if($("node-editor-card").open)$("node-editor-card").close();
-  resetNodeEditor();
-  detailName = "";
-  expandedAgents.clear();
-  tunnels = []; locals = []; clientsCache = []; fleetNodes = [];
-  activeNode = "local";
-  gatewayPending.clear();deviceMetricsExpanded.clear();collapsedGateways.clear();treeRenderKey="";deviceSelection="local";routedDevices=[];topologyErrors={};relayGroups={};configuredRelay="";relayStatus=null;clearInviteResult();
-  token = ""; me = null;
+  if ($("node-editor-card").open) $("node-editor-card").close();
   stopJobSSE();
-  selected = ""; offset = 0;
+  token = ""; me = null; activeNode = "local"; selected = ""; offset = 0;
+  $("detail").hidden = true;
   $("console").hidden = true;
   $("login").hidden = false;
-  $("identity").textContent = "";
-  $("token").value = "";
+  $("token").focus();
 }
 $("logout").onclick = logout;
-
-$("copy-cli-cmd").onclick = async () => {
-  try { await navigator.clipboard.writeText("magterm token"); toast("已复制：magterm token"); } catch {}
-};
-$("paste-token-btn").onclick = async () => {
-  try {
-    const t = (await navigator.clipboard.readText()).trim();
-    if (t) { $("token").value = t; $("token").focus(); }
-  } catch {}
-};
 $("toggle-token-vis").onclick = () => {
-  const inp = $("token");
-  const next = inp.type === "password" ? "text" : "password";
+  const inp = $("token"), next = inp.type === "password" ? "text" : "password";
   inp.type = next;
   $("toggle-token-vis").textContent = next === "password" ? "显示明文" : "隐藏明文";
 };
@@ -371,28 +328,25 @@ function renderBrowserConsole(status) {
 }
 async function refreshBrowserConsole() {
   if (!me?.admin) return;
-  try { renderBrowserConsole(await api("/web-console")); }
-  catch(e) { if(e.status===404)renderBrowserConsole(null); }
+  try { renderBrowserConsole(await api("/web-console")); } catch (e) { if (e.status === 404) renderBrowserConsole(null); }
 }
-$("web-console-toggle")?.addEventListener("click",async () => {
+$("web-console-toggle")?.addEventListener("click", async () => {
   if (!me?.admin || !browserConsoleStatus) return;
-  const button=$("web-console-toggle");button.disabled=true;
+  const button = $("web-console-toggle"); button.disabled = true;
   try {
-    const status=await api("/web-console","PUT",{enabled:!browserConsoleStatus.enabled});
+    const status = await api("/web-console", "PUT", { enabled: !browserConsoleStatus.enabled });
     renderBrowserConsole(status);
     if (!status.enabled && !document.documentElement.classList.contains("native-desktop")) location.replace("about:blank");
-  } catch(e) {showError(e);}
-  finally {button.disabled=false;}
+  } catch (e) { showError(e); } finally { button.disabled = false; }
 });
-$("web-console-link")?.addEventListener("click",e=>{
-  const bridge=window.webkit?.messageHandlers?.magtermOpenBrowser;
-  if (bridge) {e.preventDefault();bridge.postMessage(true);}
+$("web-console-link")?.addEventListener("click", e => {
+  const bridge = window.webkit?.messageHandlers?.magtermOpenBrowser;
+  if (bridge) { e.preventDefault(); bridge.postMessage(true); }
 });
 
 async function loginWith(value, restoring = false) {
   const form = $("login-form"), button = form.querySelector("button");
-  button.disabled = true;
-  $("token").disabled = true;
+  button.disabled = true; $("token").disabled = true;
   $("login-error").textContent = restoring ? "正在恢复会话…" : "";
   token = value;
   try {
@@ -403,28 +357,28 @@ async function loginWith(value, restoring = false) {
     $("console").hidden = false;
     $("identity").textContent = me.admin ? "本机管理员" : me.name;
     if (me.version) {
-      $("version-badge").textContent = "v" + me.version;
-      $("footer-ver").textContent = "v" + me.version;
+      if ($("version-badge")) $("version-badge").textContent = "v" + me.version;
+      if ($("footer-ver")) $("footer-ver").textContent = "v" + me.version;
     }
-    $("stat-shell").textContent = (me.shell || "/bin/zsh").split("/").pop();
     const scopedPort = me.scoped_mcp_port || 18781;
-    $("admin-listen-url").textContent = location.host;
-    $("scoped-mcp-url").textContent = "127.0.0.1:" + scopedPort + "/mcp";
-    $("ts-scoped-port").textContent = ":" + scopedPort + "/mcp";
-    $("stat-ingress-sub").textContent = (me.allow_remote ? "已开内网监听" : "管理口仅本机回环") + " · 受限口 :" + scopedPort;
+    if ($("scoped-mcp-url")) $("scoped-mcp-url").textContent = "127.0.0.1:" + scopedPort + "/mcp";
     for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.admin;
     syncActiveNodeChrome();
-    panel(me.admin ? "clients" : "overview");
-    if (me.admin) {refreshBrowserConsole(); startConnectionEvents();checkForUpdates(false).catch(()=>{});}
-    if (me.admin) window.magterm?.load(api, panel).catch(e => console.error("插件加载失败",e));
+    panel(me.admin ? "clients" : "jobs");
+    if (me.admin) {
+      refreshBrowserConsole();
+      refreshRelaySettings().catch(() => {});
+      startConnectionEvents();
+      checkForUpdates(false).catch(() => {});
+      window.magterm?.load(api, panel).catch(() => {});
+    }
   } catch (err) {
     if (!restoring || err.status === 401 || err.status === 403) logout();
     else { token = ""; me = null; }
     $("login-error").textContent = err.message;
     return;
   } finally {
-    button.disabled = false;
-    $("token").disabled = false;
+    button.disabled = false; $("token").disabled = false;
   }
   try {
     await refresh(true);
@@ -437,17 +391,11 @@ $("login-form").onsubmit = e => {
   const value = $("token").value.trim();
   if (value) loginWith(value);
 };
-
-$("goto-all-jobs").onclick = () => panel("jobs");
-$("stat-session-card").onclick = () => panel("jobs");
-$("stat-client-card").onclick = () => { if (me?.admin) panel("clients"); };
-$("stat-node-card").onclick = () => panel("workspaces");
-$("stat-ingress-card").onclick = () => { if (me?.admin) panel("gateway"); };
 $("refresh").onclick = async () => {
- try {
-  await Promise.all([refresh(true),me?.admin?checkForUpdates(true):Promise.resolve()]);
-  if(!me?.admin)toast("状态已刷新");
- }catch(e){showError(e)}
+  try {
+    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve()]);
+    if (!me?.admin) toast("状态已刷新");
+  } catch (e) { showError(e); }
 };
 $("refresh-env-btn").onclick = async () => {
   try {
@@ -462,40 +410,15 @@ $("copy-scoped-endpoint").onclick = async () => {
   } catch {}
 };
 
-/* ==================== COMMAND PARSER & WORKSPACES ==================== */
-function tokenizeArgv(input) {
-  const out = [];
-  let cur = "", quote = "", esc = false;
-  for (const ch of input.trim()) {
-    if (esc) { cur += ch; esc = false; continue; }
-    if (ch === "\\" && quote !== "'") { esc = true; continue; }
-    if (quote) { if (ch === quote) quote = ""; else cur += ch; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ""; } continue; }
-    cur += ch;
-  }
-  if (quote) throw new Error("参数引号未闭合");
-  if (cur) out.push(cur);
-  return out;
-}
-
-function parseCommandInput(raw, uiMode) {
-  const trimmed = raw.trim();
-  if (!trimmed) throw new Error("请输入命令");
-  if (uiMode === "argv") return { mode: "exec", argv: tokenizeArgv(trimmed) };
-  if (uiMode === "pty") return { mode: "pty", command: trimmed };
-  if (uiMode === "stream") return { mode: "stream", command: trimmed };
-  return { mode: "exec", command: trimmed };
-}
-
+/* ==================== FLEET NODES, TELEMETRY & 1-STEP ONBOARDING ==================== */
 function fillSelect(el, allowAllLabel) {
   if (!el) return;
   const current = el.value;
   el.replaceChildren();
   if (allowAllLabel) {
-    const allOpt = node("option", allowAllLabel);
-    allOpt.value = "";
-    el.append(allOpt);
+    const all = node("option", allowAllLabel);
+    all.value = "";
+    el.append(all);
   }
   for (const w of workspaces) {
     const o = node("option", w.name + " · " + w.root);
@@ -506,141 +429,30 @@ function fillSelect(el, allowAllLabel) {
   else if (!allowAllLabel && workspaces[0]) el.value = workspaces[0].name;
 }
 
-function currentWorkspace() {
-  return workspaces.find(w => w.name === $("workspace").value);
-}
-
-function policy() {
-  const w = currentWorkspace();
-  const modeSel = $("mode");
-  if (!w) {
-    $("policy").textContent = "请先在「节点与目录」中添加工作区目录。";
-    return;
-  }
-  for (const opt of modeSel.options) {
-    if (opt.value !== "argv") opt.disabled = !w.shell;
-  }
-  if (!w.shell) {
-    modeSel.value = "argv";
-    $("launcher-mode-pill").textContent = "白名单程序";
-    $("policy").textContent = "当前目录仅开放白名单程序：" + ((w.programs || []).join(", ") || "无");
-  } else {
-    const labels = { shell: "Exec", pty: "PTY", stream: "Stream", argv: "Argv" };
-    $("launcher-mode-pill").textContent = labels[modeSel.value] || "Exec";
-    $("policy").textContent = "目录根路径：" + w.root + " · 自动继承登录 Shell 环境";
-  }
-}
-$("workspace").onchange = policy;
-$("mode").onchange = policy;
-$("command").addEventListener("keydown", e => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-    e.preventDefault();
-    $("execute-form").requestSubmit();
-  }
-});
-
-/* ==================== FLEET NODES, SSH DISCOVERY & TAILSCALE ==================== */
 function populateNodeSelects() {
   const sel = $("active-node-select");
   const prev = activeNode;
   sel.replaceChildren();
   const list = fleetNodes.length ? fleetNodes : [{ name: "local", label: "本机 (local)", is_local: true, online: true }];
   for (const n of list) {
-    const tag = n.is_local ? "本机 (local)" : ((n.label || n.name) + (n.online ? " · " + n.latency_ms + "ms" : " · 离线"));
-    const opt = node("option", tag);
+    const opt = node("option", n.is_local ? "本机 (local)" : ((n.label || n.name) + (n.online ? " · " + n.latency_ms + "ms" : " · 离线")));
     opt.value = n.name;
     sel.append(opt);
   }
   sel.value = list.some(n => n.name === prev) ? prev : "local";
   activeNode = sel.value;
   syncActiveNodeChrome();
-
   const onlineCount = list.filter(n => n.online).length;
   $("badge-infra").textContent = list.length;
-  $("stat-nodes").textContent = onlineCount + " / " + list.length;
-  const remotes = list.filter(n => !n.is_local && n.online);
-  $("stat-nodes-sub").textContent = remotes.length
-    ? ("本机 + " + remotes.map(r => r.name + "(" + r.latency_ms + "ms)").join(", "))
-    : "本机直连 · 可免装服务挂载远端 SSH";
+  if ($("device-summary")) $("device-summary").textContent = onlineCount + " / " + list.length + " 在线";
 }
 
-function renderTailscaleCard() {
-  if (!tsInfo) return;
-  const badge = $("ts-state-badge");
-  const port = tsInfo.scoped_mcp_port || me?.scoped_mcp_port || 18781;
-  $("ts-funnel-cmd").textContent = tsInfo.funnel_command || ("tailscale funnel --bg http://127.0.0.1:" + port);
-  $("ts-aperture-pre").textContent = JSON.stringify(tsInfo.aperture_config || {}, null, 2);
-
-  if (!tsInfo.installed) {
-    badge.textContent = "未安装 Tailscale";
-    badge.className = "tag";
-  } else if (tsInfo.backend_state === "Running") {
-    badge.textContent = "Tailnet 在线 · " + (tsInfo.self_dns_name || tsInfo.self_ips?.[0] || "");
-    badge.className = "tag active";
-  } else {
-    badge.textContent = tsInfo.backend_state || "未连接";
-    badge.className = "tag";
-  }
-
-  const peersWrap = $("ts-peers-wrap"), peersList = $("ts-peers-list");
-  peersList.replaceChildren();
-  const peers = tsInfo.peers || [];
-  peersWrap.hidden = peers.length === 0;
-  for (const p of peers) {
-    const ip = p.ips?.[0] || p.dns_name || p.host_name;
-    const chip = node("button", (p.online ? "● " : "○ ") + (p.host_name || ip) + " (" + ip + ")", "chip-btn");
-    chip.type = "button";
-    chip.onclick = () => {
-      panel("workspaces");
-      openDeviceWizard();
-      selectNodeMode("reliable_ssh");
-      showWizardStep(4);
-      $("node-name").value = (p.host_name || "remote").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-      $("node-label").value = p.host_name || ip;
-      $("node-ssh-target").value = p.dns_name || ip;
-    };
-    peersList.append(chip);
-  }
+function deviceGrantNames() {
+  return [...new Set(["local", ...fleetNodes.filter(n => !n.is_local).map(n => n.name)])];
 }
-
-function renderSSHHostCandidates() {
-  const wrap = $("ssh-hosts-wrap"), box = $("ssh-hosts-list");
-  if (!wrap || !box) return;
-  box.replaceChildren();
-  const existingTargets = new Set(fleetNodes.map(n => n.ssh_target || n.name));
-  const candidates = (sshHosts || []).filter(h => !existingTargets.has(h.alias) && !existingTargets.has(h.target));
-  wrap.hidden = candidates.length === 0 || !!$("node-parent-gateway").value || !["ssh","reliable_ssh","gateway_setup"].includes(nodeFormMode);
-  for (const h of candidates) {
-    const label = h.alias + (h.hostname && h.hostname !== h.alias ? " (" + (h.user ? h.user + "@" : "") + h.hostname + ")" : "");
-    const chip = node("button", "+ " + label, "chip-btn");
-    chip.type = "button";
-    chip.onclick = () => {
-      if(nodeFormMode!=="gateway_setup")selectNodeMode("reliable_ssh");
-      $("node-name").value = h.alias.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 48);
-      $("node-label").value = h.alias + (h.source === "tailscale" ? " (Tailscale)" : "");
-      $("node-ssh-target").value = h.alias;
-      $("node-ssh-port").value = h.port || 0;
-    };
-    box.append(chip);
-  }
-}
-
-const connStateText = s => ({
-  ready: "复用就绪", connecting: "握手中", reconnecting: "自动重连中", offline: "离线", idle: "待命"
-}[s] || s);
 
 let nodeTelemetry = {};
 const nodeTelemetryLoading = new Set();
-
-function fmtMemGB(mb) {
-  if (!mb || mb <= 0) return "0 GB";
-  return (mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + " GB" : mb + " MB");
-}
-
-function fmtDisk(gb) {
-  if (!gb || gb <= 0) return "0 GB";
-  return gb >= 1000 ? (gb / 1024).toFixed(1) + " TB" : (gb >= 100 ? Math.round(gb) : gb.toFixed(1)) + " GB";
-}
 
 function fmtSampleAge(ts) {
   if (!ts) return "未采样";
@@ -648,435 +460,183 @@ function fmtSampleAge(ts) {
   if (sec < 15) return "刚刚";
   if (sec < 60) return sec + " 秒前";
   const min = Math.floor(sec / 60);
-  if (min < 60) return min + " 分钟前";
-  return Math.floor(min / 60) + " 小时前";
+  return min < 60 ? (min + " 分钟前") : (Math.floor(min / 60) + " 小时前");
+}
+function shortCPUName(m) {
+  if (!m) return "";
+  return m.replace(/\(R\)|\(TM\)|CPU|Processor/gi, "").replace(/\s+/g, " ").trim().slice(0, 22);
+}
+function shortOSName(osVer, rt) {
+  const raw = (osVer || rt?.os || "").toLowerCase();
+  if (raw.includes("macos") || raw.includes("darwin")) return { text: osVer || "macOS", cls: "nb-mac" };
+  if (raw.includes("linux") || raw.includes("ubuntu") || raw.includes("debian")) return { text: osVer || "Linux", cls: "nb-linux" };
+  return { text: osVer || rt?.os || "", cls: "" };
+}
+function fmtCompactSize(mb) {
+  if (!mb || mb <= 0) return "0G";
+  return mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + "G" : mb + "M";
+}
+function fmtCompactDisk(gb) {
+  if (!gb || gb <= 0) return "0G";
+  return gb >= 1000 ? (gb / 1024).toFixed(1) + "T" : Math.round(gb) + "G";
+}
+function fmtNetRate(bps) {
+  if (!bps || bps < 1024) return "0 KB/s";
+  if (bps >= 1048576) return (bps / 1048576).toFixed(1) + " MB/s";
+  return Math.round(bps / 1024) + " KB/s";
+}
+function makeInlineStat(label, value, valCls = "") {
+  const el = node("div", undefined, "node-stat");
+  el.append(node("span", label, "node-stat-k"), node("span", value, "node-stat-v " + valCls));
+  return el;
+}
+function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
+  const el = node("div", undefined, "node-metric" + (muted ? " muted" : ""));
+  const top = node("div", undefined, "node-metric-top");
+  const left = node("span", label, "node-metric-k");
+  if (subText) left.append(node("small", " " + subText));
+  top.append(left, node("span", pctText, "node-metric-v"));
+  const track = node("div", undefined, "node-bar-track");
+  const fill = node("div", undefined, "node-bar-fill " + barCls);
+  fill.style.width = (pct != null ? Math.max(2, Math.min(100, pct)) : 0) + "%";
+  track.append(fill);
+  el.append(top, track);
+  return el;
 }
 
 async function refreshNodeTelemetry(singleNode = "") {
-  if (singleNode) {
-    nodeTelemetryLoading.add(singleNode);
-    renderNodesMatrix();
-  } else {
-    for (const n of fleetNodes.filter(n=>!isGateway(n)&&!isCallback(n))) nodeTelemetryLoading.add(n.name);
-    renderNodesMatrix();
-  }
+  if (singleNode) nodeTelemetryLoading.add(singleNode);
+  else for (const n of fleetNodes) nodeTelemetryLoading.add(n.name);
+  renderNodesMatrix();
   try {
     const q = singleNode ? ("?node=" + encodeURIComponent(singleNode)) : "";
     const data = await api("/nodes/telemetry" + q);
-    if (data && typeof data === "object") {
-      Object.assign(nodeTelemetry, data);
-    }
-  } catch (e) {
-    if (singleNode) showError(e);
-  } finally {
+    Object.assign(nodeTelemetry, data || {});
+  } catch {} finally {
     if (singleNode) nodeTelemetryLoading.delete(singleNode);
     else nodeTelemetryLoading.clear();
     renderNodesMatrix();
   }
 }
 
-function shortCPUName(model) {
-  if (!model) return "";
-  return model
-    .replace(/Intel\(R\)\s*/gi, "")
-    .replace(/AMD\s+/i, "")
-    .replace(/Qualcomm Technologies,\s*Inc\.\s*/i, "")
-    .replace(/\s+CPU\s*@.*$/i, "")
-    .replace(/\(TM\)/gi, "")
-    .replace(/\/AP-[A-Z0-9-]+$/i, "")
-    .trim();
-}
-
-function shortOSName(osVer, rt) {
-  const raw = osVer || (rt ? (rt.os + "/" + rt.arch) : "");
-  if (!raw) return { text: "", cls: "nb-other" };
-  const low = raw.toLowerCase();
-  if (low.includes("macos") || low.includes("darwin")) {
-    return { text: raw.replace(/^darwin\//i, "macOS "), cls: "nb-macos" };
+function renderDeviceTree() {
+  const box = $("device-tree");
+  if (!box) return;
+  box.replaceChildren();
+  const q = ($("device-search")?.value || "").trim().toLowerCase();
+  const list = fleetNodes.filter(n => !q || (n.name + " " + (n.label || "") + " " + (n.ssh_target || "") + " " + (n.url || "")).toLowerCase().includes(q));
+  if (!list.some(n => n.name === deviceSelection) && list[0]) deviceSelection = list[0].name;
+  for (const n of list) {
+    const btn = node("button", undefined, "device-tree-row" + (deviceSelection === n.name ? " selected" : ""));
+    btn.type = "button";
+    btn.dataset.device = n.name;
+    btn.append(
+      node("span", n.label || n.name, "device-tree-name"),
+      node("span", n.online ? "在线" : "离线", "device-tree-state" + (n.online ? " online" : ""))
+    );
+    btn.onclick = () => {
+      deviceSelection = n.name;
+      renderNodesMatrix();
+      if (!nodeTelemetry[n.name] && n.online) refreshNodeTelemetry(n.name);
+    };
+    box.append(btn);
   }
-  if (low.includes("openwrt")) {
-    return { text: raw.replace(/-SNAPSHOT/i, ""), cls: "nb-openwrt" };
-  }
-  if (low.includes("debian")) {
-    const m = raw.match(/Debian[^0-9]*(\d+)/i);
-    return { text: m ? ("Debian " + m[1]) : "Debian", cls: "nb-linux" };
-  }
-  if (low.includes("ubuntu")) {
-    const m = raw.match(/Ubuntu\s*([0-9.]+)/i);
-    return { text: m ? ("Ubuntu " + m[1]) : "Ubuntu", cls: "nb-linux" };
-  }
-  if (low.includes("linux")) {
-    return { text: raw.replace(/GNU\/Linux\s*/i, ""), cls: "nb-linux" };
-  }
-  return { text: raw, cls: "nb-other" };
+  if (!list.length) box.append(node("p", "未找到匹配设备", "device-tree-empty"));
 }
+$("device-search").oninput = renderDeviceTree;
+$("device-details-back").onclick = () => panel("workspaces");
 
-function fmtCompactSize(mb) {
-  if (mb == null || mb < 0) return "";
-  if (mb === 0) return "0M";
-  if (mb >= 1024) {
-    const gb = mb / 1024;
-    return (gb >= 10 ? Math.round(gb) : gb.toFixed(1)) + "G";
-  }
-  return Math.round(mb) + "M";
-}
-
-function fmtCompactDisk(gb) {
-  if (gb == null || gb < 0) return "";
-  if (gb === 0) return "0G";
-  if (gb >= 1000) return (gb / 1024).toFixed(1) + "T";
-  return (gb >= 100 ? Math.round(gb) : gb.toFixed(1)) + "G";
-}
-
-function fmtNetRate(bps) {
-  if (!Number.isFinite(bps) || bps < 0) return "—";
-  if (bps < 1024) return Math.round(bps) + " B/s";
-  if (bps < 1024 * 1024) {
-    const k = bps / 1024;
-    return (k >= 100 ? Math.round(k) : k.toFixed(1)) + " KB/s";
-  }
-  const m = bps / (1024 * 1024);
-  return (m >= 100 ? Math.round(m) : m.toFixed(1)) + " MB/s";
-}
-
-function makeInlineStat(label, value, valCls = "") {
-  const wrap = node("div", undefined, "node-stat");
-  wrap.append(node("span", label, "node-stat-lbl"));
-  wrap.append(node("span", value, "node-stat-val" + (valCls ? " " + valCls : "")));
-  return wrap;
-}
-
-function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
-  const wrap = node("div", undefined, "node-m");
-  wrap.append(node("span", label, "node-m-lbl"));
-  const body = node("div", undefined, "node-m-body");
-  const cap = node("div", undefined, "node-m-cap" + (muted ? " muted" : ""));
-  cap.append(node("span", subText || ""));
-  if (pctText) cap.append(node("b", pctText));
-  body.append(cap);
-  const sev = (pct != null && pct >= 92) ? " crit" : (pct != null && pct >= 80) ? " warn" : "";
-  const bar = node("div", undefined, "node-bar " + barCls + sev);
-  const fill = document.createElement("i");
-  fill.style.width = (muted || pct == null ? 0 : Math.min(100, Math.max(3, pct))) + "%";
-  bar.append(fill);
-  body.append(bar);
-  wrap.append(body);
-  return wrap;
-}
-
-// The gateway owns its terminal directory; this is not a local MCP grant.
-const deviceMetricsExpanded=new Set();
-const gatewayPending = new Set();
-const collapsedGateways=new Set();
-const relaySelectionID="@public-relay";
-function relayHost(addr){try{return new URL(addr).host}catch{return addr.split("#")[0]}}
-function selectRegisteredRelay(addr,online=true){configuredRelay=addr;relayStatus={address:addr,state:online?"online":"unknown",online};deviceSelection=relaySelectionID;collapsedGateways.delete(relaySelectionID);renderNodesMatrix()}
-function openRelayInvite(){if(!configuredRelay||!relayStatus?.online||wizardDialog.open)return;openDeviceWizard();setWizardRoute("relay");showWizardStep(1)}
-function renderRelayDetail(box){
- const card=node("article",undefined,"node-card");
- const head=node("div",undefined,"node-card-head");
- const id=node("div",undefined,"node-card-id");
- const icon=node("div",undefined,"node-card-ic");icon.textContent="↔";
- const titles=node("div",undefined,"node-card-titles");
- titles.append(node("div","公网中继 · "+relayHost(configuredRelay),"node-card-name"),node("div","纯 HTTPS 中继 · 不提供终端执行","node-card-sub"));id.append(icon,titles);
- const right=node("div",undefined,"node-card-head-right");
- const state=node("span",undefined,"node-conn-pill "+(relayStatus?.online?"on":""));
- state.append(node("i",undefined,"node-dot "+(relayStatus?.online?"online":"offline")),node("span",relayStatus?.online?("在线"+(Number.isFinite(relayStatus.latency_ms)?" · "+relayStatus.latency_ms+"ms":"")):deviceStatus(relayStatus||{state:"unknown"})));right.append(state);head.append(id,right);card.append(head);
- card.append(node("p",configuredRelay.split("#")[0],"ag-ver"),node("p",relayStatus?.version?"Magterm Relay v"+relayStatus.version:relayStatus?.message||"等待连接状态刷新","ag-ver"),node("p","通过此中继连接的设备："+fleetNodes.filter(n=>relayGroups[n.name]===configuredRelay).length,"ag-ver"));
- const acts=node("div",undefined,"cap-controls");
- const refresh=node("button","检查连接","secondary");refresh.type="button";refresh.onclick=async()=>{refresh.disabled=true;try{const v=await api("/device-relay");if(v.address===configuredRelay)relayStatus=v;renderNodesMatrix()}catch(e){showError(e)}finally{refresh.disabled=false}};acts.append(refresh);
- if(me?.admin){
-  const add=node("button","＋ 邀请设备","primary");add.type="button";add.disabled=!relayStatus?.online;add.onclick=openRelayInvite;acts.append(add);
-  const remove=node("button","取消登记","quiet");remove.type="button";remove.onclick=async()=>{if(!confirm("取消登记此公网中继？不会停止服务器，也不会删除现有设备。"))return;try{await api("/device-relay","PUT",{address:""});configuredRelay="";relayStatus=null;deviceSelection="local";renderNodesMatrix();await refreshFleet(false)}catch(e){showError(e)}};acts.append(remove)
- }
- card.append(acts);box.append(card);
-}
-let treeRenderKey="";
-function deviceStatus(n){return n.online?"在线":n.state==="auth_error"?"认证失败":n.state==="unknown"||n.conn_state==="unknown"?"待刷新":"离线"}
-const isGateway = n => !n.is_local && !["ssh","reliable_ssh","callback_terminal"].includes(n.mode);
-const isCallback=n=>["callback_terminal","callback_gateway"].includes(n.mode);
-let routedDevices=[],deviceSelection="local",topologyErrors={},relayGroups={},configuredRelay="",relayStatus=null;
-function deviceGrantNames(){return [...new Set(["local",...fleetNodes.filter(n=>!n.is_local).map(n=>n.name),...routedDevices.map(n=>n.name)])]}
-function applyTopology(t){
- fleetNodes=t.devices||[];routedDevices=t.routed||[];topologyErrors=t.errors||{};relayGroups=t.relay_by_node||{};configuredRelay=t.configured_relay||"";relayStatus=t.relay_status?.address===configuredRelay?t.relay_status:null;
-}
-async function refreshRoutedDevices(){try{applyTopology(await api("/topology"));renderNodesMatrix()}catch{}}
-
-const gatewayPath = n => "/nodes/"+encodeURIComponent(n)+"/children";
-
-async function loadGatewayChildren(name){
- if(gatewayPending.has(name))return;
- gatewayPending.add(name);renderNodesMatrix();
- try{applyTopology(await api("/topology"))}catch(e){showError(e)}
- finally{gatewayPending.delete(name);renderNodesMatrix()}
-}
-function startAddChild(g) {
- openDeviceWizard(g.name);
-}
-function childInfo(v){const [parent,name]=v.name.split("/");const g=fleetNodes.find(n=>n.name===parent);const prefix=(g?.label||parent)+" / ";return {...v,name,label:v.label?.startsWith(prefix)?v.label.slice(prefix.length):v.label,parent,route:v.name}}
-function treeRow(n,depth=0,parent=null){
- const id=n.route||n.name;
- const row=node("button",undefined,"device-tree-row"+(deviceSelection===id?" selected":""));
- row.type="button";row.dataset.device=id;row.style.paddingLeft=(8+depth*18)+"px";
- if(parent)row.dataset.child=n.name;
- row.setAttribute("aria-pressed",String(deviceSelection===id));
- const g=isGateway(n)&&!parent;
- const kind=node("span",undefined,"device-tree-icon");
- kind.innerHTML=g?'<svg viewBox="0 0 20 20" fill="none"><rect x="7" y="2.5" width="6" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M10 7.5v4M4 15v-3.5h12V15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="1.5" y="15" width="5" height="3" rx=".8" stroke="currentColor"/><rect x="13.5" y="15" width="5" height="3" rx=".8" stroke="currentColor"/></svg>':n.is_local?'<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>':'<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M6 8h.01M6 12h.01M9 8h5M9 12h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
- const label=node("span",n.label||n.name,"device-tree-name");
- label.title=n.label||n.name;
- const state=node("span",deviceStatus(n),"device-tree-state "+(n.online?"online":n.state==="auth_error"?"error":""));
- state.title=n.message||deviceStatus(n);
- row.append(kind,label,state);
- row.onclick=()=>{deviceSelection=id;renderNodesMatrix();if(n.mode!=="public_relay"&&!parent&&n.online&&!nodeTelemetry[n.name]&&!nodeTelemetryLoading.has(n.name))refreshNodeTelemetry(n.name);if(g&&n.mode!=="public_relay")refreshPendingInvites().catch(()=>{})};
- return row;
-}
-function renderDeviceTree(){
- const box=$("device-tree");
- const q=$("device-search").value.trim().toLowerCase();
- const match=n=>!q||((n.label||"")+" "+n.name).toLowerCase().includes(q);
- const children=routedDevices.map(childInfo);
- const roots=[...fleetNodes].sort((a,b)=>Number(b.is_local)-Number(a.is_local)||a.name.localeCompare(b.name));
- if(!(configuredRelay&&deviceSelection===relaySelectionID)&&![...roots,...routedDevices].some(n=>n.name===deviceSelection))deviceSelection=roots[0]?.name||routedDevices[0]?.name||"local";
- const statusFields=n=>[n.name,n.identity,n.label,n.mode,n.online,n.state,n.conn_state,n.message,n.lifetime,n.assist_until];
- const key=JSON.stringify([roots.map(statusFields),routedDevices.map(statusFields),relayGroups,configuredRelay,relayStatus?.state,relayStatus?.online,topologyErrors,[...collapsedGateways],deviceSelection,q,!!me?.admin]);
- const count=roots.length+routedDevices.length,online=[...roots,...routedDevices].filter(n=>n.online).length;
- $("device-summary").textContent=count+" 台设备 · "+online+" 台在线"+(configuredRelay?" · 1 个公网中继":"");
- if(key===treeRenderKey)return;
- treeRenderKey=key;
- const focused=box.contains(document.activeElement)?{device:document.activeElement.dataset.device,fold:document.activeElement.dataset.fold}:null;
- box.replaceChildren();
- let visibleCount=0;
- const rootGroup=node("div","直接连接","device-tree-heading");
- box.append(rootGroup);
- const byRelay=new Map();
- for(const n of roots){
-  const relay=relayGroups[n.name];
-  if(relay){if(!byRelay.has(relay))byRelay.set(relay,[]);byRelay.get(relay).push(n);continue}
-  appendRoot(n,0);
- }
- if(configuredRelay&&!byRelay.has(configuredRelay))byRelay.set(configuredRelay,[]);
- for(const [addr,items] of byRelay){
-  if(addr===configuredRelay){
-   const carrier={name:relaySelectionID,label:"公网中继 · "+relayHost(addr),mode:"public_relay",online:!!relayStatus?.online,state:relayStatus?.state||"unknown",message:relayStatus?.message};
-   const matches=match(carrier)||items.some(match)||items.some(n=>children.some(c=>c.parent===n.name&&match(c)));
-   if(!matches)continue;
-   visibleCount++;
-   box.append(node("div","公网网关","device-tree-heading"));
-   const row=treeRow(carrier,0);
-   row.dataset.relay="configured";box.append(row);
-   const expanded=q||!collapsedGateways.has(relaySelectionID);
-   const fold=node("button",expanded?"▾":"▸","device-fold");
-   fold.type="button";fold.dataset.fold=relaySelectionID;fold.setAttribute("aria-expanded",String(!!expanded));fold.setAttribute("aria-label",(expanded?"收起":"展开")+" 公网中继");fold.disabled=!!q;
-   fold.onclick=()=>{if(collapsedGateways.has(relaySelectionID))collapsedGateways.delete(relaySelectionID);else collapsedGateways.add(relaySelectionID);renderDeviceTree()};
-   const wrap=node("div",undefined,"device-gateway-row");row.replaceWith(wrap);wrap.append(fold,row);
-   if(expanded){
-    for(const n of items)appendRoot(n,1);
-    if(!items.length)box.append(node("p","尚无下属设备","ag-ver device-tree-empty"));
-    if(me?.admin){const add=node("button","＋ 邀请设备","device-tree-add");add.type="button";add.style.marginLeft="18px";add.disabled=!relayStatus?.online;add.onclick=openRelayInvite;box.append(add)}
-   }
-  }else{
-   const label=node("div","公网网关（历史连接） · "+relayHost(addr),"device-tree-heading");
-   label.title=addr.split("#")[0];box.append(label);
-   for(const n of items)appendRoot(n,1);
-  }
- }
- // Child-only authorizations do not grant access to the parent gateway.
- for(const n of children.filter(c=>!roots.some(r=>r.name===c.parent))){if(match(n)){box.append(treeRow(n,0,n.parent));visibleCount++}}
- if(q&&!visibleCount)box.append(node("p","未找到匹配设备","device-tree-empty"));
- if(focused){const target=[...box.querySelectorAll("[data-device],[data-fold]")].find(x=>focused.device?x.dataset.device===focused.device:focused.fold&&x.dataset.fold===focused.fold);target?.focus({preventScroll:true})}
- function appendRoot(n,depth){
-  const cs=children.filter(c=>c.parent===n.name);
-  if(!match(n)&&!cs.some(match))return;
-  visibleCount++;
-  if(!isGateway(n)){box.append(treeRow(n,depth));return;}
-  const expanded=q||!collapsedGateways.has(n.name);
-  const wrap=node("div",undefined,"device-gateway-row");
-  const fold=node("button",expanded?"▾":"▸","device-fold");
-  fold.type="button";fold.dataset.fold=n.name;fold.setAttribute("aria-expanded",String(!!expanded));fold.setAttribute("aria-label",(expanded?"收起":"展开")+" "+(n.label||n.name));fold.disabled=!!q;
-  fold.onclick=()=>{if(collapsedGateways.has(n.name))collapsedGateways.delete(n.name);else collapsedGateways.add(n.name);renderDeviceTree()};
-  const entry=treeRow(n,depth);wrap.append(fold,entry);box.append(wrap);
-  if(expanded){
-   for(const c of cs)if(match(n)||match(c)){box.append(treeRow(c,depth+1,n.name));visibleCount++}
-
-   if(topologyErrors[n.name])box.append(node("p","下属设备暂不可达","ag-ver device-tree-empty"));
-   if(me?.admin){const add=node("button","＋ 添加设备","device-tree-add");add.type="button";add.style.marginLeft=(depth+1)*18+"px";add.disabled=!n.online;add.dataset.gateway=n.name;add.onclick=()=>startAddChild(n);box.append(add)}
-  }
- }
-}
-function assistLabel(n){return n.lifetime==="once"?"一次性协助":n.lifetime==="timed"?"限时协助":""}
-function assistNote(n){return assistLabel(n)+(n.assist_until?" · 截止 "+new Date(n.assist_until).toLocaleString():"")}
-function renderRoutedDetail(v,box){
- const n=childInfo(v),g=fleetNodes.find(r=>r.name===n.parent);
- const card=node("article",undefined,"node-card");
- card.append(node("h3",n.label||n.name),node("div",(g?.label||n.parent)+" / "+n.name,"ag-ver"));
- card.append(node("p",n.online?"已连接 · "+n.latency_ms+"ms":n.message||"设备离线","ag-ver"));if(assistLabel(n))card.append(node("p",assistNote(n),"ag-ver"));
- if(n.runtime)card.append(node("p",n.runtime.os+" / "+n.runtime.arch+" · "+n.runtime.cpus+" 核","ag-ver"));
- const acts=node("div",undefined,"cap-controls");
- const test=node("button","测试执行","secondary");test.type="button";test.disabled=!n.online;
- const result=node("pre",undefined,"pg-pre");result.hidden=true;
- test.onclick=async()=>{test.disabled=true;try{const r=await api("/tools/exec","POST",{node:n.route,argv:["pwd"]});result.textContent=r.text;result.hidden=false}catch(e){showError(e)}finally{test.disabled=false}};
- acts.append(test);
- if(me?.admin&&g){
-  const edit=node("button","编辑","secondary");edit.type="button";edit.disabled=!!topologyErrors[g.name];
-  edit.onclick=async()=>{try{const items=await api(gatewayPath(g.name));const real=items.find(i=>i.name===n.name);if(!real)throw Error("设备不存在");startEditNode(real,g)}catch(e){showError(e)}};
-  const remove=node("button",assistLabel(n)?"停止协助":"移除","quiet");remove.type="button";remove.disabled=!!topologyErrors[g.name];
-  remove.onclick=async()=>{if(!confirm((assistLabel(n)?"停止协助 ":"移除 ")+n.label+"？"))return;try{await api(gatewayPath(g.name)+"/"+encodeURIComponent(n.name),"DELETE");deviceSelection=g.name;await refreshFleet(false)}catch(e){showError(e)}};
-  acts.append(edit,remove);
- }
- card.append(acts,result);box.append(card);
-}
-$("device-search").oninput=renderDeviceTree;
-$("device-expand-all").onclick=()=>{collapsedGateways.clear();renderDeviceTree()};
-$("device-collapse-all").onclick=()=>{for(const n of fleetNodes.filter(isGateway))collapsedGateways.add(n.name);if(configuredRelay)collapsedGateways.add(relaySelectionID);renderDeviceTree()};
-$("device-details-back").onclick=()=>panel("workspaces");
 function renderNodesMatrix() {
   const listEl = $("node-cards");
   if (!listEl) return;
   listEl.replaceChildren();
-  const gatewayEl=$("gateway-cards"); gatewayEl.replaceChildren();
-  const detailEl=$("routed-device-detail");detailEl.replaceChildren();
   renderDeviceTree();
-  const child=routedDevices.find(n=>n.name===deviceSelection);
-  if(child){renderRoutedDetail(child,detailEl);return}
-  if(deviceSelection===relaySelectionID&&configuredRelay){renderRelayDetail(detailEl);return}
-  const ordered=fleetNodes.filter(n=>n.name===deviceSelection);
+  const ordered = fleetNodes.filter(n => n.name === deviceSelection);
   for (const n of ordered) {
-    const isCur = activeNode === n.name;
     const tel = nodeTelemetry[n.name];
     const isLoading = nodeTelemetryLoading.has(n.name);
+    const card = node("article", undefined, "node-card" + (activeNode === n.name ? " active" : ""));
 
-    const card = node("article", undefined, "node-card" + (isCur ? " active" : ""));
-
-    // 1. Header: Icon + Name/Sub + Online/Latency + Switch
     const head = node("div", undefined, "node-card-head");
     const idBox = node("div", undefined, "node-card-id");
     const ic = node("div", undefined, "node-card-ic");
     ic.innerHTML = n.is_local
-      ? `<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`
-      : `<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M6 6.5h.01M6 13.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+      ? '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+      : '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>';
     const titles = node("div", undefined, "node-card-titles");
     titles.append(
       node("div", n.label || n.name, "node-card-name"),
-      node("div", n.is_local ? "local · 本机内核" : (n.name + " · " + (isCallback(n)?"邀请回连":n.ssh_target || n.url || "")), "node-card-sub")
+      node("div", n.is_local ? "local · 本机内核" : (n.name + " · " + (n.mode === "relay" ? ("E2EE 中继 · " + n.url.split("#")[0]) : (n.ssh_target || n.url || ""))), "node-card-sub")
     );
     idBox.append(ic, titles);
 
     const headRight = node("div", undefined, "node-card-head-right");
-    const conn = node("span", undefined, "node-conn-pill " + (n.online ? "on" : n.state === "auth_error" ? "bad" : ""));
-    conn.append(
-      node("i", undefined, "node-dot " + (n.online ? "online" : "offline")),
-      node("span", n.online ? ("在线 · "+n.latency_ms+"ms") : deviceStatus(n))
-    );
+    const conn = node("span", undefined, "node-conn-pill " + (n.online ? "on" : ""));
+    conn.append(node("i", undefined, "node-dot " + (n.online ? "online" : "offline")), node("span", n.online ? ("在线 · " + n.latency_ms + "ms") : "离线"));
     const useBtn = node("button", "打开终端", "primary");
-    useBtn.type = "button";
-    useBtn.disabled=!n.online;useBtn.onclick = async () => {await switchActiveNode(n.name);panel("overview")};
+    useBtn.type = "button"; useBtn.disabled = !n.online;
+    useBtn.onclick = async () => { await switchActiveNode(n.name); panel("jobs"); startNewSession("pty"); };
     headRight.append(conn, useBtn);
     head.append(idBox, headRight);
     card.append(head);
-    if(assistLabel(n))card.append(node("p",assistNote(n),"ag-ver"));
 
-    // 2. Compact Badges Row (OS colored badge + Chip/Cores + Mode + optional GPU + Refresh)
     const badgeRow = node("div", undefined, "node-badge-row");
     const badges = node("div", undefined, "node-badges");
     const osBadge = shortOSName(tel?.os_version, n.runtime);
-    if (osBadge.text) {
-      badges.append(node("span", osBadge.text, "node-badge " + osBadge.cls));
-    }
+    if (osBadge.text) badges.append(node("span", osBadge.text, "node-badge " + osBadge.cls));
     const cpuShort = shortCPUName(tel?.cpu_model);
     const cores = tel?.cpu_cores || n.runtime?.cpus || 0;
-    if (cpuShort || cores) {
-      badges.append(node("span", (cpuShort ? cpuShort + (cores ? " · " + cores + "核" : "") : cores + "核"), "node-badge"));
-    }
-    const modeLabel = n.is_local ? "本机" : isCallback(n)?"邀请回连": n.mode === "reliable_ssh" ? "稳定直连" : n.mode === "ssh" ? "极速直连" : n.mode === "ssh_tunnel" ? "SSH 隧道" : n.mode === "tailscale" ? "Tailnet 网关" : "HTTP 网关";
-    const modeBadge = node("span", modeLabel, "node-badge nb-mode");
-    modeBadge.title = n.is_local ? "本机直接执行" : n.mode === "reliable_ssh" ? "断网自动续跑，远端免装" : n.mode === "ssh" ? "普通 SSH 直连" : "通过远端网关接入";
-    badges.append(modeBadge);
-    if(n.runtime?.service_role==="server"||n.runtime?.service_role==="desktop")badges.append(node("span",n.runtime.service_role==="server"?"服务器服务":"桌面服务","node-badge"));
+    if (cpuShort || cores) badges.append(node("span", cpuShort ? (cpuShort + (cores ? " · " + cores + "核" : "")) : (cores + "核"), "node-badge"));
+    const modeLabel = n.is_local ? "本机" : n.mode === "relay" ? "E2EE 跨网穿透" : n.mode === "reliable_ssh" ? "稳定 SSH" : n.mode === "ssh" ? "极速 SSH" : "直连网关";
+    badges.append(node("span", modeLabel, "node-badge nb-mode"));
 
     const telCtrl = node("div", undefined, "node-tel-ctrl");
-    telCtrl.append(node("span", isLoading ? "采样中" : (isGateway(n)||isCallback(n))&&!tel?"按需采样":fmtSampleAge(tel?.sampled_at)));
+    telCtrl.append(node("span", isLoading ? "采样中" : fmtSampleAge(tel?.sampled_at)));
     const telBtn = node("button", undefined, "node-tel-btn" + (isLoading ? " spinning" : ""));
-    telBtn.type = "button";
-    telBtn.disabled = isLoading;
-    telBtn.title = "刷新该节点状态";
-    telBtn.innerHTML = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    telBtn.type = "button"; telBtn.disabled = isLoading;
+    telBtn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     telBtn.onclick = () => refreshNodeTelemetry(n.name);
     telCtrl.append(telBtn);
     badgeRow.append(badges, telCtrl);
     card.append(badgeRow);
 
-    // 3. Compact 2-Row Telemetry Box (Row 1: CPU / 内存 / 硬盘; Row 2: 显卡 / 下载 / 上传)
     const mBox = node("div", undefined, "node-metrics-box");
     const mRow1 = node("div", undefined, "node-metrics-row");
     const mRow2 = node("div", undefined, "node-metrics-row sub");
     if (tel && !tel.error) {
-      const cpuKnown = Number.isFinite(tel.cpu_percent);
-      const cpuPct = cpuKnown ? Math.round(tel.cpu_percent) : null;
-      mRow1.append(makeInlineMetric("CPU", "", cpuPct != null ? (cpuPct + "%") : "—", cpuPct, "bar-cpu", cpuPct == null));
-
-      const memKnown = Number.isFinite(tel.mem_percent);
-      const memPct = memKnown ? Math.round(tel.mem_percent)
-        : (Number.isFinite(tel.memory_pressure_free) ? Math.max(0, Math.min(100, Math.round(100 - tel.memory_pressure_free))) : null);
-      const memSub = tel.mem_total_mb > 0
-        ? (memKnown ? (fmtCompactSize(tel.mem_used_mb) + "/" + fmtCompactSize(tel.mem_total_mb)) : fmtCompactSize(tel.mem_total_mb))
-        : "";
-      mRow1.append(makeInlineMetric("内存", memSub, memPct != null ? (memPct + "%") : "—", memPct, "bar-mem", memPct == null && !tel.mem_total_mb));
-
-      const diskKnown = Number.isFinite(tel.disk_percent);
-      const diskPct = diskKnown ? Math.round(tel.disk_percent) : null;
-      const diskSub = tel.disk_total_gb > 0 ? (fmtCompactDisk(tel.disk_used_gb) + "/" + fmtCompactDisk(tel.disk_total_gb)) : "";
-      mRow1.append(makeInlineMetric("硬盘", diskSub, diskPct != null ? (diskPct + "%") : "—", diskPct, "bar-disk", !diskKnown));
-
-      if (tel.vram_total_mb > 0 && !tel.vram_unified && Number.isFinite(tel.vram_used_mb)) {
-        const vramPct = Math.round((tel.vram_used_mb / tel.vram_total_mb) * 100);
-        const gpuEl = makeInlineMetric("显存", fmtCompactSize(tel.vram_used_mb) + "/" + fmtCompactSize(tel.vram_total_mb), vramPct + "%", vramPct, "bar-gpu", false);
-        if (tel.gpu_model) gpuEl.title = tel.gpu_model;
-        mRow2.append(gpuEl);
-      } else if (tel.vram_unified && (tel.vram_total_mb > 0 || tel.mem_total_mb > 0)) {
-        const uSize = fmtCompactSize(tel.vram_total_mb > 0 ? tel.vram_total_mb : tel.mem_total_mb);
-        const gpuEl = makeInlineStat("显卡", "共享 " + uSize, "stat-gpu");
-        gpuEl.title = "统一内存架构（与系统共享显存）";
-        mRow2.append(gpuEl);
-      } else {
-        mRow2.append(makeInlineStat("显卡", tel.gpu_model || "—", "muted"));
-      }
-
-      const rxKnown = Number.isFinite(tel.net_rx_bps);
-      const txKnown = Number.isFinite(tel.net_tx_bps);
+      const cpuPct = Number.isFinite(tel.cpu_percent) ? Math.round(tel.cpu_percent) : null;
+      const memPct = Number.isFinite(tel.mem_percent) ? Math.round(tel.mem_percent) : null;
+      const diskPct = Number.isFinite(tel.disk_percent) ? Math.round(tel.disk_percent) : null;
+      mRow1.append(
+        makeInlineMetric("CPU", "", cpuPct != null ? (cpuPct + "%") : "—", cpuPct, "bar-cpu", cpuPct == null),
+        makeInlineMetric("内存", tel.mem_total_mb > 0 ? fmtCompactSize(tel.mem_total_mb) : "", memPct != null ? (memPct + "%") : "—", memPct, "bar-mem", memPct == null),
+        makeInlineMetric("硬盘", tel.disk_total_gb > 0 ? fmtCompactDisk(tel.disk_total_gb) : "", diskPct != null ? (diskPct + "%") : "—", diskPct, "bar-disk", diskPct == null)
+      );
       mRow2.append(
-        makeInlineStat("下载", rxKnown ? ("↓ " + fmtNetRate(tel.net_rx_bps)) : "—", rxKnown ? "stat-rx" : "muted"),
-        makeInlineStat("上传", txKnown ? ("↑ " + fmtNetRate(tel.net_tx_bps)) : "—", txKnown ? "stat-tx" : "muted")
+        makeInlineStat("显卡", tel.gpu_model || "—", "muted"),
+        makeInlineStat("下载", Number.isFinite(tel.net_rx_bps) ? ("↓ " + fmtNetRate(tel.net_rx_bps)) : "—", "stat-rx"),
+        makeInlineStat("上传", Number.isFinite(tel.net_tx_bps) ? ("↑ " + fmtNetRate(tel.net_tx_bps)) : "—", "stat-tx")
       );
     } else {
       const msg = isLoading ? "采集中" : "—";
-      mRow1.append(
-        makeInlineMetric("CPU", "", msg, null, "bar-cpu", true),
-        makeInlineMetric("内存", "", msg, null, "bar-mem", true),
-        makeInlineMetric("硬盘", "", msg, null, "bar-disk", true)
-      );
-      mRow2.append(
-        makeInlineStat("显卡", msg, "muted"),
-        makeInlineStat("下载", msg, "muted"),
-        makeInlineStat("上传", msg, "muted")
-      );
+      mRow1.append(makeInlineMetric("CPU", "", msg, null, "bar-cpu", true), makeInlineMetric("内存", "", msg, null, "bar-mem", true), makeInlineMetric("硬盘", "", msg, null, "bar-disk", true));
+      mRow2.append(makeInlineStat("显卡", msg, "muted"), makeInlineStat("下载", msg, "muted"), makeInlineStat("上传", msg, "muted"));
     }
     mBox.append(mRow1);
-    const detail=node("details",undefined,"device-metrics-details");detail.open=deviceMetricsExpanded.has(n.name);
-    detail.append(node("summary","显卡与网络"),mRow2);detail.ontoggle=()=>{if(detail.open)deviceMetricsExpanded.add(n.name);else deviceMetricsExpanded.delete(n.name)};
+    const detail = node("details", undefined, "device-metrics-details");
+    detail.open = deviceMetricsExpanded.has(n.name);
+    detail.append(node("summary", "显卡与网络"), mRow2);
+    detail.ontoggle = () => { if (detail.open) deviceMetricsExpanded.add(n.name); else deviceMetricsExpanded.delete(n.name); };
     mBox.append(detail);
     card.append(mBox);
 
-    // 4. Compact Footer: Left = 直接 sudo switch | Right = 目录 / 编辑 / 移除
     const foot = node("div", undefined, "node-card-foot");
     if (me?.admin && (n.is_local || ["ssh", "reliable_ssh"].includes(n.mode))) {
       const sudoBtn = node("button", undefined, "sudo-toggle" + (n.sudo_enabled ? " on" : ""));
       sudoBtn.type = "button";
-      sudoBtn.title = n.sudo_enabled ? "已开启管理员权限（点击关闭）" : "点击开启管理员权限（免密直接开，需密码时弹窗验证一次）";
       sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "管理员权限 · 已开" : "管理员权限"));
       sudoBtn.disabled = sudoRequests.has(n.name);
-      if (sudoBtn.disabled) sudoBtn.lastChild.textContent = "验证中…";
-      sudoBtn.onclick = () => toggleNodeSudo(n, sudoBtn);
+      sudoBtn.onclick = () => toggleNodeSudo(n);
       foot.append(sudoBtn);
     } else {
       foot.append(document.createElement("span"));
@@ -1087,597 +647,194 @@ function renderNodesMatrix() {
     dirs.type = "button";
     dirs.onclick = async () => { await switchActiveNode(n.name); panel("workspaces", "directories"); };
     acts.append(dirs);
-
     if (!n.is_local && me?.admin) {
-      const editBtn = node("button", "编辑", "ag-link");
-      editBtn.type = "button";
-      editBtn.onclick = () => startEditNode(n);
-      const delBtn = node("button", assistLabel(n)?"停止协助":"移除", "ag-link");
-      delBtn.type = "button";
-      delBtn.style.color = "var(--red)";
+      if (["ssh", "reliable_ssh"].includes(n.mode)) {
+        const editBtn = node("button", "编辑", "ag-link");
+        editBtn.type = "button";
+        editBtn.onclick = () => startEditNode(n);
+        acts.append(editBtn);
+      }
+      const delBtn = node("button", "移除", "ag-link");
+      delBtn.type = "button"; delBtn.style.color = "var(--red)";
       delBtn.onclick = async () => {
-        if (!confirm(assistLabel(n)?"停止协助「"+n.name+"」？将撤销执行授权，远端受控任务会尝试停止。":isGateway(n)?"断开网关「"+n.name+"」？远端网关及其终端不会被删除。":"确定移除终端「"+n.name+"」吗？")) return;
+        if (!confirm("确定移除设备「" + (n.label || n.name) + "」吗？")) return;
         try {
           await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
           if (activeNode === n.name) await switchActiveNode("local");
+          deviceSelection = "local";
           await refreshFleet(false);
-          toast((assistLabel(n)?"已撤销协助授权：":"已移除节点：") + n.name);
+          toast("已移除设备：" + n.name);
         } catch (e) { showError(e); }
       };
-      acts.append(editBtn, delBtn);
+      acts.append(delBtn);
     }
     foot.append(acts);
     card.append(foot);
-
-    if(isGateway(n)){
-      const section=node("section",undefined,"gateway-group");section.dataset.gateway=n.name;section.append(card);
-      const add=node("button","＋ 添加设备","primary");add.type="button";add.disabled=!n.online;add.onclick=()=>startAddChild(n);if(me?.admin)section.append(add);
-      gatewayEl.append(section)
-    } else listEl.append(card);
+    listEl.append(card);
   }
 }
 
-async function refreshFleet(withTailscale = false) {
-  const tasks = [api("/topology")];
-  if (withTailscale && me?.admin) {
-    tasks.push(api("/tailscale"));
-    tasks.push(api("/ssh-hosts"));
+function renderSSHHostCandidates() {
+  const wrap = $("ssh-hosts-wrap"), box = $("ssh-hosts-list");
+  if (!wrap || !box) return;
+  box.replaceChildren();
+  const existing = new Set(fleetNodes.map(n => n.ssh_target || n.name));
+  const candidates = (sshHosts || []).filter(h => !existing.has(h.alias));
+  wrap.hidden = candidates.length === 0 || !!$("node-editing-id").value;
+  for (const h of candidates) {
+    const chip = node("button", "+ " + h.alias + (h.hostname && h.hostname !== h.alias ? " (" + h.hostname + ")" : ""), "chip-btn");
+    chip.type = "button";
+    chip.onclick = () => {
+      $("node-name").value = h.alias.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 48);
+      $("node-label").value = h.alias;
+      $("node-ssh-target").value = h.alias;
+      $("node-ssh-port").value = h.port || 0;
+    };
+    box.append(chip);
   }
-  const [nr, tr, sr] = await Promise.allSettled(tasks);
-  if (nr.status === "fulfilled") {
-    applyTopology(nr.value);
-  }
-  if (tr && tr.status === "fulfilled") { tsInfo = tr.value; renderTailscaleCard(); }
-  if (sr && sr.status === "fulfilled") { sshHosts = sr.value || []; }
+}
+
+async function refreshRelaySettings() {
+  if (!me?.admin) return;
+  const v = await api("/relay-settings");
+  configuredRelay = v.address || "";
+  if ($("relay-setting-url")) $("relay-setting-url").value = configuredRelay;
+  if ($("relay-join-url") && !$("relay-join-url").value) $("relay-join-url").value = configuredRelay;
+  if ($("relay-setting-status")) $("relay-setting-status").textContent = configuredRelay ? "已配置" : "未配置";
+}
+$("relay-setting-form").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api("/relay-settings", "PUT", { address: $("relay-setting-url").value.trim() });
+    await refreshRelaySettings();
+    toast("默认跨网中继已保存");
+  } catch (err) { showError(err); }
+};
+$("relay-setting-clear").onclick = async () => {
+  try {
+    await api("/relay-settings", "PUT", { address: "" });
+    await refreshRelaySettings();
+    toast("已清空中继配置");
+  } catch (err) { showError(err); }
+};
+
+async function refreshFleet(withSSH = false) {
+  const tasks = [api("/nodes")];
+  if (withSSH && me?.admin) tasks.push(api("/ssh-hosts"));
+  const [nr, sr] = await Promise.allSettled(tasks);
+  if (nr.status === "fulfilled") fleetNodes = nr.value || [];
+  if (sr && sr.status === "fulfilled") sshHosts = sr.value || [];
   populateNodeSelects();
-  populateDeviceVia();
   renderSSHHostCandidates();
   renderNodesMatrix();
-  if(me?.admin && currentPanel==="workspaces") await refreshPendingInvites().catch(()=>{});
+}
+$("refresh-nodes-btn").onclick = () => refreshFleet(true).then(() => toast("已刷新设备状态")).catch(showError);
+
+function generatedDeviceName(label, target = "") {
+  const s = (label || target || "node").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return (s && /^[a-z0-9]/.test(s) ? s : ("node-" + Math.random().toString(36).slice(2, 6))).slice(0, 48);
 }
 
-function selectNodeMode(m) {
-  nodeFormMode = m;
-  const callback=m.startsWith("callback_"), setup=m==="gateway_setup", native = ["reliable_ssh","ssh"].includes(m), tunnel=m==="ssh_tunnel";
-  $("node-user-field").hidden=!(native||setup||tunnel);
-  $("node-password-field").hidden=!(native||setup)||!!$("node-editing-id").value;
-  $("node-setup-note").hidden=!setup&&!native;
-  $("node-setup-note").textContent=setup?"通过 SSH 投递引导命令；远端自动下载、启动并回连。密码只用于本次连接。":"无需安装组件。使用密码时会为设备登记独立 SSH 公钥，之后不保存密码。";
-  $("node-connection-options").hidden=callback||setup;
-  $("node-tags-field").hidden=callback||setup;
-  for (const b of document.querySelectorAll("#node-mode-tabs .seg")) {
-    b.hidden = ["reliable_ssh","ssh"].includes(b.dataset.nmode)!==native;
-    b.classList.toggle("active",b.dataset.nmode===m);
-  }
-  $("node-ssh-row").hidden=!(native||tunnel||setup);
-  $("node-ssh-target").required=native||tunnel||setup;
-  $("node-ssh-advanced").hidden=!(native||tunnel||setup);
-  $("node-cwd-field").hidden=!native;
-  $("node-remote-port-row").hidden=!tunnel;
-  $("node-url-row").hidden=native||tunnel||callback||setup;
-  $("node-url").required=!native&&!tunnel&&!callback&&!setup;
-  $("node-token-wrap").hidden=native||callback||setup;
-  $("remote-boot-bar").hidden=native||callback||setup;
-  $("remote-boot-hint").textContent=tunnel?"magterm serve --addr 127.0.0.1:"+($("node-remote-port").value||18780):"magterm serve --addr 127.0.0.1:18780";
-  $("node-token").required=!native&&!callback&&!setup&&!$("node-editing-id").value;
-  $("remote-boot-note").textContent=tunnel?"通过 SSH 转发，无需公开管理端口。":"仅启动回环服务；主动 HTTP/Tailnet 连接须使用已配置的私网监听或 HTTPS 代理。";
-  if(!native||$("node-parent-gateway").value)$("ssh-hosts-wrap").hidden=true;
+function selectAddTab(tab) {
+  $("add-pane-ssh").hidden = tab !== "ssh";
+  $("add-pane-relay").hidden = tab !== "relay";
+  for (const b of document.querySelectorAll("#add-node-tabs .seg")) b.classList.toggle("active", b.dataset.addtab === tab);
+  $("wizard-error").hidden = true;
 }
+for (const b of document.querySelectorAll("#add-node-tabs .seg")) b.onclick = () => selectAddTab(b.dataset.addtab);
 
-function resetNodeEditor() {
- clearInviteResult();
- wizardStep=1;wizardRoute="local";wizardGatewayKind="execution";wizardEditing=false;wizardBusy=false;wizardSettled=false;relayDeployFailed=false;
- $("wizard-relay-log").hidden=true;$("wizard-relay-log").replaceChildren();
- $("node-form").reset();$("device-invite-form").reset();$("wizard-relay-form").reset();$("wizard-relay-deploy-form").reset();delete $("wizard-relay-node").dataset.key;delete $("wizard-relay-node").dataset.manual;$("wizard-relay-advanced").open=false;
- $("node-editing-id").value="";$("node-parent-gateway").value="";
- $("node-name").disabled=false;$("invite-hub").value="";
- $("device-via-relay").checked=false;
- $("node-editor-title").textContent="添加设备";
- for(const id of ["node-connection-options","node-identity-options","node-ssh-advanced","invite-identity-options","device-hub-options"])$(id).open=false;
- $("node-submit-btn").textContent="连接";
- deviceRole="terminal";deviceMethod="direct";
- populateDeviceVia();$("device-via").value="";
- setDeviceChoice("terminal","direct");setWizardRoute("local");showWizardStep(1);
-}
-function startEditNode(n,g=null) {
-  resetNodeEditor();
+function openAddNodeModal() {
+  $("node-form").reset();
+  $("relay-join-form").reset();
+  $("node-editing-id").value = "";
+  $("node-name").disabled = false;
+  $("node-editor-title").textContent = "添加设备";
+  $("add-node-tabs").hidden = false;
+  $("relay-join-result").hidden = true;
+  $("relay-join-url").value = configuredRelay || "";
+  $("wizard-error").hidden = true;
+  renderSSHHostCandidates();
+  selectAddTab("ssh");
   $("node-editor-card").showModal();
-  wizardEditing=true;$("device-direct-form").hidden=false;$("device-invite-form").hidden=true;$("wizard-relay-form").hidden=true;$("wizard-relay-deploy-form").hidden=true;
-  $("device-add-choices").hidden=true;
-  $("device-via-row").hidden=true;
-  $("device-hub-options").hidden=true;
-  $("node-parent-gateway").value=g?.name||"";
+}
+function startEditNode(n) {
+  openAddNodeModal();
+  $("add-node-tabs").hidden = true;
   $("node-editing-id").value = n.name;
-  $("node-editor-title").textContent = (g?"编辑网关终端":isGateway(n)?"编辑网关":"编辑终端")+"："+(n.label||n.name);
-  $("node-editor-hint").textContent=g?"SSH 配置以远端网关所在机器为准。":isGateway(n)?"更新网关连接方式；留空令牌则保留原令牌。":"编辑终端连接与默认目录。";
+  $("node-editor-title").textContent = "编辑设备：" + (n.label || n.name);
   $("node-name").value = n.name;
   $("node-name").disabled = true;
   $("node-label").value = n.label || n.name;
-  $("node-tags").value = (n.tags || []).join(", ");
-  $("node-ssh-target").value=n.ssh_target||"";
-  $("node-ssh-port").value=n.ssh_port||0;
-  $("node-ssh-identity").value=n.ssh_identity||"";
-  $("node-ssh-config").value=n.ssh_config||"";
-  $("node-default-cwd").value=n.default_cwd||"~";
-  $("node-remote-port").value=n.remote_port||18780;
-  $("node-url").value=n.url||"";
-  selectNodeMode(n.mode);
-  $("node-connection-options").open=!isCallback(n)&&isGateway(n);
-  $("ssh-hosts-wrap").hidden=true;
-  $("node-submit-btn").textContent = "保存修改";
-  showWizardStep(4);
+  $("node-ssh-target").value = n.ssh_target || "";
+  $("node-mode").value = n.mode === "ssh" ? "ssh" : "reliable_ssh";
+  $("node-ssh-port").value = n.ssh_port || 0;
+  $("node-default-cwd").value = n.default_cwd || "~";
+  $("ssh-hosts-wrap").hidden = true;
 }
-
-let relayDeployFailed=false;
-let deviceRole="terminal",deviceMethod="direct",currentInvite=null,inviteTimer=null;
-let wizardStep=1,wizardRoute="local",wizardGatewayKind="execution",wizardEditing=false,wizardBusy=false,wizardSettled=false,wizardAttempt=0;
-const wizardDialog=$("node-editor-card");
-const wizardRelayOnly=()=>["register-relay","deploy-relay"].includes(wizardRoute);
-const wizardCarrier=()=>wizardRoute==="relay"||(wizardRoute==="gateway"&&$("device-via-relay").checked);
-const wizardParent=()=>wizardRoute==="gateway"?$("device-via").value:"";
-function validateWizardRoute(){
- if(wizardRoute==="gateway"&&!fleetNodes.some(n=>n.name===wizardParent()&&n.online&&isGateway(n)))throw Error("请选择一个在线的执行网关。");
- if(wizardCarrier()&&!configuredRelay)throw Error("请先登记一个公网中继。");
-}
-function wizardError(e){$("wizard-error").textContent=e?.message||String(e);$("wizard-error").hidden=false}
-function clearWizardError(){$("wizard-error").hidden=true}
-function wizardRouteLabel(){
- if(wizardRelayOnly())return "公网中继";
- if(wizardRoute==="gateway"){const g=fleetNodes.find(n=>n.name===wizardParent());return (g?.label||wizardParent()||"执行网关")+(wizardCarrier()?" · 经公网中继":"")}
- return wizardRoute==="relay"?"公网中继":"本机直连"
-}
-function showWizardStep(step){
- wizardStep=step;clearWizardError();
- const relayOnly=wizardRelayOnly(), deploy=wizardRoute==="deploy-relay", carrier=wizardCarrier();
- $("device-add-choices").hidden=wizardEditing||step>3;
- for(const el of wizardDialog.querySelectorAll("[data-wizard-step]"))el.hidden=Number(el.dataset.wizardStep)!==step;
- $("wizard-steps").hidden=wizardEditing;
- $("wizard-gateway-kind").hidden=deviceRole!=="gateway";
- for(const b of wizardDialog.querySelectorAll("[data-gateway-kind]"))b.setAttribute("aria-pressed",String(b.dataset.gatewayKind===wizardGatewayKind));
- $("wizard-route-title").textContent=relayOnly?"如何配置公网中继？":"如何连接？";
- [...$("wizard-steps").children].forEach((el,i)=>{const n=i+1;el.classList.toggle("done",n<step);if(n===step)el.setAttribute("aria-current","step");else el.removeAttribute("aria-current");el.hidden=relayOnly&&n===3});
- $("node-editor-hint").textContent=wizardEditing?"仅修改这台设备的配置。":(relayOnly?"公网中继 · "+(step>2?step-1:step)+" / 4":"第 "+step+" 步，共 5 步");
- $("wizard-back").hidden=wizardEditing||step===1||step===5;
- $("wizard-next").hidden=step>=4||wizardEditing;
- $("node-submit-btn").hidden=step!==4||(!wizardEditing&&(relayOnly||deviceMethod!=="direct"));
- $("create-invite-btn").hidden=step!==4||wizardEditing||relayOnly||deviceMethod!=="invite";
- $("wizard-relay-submit").hidden=step!==4||!relayOnly||deploy||wizardEditing;
- $("wizard-relay-deploy-submit").hidden=step!==4||!deploy||wizardEditing;
- $("wizard-done").hidden=step!==5||!wizardSettled;
- $("wizard-relay-retry").hidden=step!==5||!relayDeployFailed;
- $("wizard-relay-log").hidden=step!==5||!deploy||!$("wizard-relay-log").childElementCount;
- $("cancel-node-edit").hidden=step===5&&wizardSettled;
- $("cancel-node-edit").disabled=wizardBusy;
- $("wizard-close").disabled=wizardBusy;
- $("cancel-node-edit").textContent=currentInvite?"取消邀请":"取消";
- $("wizard-context").hidden=wizardEditing;
- $("wizard-context").textContent=relayOnly?(deploy?"网关 · 主动部署公网中继":"网关 · 登记已有公网中继"):(deviceRole==="gateway"?"网关":"终端")+"  /  "+wizardRouteLabel()+"  /  "+(deviceMethod==="direct"?"主动连接":"邀请回连");
- if(!wizardEditing){
-  $("device-direct-form").hidden=relayOnly||deviceMethod!=="direct";
-  $("device-invite-form").hidden=relayOnly||deviceMethod!=="invite";
-  $("wizard-relay-form").hidden=!relayOnly||deploy;
-  $("wizard-relay-deploy-form").hidden=!deploy;
-  if(deploy)populateRelayHosts();
-  $("device-hub-options").hidden=relayOnly||carrier||!(deviceMethod==="invite"||deviceRole==="gateway");
-  $("device-via-row").hidden=wizardRoute!=="gateway";
-  $("wizard-relay-summary").hidden=!carrier;
-  $("wizard-relay-summary").textContent=configuredRelay?"已配置中继："+configuredRelay.split("#")[0]:"尚未登记公网中继。请先添加网关 → 公网中继 → 主动部署。";
-  $("wizard-method-note").textContent=carrier?"公网中继不能主动访问目标设备，只支持邀请回连。":deviceRole==="gateway"?"主动连接会通过 SSH 自动部署 Magterm 并建立回连。":"主动连接不需要在终端安装 Magterm。";
- }
- $("wizard-body").scrollTop=0;
-}
-function setWizardRoute(route){
- if(deviceRole==="gateway"&&wizardGatewayKind==="relay"){if(!["register-relay","deploy-relay"].includes(route))route="deploy-relay"}
- else if(["register-relay","deploy-relay"].includes(route)||(deviceRole==="gateway"&&route==="gateway"))route="local";
- if(wizardRoute!==route){$("wizard-relay-password").value="";$("node-ssh-password").value="";$("invite-hub").value="";$("device-via-relay").checked=false}
- wizardRoute=route;
- for(const b of wizardDialog.querySelectorAll("[data-device-route]")){b.hidden=wizardRelayOnly()?!["register-relay","deploy-relay"].includes(b.dataset.deviceRoute):["register-relay","deploy-relay"].includes(b.dataset.deviceRoute)||(b.dataset.deviceRoute==="gateway"&&deviceRole==="gateway");b.setAttribute("aria-pressed",String(b.dataset.deviceRoute===route))}
- setDeviceVia(route==="gateway"?$("device-via").value:"");
- if(wizardCarrier())setDeviceChoice(deviceRole,"invite");
- const b=wizardDialog.querySelector('[data-device-method="direct"]');b.disabled=wizardCarrier();b.title=b.disabled?"公网中继不能主动 SSH":"";
- showWizardStep(wizardStep);
-}
-function openDeviceWizard(parent=""){
- if(wizardDialog.open)return;
- resetNodeEditor();
- wizardDialog.showModal();
- if(parent){wizardRoute="gateway";populateDeviceVia();$("device-via").value=parent;setWizardRoute("gateway");showWizardStep(3)}
- else showWizardStep(1);
-}
-function closeDeviceWizard(){
- wizardAttempt++;
- if(wizardDialog.open)wizardDialog.close();
- resetNodeEditor();
-}
-function finishWizard(v,parent="",label="设备"){
- const route=parent?parent+"/"+v.name:v.name;
- if(v.online){
-  closeDeviceWizard();deviceSelection=route;renderNodesMatrix();toast("设备已连接："+(v.label||label));return;
- }
- wizardSettled=true;
- $("wizard-progress").hidden=false;$("wizard-progress").classList.add("settled");
- $("wizard-progress-title").textContent=v.state==="waiting"?"已发送部署命令，等待设备回连":"设备已保存，当前未连接";
- $("wizard-progress-note").textContent=v.message||"可在设备列表查看状态，连接恢复后会自动更新。";
- $("invite-result").hidden=true;
- showWizardStep(5);
-}
-function wizardProgress(title,note){
- wizardBusy=true;wizardSettled=false;relayDeployFailed=false;
- $("wizard-relay-log").replaceChildren();$("wizard-relay-log").hidden=true;
- $("wizard-progress").hidden=false;$("wizard-progress").classList.remove("settled");
- $("wizard-progress-title").textContent=title;$("wizard-progress-note").textContent=note;
- showWizardStep(5);
-}
-$("open-add-node").onclick=()=>{panel("workspaces");openDeviceWizard()};
-$("wizard-back").onclick=()=>showWizardStep(wizardStep===4&&wizardRelayOnly()?2:wizardStep-1);
-$("wizard-next").onclick=()=>{
- if(wizardStep===2){
-  try{validateWizardRoute()}catch(e){wizardError(e);return}
-  if(wizardRelayOnly()){if(wizardRoute==="register-relay"&&!$("wizard-relay-url").value)$("wizard-relay-url").value=configuredRelay;showWizardStep(4);return}
- }
- showWizardStep(wizardStep+1);
-};
-for(const b of wizardDialog.querySelectorAll("[data-device-route]"))b.onclick=()=>setWizardRoute(b.dataset.deviceRoute);
-$("device-via-relay").onchange=()=>setWizardRoute(wizardRoute);
-$("wizard-done").onclick=closeDeviceWizard;
-$("wizard-close").onclick=()=>cancelDeviceWizard();
-wizardDialog.addEventListener("cancel",e=>{e.preventDefault();cancelDeviceWizard()});
-async function cancelDeviceWizard(){
- if(wizardBusy)return;
- if(!currentInvite){closeDeviceWizard();return}
- const inv=currentInvite;
- if(inv.invalid){closeDeviceWizard();return}
- if(!inv.code){
-  closeDeviceWizard();deviceSelection=inv.parent||"local";renderNodesMatrix();toast("请在待连接列表确认该邀请，再选择撤销。");await refreshPendingInvites().catch(()=>{});return
- }
- wizardBusy=true;showWizardStep(5);
- try{
-  const res=await api(inviteEndpoint(inv.parent)+"/"+encodeURIComponent(inv.name),"DELETE",inv.code?{code:inv.code}:undefined);
-  closeDeviceWizard();
-  toast(res.registered?"设备已登记，无法取消邀请；已保留设备。":res.registered===false?"邀请已取消，原命令失效。":"已请求撤销待登记邀请；已登记设备会保留。");
-  await refreshFleet(false);
- }catch(e){wizardError(e)}
- finally{wizardBusy=false;if(wizardDialog.open){$("cancel-node-edit").disabled=false;$("wizard-close").disabled=false}}
-}
-function inviteEndpoint(parent){return parent?"/nodes/"+encodeURIComponent(parent)+"/invites":"/device-invites"}
-function populateRelayHosts(){
- const select=$("wizard-relay-node"),prev=select.value;
- const hosts=fleetNodes.filter(n=>["ssh","reliable_ssh"].includes(n.mode)&&n.runtime?.os==="linux");
- const key=JSON.stringify(hosts.map(n=>[n.name,n.label,n.online]));
- if(select.dataset.key!==key||!select.options.length){
-  select.dataset.key=key;select.replaceChildren();
-  for(const n of hosts){const o=new Option((n.label||n.name)+(n.online?"":" · 离线"),n.name);o.disabled=!n.online;select.add(o)}
-  select.add(new Option("输入其他 SSH 服务器",""));
-  if([...select.options].some(o=>o.value===prev&&!o.disabled)&&prev)select.value=prev;
-  else select.value=select.dataset.manual==="1"?"":(hosts.find(n=>n.online)?.name||"");
- }
- const manual=!select.value;
- $("wizard-relay-new-host").hidden=!manual;
- $("wizard-relay-ssh-port-row").hidden=!manual;
- $("wizard-relay-ssh").required=manual;
- if(!manual)$("wizard-relay-password").value="";
-}
-$("wizard-relay-node").onchange=()=>{const manual=!$("wizard-relay-node").value;$("wizard-relay-node").dataset.manual=manual?"1":"0";$("wizard-relay-new-host").hidden=!manual;$("wizard-relay-ssh-port-row").hidden=!manual;$("wizard-relay-ssh").required=manual;$("wizard-relay-password").value="";};
-const relayStageLabels={resolve:"解析服务器与公网地址",connecting:"连接可信 SSH 服务器",ssh:"SSH 已连接，检查系统及权限",environment:"确认系统环境与端口",reuse:"复用已有中继服务",cache:"复用已验证的本机制品缓存",local_download:"本机下载正式发行制品",local_verify:"本机验证发行签名与校验和",transfer:"通过可信 SSH 传输制品",upload:"服务器接收制品",remote_fallback:"本机下载失败，尝试远端下载",download:"服务器下载正式发行制品",verify:"校验签名、校验和与 HTTPS 能力",install:"安装独立中继二进制",service:"启动 systemd 后台服务",identity:"获取可信 HTTPS 公钥",public:"验证公网连通性与 HTTPS 身份",register:"保存中继配置",done:"部署并登记成功"};
-let relayStageRow=null,relayStageStart=0;
-function relayStage(stage){
- const label=relayStageLabels[stage];if(!label)return;
- if(relayStageRow){relayStageRow.dataset.state=stage==="remote_fallback"?"failed":"ok";relayStageRow.lastChild.textContent=((performance.now()-relayStageStart)/1000).toFixed(1)+"s";if(stage==="remote_fallback")relayStageRow.firstChild.textContent="!"}
- const row=node("li",undefined,"relay-log-row");
- row.dataset.state=stage==="done"?"ok":"running";
- row.append(node("span",stage==="done"?"✓":"›","relay-log-icon"),node("span",label),node("span",stage==="done"?"完成":"进行中","relay-log-time"));
- $("wizard-relay-log").hidden=false;$("wizard-relay-log").append(row);
- relayStageRow=row;relayStageStart=performance.now();
- for(const r of $("wizard-relay-log").querySelectorAll('[data-state="ok"] .relay-log-icon'))r.textContent="✓";
-}
-async function streamRelayDeploy(body){
- const requestToken=token;
- const response=await fetch("/api/v1/device-relay/deploy",{method:"POST",headers:{Authorization:"Bearer "+requestToken,"Content-Type":"application/json",Accept:"application/x-ndjson"},body:JSON.stringify(body)});
- if(!response.ok){const v=await response.json();if(response.status===401&&token===requestToken)logout();throw Error(v.error||("HTTP "+response.status))}
- if(!response.headers.get("content-type")?.includes("application/x-ndjson"))throw Error("当前服务不支持部署回执，请先更新 Magterm。");
- const reader=response.body.getReader(),decoder=new TextDecoder();let buffer="",result=null;
- try{
-  for(;;){
-   const {value,done}=await reader.read();
-   buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});
-   const lines=buffer.split("\n");buffer=lines.pop();
-   if(done&&buffer.trim())lines.push(buffer);
-   for(const line of lines){if(!line.trim())continue;const event=JSON.parse(line);
-    if(event.stage)relayStage(event.stage);
-    if(event.error)throw Error(event.error);
-    if(event.online===true&&typeof event.address==="string"&&event.address)result=event;
-   }
-   if(done)break;
-  }
- }finally{await reader.cancel().catch(()=>{})}
- if(!result)throw Error("未收到最终登记回执，请检查中继状态或重试。");
- return result;
-}
-$("wizard-relay-retry").onclick=()=>{relayDeployFailed=false;wizardSettled=false;showWizardStep(4)};
-$("wizard-relay-deploy-form").onsubmit=async e=>{
- e.preventDefault();if(wizardBusy)return;
- const owner=$("wizard-relay-node").value;
- const body={node:owner,ssh_target:owner?"":$("wizard-relay-ssh").value.trim(),ssh_port:owner?0:Number($("wizard-relay-ssh-port").value||0),password:owner?"":$("wizard-relay-password").value,host:$("wizard-relay-host").value.trim(),port:Number($("wizard-relay-port").value||18444)};
- $("wizard-relay-password").value="";
- wizardProgress("正在部署公网中继…","下方步骤来自 SSH 与本机的真实回执。");
- relayStageRow=null;
- try{
-  const v=await streamRelayDeploy(body);
-  selectRegisteredRelay(v.address);wizardBusy=false;wizardSettled=true;
-  $("wizard-progress").classList.add("settled");$("wizard-progress-title").textContent="公网中继已连接";
-  $("wizard-progress-note").textContent=v.address.split("#")[0];
-  showWizardStep(5);await refreshFleet(false);
- }catch(e){
-  wizardBusy=false;wizardSettled=true;relayDeployFailed=true;
-  if(relayStageRow){relayStageRow.dataset.state="failed";relayStageRow.firstChild.textContent="!";relayStageRow.lastChild.textContent="未确认完成"}
-  $("wizard-progress").classList.add("settled");$("wizard-progress-title").textContent="部署未完成";$("wizard-progress-note").textContent="保留已确认步骤，可返回配置重试。";
-  showWizardStep(5);wizardError(e);
- }finally{wizardBusy=false;body.password=""}
-};
-$("wizard-relay-form").onsubmit=async e=>{
- e.preventDefault();if(wizardBusy)return;
- wizardProgress("正在验证中继…","检查公网入口是否为可达的 Magterm 中继。");
- try{
-  const v=await api("/device-relay","PUT",{address:$("wizard-relay-url").value.trim()});
-  selectRegisteredRelay(v.address);closeDeviceWizard();await refreshFleet(false);toast("公网中继已登记");
- }catch(e){wizardBusy=false;showWizardStep(4);wizardError(e)}
- finally{wizardBusy=false}
-};
-function generatedDeviceName(label,target=""){
- const slug=String(label||target).toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^[^a-z0-9]+|[-_]+$/g,"").slice(0,40);
- const base=slug||"device-"+Math.random().toString(36).slice(2,10);
- return fleetNodes.some(n=>n.name===base)?base+"-"+Math.random().toString(36).slice(2,8):base;
-}
-function clearInviteResult(){
-  if(inviteTimer){clearInterval(inviteTimer);inviteTimer=null}
-  currentInvite=null;renderInviteCredential(null);$("invite-result").hidden=true;
-}
-function populateDeviceVia(){
- const select=$("device-via"),prev=select.value;
- const gs=fleetNodes.filter(isGateway);
- const key=JSON.stringify(gs.map(n=>[n.name,n.label,n.online]));
- if(select.dataset.key===key)return;
- select.dataset.key=key;select.replaceChildren(new Option("请选择网关",""));
- for(const g of gs){const o=new Option((g.label||g.name)+(g.online?"":" · 离线"),g.name);o.disabled=!g.online;select.add(o)}
- if([...select.options].some(o=>o.value===prev))select.value=prev;
-}
-function setDeviceVia(name){
- $("node-parent-gateway").value=name;
- const gateway=fleetNodes.find(n=>n.name===name);
- $("device-via-hint").textContent=gateway?"由「"+(gateway.label||name)+"」管理目标终端。":"选择目标设备所在网络的执行网关。";
- renderSSHHostCandidates();
-}
-$("device-via").onchange=()=>{$("node-ssh-password").value="";$("invite-hub").value="";setDeviceVia(wizardParent());showWizardStep(wizardStep)};
-async function refreshRelaySettings(){
- if(!me?.admin)return;
- const v=await api("/device-relay");
- $("relay-setting-url").value=v.address||"";
- $("relay-setting-status").textContent=v.address?(v.online?"网关可达":"网关不可达"):"未配置";
-}
-$("relay-setting-form").onsubmit=async e=>{e.preventDefault();try{await api("/device-relay","PUT",{address:$("relay-setting-url").value.trim()});await refreshRelaySettings();await refreshFleet(false);toast("跨网网关设置已保存")}catch(e){showError(e)}};
-$("relay-setting-clear").onclick=async()=>{try{await api("/device-relay","PUT",{address:""});await refreshRelaySettings();await refreshFleet(false)}catch(e){showError(e)}};
-function renderDeviceIngress(v){
- $("device-ingress-badge").textContent=v.online?"· 本机可达":"· 未就绪";
- $("device-ingress-status").textContent=(v.address?v.address+" · ":"")+(v.source==="saved"?"已保存 · ":"")+(v.online?"本机探测 "+v.latency_ms+"ms；远端连通性以接入时验证为准。":v.error||"未配置");
-}
-async function refreshDeviceIngress(){
- if(!me?.admin)return;
- if(wizardParent()){$("device-ingress-badge").textContent="";$("device-ingress-status").textContent="默认使用所选网关的回连入口；可填写该网关的可达 HTTPS 地址。";return}
- try{renderDeviceIngress(await api("/device-ingress"))}catch(e){$("device-ingress-status").textContent=e.message}
-}
-$("device-hub-options").ontoggle=()=>{if($("device-hub-options").open)refreshDeviceIngress()};
-function inviteLifetimePolicy(){
- if(deviceRole==="gateway")return {};
- const mode=$("invite-lifetime").value;
- if(mode==="persistent")return {};
- if(mode==="once")return {lifetime:mode,duration_sec:0};
- const sec=mode==="custom"?Number($("invite-hours").value)*3600:Number(mode);
- if(!Number.isInteger(sec)||sec<60||sec>86400)throw Error("请选择 1–24 小时的协助时间");
- return {lifetime:"timed",duration_sec:sec};
-}
-function renderInviteLifetime(){
- const gateway=deviceRole==="gateway", mode=gateway?"persistent":$("invite-lifetime").value;
- $("invite-lifetime-options").hidden=gateway;
- $("invite-custom-duration").hidden=mode!=="custom";$("invite-hours").disabled=mode!=="custom";
- $("invite-install-policy").textContent=mode==="persistent"?"按需安装":"不持久安装";
- $("invite-autostart-policy").textContent=mode==="persistent"?"目标明确授权后启用":"关闭";
- $("invite-lifetime-note").textContent=gateway?"执行网关使用长期连接；下属终端可选择临时协助。":mode==="persistent"?"长期连接允许断线恢复；自启动需要目标明确授权。":mode==="once"?"单次前台协助，最长 8 小时。双方可停止。": "从目标启动协助起计时，到期自动停止；双方可提前结束。";
-}
-$("invite-lifetime").onchange=renderInviteLifetime;
-function setDeviceChoice(role,method){
- if(deviceMethod!==method){
-  if(method==="invite"){$("invite-label").value=$("node-label").value;$("invite-name").value=$("node-name").value;$("node-ssh-password").value=""}
-  else{$("node-label").value=$("invite-label").value;$("node-name").value=$("invite-name").value}
- }
- deviceRole=role;deviceMethod=method;renderInviteLifetime();
- for(const b of wizardDialog.querySelectorAll("[data-device-role]"))b.setAttribute("aria-pressed",String(b.dataset.deviceRole===role));
- for(const b of wizardDialog.querySelectorAll("[data-device-method]"))b.setAttribute("aria-pressed",String(b.dataset.deviceMethod===method));
- if(method==="direct"){
-  selectNodeMode(role==="terminal"?"reliable_ssh":"gateway_setup");
-  $("node-connection-options").open=false;
- }
- setDeviceVia(wizardParent());
-}
-for(const b of wizardDialog.querySelectorAll("[data-device-role]"))b.onclick=()=>{setDeviceChoice(b.dataset.deviceRole,deviceMethod);setWizardRoute(wizardRoute)};
-for(const b of wizardDialog.querySelectorAll("[data-gateway-kind]"))b.onclick=()=>{wizardGatewayKind=b.dataset.gatewayKind;setWizardRoute(wizardRoute)};
-for(const b of wizardDialog.querySelectorAll("[data-device-method]"))b.onclick=()=>{setDeviceChoice(deviceRole,b.dataset.deviceMethod);showWizardStep(wizardStep)};
-function shellArg(s){return "'"+String(s).replace(/'/g,"'\"'\"'")+"'"}
-function updateInviteCountdown(){
- const inv=currentInvite;if(!inv||inv.invalid||inv.registered||!inv.code)return;
- const seconds=Math.max(0,Math.ceil((inv.expires-Date.now())/1000));
- if(!seconds){
-  renderInviteCredential(null);
-  $("invite-result-title").textContent="邀请有效期已结束";
-  $("invite-result-status").textContent="正在确认设备是否已登记。";
- }else if(!inv.unconfirmed)$("invite-result-status").textContent="剩余 "+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+" · 等待目标确认邀请";
-}
-function invalidateWizardInvite(inv,reason){
- inv.invalid=true;
- $("invite-result-title").textContent=reason;
- $("invite-result-status").textContent="请关闭窗口，再从设备列表确认或重新生成邀请。";
- renderInviteCredential(null);
- $("cancel-node-edit").textContent="关闭";
- if(inviteTimer){clearInterval(inviteTimer);inviteTimer=null}
-}
-async function refreshPendingRevocations(){
- const box=$("pending-revocations");
- try{
-  const data=await api("/relay-revocations");
-  box.replaceChildren();box.hidden=!data.total;
-  if(!data.total)return;
-  box.append(node("div","已撤销本地授权 · "+data.total+" 个远端确认待处理","device-section-head"));
-  for(const v of data.items){
-   const r=node("div",undefined,"device-pending-row"),w=node("div",undefined,"who");
-   w.append(node("b",v.name),node("div","等待远端确认 · 已尝试 "+v.attempts+" 次","ag-ver"));r.append(w);box.append(r)
-  }
-  if(data.total>data.items.length)box.append(node("div","仅显示最近 "+data.items.length+" 项","ag-ver"));
- }catch(e){
-  box.replaceChildren(node("div","远端撤销确认状态暂不可用；不代表已完成","ag-ver"));box.hidden=false
- }
-}
-async function refreshPendingInvites(){
- void refreshPendingRevocations();
- const active=currentInvite;
- const parent=active?active.parent:(fleetNodes.some(n=>n.name===deviceSelection&&isGateway(n)&&n.online)?deviceSelection:"");
- const endpoint=inviteEndpoint(parent);
- const data=await api(endpoint);if(active!==currentInvite)return;
- const box=$("pending-invites");
- box.replaceChildren();box.hidden=!data.length;
- if(data.length)box.append(node("div","待连接 · "+data.length,"device-section-head"));
- for(const v of data){
-  const r=node("div",undefined,"device-pending-row"),w=node("div",undefined,"who");
-  w.append(node("b",v.label),node("div",(assistLabel(v)||(v.role==="gateway"?"网关":"终端"))+" · 等待回连 · "+new Date(v.expires).toLocaleTimeString()+" 过期","ag-ver"));
-  const del=node("button","撤销","ag-link");del.type="button";del.onclick=async()=>{try{if(currentInvite?.name===v.name&&currentInvite.parent===parent){await cancelDeviceWizard();return}const result=await api(endpoint+"/"+encodeURIComponent(v.name),"DELETE");toast(result.registered?"设备已登记，已保留":"邀请已撤销");await refreshPendingInvites()}catch(e){showError(e)}};
-  r.append(w,del);box.append(r);
- }
- if(!active||active!==currentInvite||wizardBusy||active.invalid)return;
- const seen=[...fleetNodes,...routedDevices].find(n=>n.name===(parent?parent+"/"+active.name:active.name)&&isCallback(n));
- if(seen){
-  if(seen.online){closeDeviceWizard();deviceSelection=seen.name;renderNodesMatrix();toast("设备已连接："+seen.label);return}
-  active.registered=true;
-  $("cancel-node-edit").textContent="关闭";
-  $("invite-result-title").textContent="设备已登记，等待在线";
-  $("invite-result-status").textContent="目标服务启动后将自动连接。";
-  renderInviteCredential(null);
- }else{
-  const pending=data.find(v=>v.name===active.name);
-  if(pending&&active.revision&&pending.revision&&active.revision!==pending.revision){
-   invalidateWizardInvite(active,"邀请已被重新生成");return;
-  }
-  if(!pending&&Date.now()>=active.expires){invalidateWizardInvite(active,"邀请已过期或撤销");return;}
-  if(!pending){
-   active.unconfirmed=true;
-   renderInviteCredential(null);
-   $("invite-result-title").textContent="邀请已消费或撤销";
-   $("invite-result-status").textContent="正在确认设备登记状态。";
-   return;
-  }
-  if(active.unconfirmed&&Date.now()<active.expires){active.unconfirmed=false;$("invite-result-title").textContent="等待设备回连";renderInviteCredential(active)}
-  updateInviteCountdown();
- }
-}
-$("device-invite-form").onsubmit=async e=>{
- e.preventDefault();if(wizardBusy)return;
- try{validateWizardRoute()}catch(e){wizardError(e);return}
- const parent=wizardParent(),endpoint=inviteEndpoint(parent);
- const hub=wizardCarrier()?"":$("invite-hub").value.trim().replace(/\/$/,"");
- let lifetime;try{lifetime=inviteLifetimePolicy()}catch(e){wizardError(e);return}
- const payload={...lifetime,name:$("invite-name").value.trim()||generatedDeviceName($("invite-label").value),label:$("invite-label").value.trim(),role:deviceRole,hub,transport:wizardCarrier()?"relay":"direct",relayaddr:wizardCarrier()?configuredRelay:""};
- if(!payload.label){wizardError("请输入设备名称");return}
- wizardProgress("正在生成邀请…","创建十分钟有效的一次性连接凭证。");
- const attempt=++wizardAttempt;
- try{
-  const v=await api(endpoint,"POST",payload);
-  if(attempt!==wizardAttempt)return;
-  clearInviteResult();currentInvite={...v,parent};wizardBusy=false;
-  $("wizard-progress").hidden=true;
-  $("invite-result-title").textContent="等待设备回连";
-  $("invite-result-status").textContent="有效至 "+new Date(v.expires).toLocaleTimeString();
-  renderInviteCredential(v);$("invite-result").hidden=false;
-  showWizardStep(5);
-  let busy=false;inviteTimer=setInterval(async()=>{updateInviteCountdown();if(busy||!me?.admin||!currentInvite)return;busy=true;try{await refreshFleet(false)}catch{}finally{busy=false}},1000);
-  await refreshPendingInvites();
- }catch(e){if(attempt!==wizardAttempt)return;wizardBusy=false;if(currentInvite){wizardError(e)}else if(!e.status){currentInvite={name:payload.name,parent,expires:Date.now()+600000};$("invite-result").hidden=true;$("wizard-progress-title").textContent="邀请结果未知";$("wizard-progress-note").textContent="服务请求没有返回结果。关闭后请在待连接列表中核对可能已创建的邀请。";$("wizard-progress").classList.add("settled");showWizardStep(5);wizardError(e)}else{showWizardStep(4);wizardError(e)}}
-};
-function renderInviteCredential(v){
- const modern=!!v?.invitation;
- $("invite-command").textContent=v?(v.invitation||v.command||""):"";
- $("copy-invite-command").hidden=!v;
- $("copy-invite-command").textContent=modern?"复制邀请":"复制命令";
- $("invite-help").textContent=modern?(v.lifetime==="once"||v.lifetime==="timed"?"将邀请交给目标设备。已有 Magterm 可执行 magterm join --invite TOKEN（不要加后台参数）；没有则使用下方自动引导命令。Ctrl+C 或停止协助可结束；邀请十分钟有效。":"将邀请交给目标设备。已有 Magterm 可执行 magterm join --invite TOKEN --background；目标明确授权后可使用 --autostart。邀请十分钟有效。"):"请在目标设备终端执行完整命令。邀请码十分钟有效、仅可登记一次。";
- $("invite-bootstrap-options").hidden=!modern||!v?.command;
- $("invite-bootstrap-options").open=false;
- $("invite-bootstrap-command").textContent=modern?(v.command||""):"";
-}
-$("copy-invite-command").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-command").textContent);toast("已复制邀请")}catch(e){wizardError(e)}};
-$("copy-invite-bootstrap").onclick=async()=>{try{await navigator.clipboard.writeText($("invite-bootstrap-command").textContent);toast("已复制引导命令")}catch(e){wizardError(e)}};
-$("cancel-node-edit").onclick=cancelDeviceWizard;
-$("node-remote-port").oninput=()=>{if(nodeFormMode==="ssh_tunnel")selectNodeMode("ssh_tunnel")};
-$("refresh-nodes-btn").onclick = () => refreshFleet(true).then(()=>toast("已刷新设备状态")).catch(showError);
-for (const b of document.querySelectorAll("#node-mode-tabs .seg")) b.onclick = () => selectNodeMode(b.dataset.nmode);
-
-$("copy-remote-boot").onclick = async () => {
-  try { await navigator.clipboard.writeText($("remote-boot-hint").textContent); toast("已复制远端启动命令"); } catch {}
-};
-$("copy-remote-token").onclick = async()=>{try{await navigator.clipboard.writeText("magterm token");toast("已复制取令牌命令")}catch(e){showError(e)}};
-$("copy-serve-cmd").onclick = async () => {
-  const port = tsInfo?.scoped_mcp_port || me?.scoped_mcp_port || 18781;
-  try { await navigator.clipboard.writeText(tsInfo?.serve_command || ("tailscale serve --bg http://127.0.0.1:" + port)); toast("已复制 Serve 命令"); } catch {}
-};
-$("copy-funnel-cmd").onclick = async () => {
-  try { await navigator.clipboard.writeText($("ts-funnel-cmd").textContent); toast("已复制 Funnel 命令"); } catch {}
-};
-$("copy-aperture-btn").onclick = async () => {
-  try { await navigator.clipboard.writeText($("ts-aperture-pre").textContent); toast("已复制 Aperture 配置"); } catch {}
-};
+$("open-add-node").onclick = () => { panel("workspaces"); openAddNodeModal(); };
+$("wizard-close").onclick = () => $("node-editor-card").close();
 
 $("node-form").onsubmit = async e => {
   e.preventDefault();
-  if(wizardBusy)return;clearWizardError();
-  const btn = $("node-submit-btn");
-  btn.disabled = true;
+  $("wizard-error").hidden = true;
+  const btn = $("node-submit-btn"); btn.disabled = true;
   const editing = $("node-editing-id").value;
-  const setup=nodeFormMode==="gateway_setup";
-  const isNativeSSH = nodeFormMode === "reliable_ssh" || nodeFormMode === "ssh";
-  if(!editing){try{validateWizardRoute()}catch(e){btn.disabled=false;wizardError(e);return}}
-  const parent = editing?$("node-parent-gateway").value:wizardParent();
   const payload = {
-    name: (editing || $("node-name").value).trim()||generatedDeviceName($("node-label").value,$("node-ssh-target").value),
+    name: (editing || $("node-name").value).trim() || generatedDeviceName($("node-label").value, $("node-ssh-target").value),
     label: $("node-label").value.trim(),
-    mode: nodeFormMode,
-    tags: $("node-tags").value.split(",").map(x => x.trim()).filter(Boolean)
+    mode: $("node-mode").value,
+    ssh_target: $("node-ssh-target").value.trim(),
+    ssh_port: Number($("node-ssh-port").value) || 0,
+    default_cwd: $("node-default-cwd").value.trim() || "~"
   };
-  if (isNativeSSH || nodeFormMode==="ssh_tunnel"||setup) {
-    const host=$("node-ssh-target").value.trim(),user=$("node-ssh-user").value.trim();
-    payload.ssh_target = user&&!host.includes("@")?user+"@"+host:host;
-    payload.ssh_port = Number($("node-ssh-port").value) || 0;
-    payload.ssh_identity=$("node-ssh-identity").value.trim();
-    payload.ssh_config=$("node-ssh-config").value.trim();
-    if(isNativeSSH)payload.default_cwd = $("node-default-cwd").value.trim() || "~";
-    else if(!setup)payload.remote_port=Number($("node-remote-port").value)||18780;
-  }
-  if(!isNativeSSH&&!setup&&!nodeFormMode.startsWith("callback_")){
-    if(nodeFormMode!=="ssh_tunnel")payload.url=$("node-url").value.trim();
-    payload.token=$("node-token").value.trim();
-  }
-  if(!payload.label){btn.disabled=false;wizardError("请输入设备名称");return}
-  if(!editing)$("node-name").value=payload.name;
-  if(!editing)wizardProgress(setup?"正在部署网关…":"正在连接设备…","正在验证目标身份与连接状态，请勿重复提交。");else{wizardBusy=true;$("cancel-node-edit").disabled=true;$("wizard-close").disabled=true}
   try {
-    const path=parent?gatewayPath(parent):"/nodes";
-    let v;
-    if(!editing&&(setup||isNativeSSH)){
-      const endpoint=parent?"/nodes/"+encodeURIComponent(parent)+"/device-setup":"/device-setup";
-      const password=$("node-ssh-password").value;
-      $("node-ssh-password").value="";
-      btn.textContent=setup?"正在远端部署…":"正在连接…";
-      v=await api(endpoint,"POST",{...payload,role:setup?"gateway":"terminal",password,hub:setup?$("invite-hub").value.trim():"",transport:"direct"});
-    }else v=await api(path+(editing?"/"+encodeURIComponent(editing):""),editing?"PATCH":"POST",payload);
-    if(parent){await loadGatewayChildren(parent)}else await refreshFleet(false);
-    wizardBusy=false;
-    if(editing){closeDeviceWizard();toast("已保存设备修改");}
-    else finishWizard(v,parent,payload.label);
-  } catch (err) { wizardBusy=false;showWizardStep(4);wizardError(err); } finally { wizardBusy=false;btn.disabled = false;btn.textContent=editing&&wizardDialog.open?"保存修改":"连接"; }
+    if (editing) await api("/nodes/" + encodeURIComponent(editing), "PATCH", payload);
+    else await api("/nodes", "POST", payload);
+    deviceSelection = payload.name;
+    $("node-editor-card").close();
+    await refreshFleet(true);
+    toast((editing ? "已更新设备：" : "已添加设备：") + payload.label);
+  } catch (err) {
+    $("wizard-error").textContent = err.message || String(err);
+    $("wizard-error").hidden = false;
+  } finally { btn.disabled = false; }
+};
+
+function renderPolyTab(rt) {
+  activePolyTab = rt;
+  for (const b of document.querySelectorAll("#poly-runtime-tabs .seg")) b.classList.toggle("active", b.dataset.rt === rt);
+  if (mintedPoly) $("poly-cmd-box").textContent = mintedPoly[rt] || "";
+}
+for (const b of document.querySelectorAll("#poly-runtime-tabs .seg")) b.onclick = () => renderPolyTab(b.dataset.rt);
+$("copy-poly-cmd").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("poly-cmd-box").textContent);
+    toast("已复制一键接入命令");
+  } catch {}
+};
+
+$("relay-join-form").onsubmit = async e => {
+  e.preventDefault();
+  $("wizard-error").hidden = true;
+  const btn = $("relay-mint-btn"); btn.disabled = true;
+  const label = $("relay-node-label").value.trim();
+  const name = $("relay-node-name").value.trim() || generatedDeviceName(label);
+  const relayAddr = $("relay-join-url").value.trim();
+  try {
+    if (relayAddr && relayAddr !== configuredRelay) {
+      await api("/relay-settings", "PUT", { address: relayAddr });
+      configuredRelay = relayAddr;
+    }
+    mintedPoly = await api("/relay/join", "POST", { name, label, relay: relayAddr });
+    deviceSelection = mintedPoly.name;
+    $("relay-join-result").hidden = false;
+    renderPolyTab("sh_cmd");
+    await refreshFleet(false);
+    toast("已生成跨网一键接入凭证");
+  } catch (err) {
+    $("wizard-error").textContent = err.message || String(err);
+    $("wizard-error").hidden = false;
+  } finally { btn.disabled = false; }
 };
 
 /* ==================== WORKSPACE ROWS (MAGPIE STYLE) ==================== */
@@ -1693,7 +850,6 @@ async function startNewSession(mode = "pty", wsName = "") {
   } catch (e) { showError(e); }
 }
 
-$("quick-new-pty").onclick = () => startNewSession("pty");
 $("new-pty-session").onclick = () => startNewSession("pty");
 $("new-pipe-session").onclick = () => startNewSession("stream");
 
@@ -1704,7 +860,6 @@ function renderWorkspaces() {
     fillSelect($("edit-client-workspace"));
   }
   fillSelect($("job-ws-filter"), "全部目录");
-  policy();
 
   const listEl = $("workspace-cards");
   listEl.replaceChildren();
@@ -1804,27 +959,7 @@ function renderJobs() {
   const activeJobs = jobs.filter(active);
   const activeSessions = activeJobs.filter(j => j.persistent);
  const rpcActive=activeJobs.filter(j=>j.mode==="mcp").length;
-  $("stat-active").textContent = activeJobs.length;
-  $("slot-label").textContent = (activeJobs.length-rpcActive)+" / 16 · MCP "+rpcActive+" / 16";
-  $("stat-active-sub").textContent = activeSessions.length + " 个持久会话 · " + (activeJobs.length - activeSessions.length) + " 个运行中任务";
   $("badge-jobs").textContent = activeJobs.length || jobs.length;
-
-  const feed = $("recent-feed");
-  feed.replaceChildren();
-  for (const j of jobs.slice(0, 5)) {
-    const r = node("div", undefined, "row");
-    r.style.cursor = "pointer";
-    const who = node("div", undefined, "who");
-    const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
-    who.append(
-      node("span", commandLabel(j), "name"),
-      node("div", (j.mode==="mcp"?(j.node+" · "+j.actor):(j.cwd || j.spec.workspace)) + (j.pid ? " · PID " + j.pid : "") + (dur ? " · " + dur : ""), "ag-ver")
-    );
-    const stText = active(j) && j.persistent ? "会话在线" : stateLabel(j.state);
-    r.append(who, node("span", stText, "tag " + j.state));
-    r.onclick = () => openJob(j.id);
-    feed.append(r);
-  }
 
   const q = $("job-search").value.trim().toLowerCase();
   const wsFilter = $("job-ws-filter").value;
@@ -1885,35 +1020,6 @@ for (const b of document.querySelectorAll("#job-state-tabs .seg")) {
     renderJobs();
   };
 }
-
-$("execute-form").onsubmit = async e => {
-  e.preventDefault();
-  clearError();
-  const b = e.target.querySelector("button");
-  b.disabled = true;
-  try {
-    const parsed = parseCommandInput($("command").value, $("mode").value);
-    const timeoutVal = Number($("timeout").value);
-    const stdinVal = $("exec-stdin").value;
-    const spec = {
-      workspace: $("workspace").value,
-      cwd: $("cwd").value || ".",
-      mode: parsed.mode,
-      no_timeout: timeoutVal === 0,
-      timeout_s: timeoutVal > 0 ? timeoutVal : 0
-    };
-    if (parsed.command) spec.command = parsed.command;
-    else spec.argv = parsed.argv;
-    if (stdinVal) {
-      spec.stdin = stdinVal;
-      spec.stdin_eof = parsed.mode === "exec";
-    }
-    const j = await api(nodePath("/jobs"), "POST", spec);
-    $("exec-stdin").value = "";
-    await refresh();
-    await openJob(j.id);
-  } catch (err) { showError(err); } finally { b.disabled = false; policy(); }
-};
 
 function stopJobSSE() {
   if (sseAbort) { sseAbort.abort(); sseAbort = null; }
@@ -2997,11 +2103,11 @@ async function refresh(forceMeta = false) {
 
   if (needMeta) {
     lastMetaFetch = now;
-    if (me?.admin) {refreshClients(false).catch(showError);refreshBrowserConsole();refreshUpdateStatus();}
-    Promise.allSettled([api(nodePath("/runtime")), api("/topology")]).then(([rtRes, ndRes]) => {
+    if (me?.admin) { refreshClients(false).catch(showError); refreshBrowserConsole(); refreshUpdateStatus(); }
+    Promise.allSettled([api(nodePath("/runtime")), api("/nodes")]).then(([rtRes, ndRes]) => {
       if (rtRes?.status === "fulfilled") runtimeInfo = rtRes.value;
       if (ndRes?.status === "fulfilled") {
-        applyTopology(ndRes.value);
+        fleetNodes = ndRes.value || [];
         populateNodeSelects();
         renderNodesMatrix();
         if (me?.admin) renderClients(clientsCache);
@@ -3010,162 +2116,15 @@ async function refresh(forceMeta = false) {
   }
 }
 
-/* ==================== 5 PURE PRIMITIVES WIRE INSPECTOR ==================== */
-const withNodeArg = obj => (activeNode !== "local" ? { node: activeNode, ...obj } : obj);
-const mcpCatalog = [
-  { name: "exec", desc: "单次原生执行：继承登录环境，分离 stdout/stderr", sample: ws => withNodeArg({ workspace: ws, command: "uname -srm && pwd" }) },
-  { name: "session", desc: "持久交互会话：open / exec / resize / list / close", sample: ws => withNodeArg({ action: "open", workspace: ws, pty: true }) },
-  { name: "io", desc: "原始流与信号：stdin、EOF 与 SIGINT/SIGTSTP", sample: () => withNodeArg({ id: jobs[0]?.id || "00000000000000000000000000000000", cursor: 0 }) },
-  { name: "jobs", desc: "活跃持久会话与后台任务查询", sample: () => withNodeArg({ state: "all" }) },
-  { name: "nodes", desc: "当前令牌获准访问的计算节点状态", sample: () => ({}) }
-];
-let pgSelectedTool = "exec";
-
-function selectPgTool(name) {
-  pgSelectedTool = name;
-  const item = mcpCatalog.find(t => t.name === name) || mcpCatalog[0];
-  $("pg-tool-title").textContent = item.name;
-  $("pg-tool-desc").textContent = item.desc;
-  const ws = $("workspace").value || workspaces[0]?.name || "magterm";
-  $("pg-args").value = JSON.stringify(item.sample(ws), null, 2);
-  for (const el of document.querySelectorAll(".tool-item")) el.classList.toggle("selected", el.dataset.tool === name);
-}
-
-function renderPlaygroundCatalog() {
-  const box = $("mcp-tool-list");
-  if (!box.childNodes.length) {
-    for (const t of mcpCatalog) {
-      const btn = node("button", undefined, "tool-item");
-      btn.type = "button";
-      btn.dataset.tool = t.name;
-      btn.append(node("code", t.name), node("small", t.desc));
-      btn.onclick = () => selectPgTool(t.name);
-      box.append(btn);
-    }
-  }
-  selectPgTool(pgSelectedTool);
-}
-
-$("pg-reset-sample").onclick = () => selectPgTool(pgSelectedTool);
-$("pg-copy-res").onclick = async () => {
-  try { await navigator.clipboard.writeText($("pg-output").textContent); toast("已复制输出"); } catch {}
-};
-$("pg-args").addEventListener("keydown", e => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); $("pg-form").requestSubmit(); }
-});
-$("pg-form").onsubmit = async e => {
-  e.preventDefault();
-  const btn = $("pg-submit");
-  btn.disabled = true;
-  $("pg-latency").textContent = "执行中…";
-  const t0 = performance.now();
-  try {
-    const body = JSON.parse($("pg-args").value || "{}");
-    const res = await api("/tools/" + encodeURIComponent(pgSelectedTool), "POST", body);
-    const ms = Math.round(performance.now() - t0);
-    $("pg-latency").textContent = ms + " ms · " + (res.is_error ? "NON-ZERO" : "OK");
-    $("pg-output").textContent = res.text || "";
-    for(const item of res.native?.content || res.contents || []){
-      if(item.type==="image" && ["image/png","image/jpeg","image/gif"].includes(item.mimeType)){
-        const img=document.createElement("img");img.alt="MCP ImageContent";img.style.cssText="display:block;max-width:100%;max-height:480px;margin-top:8px";img.src="data:"+item.mimeType+";base64,"+item.data;$("pg-output").append(img);
-      } else if(item.type!=="text") $("pg-output").append(document.createTextNode("\n[MCP "+item.type+"]"));
-    }
-
-    if(res.structured||res.native?.structuredContent) $("pg-output").append(document.createTextNode("\n[StructuredContent]\n"+JSON.stringify(res.structured||res.native.structuredContent,null,2)));
-    if (["exec", "session", "io"].includes(pgSelectedTool)) refresh().catch(() => {});
-  } catch (err) {
-    const ms = Math.round(performance.now() - t0);
-    $("pg-latency").textContent = ms + " ms · ERROR";
-    $("pg-output").textContent = "Error: " + (err.message || String(err));
-  } finally { btn.disabled = false; }
-};
-
-/* ==================== ⌘K COMMAND PALETTE ==================== */
-let cmdkItems = [], cmdkIdx = 0;
-function openCmdK() {
-  $("cmdk-backdrop").hidden = false;
-  $("cmdk-input").value = "";
-  renderCmdKResults();
-  $("cmdk-input").focus();
-}
-function closeCmdK() { $("cmdk-backdrop").hidden = true; }
-
-function buildCmdKItems(q) {
-  const raw = q.trim();
-  if (raw.startsWith(">")) {
-    const cmd = raw.slice(1).trim();
-    return cmd ? [{
-      label: "执行原生命令: " + cmd,
-      meta: activeNode + ":" + ($("workspace").value || workspaces[0]?.name || ""),
-      run: async () => {
-        $("command").value = cmd;
-        $("mode").value = "shell";
-        $("execute-form").requestSubmit();
-      }
-    }] : [];
-  }
-  const items = [...document.querySelectorAll(".nav[data-panel]")].filter(el=>!el.hidden && (me?.admin||!el.closest(".admin-only"))).map(el=>({
-    label:(el.dataset.group||"使用")+" / "+(el.dataset.crumb||el.textContent.trim()),
-    meta:el.dataset.panel==="workspaces"?"机器与目录":el.dataset.panel==="capabilities"?"资源":"",run:()=>panel(el.dataset.panel,el.dataset.view||"")
-  }));
-  items.push({label:"新建终端",meta:"@"+activeNode,run:()=>startNewSession("pty")});
-  for (const n of fleetNodes) {
-    items.push({ label: "切换节点至: " + (n.label || n.name), meta: n.ssh_target || n.url || "local", run: () => switchActiveNode(n.name) });
-  }
-  const ql = raw.toLowerCase();
-  return ql ? items.filter(i => i.label.toLowerCase().includes(ql) || (i.meta || "").toLowerCase().includes(ql)) : items;
-}
-
-function renderCmdKResults() {
-  cmdkItems = buildCmdKItems($("cmdk-input").value);
-  cmdkIdx = 0;
-  const box = $("cmdk-results");
-  box.replaceChildren();
-  cmdkItems.forEach((it, idx) => {
-    const row = node("div", undefined, "cmdk-item" + (idx === cmdkIdx ? " active" : ""));
-    row.append(node("span", it.label), node("small", it.meta || ""));
-    row.onclick = () => { closeCmdK(); Promise.resolve(it.run()).catch(showError); };
-    box.append(row);
-  });
-}
-
-$("open-cmdk").onclick = openCmdK;
-$("cmdk-esc").onclick = closeCmdK;
-$("cmdk-backdrop").onclick = e => { if (e.target === $("cmdk-backdrop")) closeCmdK(); };
-$("cmdk-input").oninput = renderCmdKResults;
-$("cmdk-input").addEventListener("keydown", e => {
-  if (e.key === "ArrowDown") { e.preventDefault(); cmdkIdx = Math.min(cmdkItems.length - 1, cmdkIdx + 1); }
-  else if (e.key === "ArrowUp") { e.preventDefault(); cmdkIdx = Math.max(0, cmdkIdx - 1); }
-  else if (e.key === "Enter" && cmdkItems[cmdkIdx]) {
-    e.preventDefault();
-    const chosen = cmdkItems[cmdkIdx];
-    closeCmdK();
-    Promise.resolve(chosen.run()).catch(showError);
-    return;
-  } else return;
-  [...$("cmdk-results").children].forEach((el, i) => el.classList.toggle("active", i === cmdkIdx));
-});
-
-document.addEventListener("keydown", e => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-    if (!me) return;
-    e.preventDefault();
-    if ($("cmdk-backdrop").hidden) openCmdK(); else closeCmdK();
-  } else if (e.key === "Escape" && !$("cmdk-backdrop").hidden) {
-    closeCmdK();
-  }
-});
-
-// An old browser tab stops executing the console after its listener disappears.
-let browserFailures=0;
+let browserFailures = 0;
 setInterval(() => {
   if (!document.documentElement.classList.contains("native-desktop") && (!document.hidden || browserFailures > 0)) {
-    fetch("/healthz",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error();browserFailures=0;}).catch(()=>{
-      if(++browserFailures>=3) location.replace("about:blank");
+    fetch("/healthz", { cache: "no-store" }).then(r => { if (!r.ok) throw Error(); browserFailures = 0; }).catch(() => {
+      if (++browserFailures >= 3) location.replace("about:blank");
     });
   }
-  if (me?.admin && !document.hidden && connectionSeen && Date.now()-connectionSeen>15000 && connectionAbort) {
-    stopConnectionEvents();tunnelStale=localStale=true;paintConnections();startConnectionEvents();
+  if (me?.admin && !document.hidden && connectionSeen && Date.now() - connectionSeen > 15000 && connectionAbort) {
+    stopConnectionEvents(); tunnelStale = localStale = true; paintConnections(); startConnectionEvents();
   }
   if (me && !document.hidden) {
     refresh().catch(() => {});
@@ -3176,451 +2135,280 @@ setInterval(() => {
 const previousSession = savedToken();
 if (previousSession) loginWith(previousSession, true);
 
-// Capability registry: one server-owned catalog, no client-side invented probes.
-let capData=null, capCompat=null, capEpoch=0, libTab="mcp";
-const capExpanded=new Set();
-const capKinds=[["image","图片"],["audio","音频"],["resource","资源"],["resource_link","文件链接"],["json","结构化数据"],["schema","工具说明"],["computer_use","桌面操作"]];
-const capOps=["list_windows","get_window_state","click","type_text","press_key","set_value","invoke_menu","check_permissions","get_guide"];
-function capButton(label,fn){const b=node("button",label,"secondary");b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){showError(e)}finally{b.disabled=false}};return b}
-function capFillSelect(el,items){const prior=el.value;el.replaceChildren();for(const [id,label] of items){const o=node("option",label);o.value=id;el.append(o)}if(items.some(([id])=>id===prior))el.value=prior}
-async function refreshCapabilities(){
- if(!me?.admin)return;
- const epoch=++capEpoch, t=token;
- const [d,c,skills,servers]=await Promise.all([api("/capabilities"),api("/capabilities/compatibility"),api("/skills"),api("/mcp-servers")]);
- if(epoch!==capEpoch||token!==t||!me?.admin)return;
- capData=d;capCompat=c;skillData=skills;sharedMCP=servers;
- capFillSelect($("cap-node"),d.nodes.map(x=>[x,x==="local"?"本机 (local)":x]));
- capFillSelect($("cap-op"),capOps.map(x=>[x,x]));
- capFillSelect($("cap-report-actor"),d.clients.filter(x=>!x.revoked).map(x=>[x.name,x.label||x.name]));
- $("cap-report-save").disabled=!$("cap-report-actor").value;
- $("badge-capabilities").textContent=d.bindings.filter(b=>b.enabled).length;
- $("cap-guide").textContent=d.instructions;
- renderCapabilityBindings();renderCapabilityGrants();renderCapabilityCompatibility();renderSkillsLibrary();renderSharedMCP();
-}
-function selectLibraryTab(tab){
- libTab=tab;
- $("mcp-library").hidden=tab!=="mcp";
- if(currentPanel==="capabilities"){currentView=tab;syncNavigation()}
- $("cap-library-pane").hidden=!["all","mcp","cli"].includes(tab);
- $("cap-agent-pane").hidden=tab!=="agents";
- $("cap-skills-pane").hidden=tab!=="skills";
- $("cap-compat-pane").hidden=tab!=="compat";
- $("cap-advanced").hidden=tab==="compat"||tab==="skills";
- triggerEnterMotion(tab==="agents"?$("cap-agent-pane"):tab==="skills"?$("cap-skills-pane"):tab==="compat"?$("cap-compat-pane"):$("cap-library-pane"));
- if(capData){renderCapabilityBindings();if(tab==="skills")renderSkillsLibrary();if(tab==="mcp")renderSharedMCP()}
-}
-function resourceRuntimeDetail(resource,target){
- const box=node("div",undefined,"cap-muted");
- const leases=(capData?.runtime||[]).filter(x=>x.resource===resource&&x.node===target);
- if(!leases.length){box.textContent="运行态 · 无活动连接";return box}
- for(const l of leases){
-  const labels={queued:"排队",connecting:"连接中",active:"调用中",idle:"空闲复用",disconnected:"已断开"};
-  const info=[l.actor,labels[l.state]||l.state,l.queued?"等待 "+l.queued:"",l.server_name,l.server_version,l.protocol?"MCP "+l.protocol:"","配置 "+l.revision,l.last_outcome==="error"?"最近调用失败":""].filter(Boolean).join(" · ");
-  box.append(node("div",info));
- }
- return box
-}
-function renderCapabilityBindings(){
- if(!capData)return;
- const target=$("cap-node").value, box=$("cap-list");box.replaceChildren();
- const q=$("cap-search").value.trim().toLowerCase();
- const items=capData.catalog.filter(d=>(libTab==="all"||d.kind===libTab)&&(!q||(d.name+" "+d.description+" "+d.id).toLowerCase().includes(q))).map(d=>({d,b:capData.bindings.find(x=>x.id===d.id&&x.node===target)})).filter(({b})=>!$("cap-enabled-only").checked||b?.enabled);
- for(const {d,b} of items.sort((a,b)=>Number(!!b.b?.enabled)-Number(!!a.b?.enabled))){
-  const group=node("div",undefined,"cap-item"), row=node("div",undefined,"cap-row"), who=node("div",undefined,"cap-who");
-  const head=node("div",undefined,"cap-title");
-  head.append(node("strong",d.name),node("span",d.kind==="mcp"?"终端 · MCP":"终端 · 程序","tag"));
-  const labels={unknown:"尚未检查",ready:"已检查",missing:"未安装",unavailable:"暂不可用",stale:"需要重新检查"};
-  who.append(head,node("div",d.description,"cap-muted"),node("div",b?.enabled?((labels[b.state]||b.state)+(b.version?" · "+b.version:"")):"未启用","cap-muted"));
-  const key=target+"/"+d.id;
-  const tools=node("div",undefined,"cap-controls");
-  const details=capButton(capExpanded.has(key)?"收起":"详情 ›",async()=>{if(capExpanded.has(key))capExpanded.delete(key);else capExpanded.add(key);renderCapabilityBindings()});
-  const sw=node("button",undefined,"lib-switch"+(b?.enabled?" on":""));sw.type="button";sw.setAttribute("role","switch");sw.setAttribute("aria-label",d.name+" "+target+" 能力绑定");sw.setAttribute("aria-checked",String(!!b?.enabled));sw.append(node("i"));
-  sw.onclick=async()=>{sw.disabled=true;try{await api("/capabilities/binding","PUT",{id:d.id,node:target,enabled:!b?.enabled});await refreshCapabilities()}catch(e){showError(e);sw.disabled=false}};
-  tools.append(details,sw);row.append(who,tools);group.append(row);
-  if(capExpanded.has(key)){
-   const sub=node("div",undefined,"cap-detail"), actions=node("div",undefined,"cap-controls");
-   sub.append(node("div","所在机器："+target,"cap-muted"));
-   if(d.kind==="mcp")sub.append(resourceRuntimeDetail(d.id,target));
-   if(b?.checked_at)sub.append(node("div","上次检查："+new Date(b.checked_at).toLocaleString(),"cap-muted"));
-   const probe=capButton("检查是否可用",async()=>{await api("/capabilities/probe","POST",{id:d.id,node:target});await refreshCapabilities()});probe.disabled=!b?.enabled;
-   actions.append(probe);
-   if(d.id==="cua-driver"&&target==="local")actions.append(capButton("分配给 Agent",async()=>selectLibraryTab("agents")));
-   actions.append(capButton("使用指南",async()=>{ $("cap-advanced").open=true;$("cap-schema-output").hidden=false;$("cap-schema-output").textContent=d.guide;$("cap-advanced").scrollIntoView({block:"nearest"})}));
-   sub.append(actions);group.append(sub);
-  }
-  box.append(group);
- }
- if(!items.length)box.append(node("div","没有符合条件的资源","cap-empty"));
-}
-$("cap-search").oninput=()=>{renderCapabilityBindings();renderSharedMCP()};
-$("cap-enabled-only").onchange=()=>{renderCapabilityBindings();renderSharedMCP()};
-function renderCapabilityGrants(){
- const box=$("cap-grants");box.replaceChildren();
- const bound=capData.bindings.some(x=>x.id==="cua-driver"&&x.node==="local"&&x.enabled);
- for(const c of capData.clients.filter(x=>!x.revoked)){
-  const row=node("div",undefined,"cap-row"), who=node("div",undefined,"cap-who");
-  const allowed=(c.grants?.allowed_nodes||["local"]).some(x=>x==="local"||x==="*");
-  who.append(node("strong",c.label||c.name),node("div","工作区 "+c.workspace+" · "+(capData.eligible?.[c.name]?"已允许本机终端":allowed?"未允许完整终端":"尚未允许访问本机"),"cap-muted"));
-  const on=!!capData.grants[c.name],sw=node("button",undefined,"lib-switch"+(on?" on":""));sw.type="button";sw.setAttribute("role","switch");sw.setAttribute("aria-label",c.name+" Cua Driver 代理授权");sw.setAttribute("aria-checked",String(on));sw.disabled=!bound||(!capData.eligible?.[c.name]&&!on);sw.append(node("i"));
-  sw.onclick=async()=>{sw.disabled=true;try{await api("/capabilities/grant","PUT",{actor:c.name,enabled:!on});await refreshCapabilities()}catch(e){showError(e);sw.disabled=false}};
-  const preset=agentPresets.find(a=>a.defaultId===c.name);
-  row.append(brandIcon(preset?.icon||"",{mono:!!preset?.mono,tile:!!preset?.tile}),who,sw);box.append(row);
- }
- if(!box.childNodes.length)box.append(node("div","暂无已接入 Agent","cap-muted"));
- $("cap-test").disabled=!bound;
-}
-function renderCapabilityCompatibility(){
- const box=$("cap-compat");box.replaceChildren();
- if(!capData||!capCompat)return;
- const table=node("table",undefined,"cap-matrix"),head=node("thead"),tr=node("tr");
- tr.append(node("th","Agent"));for(const [,label] of capKinds)tr.append(node("th",label));head.append(tr);table.append(head);
- const body=node("tbody");for(const c of capData.clients.filter(x=>!x.revoked)){
-  const r=node("tr");r.append(node("th",c.label||c.name));
-  const observed=observations[c.name]||capCompat.observations[c.name]||{};
-  for(const [kind] of capKinds){
-   const td=node("td"),report=capCompat.reports.find(x=>x.actor===c.name&&x.kind===kind),prepared=observed.payloads?.[kind];
-   const stale=report&&report.version!==capCompat.version;
-   const state=stale?"历史验收":({verified:"已验证",unsupported:"未透传 / 不支持",unknown:"待验收"}[report?.state]||"待验收");
-   const marker=node("span",state,"cap-state "+(!stale&&report?.state==="verified"?"good":!stale&&report?.state==="unsupported"?"bad":""));
-   if(report)marker.title=report.note+" · "+report.version+" · "+new Date(report.at).toLocaleString();
-   td.append(marker);
-   if(prepared?.count)td.append(node("small","网关生成 "+prepared.count+" 次","cap-muted"));
-   else if(kind==="schema"){
-    const protocol=protocols[c.name]||capCompat.protocols?.[c.name];
-    if(protocol)td.append(node("small",({bridge_match:"桥接目录一致；宿主缓存未知",bridge_mismatch:"桥接目录不一致",unobserved:"目录指纹未观测"})[protocol.catalog_state]||"未知","cap-muted"));
-    else if(observed.tools_listed_at)td.append(node("small","已观测 tools/list","cap-muted"));
-   }
-   r.append(td);
-  }body.append(r);
- }table.append(body);box.append(table);
-}
-$("cap-node").onchange=()=>{renderCapabilityBindings();$("cap-schema-output").hidden=true};
-$("cap-refresh").onclick=()=>refreshCapabilities().catch(showError);
-$("cap-copy-guide").onclick=async()=>{try{await navigator.clipboard.writeText(capData?.instructions||"");toast("已复制能力指南")}catch(e){showError(e)}};
-$("cap-schema").onclick=async()=>{try{
- const r=await api("/tools/nodes","POST",{action:"describe",node:"local",capability:"cua-driver",operation:$("cap-op").value});
- $("cap-schema-output").hidden=false;$("cap-schema-output").textContent=r.text;
-}catch(e){showError(e)}};
-$("cap-test").onclick=async()=>{const b=$("cap-test"),status=$("cap-test-status");b.disabled=true;status.hidden=false;status.textContent="正在检查…";try{
- const r=await api("/tools/exec","POST",{node:"local",capability:"cua-driver",operation:"list_windows",arguments:{on_screen_only:true}});
- status.textContent=r.is_error?"暂不可用，详情见高级诊断":"检查通过 · 可以后台读取窗口";
- $("cap-test-output").hidden=false;$("cap-test-output").textContent=r.text||"无文本结果";
-}catch(e){status.textContent="暂不可用，详情见高级诊断";$("cap-test-output").hidden=false;$("cap-test-output").textContent=e.message||String(e)}finally{b.disabled=false}};
-$("cap-playground").onclick=()=>{panel("playground");selectPgTool("nodes");$("pg-args").value=JSON.stringify({action:"describe",node:"local",capability:"cua-driver",operation:$("cap-op").value},null,2)};
-$("cap-copy-test").onclick=async()=>{try{await navigator.clipboard.writeText("请使用 Magterm MCP：nodes(action=discover)，nodes(action=describe,node=local,capability=cua-driver,operation=get_window_state)，验证真实 Schema。经用户授权后执行 Cua Driver AX/background 操作，不切换前台，不绕过审批。检查标准 ImageContent 是否真的进入模型上下文；若只收到文本或 AX 树，明确记录未透传，不伪造图片识别。");toast("已复制真实客户端验收提示")}catch(e){showError(e)}};
-$("cap-report").onsubmit=async e=>{e.preventDefault();const b=$("cap-report-save");b.disabled=true;try{await api("/capabilities/compatibility","PUT",{actor:$("cap-report-actor").value,kind:$("cap-report-kind").value,state:$("cap-report-state").value,note:$("cap-report-note").value});$("cap-report-note").value="";await refreshCapabilities();toast("已保存客户端实测记录")}catch(e){showError(e)}finally{b.disabled=!$("cap-report-actor").value}};
-document.addEventListener("magterm:connection-snapshot",()=>{if(me?.admin&&!$("capabilities").hidden&&capData&&capCompat)renderCapabilityCompatibility()});
+/* ==================== LIBRARY: MCP SERVERS, SKILLS & CUA GRANTS ==================== */
+let capData = null, capEpoch = 0, libTab = "mcp", skillData = [], skillPending = null, sharedMCP = [], mcpEditing = null;
+const capExpanded = new Set(), skillExpanded = new Set(), mcpExpanded = new Set(), mcpProbes = new Map(), oauthDrafts = new Map();
 
-// Gateway-owned skill packages: import a reviewed snapshot, then assign.
-let skillData=[],skillPending=null,skillEditing=null;
-const skillExpanded=new Set();
-function skillSwitch(label,on,change){
- const b=node("button",undefined,"lib-switch"+(on?" on":""));b.type="button";b.setAttribute("role","switch");b.setAttribute("aria-label",label);b.setAttribute("aria-checked",String(on));b.append(node("i"));
- b.onclick=async()=>{b.disabled=true;try{await change();await refreshCapabilities()}catch(e){showError(e);b.disabled=false}};
- return b;
+function capButton(label, fn) {
+  const b = node("button", label, "secondary");
+  b.type = "button";
+  b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { showError(e); } finally { b.disabled = false; } };
+  return b;
 }
-function renderSkillsLibrary(){
- const box=$("skill-list");box.replaceChildren();
- const q=$("skill-search").value.trim().toLowerCase();
- for(const s of skillData.filter(s=>(s.entry.frontmatter.name+" "+s.entry.frontmatter.description).toLowerCase().includes(q))){
-  const {name,description}=s.entry.frontmatter;
-  const group=node("div",undefined,"cap-item"),r=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
-  title.append(node("strong",name),node("span",s.builtin?"内置 · 网关":"网关共享 · r"+s.revision,"tag"));
-  who.append(title,node("div",description,"cap-muted"),node("div",(s.enabled?"已启用":"未启用")+" · "+s.entry.resources.length+" 个文件 · "+s.agents.length+" 个 Agent","cap-muted"));
-  if(s.source)who.append(node("div","来源 · "+s.source.scope+" · "+s.source.node+" · "+s.source.path,"cap-muted"));
-  const actions=node("div",undefined,"cap-controls");
-  actions.append(capButton(skillExpanded.has(s.id)?"收起":"详情 ›",async()=>{if(skillExpanded.has(s.id))skillExpanded.delete(s.id);else skillExpanded.add(s.id);renderSkillsLibrary()}),
-   skillSwitch(name+" 启用",s.enabled,()=>api("/skills/"+s.id,"PUT",{enabled:!s.enabled})));
-  r.append(who,actions);group.append(r);
-  if(skillExpanded.has(s.id)){
-   const detail=node("div",undefined,"cap-detail");
-   detail.append(node("strong","分配给 Agent"));
-   for(const c of (capData?.clients||[]).filter(c=>!c.revoked)){
-    const line=node("div",undefined,"cap-row"),on=s.agents.includes(c.name);
-    line.append(node("span",c.label||c.name),skillSwitch(name+" 分配给 "+c.name,on,()=>api("/skills/"+s.id+"/grant","PUT",{actor:c.name,enabled:!on})));detail.append(line);
-   }
-   const files=node("details");files.append(node("summary","查看技能内容与文件（"+s.entry.resources.length+"）"));
-   const list=node("div",undefined,"cap-guide"),preview=node("pre",undefined,"pg-pre");preview.hidden=true;
-   for(const f of s.entry.resources){
-    const b=capButton(decodeURIComponent(f.uri.split("/").slice(5).join("/")||"SKILL.md")+" · "+f.size+" B",async()=>{
-     const value=await api("/skills/file?uri="+encodeURIComponent(f.uri));preview.hidden=false;
-     if(/^text\//.test(value.mimeType)||/json|xml/.test(value.mimeType)){const data=Uint8Array.from(atob(value.data||""),c=>c.charCodeAt(0));preview.textContent=new TextDecoder().decode(data)}else preview.textContent="二进制附件 · "+f.size+" 字节";
-    });list.append(b);
-   }
-   files.append(list,preview);detail.append(files);
-   if(!s.builtin){
-    const history=node("div",undefined,"cap-guide");
-    const versions=capButton("历史版本",async()=>{
-     const vs=await api("/skills/"+s.id+"/versions");history.replaceChildren();
-     if(!vs.length)history.append(node("div","暂无历史快照","cap-muted"));
-     for(const v of vs){
-      const line=node("div",undefined,"cap-row"),info=node("div",undefined,"cap-who");
-      info.append(node("strong","r"+v.revision),node("div",v.entry.resources.length+" 个文件 · "+new Date(v.archived_at).toLocaleString(),"cap-muted"));
-      const manifest=node("details");manifest.append(node("summary","文件指纹"),node("pre",v.entry.resources.map(f=>decodeURIComponent(f.uri.split("/").slice(5).join("/"))+" · "+f.digest).join("\n"),"pg-pre"));info.append(manifest);
-      const restore=capButton("回退至 r"+v.revision,async()=>{
-       if(!confirm("恢复该快照为新版本？技能保持关闭并清除已有分配。"))return;
-       await api("/skills/"+s.id+"/rollback","POST",{revision:s.revision,target:v.revision});await refreshCapabilities();toast("已恢复为新版本");
-      });restore.disabled=s.enabled;line.append(info,restore);history.append(line);
-     }
-    });
-    detail.append(versions,history);
-    if(!s.source){const update=capButton("更新技能目录",async()=>{skillEditing=s;$("skill-folder").value="";$("skill-folder").click()});update.disabled=s.enabled;detail.append(update)}
-   }
-   if(!s.builtin){detail.append(capButton("移除技能",async()=>{if(!confirm("移除此技能及其分配？原始文件不会改变。"))return;await api("/skills/"+s.id,"DELETE");await refreshCapabilities()}))}
-   group.append(detail);
-  }
-  box.append(group);
- }
- if(!box.childNodes.length)box.append(node("div","没有符合条件的技能","cap-empty"));
+function capFillSelect(el, items) {
+  const prior = el.value; el.replaceChildren();
+  for (const [id, label] of items) { const o = node("option", label); o.value = id; el.append(o); }
+  if (items.some(([id]) => id === prior)) el.value = prior;
 }
-$("skill-search").oninput=renderSkillsLibrary;
-$("skill-add").onclick=()=>{skillEditing=null;$("skill-folder").value="";$("skill-folder").click()};
-$("skill-folder").onchange=()=>{
- const fs=[...$("skill-folder").files];if(!fs.length)return;
- const folder=fs[0].webkitRelativePath.split("/")[0];
- if(!folder||fs.some(f=>!f.webkitRelativePath.startsWith(folder+"/"))||fs.length>512||fs.reduce((a,f)=>a+f.size,0)>16*1024*1024||fs.some(f=>f.size>4*1024*1024)){showError(Error("请选择一个技能目录，最多 512 个文件、16 MiB，每个文件不超过 4 MiB"));return}
- skillPending={folder,fs,editing:skillEditing};
- $("skill-import-confirm").textContent=skillEditing?"更新（清除分配）":"导入（默认关闭）";$("skill-import-preview").hidden=false;$("skill-import-summary").textContent=folder+" · "+fs.length+" 个文件。请确认没有凭证或无关文件。"+(skillEditing?" 将替换当前快照并清除分配。":"");
- $("skill-import-files").textContent=fs.map(f=>f.webkitRelativePath.slice(folder.length+1)+" · "+f.size+" B").join("\n");
-};
-$("skill-import-cancel").onclick=()=>{skillPending=null;skillEditing=null;$("skill-import-preview").hidden=true};
-$("skill-import-confirm").onclick=async()=>{
- if(!skillPending)return;const b=$("skill-import-confirm"),pending=skillPending;b.disabled=true;
- try{
-  const files=Object.create(null);
-  for(const f of pending.fs){const data=new Uint8Array(await f.arrayBuffer());let text="";for(let i=0;i<data.length;i+=16384)text+=String.fromCharCode(...data.subarray(i,i+16384));files[f.webkitRelativePath.slice(pending.folder.length+1)]=btoa(text)}
-  if(pending.editing){await api("/skills/"+pending.editing.id+"/update","POST",{folder:pending.folder,files,revision:pending.editing.revision})}else await api("/skills/import","POST",{folder:pending.folder,files});skillPending=null;skillEditing=null;$("skill-import-preview").hidden=true;await refreshCapabilities();toast(pending.editing?"技能已更新，请重新启用和分配":"技能已导入，请检查后启用")
- }catch(e){showError(e)}finally{b.disabled=false}
-};
+function skillSwitch(label, on, change) {
+  const b = node("button", undefined, "lib-switch" + (on ? " on" : ""));
+  b.type = "button"; b.setAttribute("role", "switch"); b.setAttribute("aria-label", label); b.setAttribute("aria-checked", String(on)); b.append(node("i"));
+  b.onclick = async () => { b.disabled = true; try { await change(); await refreshCapabilities(); } catch (e) { showError(e); b.disabled = false; } };
+  return b;
+}
 
-// Shared MCP resources use the same assignment and enable interaction as Skills.
-let sharedMCP=[],mcpEditing=null;
-const mcpExpanded=new Set(), mcpProbes=new Map();
-function mcpHistoryPanel(s){
- const box=node("div",undefined,"cap-guide"),list=node("div",undefined,"cap-guide");
- box.append(capButton("历史配置",async()=>{
-  const vs=await api("/mcp-servers/"+s.id+"/versions");list.replaceChildren();
-  if(!vs.length)list.append(node("div","暂无历史配置","cap-muted"));
-  for(const v of vs){
-   const card=node("div",undefined,"editor-card");
-   card.append(node("strong","r"+v.revision+" · "+v.name),node("div",v.transport+" · "+v.node+" · "+new Date(v.archived_at).toLocaleString(),"cap-muted"));
-   const details=node("details");details.append(node("summary","历史配置结构"),node("pre",JSON.stringify(v,null,2),"pg-pre"));card.append(details);
-   const form=document.createElement("form");form.hidden=true;
-   const field=(label,tag,value)=>{const l=document.createElement("label"),i=document.createElement(tag);l.textContent=label;i.value=value;i.autocomplete="off";l.append(i);form.append(l);return i};
-   const endpoint=v.transport==="http"?field("重新填写完整 HTTP 地址","input",""):null;
-   if(endpoint){endpoint.required=true;endpoint.placeholder=v.endpoint_origin||""}
-   const args=v.arg_count?field("重新填写 "+v.arg_count+" 个启动参数（JSON 数组）","textarea",""):null;
-   const env=v.env_keys?.length?field("重新填写环境变量值（JSON 对象）："+v.env_keys.join(", "),"textarea",""):null;
-   form.append(node("p","不恢复历史凭据、环境变量值或分配；参数和地址由你重新确认。恢复后仍停用。","cap-muted"));
-   const submit=node("button","确认安全回退","primary");submit.type="submit";form.append(submit);
-   const restore=capButton("回退至 r"+v.revision,async()=>{form.hidden=!form.hidden});
-   restore.disabled=s.enabled||!!s.oauth_status;
-   if(restore.disabled)restore.title="先停用并解除 OAuth";
-   form.onsubmit=async e=>{e.preventDefault();submit.disabled=true;try{
-    const a=args?JSON.parse(args.value):[],vars=env?JSON.parse(env.value):{};
-    if(!Array.isArray(a)||a.some(x=>typeof x!=="string")||a.length!==v.arg_count)throw Error("请填写完整字符串参数数组");
-    if(!vars||Array.isArray(vars)||typeof vars!=="object"||Object.values(vars).some(x=>typeof x!=="string"))throw Error("请填写环境变量 JSON 对象");
-    if(!confirm("恢复历史配置结构为新版本？当前 Bearer 与分配会清除，需重新授权。"))return;
-    await api("/mcp-servers/"+s.id+"/rollback","POST",{revision:s.revision,target:v.revision,args:a,env:vars,endpoint:endpoint?.value.trim()||""});
-    mcpProbes.delete(s.id);oauthDrafts.delete(s.id);await refreshCapabilities();toast("已恢复配置结构，请检查并重新授权");
-   }catch(err){showError(err)}finally{submit.disabled=false}};
-   card.append(restore,form);list.append(card);
-  }
- }),list);return box
+async function refreshCapabilities() {
+  if (!me?.admin) return;
+  const epoch = ++capEpoch, t = token;
+  const [d, skills, servers] = await Promise.all([api("/capabilities"), api("/skills"), api("/mcp-servers")]);
+  if (epoch !== capEpoch || token !== t || !me?.admin) return;
+  capData = d; skillData = skills; sharedMCP = servers;
+  capFillSelect($("cap-node"), d.nodes.map(x => [x, x === "local" ? "本机 (local)" : x]));
+  $("badge-capabilities").textContent = d.bindings.filter(b => b.enabled).length + servers.filter(s => s.enabled).length;
+  renderCapabilityBindings(); renderCapabilityGrants(); renderSkillsLibrary(); renderSharedMCP();
 }
-function renderSharedMCP(){
- const box=$("mcp-list");box.replaceChildren();
- const q=$("cap-search").value.trim().toLowerCase();
- for(const s of sharedMCP.filter(s=>(!q||s.name.toLowerCase().includes(q))&&(!$("cap-enabled-only").checked||s.enabled))){
-  const group=node("div",undefined,"cap-item"),row=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who"),title=node("div",undefined,"cap-title");
-  title.append(node("strong",s.name),node("span",s.transport==="http"?"网关共享 · HTTP":s.transport==="ssh"?"终端 · "+s.node:"网关共享 · 本机","tag"));
-  who.append(title,node("div",(s.enabled?"已启用":"未启用")+" · "+s.agents.length+" 个智能体","cap-muted"));
-  if(s.source)who.append(node("div","来源 · "+s.source.scope+" · "+s.source.node+" · "+s.source.path,"cap-muted"));
-  const actions=node("div",undefined,"cap-controls");
-  actions.append(capButton(mcpExpanded.has(s.id)?"收起":"详情 ›",async()=>{if(mcpExpanded.has(s.id))mcpExpanded.delete(s.id);else mcpExpanded.add(s.id);renderSharedMCP()}),
-   skillSwitch(s.name+" 启用",s.enabled,async()=>{await api("/mcp-servers/"+s.id,"PUT",{enabled:!s.enabled});mcpProbes.delete(s.id)}));
-  row.append(who,actions);group.append(row);
-  if(mcpExpanded.has(s.id)){
-   const detail=node("div",undefined,"cap-detail"),buttons=node("div",undefined,"cap-controls");
-   const probe=capButton("检查连接",async()=>{
-    try{const r=await api("/mcp-servers/"+s.id+"/probe","POST");mcpProbes.set(s.id,{ok:true,tools:r.tools||[],more:!!r.nextCursor})}
-    catch(e){mcpProbes.set(s.id,{ok:false,error:e.message})}
-    await refreshCapabilities()
-   });probe.disabled=!s.enabled;
-   const edit=capButton("编辑配置",async()=>openMCPForm(s));edit.disabled=s.enabled||!!s.oauth_status;
-   if(s.enabled||s.oauth_status)edit.title="请先停用并解除 OAuth，编辑后重新授权";
-   buttons.append(probe,edit,capButton("移除",async()=>{if(!confirm("移除此服务器及其分配？不会卸载原程序。"))return;await api("/mcp-servers/"+s.id,"DELETE");mcpProbes.delete(s.id);await refreshCapabilities()}));detail.append(buttons,resourceRuntimeDetail(s.id,s.node||"local"));
-   if(s.transport==="http")detail.append(oauthPanel(s));
-   const result=mcpProbes.get(s.id);
-   if(result){detail.append(node("span",result.ok?"连接成功 · "+result.tools.length+" 个工具"+(result.more?"（另有更多）":""):"连接失败","cap-muted"));const info=node("details");info.append(node("summary","检查详情"),node("pre",result.ok?result.tools.map(t=>t.name).join("\n"):result.error,"pg-pre"));detail.append(info)}
-   detail.append(node("strong","分配给智能体"));
-   for(const c of (capData?.clients||[]).filter(c=>!c.revoked)){
-    const r=node("div",undefined,"cap-row"),on=s.agents.includes(c.name),sw=skillSwitch(s.name+" 分配给 "+c.name,on,()=>api("/mcp-servers/"+s.id+"/grant","PUT",{actor:c.name,enabled:!on}));
-    sw.disabled=!s.enabled||(!(capData.eligible_nodes?.[c.name]||[]).includes(s.node||"local")&&!on);r.append(node("span",c.label||c.name),sw);detail.append(r)
-   }
-   const advanced=node("details");advanced.append(node("summary","启动配置"),node("pre",JSON.stringify(s.transport==="http"?{endpoint:s.endpoint,has_bearer:!!s.has_bearer,revision:s.revision}:{node:s.node,command:s.command,args:s.args,cwd:s.cwd,env_keys:s.env_keys,revision:s.revision},null,2),"pg-pre"));detail.append(advanced,mcpHistoryPanel(s));group.append(detail)
-  }
-  box.append(group)
- }
- if(!box.childNodes.length)box.append(node("div","暂无共享服务器","cap-empty"));
+
+function selectLibraryTab(tab) {
+  libTab = tab;
+  $("mcp-library").hidden = tab !== "mcp";
+  if (currentPanel === "capabilities") { currentView = tab; syncNavigation(); }
+  $("cap-library-pane").hidden = tab !== "mcp";
+  $("cap-agent-pane").hidden = tab !== "agents";
+  $("cap-skills-pane").hidden = tab !== "skills";
+  if (capData) { renderCapabilityBindings(); if (tab === "skills") renderSkillsLibrary(); if (tab === "mcp") renderSharedMCP(); }
 }
-const oauthDrafts=new Map();
-function oauthPanel(s){
- const outer=node("div",undefined,"editor-card"),status=node("div",undefined,"cap-muted");
- const names={pending:"等待浏览器授权",authorized:"已授权",refreshable:"可自动刷新",reauthorize:"需要重新授权"};
- status.textContent="OAuth · "+(names[s.oauth_status]||"未配置");
- outer.append(status);
- const link=oauthDrafts.get(s.id);
- if(link&&s.oauth_status==="pending"){
-  const a=document.createElement("a");a.href=link;a.target="_blank";a.rel="noopener noreferrer";a.textContent="打开授权页面";outer.append(a);
- }
- const form=document.createElement("form");form.hidden=true;
- const field=(title,placeholder)=>{const l=document.createElement("label");l.textContent=title;const i=document.createElement("input");i.placeholder=placeholder;l.append(i);form.append(l);return i};
- const issuer=field("授权服务器 Issuer","https://auth.example.com"),client=field("已注册 public client ID","client-id"),scope=field("Scope（可选）","read");
- issuer.required=true;client.required=true;
- const cb=node("p","","cap-hint");form.append(cb);
- const start=node("button","生成授权链接","primary");start.type="submit";form.append(start);
- const configure=capButton(s.oauth_status?"重新授权":"配置 OAuth",async()=>{
-  const state=await api("/mcp-servers/"+s.id+"/oauth");
-  issuer.value=state.issuer||"";client.value=state.client_id||"";scope.value=state.scope||"";
-  cb.textContent="在授权服务中注册回调："+(state.redirect_uri||"仅本机网关可授权")+"。重新授权将清除旧令牌和资源分配。";
-  form.hidden=false;
- });configure.disabled=s.enabled;
- outer.append(configure,form);
- form.onsubmit=async e=>{
-  e.preventDefault();start.disabled=true;
-  try{
-   const result=await api("/mcp-servers/"+s.id+"/oauth","POST",{revision:s.revision,issuer:issuer.value.trim(),client_id:client.value.trim(),scope:scope.value.trim()});
-   oauthDrafts.set(s.id,result.authorization_url);await refreshCapabilities();toast("请打开授权页面完成授权，返回后刷新资源");
-  }catch(err){showError(err)}finally{start.disabled=false}
- };
- if(s.oauth_status){
-  const disconnect=capButton("解除 OAuth",async()=>{
-   if(!confirm("解除本机 OAuth 连接、停用此资源并清除分配？服务端授权需在提供商处另行撤销。"))return;
-   await api("/mcp-servers/"+s.id+"/oauth","DELETE",{revision:s.revision});oauthDrafts.delete(s.id);await refreshCapabilities();
+
+function resourceRuntimeDetail(resource, target) {
+  const box = node("div", undefined, "cap-muted");
+  const leases = (capData?.runtime || []).filter(x => x.resource === resource && x.node === target);
+  if (!leases.length) { box.textContent = "运行态 · 无活动连接"; return box; }
+  for (const l of leases) {
+    const labels = { queued: "排队", connecting: "连接中", active: "调用中", idle: "空闲复用", disconnected: "已断开" };
+    box.append(node("div", [l.actor, labels[l.state] || l.state, l.server_name, l.server_version].filter(Boolean).join(" · ")));
+  }
+  return box;
+}
+
+function renderCapabilityBindings() {
+  if (!capData) return;
+  const target = $("cap-node").value, box = $("cap-list"); box.replaceChildren();
+  const q = $("cap-search").value.trim().toLowerCase(), enabledOnly = $("cap-enabled-only").checked;
+  const items = capData.catalog.filter(d => {
+    const b = capData.bindings.find(x => x.id === d.id && x.node === target);
+    return (!enabledOnly || b?.enabled) && (!q || (d.name + " " + d.description).toLowerCase().includes(q));
   });
-  outer.append(disconnect);
- }
- return outer;
+  for (const d of items) {
+    const b = capData.bindings.find(x => x.id === d.id && x.node === target);
+    const group = node("div", undefined, "cap-item"), row = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who");
+    const head = node("div", undefined, "cap-title");
+    head.append(node("strong", d.name), node("span", d.kind === "mcp" ? "内置 · MCP" : "内置 · CLI", "tag"));
+    who.append(head, node("div", d.description, "cap-muted"));
+    const sw = skillSwitch(d.name + " " + target + " 启用", !!b?.enabled, () => api("/capabilities/binding", "PUT", { id: d.id, node: target, enabled: !b?.enabled }));
+    row.append(who, sw); group.append(row); box.append(group);
+  }
 }
-function syncMCPForm(){
- const mode=$("mcp-transport").value,http=mode==="http",ssh=mode==="ssh";
- $("mcp-stdio-fields").hidden=http;$("mcp-http-fields").hidden=!http;$("mcp-ssh-fields").hidden=!ssh;
- capFillSelect($("mcp-node"),(capData?.ssh_nodes||[]).map(n=>[n,n]));
- $("mcp-command").required=!http;$("mcp-endpoint").required=http;$("mcp-node").required=ssh;
- $("mcp-form").querySelector('[type=submit]').disabled=ssh&&!$("mcp-node").value;
-}
-$("mcp-transport").onchange=syncMCPForm;
-function openMCPForm(s=null){
- mcpEditing=s;$("mcp-form").reset();
- $("mcp-form-title").textContent=s?"编辑 MCP 服务器（保持关闭）":"添加 MCP 服务器";
- $("mcp-transport").disabled=!!s;$("mcp-node").disabled=!!s;
- $("mcp-env-remove-row").hidden=!s;$("mcp-bearer-clear-row").hidden=!s;
- if(s){
-  $("mcp-name").value=s.name;$("mcp-transport").value=s.transport;
-  $("mcp-command").value=s.command||"";$("mcp-args").value=(s.args||[]).join("\n");
-  $("mcp-endpoint").value=s.endpoint||"";$("mcp-cwd").value=s.cwd||"";
-  $("mcp-env-remove").placeholder=(s.env_keys||[]).join("\n");
-  $("mcp-bearer").placeholder=s.has_bearer?"留空保留原令牌":"输入令牌（可选）";
- }
- syncMCPForm();if(s&&s.transport==="ssh")$("mcp-node").value=s.node;
- $("mcp-form").hidden=false;$("mcp-name").focus();
-}
-$("mcp-add").onclick=()=>openMCPForm();
-$("mcp-cancel").onclick=()=>{$("mcp-form").hidden=true;$("mcp-form").reset();mcpEditing=null};
-$("mcp-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('[type=submit]');b.disabled=true;try{
- const http=$("mcp-transport").value==="http",editing=mcpEditing;
- const env=JSON.parse($("mcp-env").value||"{}");
- if(!env||Array.isArray(env)||typeof env!=="object"||Object.values(env).some(x=>typeof x!=="string"))throw Error("环境变量须为字符串 JSON 对象");
- const payload={name:$("mcp-name").value,command:http?"":$("mcp-command").value,args:http?[]:$("mcp-args").value.split(/\r?\n/).filter(a=>a!==""),endpoint:http?$("mcp-endpoint").value:"",cwd:http?"":$("mcp-cwd").value};
- if(http){if($("mcp-bearer-clear").checked)payload.bearer="";else if($("mcp-bearer").value)payload.bearer=$("mcp-bearer").value}
- else {payload.env=env;if(editing)payload.remove_env=$("mcp-env-remove").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)}
- if(editing)payload.revision=editing.revision;else{payload.transport=$("mcp-transport").value;payload.node=payload.transport==="ssh"?$("mcp-node").value:"local"}
- const v=await api("/mcp-servers"+(editing?"/"+encodeURIComponent(editing.id):""),editing?"PATCH":"POST",payload);
- mcpExpanded.add(v.id);mcpProbes.delete(v.id);$("mcp-form").reset();$("mcp-form").hidden=true;mcpEditing=null;await refreshCapabilities();toast(editing?"配置已更新，请重新启用并授权":"服务器已添加")
-}catch(e){showError(e)}finally{b.disabled=false}};
+$("cap-search").oninput = () => { renderCapabilityBindings(); renderSharedMCP(); };
+$("cap-enabled-only").onchange = () => { renderCapabilityBindings(); renderSharedMCP(); };
+$("cap-node").onchange = renderCapabilityBindings;
+$("cap-refresh").onclick = () => refreshCapabilities().catch(showError);
 
-// Discovery stays outside periodic library refresh: explicit scope, reviewed
-// candidates, and content fingerprints; no private resource background scan.
-let discoveryScope=null,discoveryItems=[],discoveryEpoch=0;
-const discoverySelected=new Set();
-function resetResourceDiscovery(){
- discoveryEpoch++;discoveryScope=null;discoveryItems=[];discoverySelected.clear();
- $("resource-discover-list").replaceChildren();$("resource-discover-status").textContent="";
- $("resource-discover-import").disabled=true;
-}
-async function syncDiscoveryWorkspace(){
- resetResourceDiscovery();
- const project=$("resource-discover-scope").value==="project",target=$("resource-discover-node").value;
- $("resource-discover-workspace-row").hidden=!project;
- if(!project)return;
- const epoch=discoveryEpoch;
- const ws=target==="local"?await api("/workspaces"):[{name:"remote",root:"远端默认目录"}];
- if(epoch!==discoveryEpoch)return;
- capFillSelect($("resource-discover-workspace"),ws.map(w=>[w.name,w.name+" · "+w.root]));
-}
-$("resource-discover-open").onclick=async()=>{
- try{
-  $("resource-discover-pane").hidden=false;
-  capFillSelect($("resource-discover-node"),[["local","本机"],...(capData?.ssh_nodes||[]).map(n=>[n,n])]);
-  await syncDiscoveryWorkspace();
- }catch(e){showError(e)}
-};
-$("resource-discover-close").onclick=()=>{resetResourceDiscovery();$("resource-discover-pane").hidden=true};
-$("resource-discover-node").onchange=$("resource-discover-scope").onchange=()=>syncDiscoveryWorkspace().catch(showError);
-$("resource-discover-workspace").onchange=resetResourceDiscovery;
-function renderResourceDiscovery(){
- const box=$("resource-discover-list");box.replaceChildren();
- const labels={ready:"可导入",blocked:"暂不支持",available:"已安装",imported:"已导入",changed:"来源已变化"};
- for(const c of discoveryItems){
-  const row=node("div",undefined,"cap-item"),line=node("div",undefined,"cap-row"),who=node("div",undefined,"cap-who");
-  const title=node("div",undefined,"cap-title");
-  title.append(node("strong",c.name),node("span",c.kind+" · "+(labels[c.state]||c.state),"tag"));
-  who.append(title,node("div",c.summary,"cap-muted"),node("div",c.origin.node+" · "+c.origin.path,"cap-muted"));
-  if(c.message)who.append(node("div",c.message,"cap-muted"));
-  if(c.files?.length){
-   const files=node("details");files.append(node("summary","文件清单（"+c.files.length+"）"));
-   files.append(node("pre",c.files.map(f=>decodeURIComponent(f.uri.split("/").slice(5).join("/"))+" · "+f.size+" B").join("\n"),"pg-pre"));who.append(files);
+function renderCapabilityGrants() {
+  const box = $("cap-grants"); box.replaceChildren();
+  const bound = capData.bindings.some(x => x.id === "cua-driver" && x.node === "local" && x.enabled);
+  for (const c of capData.clients.filter(x => !x.revoked)) {
+    const row = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who");
+    who.append(node("strong", c.label || c.name), node("div", "默认目录 " + c.workspace, "cap-muted"));
+    const on = !!capData.grants[c.name];
+    const sw = skillSwitch(c.name + " Cua 授权", on, () => api("/capabilities/grant", "PUT", { actor: c.name, enabled: !on }));
+    sw.disabled = !bound;
+    const preset = agentPresets.find(a => a.defaultId === c.name);
+    row.append(brandIcon(preset?.icon || "", { mono: !!preset?.mono, tile: !!preset?.tile }), who, sw);
+    box.append(row);
   }
-  line.append(who);
-  if(c.state==="ready"||(c.state==="changed"&&c.can_update)){
-   const cb=document.createElement("input");cb.type="checkbox";cb.checked=discoverySelected.has(c.origin.key);
-   cb.setAttribute("aria-label","选择 "+c.name);
-   cb.onchange=()=>{if(cb.checked)discoverySelected.add(c.origin.key);else discoverySelected.delete(c.origin.key);$("resource-discover-import").disabled=!discoverySelected.size||discoverySelected.size>20;};
-   line.append(cb);
-  }
-  row.append(line);box.append(row);
- }
- $("resource-discover-import").disabled=!discoverySelected.size||discoverySelected.size>20;
+  $("cap-test").disabled = !bound;
 }
-$("resource-discover-form").onsubmit=async e=>{
- e.preventDefault();resetResourceDiscovery();
- const epoch=discoveryEpoch,b=e.currentTarget.querySelector('[type=submit]');
- const scope={scope:$("resource-discover-scope").value,node:$("resource-discover-node").value};
- if(scope.scope==="project")scope.workspace=$("resource-discover-workspace").value;
- b.disabled=true;$("resource-discover-status").textContent="读取所选来源…";
- try{
-  const v=await api("/resources/discover","POST",scope);if(epoch!==discoveryEpoch)return;
-  discoveryScope=scope;discoveryItems=v.candidates||[];
-  $("resource-discover-status").textContent=discoveryItems.length+" 项资源"+(v.warnings?.length?" · "+v.warnings.join("；"):"");
-  renderResourceDiscovery();
- }catch(e){if(epoch===discoveryEpoch)$("resource-discover-status").textContent=e.message||String(e)}
- finally{b.disabled=false}
+$("cap-test").onclick = async () => {
+  const b = $("cap-test"), status = $("cap-test-status"); b.disabled = true; status.hidden = false; status.textContent = "正在检查…";
+  try {
+    const r = await api("/tools/exec", "POST", { node: "local", capability: "cua-driver", operation: "list_windows", arguments: { on_screen_only: true } });
+    status.textContent = r.is_error ? "暂不可用" : "检查通过 · 可后台读取窗口";
+    $("cap-test-output").hidden = false; $("cap-test-output").textContent = r.text || "";
+  } catch (e) {
+    status.textContent = "检查失败"; $("cap-test-output").hidden = false; $("cap-test-output").textContent = e.message || String(e);
+  } finally { b.disabled = false; }
 };
-$("resource-discover-import").onclick=async()=>{
- const b=$("resource-discover-import"),epoch=discoveryEpoch,scope=discoveryScope;
- if(!scope||!discoverySelected.size||discoverySelected.size>20)return;
- b.disabled=true;
- try{
-  const selected=discoveryItems.filter(c=>discoverySelected.has(c.origin.key)).map(c=>({key:c.origin.key,digest:c.origin.digest,revision:c.revision||0,update:c.state==="changed"}));
-  if(selected.some(x=>x.update)&&!confirm("更新所选已导入资源？将替换当前配置或快照，清除已有分配并保持关闭。"))return;
-  const res=await api("/resources/import","POST",{...scope,selected});
-  if(epoch!==discoveryEpoch)return;
-  const v=await api("/resources/discover","POST",scope);if(epoch!==discoveryEpoch)return;
-  discoveryItems=v.candidates||[];discoverySelected.clear();renderResourceDiscovery();
-  $("resource-discover-status").textContent=(res.results||[]).map(x=>x.state==="updated"?"已更新":x.state==="imported"?"已导入":x.state==="already_imported"?"已存在":x.message).join("；")+(v.warnings?.length?" · "+v.warnings.join("；"):"");
-  await refreshCapabilities();
- }catch(e){showError(e)}finally{if(epoch===discoveryEpoch)b.disabled=!discoverySelected.size||discoverySelected.size>20}
+
+function renderSkillsLibrary() {
+  const box = $("skill-list"); box.replaceChildren();
+  const q = $("skill-search").value.trim().toLowerCase();
+  for (const s of skillData.filter(s => (s.entry.frontmatter.name + " " + s.entry.frontmatter.description).toLowerCase().includes(q))) {
+    const { name, description } = s.entry.frontmatter;
+    const group = node("div", undefined, "cap-item"), r = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who"), title = node("div", undefined, "cap-title");
+    title.append(node("strong", name), node("span", s.builtin ? "内置" : "共享", "tag"));
+    who.append(title, node("div", description, "cap-muted"), node("div", (s.enabled ? "已启用" : "未启用") + " · " + s.entry.resources.length + " 个文件 · " + s.agents.length + " 个智能体", "cap-muted"));
+    const actions = node("div", undefined, "cap-controls");
+    actions.append(
+      capButton(skillExpanded.has(s.id) ? "收起" : "详情 ›", async () => { if (skillExpanded.has(s.id)) skillExpanded.delete(s.id); else skillExpanded.add(s.id); renderSkillsLibrary(); }),
+      skillSwitch(name + " 启用", s.enabled, () => api("/skills/" + s.id, "PUT", { enabled: !s.enabled }))
+    );
+    r.append(who, actions); group.append(r);
+    if (skillExpanded.has(s.id)) {
+      const detail = node("div", undefined, "cap-detail");
+      detail.append(node("strong", "分配给智能体"));
+      for (const c of (capData?.clients || []).filter(c => !c.revoked)) {
+        const line = node("div", undefined, "cap-row"), on = s.agents.includes(c.name);
+        line.append(node("span", c.label || c.name), skillSwitch(name + " 分配给 " + c.name, on, () => api("/skills/" + s.id + "/grant", "PUT", { actor: c.name, enabled: !on })));
+        detail.append(line);
+      }
+      if (!s.builtin) {
+        detail.append(capButton("移除技能", async () => { if (!confirm("移除此技能？")) return; await api("/skills/" + s.id, "DELETE"); await refreshCapabilities(); }));
+      }
+      group.append(detail);
+    }
+    box.append(group);
+  }
+  if (!box.childNodes.length) box.append(node("div", "没有符合条件的技能", "cap-empty"));
+}
+$("skill-search").oninput = renderSkillsLibrary;
+$("skill-add").onclick = () => { $("skill-folder").value = ""; $("skill-folder").click(); };
+$("skill-folder").onchange = () => {
+  const fs = [...$("skill-folder").files]; if (!fs.length) return;
+  const folder = fs[0].webkitRelativePath.split("/")[0];
+  if (!folder || fs.length > 512) { showError(Error("请选择有效的技能目录")); return; }
+  skillPending = { folder, fs };
+  $("skill-import-preview").hidden = false;
+  $("skill-import-summary").textContent = folder + " · " + fs.length + " 个文件";
+  $("skill-import-files").textContent = fs.map(f => f.webkitRelativePath.slice(folder.length + 1) + " · " + f.size + " B").join("\n");
+};
+$("skill-import-cancel").onclick = () => { skillPending = null; $("skill-import-preview").hidden = true; };
+$("skill-import-confirm").onclick = async () => {
+  if (!skillPending) return;
+  const b = $("skill-import-confirm"), pending = skillPending; b.disabled = true;
+  try {
+    const files = Object.create(null);
+    for (const f of pending.fs) {
+      const data = new Uint8Array(await f.arrayBuffer());
+      let text = "";
+      for (let i = 0; i < data.length; i += 16384) text += String.fromCharCode(...data.subarray(i, i + 16384));
+      files[f.webkitRelativePath.slice(pending.folder.length + 1)] = btoa(text);
+    }
+    await api("/skills/import", "POST", { folder: pending.folder, files });
+    skillPending = null; $("skill-import-preview").hidden = true; await refreshCapabilities(); toast("技能已导入");
+  } catch (e) { showError(e); } finally { b.disabled = false; }
+};
+
+function oauthPanel(s) {
+  const outer = node("div", undefined, "editor-card"), status = node("div", undefined, "cap-muted");
+  const names = { pending: "等待浏览器授权", authorized: "已授权", refreshable: "可自动刷新", reauthorize: "需要重新授权" };
+  status.textContent = "OAuth · " + (names[s.oauth_status] || "未配置");
+  outer.append(status);
+  const link = oauthDrafts.get(s.id);
+  if (link && s.oauth_status === "pending") {
+    const a = document.createElement("a"); a.href = link; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = "打开授权页面"; outer.append(a);
+  }
+  const form = document.createElement("form"); form.hidden = true;
+  const field = (title, ph) => { const l = document.createElement("label"); l.textContent = title; const i = document.createElement("input"); i.placeholder = ph; l.append(i); form.append(l); return i; };
+  const issuer = field("Issuer", "https://auth.example.com"), client = field("Client ID", "client-id"), scope = field("Scope（可选）", "read");
+  issuer.required = true; client.required = true;
+  const start = node("button", "生成授权链接", "primary"); start.type = "submit"; form.append(start);
+  const configure = capButton(s.oauth_status ? "重新授权" : "配置 OAuth", async () => {
+    const state = await api("/mcp-servers/" + s.id + "/oauth");
+    issuer.value = state.issuer || ""; client.value = state.client_id || ""; scope.value = state.scope || "";
+    form.hidden = false;
+  });
+  configure.disabled = s.enabled;
+  outer.append(configure, form);
+  form.onsubmit = async e => {
+    e.preventDefault(); start.disabled = true;
+    try {
+      const result = await api("/mcp-servers/" + s.id + "/oauth", "POST", { revision: s.revision, issuer: issuer.value.trim(), client_id: client.value.trim(), scope: scope.value.trim() });
+      oauthDrafts.set(s.id, result.authorization_url); await refreshCapabilities(); toast("请打开授权页面完成登录");
+    } catch (err) { showError(err); } finally { start.disabled = false; }
+  };
+  if (s.oauth_status) {
+    outer.append(capButton("解除 OAuth", async () => {
+      await api("/mcp-servers/" + s.id + "/oauth", "DELETE", { revision: s.revision });
+      oauthDrafts.delete(s.id); await refreshCapabilities();
+    }));
+  }
+  return outer;
+}
+
+function renderSharedMCP() {
+  const box = $("mcp-list"); box.replaceChildren();
+  const q = $("cap-search").value.trim().toLowerCase();
+  for (const s of sharedMCP.filter(s => (!q || s.name.toLowerCase().includes(q)) && (!$("cap-enabled-only").checked || s.enabled))) {
+    const group = node("div", undefined, "cap-item"), row = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who"), title = node("div", undefined, "cap-title");
+    title.append(node("strong", s.name), node("span", s.transport === "http" ? "HTTP" : s.transport === "ssh" ? ("SSH · " + s.node) : "本机", "tag"));
+    who.append(title, node("div", (s.enabled ? "已启用" : "未启用") + " · " + s.agents.length + " 个智能体", "cap-muted"));
+    const actions = node("div", undefined, "cap-controls");
+    actions.append(
+      capButton(mcpExpanded.has(s.id) ? "收起" : "详情 ›", async () => { if (mcpExpanded.has(s.id)) mcpExpanded.delete(s.id); else mcpExpanded.add(s.id); renderSharedMCP(); }),
+      skillSwitch(s.name + " 启用", s.enabled, async () => { await api("/mcp-servers/" + s.id, "PUT", { enabled: !s.enabled }); mcpProbes.delete(s.id); })
+    );
+    row.append(who, actions); group.append(row);
+    if (mcpExpanded.has(s.id)) {
+      const detail = node("div", undefined, "cap-detail"), buttons = node("div", undefined, "cap-controls");
+      const probe = capButton("检查连接", async () => {
+        try { const r = await api("/mcp-servers/" + s.id + "/probe", "POST"); mcpProbes.set(s.id, { ok: true, tools: r.tools || [] }); }
+        catch (e) { mcpProbes.set(s.id, { ok: false, error: e.message }); }
+        await refreshCapabilities();
+      });
+      probe.disabled = !s.enabled;
+      const edit = capButton("编辑", async () => openMCPForm(s)); edit.disabled = s.enabled || !!s.oauth_status;
+      buttons.append(probe, edit, capButton("移除", async () => { if (!confirm("移除此服务器？")) return; await api("/mcp-servers/" + s.id, "DELETE"); mcpProbes.delete(s.id); await refreshCapabilities(); }));
+      detail.append(buttons, resourceRuntimeDetail(s.id, s.node || "local"));
+      if (s.transport === "http") detail.append(oauthPanel(s));
+      const result = mcpProbes.get(s.id);
+      if (result) detail.append(node("pre", result.ok ? ("可用工具 (" + result.tools.length + ")：\n" + result.tools.map(t => t.name).join(", ")) : ("连接失败：" + result.error), "pg-pre"));
+      detail.append(node("strong", "分配给智能体"));
+      for (const c of (capData?.clients || []).filter(c => !c.revoked)) {
+        const r = node("div", undefined, "cap-row"), on = s.agents.includes(c.name);
+        const sw = skillSwitch(s.name + " 分配给 " + c.name, on, () => api("/mcp-servers/" + s.id + "/grant", "PUT", { actor: c.name, enabled: !on }));
+        sw.disabled = !s.enabled;
+        r.append(node("span", c.label || c.name), sw); detail.append(r);
+      }
+      group.append(detail);
+    }
+    box.append(group);
+  }
+  if (!box.childNodes.length) box.append(node("div", "暂无共享 MCP 服务器", "cap-empty"));
+}
+
+function syncMCPForm() {
+  const mode = $("mcp-transport").value, http = mode === "http", ssh = mode === "ssh";
+  $("mcp-stdio-fields").hidden = http; $("mcp-http-fields").hidden = !http; $("mcp-ssh-fields").hidden = !ssh;
+  capFillSelect($("mcp-node"), (capData?.ssh_nodes || []).map(n => [n, n]));
+  $("mcp-command").required = !http; $("mcp-endpoint").required = http; $("mcp-node").required = ssh;
+}
+$("mcp-transport").onchange = syncMCPForm;
+function openMCPForm(s = null) {
+  mcpEditing = s; $("mcp-form").reset();
+  $("mcp-form-title").textContent = s ? "编辑 MCP 服务器" : "添加 MCP 服务器";
+  $("mcp-transport").disabled = !!s; $("mcp-node").disabled = !!s;
+  $("mcp-env-remove-row").hidden = !s; $("mcp-bearer-clear-row").hidden = !s;
+  if (s) {
+    $("mcp-name").value = s.name; $("mcp-transport").value = s.transport;
+    $("mcp-command").value = s.command || ""; $("mcp-args").value = (s.args || []).join("\n");
+    $("mcp-endpoint").value = s.endpoint || ""; $("mcp-cwd").value = s.cwd || "";
+  }
+  syncMCPForm(); if (s && s.transport === "ssh") $("mcp-node").value = s.node;
+  $("mcp-form").hidden = false; $("mcp-name").focus();
+}
+$("mcp-add").onclick = () => openMCPForm();
+$("mcp-cancel").onclick = () => { $("mcp-form").hidden = true; $("mcp-form").reset(); mcpEditing = null; };
+$("mcp-form").onsubmit = async e => {
+  e.preventDefault(); const b = e.currentTarget.querySelector("[type=submit]"); b.disabled = true;
+  try {
+    const http = $("mcp-transport").value === "http", editing = mcpEditing;
+    const env = JSON.parse($("mcp-env").value || "{}");
+    const payload = { name: $("mcp-name").value, command: http ? "" : $("mcp-command").value, args: http ? [] : $("mcp-args").value.split(/\r?\n/).filter(Boolean), endpoint: http ? $("mcp-endpoint").value : "", cwd: http ? "" : $("mcp-cwd").value };
+    if (http) { if ($("mcp-bearer-clear").checked) payload.bearer = ""; else if ($("mcp-bearer").value) payload.bearer = $("mcp-bearer").value; }
+    else { payload.env = env; if (editing) payload.remove_env = $("mcp-env-remove").value.split(/\r?\n/).map(x => x.trim()).filter(Boolean); }
+    if (editing) payload.revision = editing.revision; else { payload.transport = $("mcp-transport").value; payload.node = payload.transport === "ssh" ? $("mcp-node").value : "local"; }
+    const v = await api("/mcp-servers" + (editing ? "/" + encodeURIComponent(editing.id) : ""), editing ? "PATCH" : "POST", payload);
+    mcpExpanded.add(v.id); $("mcp-form").reset(); $("mcp-form").hidden = true; mcpEditing = null; await refreshCapabilities(); toast(editing ? "配置已更新" : "服务器已添加");
+  } catch (e) { showError(e); } finally { b.disabled = false; }
 };
 
 /* ==================== ONLINE ZERO-DOWNTIME UPGRADE ==================== */
@@ -3672,30 +2460,9 @@ function renderReleaseNotes(target,releases){
   target.append(section);
  }
 }
-async function loadUpgradeNotes(u){
- const epoch=++releaseNotesEpoch,box=$("update-modal-notes"),status=$("update-history-status");
- renderReleaseNotes(box,[{version:u.latest,notes:u.notes}]);status.hidden=false;status.textContent="正在读取跨版本说明…";
- try{
-  const result=await api("/update/history?scope=upgrade&target="+encodeURIComponent(u.latest));
-  if(epoch!==releaseNotesEpoch||$("update-backdrop").hidden)return;
-  const releases=result.releases||[];
-  if(!releases.some(x=>x.version===u.latest))releases.unshift({version:u.latest,notes:u.notes});
-  renderReleaseNotes(box,releases);
-  status.hidden=!!result.complete;status.textContent=result.message||"部分历史说明暂不可用。";
- }catch(e){if(epoch===releaseNotesEpoch&&!$("update-backdrop").hidden)status.textContent="历史说明暂不可用，已保留目标版本说明。"}
+function loadUpgradeNotes(u) {
+  renderReleaseNotes($("update-modal-notes"), [{ version: u.latest, notes: u.notes }]);
 }
-async function loadReleaseHistory(){
- const epoch=++releaseHistoryEpoch,box=$("release-history-content"),status=$("release-history-status");
- box.replaceChildren();status.textContent="正在读取更新历史…";
- try{
-  const result=await api("/update/history?scope=recent&limit="+encodeURIComponent($("release-history-limit").value));
-  if(epoch!==releaseHistoryEpoch||$("release-history-backdrop").hidden)return;
-  renderReleaseNotes(box,result.releases||[]);status.textContent=result.message||"正式版本 · 由新到旧";
- }catch(e){if(epoch===releaseHistoryEpoch)status.textContent="更新历史暂不可用，请稍后重试。"}
-}
-$("release-history-open").onclick=()=>{$("release-history-backdrop").hidden=false;loadReleaseHistory()};
-$("release-history-close").onclick=()=>{++releaseHistoryEpoch;$("release-history-backdrop").hidden=true};
-$("release-history-limit").onchange=loadReleaseHistory;
 function closeUpdateModal() {
   ++releaseNotesEpoch;
   const b = $("update-backdrop");
