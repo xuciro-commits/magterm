@@ -101,6 +101,12 @@ try {
   await page.locator("#routing .rt-srcs").getByText("route-agent").waitFor();
   await page.locator("#routing .rt-dsts").getByText("local",{exact:true}).waitFor();
   await page.locator("#routing .rt-flier").first().waitFor({state:"attached"});
+  const retained=await page.locator('#routing .rt-srcs [data-name="route-agent"]').elementHandle();
+  const priorViewport=page.viewportSize();
+  await page.setViewportSize({width:priorViewport.width-60,height:priorViewport.height});
+  await page.waitForTimeout(550);
+  assert.equal(await retained.evaluate(n=>n.isConnected),true,"unchanged actor card must retain DOM identity during polling and resize");
+  await page.setViewportSize(priorViewport);
   await page.locator("#routing .pkt.held").first().waitFor({state:"attached"});
   writeFileSync(release,"");
   await request;

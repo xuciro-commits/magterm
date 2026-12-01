@@ -56,3 +56,15 @@
 .rt-carriers[hidden],.rt-gateways[hidden]{display:none}
 .rt-stage.has-carrier,.rt-stage.has-gateway{grid-template-columns:repeat(4,minmax(65px,1fr));column-gap:clamp(10px,3vw,40px)}
 .rt-stage.has-carrier.has-gateway{grid-template-columns:repeat(5,minmax(60px,1fr));column-gap:clamp(8px,2vw,30px)}
+
+/* Keep the flight recognizable but reduce the per-frame rendering cost. */
+.rt-sky .pkt{filter:none}
+.rt-sky .pkt.held{animation:rt-breathe 1.8s ease-in-out infinite}
+@keyframes rt-breathe{0%,100%{opacity:1}50%{opacity:.55}}
+.rt-legend-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--fg);margin:0 4px 1px 0}
+.rt-legend-dot.returned{background:transparent;border:1.5px solid var(--fg)}
+.rt-legend-dot.failed{background:transparent;border:1.5px solid var(--red)}
+.rt-head strong{font-size:16px;letter-spacing:-.025em}
+.rt-stage{min-height:190px}
+.rt-node{transition:border-color .18s,background-color .18s}
+@media(prefers-reduced-motion:reduce){.rt-sky .pkt.held{animation:none}.rt-node{transition:none}}

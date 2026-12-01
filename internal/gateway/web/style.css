@@ -1772,3 +1772,30 @@ button.quiet:active:not(:disabled),
 .resource-page-tabs[hidden]{display:none!important}
 #relay-setting-form input{flex:1;min-width:140px}
 @media(max-width:620px){.device-browser{grid-template-columns:1fr}.device-tree-pane{border-right:0;border-bottom:1px solid var(--line);padding:0 0 8px}}
+
+/* Magterm brand: tern mark, compact monochrome controls, semantic status only. */
+.brand{font-size:15px;font-weight:680;letter-spacing:-.035em}
+.brand-promise{font-size:24px;letter-spacing:-.045em;line-height:1.3;margin:20px 0 8px;font-weight:650}
+.device-page-title{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.device-page-title h2{font-size:17px;font-weight:650;letter-spacing:-.02em}
+.device-browser{grid-template-columns:minmax(205px,.85fr) minmax(0,1.65fr);gap:20px}
+.device-list-tools{display:flex;justify-content:flex-end;gap:3px;margin-bottom:3px}
+.device-list-tools button{font-size:11px;padding:4px 6px}
+.device-tree-row{min-height:39px;transition:background-color .15s var(--ease),color .15s var(--ease);border:1px solid transparent}
+.device-tree-row.selected{background:var(--pill);border-color:var(--line)}
+.device-tree-row:focus-visible,.device-fold:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.device-tree-icon{width:17px;height:17px;display:grid;place-items:center}
+.device-tree-icon svg{width:17px;height:17px}
+.device-tree-state{display:flex;gap:5px;align-items:center;font-size:11px}
+.device-tree-state::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--faint)}
+.device-tree-state.online::before{background:var(--green)}
+.device-tree-state.error{color:var(--red)}
+.device-tree-state.error::before{background:var(--red)}
+.device-gateway-row{display:flex;align-items:center;gap:0}
+.device-gateway-row .device-tree-row{flex:1}
+.device-fold{font-size:13px;width:23px;flex:0 0 23px;color:var(--muted);border:0;background:transparent;padding:7px 3px}
+.device-fold:hover{color:var(--fg)}
+.device-choice-row button{min-height:80px;background:var(--card);transition:background-color .16s var(--ease),border-color .16s var(--ease)}
+.device-choice-row button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--fg-2)}
+@media(max-width:620px){.device-browser{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.device-tree-row,.device-choice-row button{transition:none}}

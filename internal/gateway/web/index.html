@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>magterm</title>
+  <title>Magterm · 个人 AI 执行网关</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script src="/kernel.js" defer></script>
@@ -19,7 +19,8 @@
         <span>magterm</span>
         <span class="ag-ver" id="version-badge">—</span>
       </div>
-      <p class="login-desc">输入本机管理员令牌进入控制台（执行 <code>magterm dashboard</code> 可免粘贴直达）。</p>
+      <h1 class="brand-promise">让 AI 抵达你的设备</h1>
+      <p class="login-desc">连接你的智能体与真实设备。输入访问令牌，或在本机运行 <code>magterm dashboard</code> 直接进入。</p>
       <div class="token-tools">
         <code id="cli-token-cmd">magterm token</code>
         <button type="button" class="chip-btn" id="copy-cli-cmd">复制命令</button>
@@ -31,7 +32,7 @@
         <button class="primary login-submit" type="submit">进入控制台</button>
       </form>
       <div class="login-toggle-row">
-        <span>本地与跨节点透明执行内核</span>
+        <span>你的设备，由你掌控</span>
         <span class="text-action" id="toggle-token-vis" role="button" tabindex="0">显示明文</span>
       </div>
       <p id="login-error" role="alert"></p>
@@ -457,7 +458,7 @@
       <section id="workspaces" class="panel" hidden>
         <div id="terminal-nodes">
         <div class="ag-lead">
-          <span>我的设备</span>
+          <div class="device-page-title"><h2>我的设备</h2><span id="device-summary" class="ag-ver" role="status"></span></div>
           <div class="ag-lead-acts admin-only">
             <button type="button" class="quiet" id="refresh-nodes-btn">刷新</button>
             <button type="button" class="primary" id="open-add-node">＋ 添加设备</button>
@@ -475,12 +476,12 @@
 
           <div id="device-add-choices" class="device-add-choices">
             <div><label>设备类型</label><div class="device-choice-row">
-              <button type="button" data-device-role="terminal" aria-pressed="true"><b>终端</b><small>直接执行命令</small></button>
-              <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接本机和下属设备</small></button>
+              <button type="button" data-device-role="terminal" aria-pressed="true"><b>终端</b><small>电脑、服务器或其他可执行设备</small></button>
+              <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接另一处网络里的设备</small></button>
             </div></div>
             <div><label>接入方式</label><div class="device-choice-row">
-              <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>通过 SSH 自动接入</small></button>
-              <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连</b><small>复制命令到远端执行</small></button>
+              <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接</b><small>知道地址和账号，直接连接</small></button>
+              <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连</b><small>从目标设备主动连接</small></button>
             </div></div>
           </div>
           <div id="device-via-row" class="form-row" style="margin-bottom:12px">
@@ -566,8 +567,9 @@
 
         <div class="device-browser">
           <div class="device-tree-pane">
-            <input id="device-search" type="search" placeholder="搜索设备" aria-label="搜索设备">
-            <div id="device-tree" role="list"></div>
+            <input id="device-search" type="search" placeholder="搜索设备" aria-label="搜索设备" autocomplete="off">
+            <div class="device-list-tools"><button type="button" class="quiet" id="device-expand-all">展开全部</button><button type="button" class="quiet" id="device-collapse-all">收起网关</button></div>
+            <div id="device-tree" role="group" aria-label="设备列表"></div>
           </div>
           <div id="device-detail" class="device-detail-pane">
             <div id="node-cards" class="node-grid"></div>

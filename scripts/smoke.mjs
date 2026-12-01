@@ -454,6 +454,16 @@ try {
       await page.locator("#node-submit-btn").click();
       const child=page.locator('#device-tree [data-device="mini-edge/tree-edge"]');
       await child.getByText("树形终端",{exact:true}).waitFor();
+      await page.locator('#device-collapse-all').click();
+      await child.waitFor({state:"detached"});
+      await page.locator('#device-search').fill("树形终端");
+      await child.waitFor({state:"visible"});
+      await page.locator('#device-search').fill("不存在的测试设备");
+      await page.getByText("未找到匹配设备",{exact:true}).waitFor();
+      await page.locator('#device-search').fill("");
+      await page.locator('#device-expand-all').click();
+      await child.waitFor({state:"visible"});
+      console.log("PASS: device tree fold, descendant search and no-result feedback");
       assert.equal((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="tree-edge"),true);
       assert.equal((await ok("/api/v1/nodes")).some(n=>n.name==="tree-edge"),false);
       const refused=await request("/api/v1/nodes/mini-edge/children",{token:fleetIngressTok});

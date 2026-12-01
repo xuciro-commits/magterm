@@ -331,7 +331,7 @@ function logout() {
   expandedAgents.clear();
   tunnels = []; locals = []; clientsCache = []; fleetNodes = [];
   activeNode = "local";
-  gatewayPending.clear();deviceMetricsExpanded.clear();deviceSelection="local";routedDevices=[];topologyErrors={};relayGroups={};configuredRelay="";clearInviteResult();
+  gatewayPending.clear();deviceMetricsExpanded.clear();collapsedGateways.clear();treeRenderKey="";deviceSelection="local";routedDevices=[];topologyErrors={};relayGroups={};configuredRelay="";clearInviteResult();
   token = ""; me = null;
   stopJobSSE();
   selected = ""; offset = 0;
@@ -766,6 +766,9 @@ function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
 // The gateway owns its terminal directory; this is not a local MCP grant.
 const deviceMetricsExpanded=new Set();
 const gatewayPending = new Set();
+const collapsedGateways=new Set();
+let treeRenderKey="";
+function deviceStatus(n){return n.online?"在线":n.state==="auth_error"?"认证失败":n.state==="unknown"||n.conn_state==="unknown"?"待刷新":"离线"}
 const isGateway = n => !n.is_local && !["ssh","reliable_ssh","callback_terminal"].includes(n.mode);
 const isCallback=n=>["callback_terminal","callback_gateway"].includes(n.mode);
 let routedDevices=[],deviceSelection="local",topologyErrors={},relayGroups={},configuredRelay="";
@@ -797,18 +800,32 @@ function treeRow(n,depth=0,parent=null){
  if(parent)row.dataset.child=n.name;
  row.setAttribute("aria-pressed",String(deviceSelection===id));
  const g=isGateway(n)&&!parent;
- const kind=node("span",g?"▾":n.is_local?"⌂":"·","device-tree-icon");
+ const kind=node("span",undefined,"device-tree-icon");
+ kind.innerHTML=g?'<svg viewBox="0 0 20 20" fill="none"><rect x="7" y="2.5" width="6" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M10 7.5v4M4 15v-3.5h12V15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="1.5" y="15" width="5" height="3" rx=".8" stroke="currentColor"/><rect x="13.5" y="15" width="5" height="3" rx=".8" stroke="currentColor"/></svg>':n.is_local?'<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>':'<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M6 8h.01M6 12h.01M9 8h5M9 12h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
  const label=node("span",n.label||n.name,"device-tree-name");
- row.append(kind,label,node("span",n.online?"在线":n.state==="auth_error"?"认证失败":"离线","device-tree-state "+(n.online?"online":"")));
+ label.title=n.label||n.name;
+ const state=node("span",deviceStatus(n),"device-tree-state "+(n.online?"online":n.state==="auth_error"?"error":""));
+ state.title=n.message||deviceStatus(n);
+ row.append(kind,label,state);
  row.onclick=()=>{deviceSelection=id;renderNodesMatrix();if(!parent&&n.online&&!nodeTelemetry[n.name]&&!nodeTelemetryLoading.has(n.name))refreshNodeTelemetry(n.name);if(g)refreshPendingInvites().catch(()=>{})};
  return row;
 }
 function renderDeviceTree(){
- const box=$("device-tree");box.replaceChildren();
+ const box=$("device-tree");
  const q=$("device-search").value.trim().toLowerCase();
  const match=n=>!q||((n.label||"")+" "+n.name).toLowerCase().includes(q);
  const children=routedDevices.map(childInfo);
  const roots=[...fleetNodes].sort((a,b)=>Number(b.is_local)-Number(a.is_local)||a.name.localeCompare(b.name));
+ if(![...roots,...routedDevices].some(n=>n.name===deviceSelection))deviceSelection=roots[0]?.name||routedDevices[0]?.name||"local";
+ const statusFields=n=>[n.name,n.identity,n.label,n.mode,n.online,n.state,n.conn_state,n.message];
+ const key=JSON.stringify([roots.map(statusFields),routedDevices.map(statusFields),relayGroups,configuredRelay,topologyErrors,[...collapsedGateways],deviceSelection,q,!!me?.admin]);
+ const count=roots.length+routedDevices.length,online=[...roots,...routedDevices].filter(n=>n.online).length;
+ $("device-summary").textContent=count+" 台设备 · "+online+" 台在线";
+ if(key===treeRenderKey)return;
+ treeRenderKey=key;
+ const focused=box.contains(document.activeElement)?{device:document.activeElement.dataset.device,fold:document.activeElement.dataset.fold}:null;
+ box.replaceChildren();
+ let visibleCount=0;
  const rootGroup=node("div","直接连接","device-tree-heading");
  box.append(rootGroup);
  const byRelay=new Map();
@@ -825,14 +842,23 @@ function renderDeviceTree(){
   if(!items.length)box.append(node("p","尚无设备","ag-ver device-tree-empty"));
  }
  // Child-only authorizations do not grant access to the parent gateway.
- for(const n of children.filter(c=>!roots.some(r=>r.name===c.parent))){if(match(n))box.append(treeRow(n,0,n.parent))}
- if(![...roots,...routedDevices].some(n=>n.name===deviceSelection))deviceSelection=roots[0]?.name||routedDevices[0]?.name||"local";
+ for(const n of children.filter(c=>!roots.some(r=>r.name===c.parent))){if(match(n)){box.append(treeRow(n,0,n.parent));visibleCount++}}
+ if(q&&!visibleCount)box.append(node("p","未找到匹配设备","device-tree-empty"));
+ if(focused){const target=[...box.querySelectorAll("[data-device],[data-fold]")].find(x=>focused.device?x.dataset.device===focused.device:focused.fold&&x.dataset.fold===focused.fold);target?.focus({preventScroll:true})}
  function appendRoot(n,depth){
   const cs=children.filter(c=>c.parent===n.name);
   if(!match(n)&&!cs.some(match))return;
-  box.append(treeRow(n,depth));
-  if(isGateway(n)){
-   for(const c of cs)if(match(n)||match(c))box.append(treeRow(c,depth+1,n.name));
+  visibleCount++;
+  if(!isGateway(n)){box.append(treeRow(n,depth));return;}
+  const expanded=q||!collapsedGateways.has(n.name);
+  const wrap=node("div",undefined,"device-gateway-row");
+  const fold=node("button",expanded?"▾":"▸","device-fold");
+  fold.type="button";fold.dataset.fold=n.name;fold.setAttribute("aria-expanded",String(!!expanded));fold.setAttribute("aria-label",(expanded?"收起":"展开")+" "+(n.label||n.name));fold.disabled=!!q;
+  fold.onclick=()=>{if(collapsedGateways.has(n.name))collapsedGateways.delete(n.name);else collapsedGateways.add(n.name);renderDeviceTree()};
+  const entry=treeRow(n,depth);wrap.append(fold,entry);box.append(wrap);
+  if(expanded){
+   for(const c of cs)if(match(n)||match(c)){box.append(treeRow(c,depth+1,n.name));visibleCount++}
+
    if(topologyErrors[n.name])box.append(node("p","下属设备暂不可达","ag-ver device-tree-empty"));
    if(me?.admin){const add=node("button","＋ 添加设备","device-tree-add");add.type="button";add.style.marginLeft=(depth+1)*18+"px";add.disabled=!n.online;add.dataset.gateway=n.name;add.onclick=()=>startAddChild(n);box.append(add)}
   }
@@ -859,6 +885,8 @@ function renderRoutedDetail(v,box){
  card.append(acts,result);box.append(card);
 }
 $("device-search").oninput=renderDeviceTree;
+$("device-expand-all").onclick=()=>{collapsedGateways.clear();renderDeviceTree()};
+$("device-collapse-all").onclick=()=>{for(const n of fleetNodes.filter(isGateway))collapsedGateways.add(n.name);renderDeviceTree()};
 $("device-details-back").onclick=()=>panel("workspaces");
 function renderNodesMatrix() {
   const listEl = $("node-cards");
@@ -895,7 +923,7 @@ function renderNodesMatrix() {
     const conn = node("span", undefined, "node-conn-pill " + (n.online ? "on" : n.state === "auth_error" ? "bad" : ""));
     conn.append(
       node("i", undefined, "node-dot " + (n.online ? "online" : "offline")),
-      node("span", n.online ? (n.latency_ms + "ms") : n.state==="auth_error"?"认证失败":"离线")
+      node("span", n.online ? ("在线 · "+n.latency_ms+"ms") : deviceStatus(n))
     );
     const useBtn = node("button", "打开终端", "primary");
     useBtn.type = "button";
@@ -920,6 +948,7 @@ function renderNodesMatrix() {
     const modeBadge = node("span", modeLabel, "node-badge nb-mode");
     modeBadge.title = n.is_local ? "本机直接执行" : n.mode === "reliable_ssh" ? "断网自动续跑，远端免装" : n.mode === "ssh" ? "普通 SSH 直连" : "通过远端网关接入";
     badges.append(modeBadge);
+    if(n.runtime?.service_role==="server"||n.runtime?.service_role==="desktop")badges.append(node("span",n.runtime.service_role==="server"?"服务器服务":"桌面服务","node-badge"));
 
     const telCtrl = node("div", undefined, "node-tel-ctrl");
     telCtrl.append(node("span", isLoading ? "采样中" : (isGateway(n)||isCallback(n))&&!tel?"按需采样":fmtSampleAge(tel?.sampled_at)));
