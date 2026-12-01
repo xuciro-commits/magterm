@@ -30,7 +30,8 @@ jobs:
         run: |
           mkdir -p .build/public-site/assets
           cp site/index.html .build/public-site/index.html
-          cp site/assets/favicon.svg .build/public-site/assets/favicon.svg
+          cp site/assets/{favicon.svg,page-hero.jpg,ui-agents.png,ui-terminals.png,ui-library.png} .build/public-site/assets/
+          cp -R site/assets/icons .build/public-site/assets/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ./.build/public-site
