@@ -45,8 +45,8 @@ try {
   await page.goto(base);await page.locator("#token").fill(admin);await page.locator("#login-form button").click();
   // Primary destinations remain visible while secondary menus start collapsed.
   await page.locator('.nav[data-panel="clients"]').waitFor();
-  assert.equal(await page.locator("#nav-terminal").isHidden(),true);
-  assert.equal(await page.locator("#nav-library").isHidden(),true);
+  assert.equal(await page.locator("#nav-terminal").count(),0);
+  assert.equal(await page.locator("#resource-tabs").isHidden(),true);
   assert.equal(await page.locator("#nav-observation").getAttribute("open"),null);
   assert.equal(await page.locator("#agent-fold-btn").getAttribute("aria-expanded"),"false");
   await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
@@ -87,13 +87,14 @@ try {
   console.log("PASS: sudo confirmation dialog, cancel, failure, retry and disable; mocked grant only");
 
   assert.equal(await page.locator("#terminal-directories").isHidden(),true);
-  await page.locator('.nav[data-view="directories"]').click();
+  await page.locator("#node-cards").getByRole("button",{name:"高级配置",exact:true}).click();
   assert.equal(await page.locator("#terminal-directories").isVisible(),true);
   assert.equal(await page.locator("#terminal-nodes").isHidden(),true);
-  assert.equal(await page.locator("#crumb-title").textContent(),"目录与权限");
-  await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
-  assert.equal(await page.locator("#nav-terminal").isHidden(),true);
-  await page.locator("#nav-observation summary").click();
+  assert.equal(await page.locator("#crumb-title").textContent(),"高级目录配置");
+  await page.locator("#device-details-back").click();
+  assert.equal(await page.locator("#nav-terminal").count(),0);
+  await page.locator('.nav[data-panel="gateway"]').click();
+  if(await page.locator("#nav-observation").getAttribute("open")===null)await page.locator("#nav-observation summary").click();
   await page.locator('.nav[data-panel="routing"]').click();
   await page.locator("#routing .rt-live").getByText("实时").waitFor();
   const release=join(workspace,"route-release");
@@ -250,7 +251,7 @@ try {
   const slow=await call("/api/v1/tools/exec",token,{capability:rpc.id,operation:"slow",background:true});
   assert.equal(slow.structured.state,"running");
   await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
-  if(await page.locator('.nav[data-panel="jobs"]').isHidden())await page.locator('.nav-disclosure[aria-controls="nav-terminal"]').click();
+
   await page.locator('.nav[data-panel="jobs"]').click();
   await page.locator("#job-list .row").filter({hasText:"MCP · result"}).getByRole("button",{name:"查看调用"}).click();
   await page.locator("#rpc-result").getByText("RPC browser result",{exact:true}).waitFor();
@@ -393,7 +394,7 @@ try {
    if(historyFailure){await r.fulfill({status:502,contentType:"application/json",body:JSON.stringify({error:"fixture unavailable"})});return}
    await r.fulfill({status:200,contentType:"application/json",body:JSON.stringify({complete:true,releases:historyNotes})});
   });
-  await page.locator("#nav-settings summary").click();
+  await page.locator('.nav[data-panel="gateway"]').click();
   await page.locator("#release-history-open").click();
   await page.locator("#release-history-content").getByText("v0.8.10",{exact:true}).waitFor();
   assert.equal(historyLimit,"10");

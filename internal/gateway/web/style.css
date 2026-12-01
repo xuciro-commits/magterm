@@ -1750,3 +1750,25 @@ button.quiet:active:not(:disabled),
 /* Bootstrap is a copyable command, not a full-screen code editor. */
 .device-invite-result pre{max-height:92px;overflow:auto}
 #node-form>input:not([type=hidden]),#device-invite-form>input{margin-bottom:8px}
+
+/* Device directory: one tree, one detail; telemetry is never rendered for every row. */
+.device-browser{display:grid;grid-template-columns:minmax(180px,0.85fr) minmax(0,1.65fr);gap:16px;align-items:start;margin-top:12px}
+.device-tree-pane{min-width:0;border-right:1px solid var(--line);padding-right:12px}
+.device-tree-pane>input{width:100%;margin-bottom:8px}
+.device-tree-heading{font-size:11px;color:var(--muted);padding:12px 8px 5px}
+.device-tree-row{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:0;background:transparent;color:var(--fg);padding:9px 7px;border-radius:7px;min-width:0}
+.device-tree-row:hover,.device-tree-row.selected{background:var(--pill)}
+.device-tree-icon{width:12px;color:var(--muted);flex:none}
+.device-tree-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.device-tree-state{font-size:10px;color:var(--muted);flex:none}
+.device-tree-state.online{color:var(--green,#278b5b)}
+.device-tree-add{border:0;color:var(--muted);background:transparent;padding:6px 8px;font-size:11px;cursor:pointer}
+.device-tree-empty{padding-left:24px;margin:5px 0}
+.device-detail-pane{min-width:0}
+.device-detail-pane .node-grid,.device-detail-pane .gateway-grid{display:block}
+.device-detail-pane .gateway-group>button{margin:12px}
+.resource-page-tabs{margin-bottom:12px;flex-wrap:wrap}
+.resource-page-tabs .nav{flex:0 0 auto;width:auto;padding:8px 12px;border-radius:6px}
+.resource-page-tabs[hidden]{display:none!important}
+#relay-setting-form input{flex:1;min-width:140px}
+@media(max-width:620px){.device-browser{grid-template-columns:1fr}.device-tree-pane{border-right:0;border-bottom:1px solid var(--line);padding:0 0 8px}}

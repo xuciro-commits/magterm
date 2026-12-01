@@ -170,6 +170,8 @@ func (s Server) Handler() http.Handler {
 	s.registerDeviceInvites(mux)
 	s.registerDeviceRoutes(mux)
 	s.registerDeviceSetup(mux)
+	s.registerRelaySettings(mux)
+	s.registerTerminalScope(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)

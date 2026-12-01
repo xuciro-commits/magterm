@@ -322,6 +322,12 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS nodes(name TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, url TEXT NOT NULL, ssh_target TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 22, remote_port INTEGER NOT NULL DEFAULT 18780, tags TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS device_invites(name TEXT PRIMARY KEY,label TEXT NOT NULL,role TEXT NOT NULL,digest TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS callback_peers(name TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,role TEXT NOT NULL,digest TEXT UNIQUE NOT NULL);
+ CREATE TABLE IF NOT EXISTS topology_cache(gateway TEXT PRIMARY KEY REFERENCES nodes(name) ON DELETE CASCADE,views TEXT NOT NULL,created INTEGER NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS topology_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM topology_cache WHERE gateway=OLD.name; END;
+ CREATE TABLE IF NOT EXISTS relay_devices(name TEXT PRIMARY KEY,role TEXT NOT NULL,address TEXT NOT NULL,controller_seed TEXT NOT NULL,endpoint_id TEXT NOT NULL,endpoint_pin TEXT NOT NULL,binding TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL,next_id TEXT NOT NULL DEFAULT '',next_pin TEXT NOT NULL DEFAULT '',activation_ticket TEXT NOT NULL DEFAULT '',pending_binding TEXT NOT NULL DEFAULT '');
+ CREATE TRIGGER IF NOT EXISTS relay_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM relay_devices WHERE name=OLD.name; END;
+ CREATE TRIGGER IF NOT EXISTS relay_invite_reissued AFTER UPDATE OF digest ON device_invites BEGIN DELETE FROM relay_devices WHERE name=OLD.name AND binding=''; END;
+ CREATE TRIGGER IF NOT EXISTS relay_invite_deleted AFTER DELETE ON device_invites BEGIN DELETE FROM relay_devices WHERE name=OLD.name AND binding=''; END;
  CREATE TRIGGER IF NOT EXISTS callback_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM callback_peers WHERE name=OLD.name; END;
  CREATE TABLE IF NOT EXISTS node_sudo(node TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
  CREATE TRIGGER IF NOT EXISTS node_sudo_delete AFTER DELETE ON nodes BEGIN DELETE FROM node_sudo WHERE node=OLD.name; END;

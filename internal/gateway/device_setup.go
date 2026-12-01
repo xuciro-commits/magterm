@@ -331,6 +331,25 @@ func (s Server) setupDevice(ctx context.Context, p engine.Principal, v deviceSet
 	if v.Role == "gateway" {
 		ctx, cancel := context.WithTimeout(ctx, 155*time.Second)
 		defer cancel()
+		if addr := s.relayAddress(); addr != "" && strings.TrimSpace(v.Hub) == "" {
+			inv, bundle, e := s.makeRelayInvite(ctx, p, v.Name, v.Label, v.Role, addr)
+			if e != nil {
+				return nil, e
+			}
+			if e = runSSHSetup(ctx, v.NodeCreate, v.Password, deviceBootstrap(bundle, inv)); e != nil {
+				_ = s.Store.RevokeDeviceInvite(p, inv.Name)
+				return nil, e
+			}
+			// Do not report online before the pinned handshake actually registered it.
+			until := time.Now().Add(12 * time.Second)
+			for time.Now().Before(until) && ctx.Err() == nil {
+				if n, e := s.Store.Node(inv.Name); e == nil {
+					return s.Store.ProbeOneNode(ctx, n), nil
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			return map[string]any{"name": inv.Name, "label": inv.Label, "state": "waiting", "online": false}, nil
+		}
 		hub, e := s.inviteHub(v.Hub)
 		if e == nil {
 			e = runSSHSetup(ctx, v.NodeCreate, v.Password, "curl -fsS --max-time 5 "+shellWord(hub+deviceLinkPrefix+"health")+" >/dev/null")

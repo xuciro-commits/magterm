@@ -95,17 +95,26 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("POST /api/v1/device-invites", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		var v struct{ Name, Label, Role, Hub string }
+		var v struct{ Name, Label, Role, Hub, RelayAddr string }
 		if e := decode(w, r, &v); e != nil {
 			fail(w, e)
 			return
 		}
-		hub, e := s.inviteHub(v.Hub)
-		if e != nil {
-			fail(w, e)
-			return
+		var hub string
+		var invite engine.DeviceInvite
+		var e error
+		addr := s.relayAddress()
+		if v.RelayAddr != "" {
+			addr = v.RelayAddr
 		}
-		invite, e := s.Store.CreateDeviceInvite(p, v.Name, v.Label, v.Role)
+		if addr != "" && strings.TrimSpace(v.Hub) == "" {
+			invite, hub, e = s.makeRelayInvite(r.Context(), p, v.Name, v.Label, v.Role, addr)
+		} else {
+			hub, e = s.inviteHub(v.Hub)
+			if e == nil {
+				invite, e = s.Store.CreateDeviceInvite(p, v.Name, v.Label, v.Role)
+			}
+		}
 		if e != nil {
 			fail(w, e)
 			return
@@ -114,7 +123,12 @@ func (s Server) registerDeviceInvites(mux *http.ServeMux) {
 			engine.DeviceInvite
 			Command string `json:"command"`
 			Hub     string `json:"hub"`
-		}{invite, deviceBootstrap(hub, invite), hub}, nil)
+		}{invite, deviceBootstrap(hub, invite), func() string {
+			if strings.HasPrefix(hub, relayBundlePrefix) {
+				return addr
+			}
+			return hub
+		}()}, nil)
 	}))
 	mux.HandleFunc("DELETE /api/v1/device-invites/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		e := s.Store.RevokeDeviceInvite(p, r.PathValue("name"))
@@ -134,11 +148,13 @@ func ValidateLinkHub(raw string) (string, error) {
 }
 
 type DeviceLink struct {
-	Name     string `json:"name"`
-	Hub      string `json:"hub"`
-	Role     string `json:"role"`
-	Secret   string `json:"secret"`
-	Enrolled bool   `json:"enrolled"`
+	Name          string `json:"name"`
+	Hub           string `json:"hub"`
+	Role          string `json:"role"`
+	Secret        string `json:"secret"`
+	Enrolled      bool   `json:"enrolled"`
+	RelayCode     string `json:"relay_code,omitempty"`
+	RelayNextSeed string `json:"relay_next_seed,omitempty"`
 }
 
 func linkPath(dir, name string) (string, error) {
@@ -232,6 +248,9 @@ func linkPOST(ctx context.Context, c *http.Client, endpoint, token string, input
 // Join is explicit on the device, uses a new device-only secret, and does not
 // send the remote machine's administrator credential to the inviting hub.
 func EnrollDeviceLink(ctx context.Context, dir, hub, name, role, code string) error {
+	if strings.HasPrefix(hub, relayBundlePrefix) {
+		return enrollRelayLink(dir, hub, name, role, code)
+	}
 	hub, e := ValidateLinkHub(hub)
 	if e != nil {
 		return e
@@ -296,6 +315,22 @@ func allowedLinkRequest(role string, r engine.CallbackRequest) bool {
 	p := strings.TrimPrefix(u.Path, "/api/v1/")
 	gateway := role == "gateway"
 	switch {
+	case p == "device-invites" || strings.HasPrefix(p, "device-invites/"):
+		if !gateway {
+			return false
+		}
+		if p == "device-invites" && r.Method == "POST" {
+			var v struct{ Role string }
+			if json.Unmarshal(r.Body, &v) != nil || v.Role != "terminal" {
+				return false
+			}
+		}
+		if p == "device-invites" && r.Method != "GET" && r.Method != "POST" {
+			return false
+		}
+		if strings.HasPrefix(p, "device-invites/") && (r.Method != "DELETE" || len(strings.Split(p, "/")) != 2) {
+			return false
+		}
 	case p == "device-setup":
 		if !gateway || r.Method != "POST" {
 			return false
@@ -325,7 +360,7 @@ func allowedLinkRequest(role string, r engine.CallbackRequest) bool {
 		}
 		if r.Method == "POST" || r.Method == "PATCH" {
 			var n engine.NodeCreate
-			if json.Unmarshal(r.Body, &n) != nil || !(n.Mode == "ssh" || n.Mode == "reliable_ssh") || n.Token != "" {
+			if json.Unmarshal(r.Body, &n) != nil || !(n.Mode == "ssh" || n.Mode == "reliable_ssh" || (r.Method == "PATCH" && n.Mode == "callback_terminal")) || n.Token != "" {
 				return false
 			}
 		}
@@ -370,7 +405,11 @@ func executeLinkRequest(ctx context.Context, c *http.Client, base, admin, role s
 	if !allowedLinkRequest(role, v) {
 		return res
 	}
-	req, e := http.NewRequestWithContext(ctx, v.Method, base+v.Path, bytes.NewReader(v.Body))
+	targetPath := v.Path
+	if role == "terminal" && strings.HasPrefix(targetPath, "/api/v1/tools/") {
+		targetPath = strings.Replace(targetPath, "/api/v1/tools/", "/api/v1/terminal-tools/", 1)
+	}
+	req, e := http.NewRequestWithContext(ctx, v.Method, base+targetPath, bytes.NewReader(v.Body))
 	if e != nil {
 		return res
 	}
@@ -393,7 +432,11 @@ func executeLinkRequest(ctx context.Context, c *http.Client, base, admin, role s
 	res.Body = b
 	return res
 }
-func runDeviceLink(ctx context.Context, v DeviceLink, base, admin string) {
+func runDeviceLink(ctx context.Context, v DeviceLink, dir, base, admin string) {
+	if strings.HasPrefix(v.Hub, relayBundlePrefix) {
+		go runRelayEndpoint(ctx, v, dir, base, admin)
+		return
+	}
 	endpoint := v.Hub + deviceLinkPrefix + url.PathEscape(v.Name)
 	poll := linkClient(22 * time.Second)
 	local := linkClient(35 * time.Second)
@@ -451,8 +494,18 @@ func RunDeviceLinks(ctx context.Context, store *engine.Store, base, admin string
 			if e != nil || !v.Enrolled || len(v.Secret) != 64 {
 				continue
 			}
+			if v.Role != "terminal" && v.Role != "gateway" {
+				continue
+			}
+			if strings.HasPrefix(v.Hub, relayBundlePrefix) {
+				if _, _, _, e := parseRelayBundle(v.Hub); e != nil {
+					continue
+				}
+				current[f] = v
+				continue
+			}
 			h, e := ValidateLinkHub(v.Hub)
-			if e != nil || h != v.Hub || !(v.Role == "terminal" || v.Role == "gateway") {
+			if e != nil || h != v.Hub {
 				continue
 			}
 			current[f] = v
@@ -480,7 +533,7 @@ func RunDeviceLinks(ctx context.Context, store *engine.Store, base, admin string
 			}
 			c, cancel := context.WithCancel(ctx)
 			live[f] = running{v: v, cancel: cancel}
-			runDeviceLink(c, v, base, admin)
+			runDeviceLink(c, v, dir, base, admin)
 		}
 		select {
 		case <-ctx.Done():

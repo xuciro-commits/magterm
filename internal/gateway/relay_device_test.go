@@ -1,0 +1,229 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"magterm/internal/engine"
+	"magterm/internal/relay"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRelayDeviceEndToEnd(t *testing.T) {
+	hub, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer hub.Close()
+	target, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer target.Close()
+	tok, e := target.AdminToken()
+	if e != nil {
+		t.Fatal(e)
+	}
+	rs := httptest.NewServer(Server{Store: target, AdminToken: tok}.Handler())
+	defer rs.Close()
+	relayHub := relay.NewHub()
+	proxy := httptest.NewServer(relayHub.HTTPHandler(engine.Version))
+	defer proxy.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	s := Server{Store: hub}
+	inv, bundle, e := s.makeRelayInvite(ctx, engine.Admin, "relay-test", "加密终端", "terminal", proxy.URL)
+	if e != nil {
+		t.Fatal(e)
+	}
+	before, e := hub.RelayDevice(inv.Name)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = hub.ClaimDevice(inv.Name, inv.Code, strings.Repeat("a", 64), inv.Role); e != engine.ErrDenied {
+		t.Fatal("plaintext claim bypass", e)
+	}
+	if e = EnrollDeviceLink(ctx, target.Dir, bundle, inv.Name, inv.Role, inv.Code); e != nil {
+		t.Fatal(e)
+	}
+	controllerDone := make(chan struct{})
+	go func() { defer close(controllerDone); RunRelayEnrollment(ctx, hub) }()
+	start := func() (context.CancelFunc, <-chan struct{}) {
+		c, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); RunDeviceLinks(c, target, rs.URL, tok) }()
+		return stop, done
+	}
+	stop, done := start()
+	defer func() { stop(); <-done; cancel(); <-controllerDone }()
+	wait := func() {
+		t.Helper()
+		for i := 0; i < 60; i++ {
+			if n, e := hub.Node(inv.Name); e == nil && hub.ProbeOneNode(ctx, n).Online {
+				return
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		t.Fatal("relay did not register/connect")
+	}
+	wait()
+	after, e := hub.RelayDevice(inv.Name)
+	if e != nil || after.Binding == "" || before.EndpointPin == after.EndpointPin {
+		t.Fatal("device-generated key did not replace bootstrap", e)
+	}
+	d := LocalWithBase(hub, engine.Admin, "http://127.0.0.1")
+	exec := func() {
+		t.Helper()
+		v, e := d(ctx, "exec", json.RawMessage(`{"node":"relay-test","argv":["printf","RELAY_EXEC_OK"]}`))
+		if e != nil || !strings.Contains(v.Text, "RELAY_EXEC_OK") {
+			t.Fatal("relay exec failed", v.Text, e)
+		}
+	}
+	exec()
+	stop()
+	<-done
+	stop, done = start()
+	wait()
+	exec()
+	if e = hub.DeleteNode(engine.Admin, inv.Name); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = hub.RelayDevice(inv.Name); e != engine.ErrNotFound {
+		t.Fatal("relay key not revoked", e)
+	}
+	if _, e = hub.Node(inv.Name); e != engine.ErrNotFound {
+		t.Fatal("device not revoked", e)
+	}
+}
+
+// Exercise the real owner gateway invitation endpoint and the same topology
+// projection used by the UI and MCP, through independent outbound links.
+func TestRelayChildTopology(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	open := func() *engine.Store {
+		s, e := engine.Open(t.TempDir())
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	root, edge, leaf := open(), open(), open()
+	serve := func(s *engine.Store) *httptest.Server {
+		tok, e := s.AdminToken()
+		if e != nil {
+			t.Fatal(e)
+		}
+		h := httptest.NewServer(Server{Store: s, AdminToken: tok}.Handler())
+		t.Cleanup(h.Close)
+		return h
+	}
+	rootHTTP, edgeHTTP, leafHTTP := serve(root), serve(edge), serve(leaf)
+	proxy := httptest.NewServer(relay.NewHub().HTTPHandler(engine.Version))
+	defer proxy.Close()
+	if e := os.WriteFile(filepath.Join(root.Dir, "device-relay"), []byte(proxy.URL), 0600); e != nil {
+		t.Fatal(e)
+	}
+	start := func(f func(context.Context)) func() {
+		c, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); f(c) }()
+		return func() { stop(); <-done }
+	}
+	stopRoot := start(func(c context.Context) { RunRelayEnrollment(c, root) })
+	defer stopRoot()
+	stopEdgeEnroll := start(func(c context.Context) { RunRelayEnrollment(c, edge) })
+	defer stopEdgeEnroll()
+	link := func(s *engine.Store, h *httptest.Server) func() {
+		tok, e := s.AdminToken()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return start(func(c context.Context) { RunDeviceLinks(c, s, h.URL, tok) })
+	}
+	inv, bundle, e := (Server{Store: root}).makeRelayInvite(ctx, engine.Admin, "factory", "工厂", "gateway", proxy.URL)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = EnrollDeviceLink(ctx, edge.Dir, bundle, inv.Name, inv.Role, inv.Code); e != nil {
+		t.Fatal(e)
+	}
+	stopEdge := link(edge, edgeHTTP)
+	defer stopEdge()
+	wait := func(s *engine.Store, id string) {
+		t.Helper()
+		for ctx.Err() == nil {
+			if n, e := s.Node(id); e == nil && s.ProbeOneNode(ctx, n).Online {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal("not online", id)
+	}
+	wait(root, "factory")
+	tok, _ := root.AdminToken()
+	req, _ := http.NewRequestWithContext(ctx, "POST", rootHTTP.URL+"/api/v1/nodes/factory/invites", strings.NewReader(`{"name":"leaf","label":"产线","role":"terminal"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, e := http.DefaultClient.Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var invite struct {
+		engine.DeviceInvite
+		Command string `json:"command"`
+	}
+	e = json.NewDecoder(resp.Body).Decode(&invite)
+	resp.Body.Close()
+	if e != nil || resp.StatusCode != 200 {
+		t.Fatal("invite", resp.StatusCode, e)
+	}
+	m := regexp.MustCompile(`mtr_[A-Za-z0-9_-]+`).FindString(invite.Command)
+	if m == "" {
+		t.Fatal("relay bundle missing")
+	}
+	if e = EnrollDeviceLink(ctx, leaf.Dir, m, invite.Name, invite.Role, invite.Code); e != nil {
+		t.Fatal(e)
+	}
+	stopLeaf := link(leaf, leafHTTP)
+	defer stopLeaf()
+	wait(edge, "leaf")
+	if _, e = root.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir(), Shell: true}); e != nil {
+		t.Fatal(e)
+	}
+	grants := engine.DefaultClientGrants()
+	grants.AllowedNodes = []string{"factory/leaf"}
+	p := engine.Principal{Name: "child-only", Workspace: "ws", Grants: grants}
+	topology, e := (Server{Store: root}).topology(ctx, p)
+	if e != nil || len(topology.Routed) != 1 || topology.Routed[0].Name != "factory/leaf" || !topology.Routed[0].Online {
+		t.Fatal("child topology", topology, e)
+	}
+	dispatch := LocalWithBase(root, p, rootHTTP.URL)
+	result, e := dispatch(ctx, "exec", json.RawMessage(`{"node":"factory/leaf","argv":["printf","RELAY_CHILD_OK"]}`))
+	if e != nil || result.IsError || !strings.Contains(result.Text, "RELAY_CHILD_OK") {
+		t.Fatal("child execution", result, e)
+	}
+	if _, e = dispatch(ctx, "exec", json.RawMessage(`{"node":"factory","argv":["pwd"]}`)); e != engine.ErrDenied {
+		t.Fatal("parent grant bypass", e)
+	}
+	topology, e = (Server{Store: root}).topology(ctx, engine.Admin)
+	if e != nil || topology.RelayByNode["factory"] != proxy.URL {
+		t.Fatal("relay grouping", e)
+	}
+	stopEdge()
+	time.Sleep(200 * time.Millisecond)
+	topology, e = (Server{Store: root}).topology(ctx, p)
+	if e != nil || len(topology.Routed) != 1 || topology.Routed[0].Online {
+		t.Fatal("offline child cache", topology, e)
+	}
+}

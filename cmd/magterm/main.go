@@ -22,6 +22,7 @@ import (
 	"magterm/internal/engine"
 	"magterm/internal/gateway"
 	"magterm/internal/mcp"
+	"magterm/internal/relay"
 	"magterm/internal/tunnel"
 	"magterm/internal/update"
 	_ "magterm/plugins/all"
@@ -91,7 +92,8 @@ func usage() {
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm workspace add|edit NAME /absolute/path [--shell] [--programs git,go,make] | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
-  magterm join --hub HTTPS_URL --name NAME --role terminal|gateway --code CODE
+  magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE]
+  magterm join --hub HTTPS_URL_OR_INVITE --name NAME --role terminal|gateway --code CODE
   magterm leave NAME
   magterm tailscale
   magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
@@ -196,6 +198,29 @@ func run(args []string) error {
 			return e
 		}
 		return serve(*addr, *allowRemote, *mcpAddr, *webAddr, *webEnabled)
+	case "relay":
+		f := flag.NewFlagSet("relay", flag.ContinueOnError)
+		addr := f.String("addr", "127.0.0.1:18443", "中继监听地址")
+		cert := f.String("cert", "", "TLS 证书")
+		key := f.String("key", "", "TLS 私钥")
+		if e := f.Parse(args[1:]); e != nil {
+			return e
+		}
+		host, _, e := net.SplitHostPort(*addr)
+		if e != nil {
+			return e
+		}
+		if (*cert == "") != (*key == "") {
+			return errors.New("必须同时提供证书和私钥")
+		}
+		if *cert == "" && host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
+			return errors.New("公网中继必须使用 TLS；反向代理请监听回环")
+		}
+		srv := &http.Server{Addr: *addr, Handler: relay.NewHub().HTTPHandler(engine.Version), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 32 << 10}
+		if *cert != "" {
+			return srv.ListenAndServeTLS(*cert, *key)
+		}
+		return srv.ListenAndServe()
 	case "join":
 		f := flag.NewFlagSet("join", flag.ContinueOnError)
 		hub := f.String("hub", "", "邀请方 HTTPS 入口")
@@ -255,7 +280,7 @@ func run(args []string) error {
 			return e
 		}
 		if active {
-			fmt.Println("已注册；本机 Magterm 服务将自动回连")
+			fmt.Println("接入配置已保存；本机 Magterm 服务将自动连接")
 			return nil
 		}
 		if *background {
@@ -672,6 +697,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	}.Handler()
 	browser.Bind(handler)
 	go gateway.RunDeviceLinks(ctx, store, baseURL, token)
+	go gateway.RunRelayEnrollment(ctx, store)
 	go store.RunReverseSSHLinks(ctx)
 	if webEnabled {
 		if _, err := browser.SetEnabled(true); err != nil {

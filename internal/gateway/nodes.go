@@ -133,7 +133,7 @@ func (s Server) registerGatewayChildren(mux *http.ServeMux) {
 				}
 				found := false
 				for _, n := range views {
-					if n.Name == child && n.IsNativeSSH() {
+					if n.Name == child && (n.IsNativeSSH() || n.Mode == "callback_terminal") {
 						found = true
 						break
 					}
@@ -150,7 +150,7 @@ func (s Server) registerGatewayChildren(mux *http.ServeMux) {
 					fail(w, e)
 					return
 				}
-				if v.Mode != "ssh" && v.Mode != "reliable_ssh" {
+				if v.Mode != "ssh" && v.Mode != "reliable_ssh" && !(r.Method == http.MethodPatch && v.Mode == "callback_terminal") {
 					fail(w, errors.New("网关下仅支持添加 SSH 终端"))
 					return
 				}

@@ -287,11 +287,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return discoverCapabilities(ctx, s, p, v)
 			}
 
-			views, err := s.FleetViews(ctx, p, baseURL)
+			tree, err := (Server{Store: s, BaseURL: baseURL}).topology(ctx, p)
 			if err != nil {
 				return ToolReply{}, err
 			}
-			views = append(views, routedViews(ctx, s, p)...)
+			views := append(tree.Devices, tree.Routed...)
 			var lines []string
 			for _, v := range views {
 				st := "offline"
@@ -623,7 +623,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 
 			case "list":
 				nodeFilter := ""
-				if execNode != "local" {
+				if execNode != "local" || terminalOnly(ctx) {
 					nodeFilter = execNode
 				}
 				list, err := s.SessionsByNode(p, nodeFilter)
@@ -757,7 +757,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				_ = json.Unmarshal(raw, &v)
 			}
 			nodeFilter := ""
-			if execNode != "local" {
+			if execNode != "local" || terminalOnly(ctx) {
 				nodeFilter = execNode
 			}
 			list, err := s.JobsByNode(p, nodeFilter)

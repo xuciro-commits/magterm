@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,14 +24,61 @@ func splitDeviceRoute(id string) (string, string, bool) {
 	return parent, child, ok && engine.ValidDeviceRoute(id)
 }
 
-func routedViews(ctx context.Context, s *engine.Store, p engine.Principal) []engine.NodeView {
-	list, e := s.Nodes()
+// topologyDirectory is the shared projection for the device UI, grants and
+// MCP discovery. The gateway remains the sole owner of child configuration.
+// A cached child is never considered online or used as execution authority.
+type topologyDirectory struct {
+	Devices         []engine.NodeView `json:"devices"`
+	Routed          []engine.NodeView `json:"routed"`
+	Errors          map[string]string `json:"errors"`
+	RelayByNode     map[string]string `json:"relay_by_node"`
+	ConfiguredRelay string            `json:"configured_relay,omitempty"`
+}
+
+func readGatewayDirectory(ctx context.Context, s *engine.Store, n engine.Node) ([]engine.NodeView, error) {
+	rem, e := (Server{Store: s}).remoteForNode(engine.Admin, n.Name)
 	if e != nil {
-		return nil
+		return nil, e
+	}
+	raw, e := rem.Request(ctx, "GET", "/api/v1/nodes", nil)
+	if e != nil {
+		return nil, e
+	}
+	var views []engine.NodeView
+	if e = json.Unmarshal(raw, &views); e != nil {
+		return nil, e
+	}
+	out := []engine.NodeView{}
+	for _, v := range views {
+		if v.IsLocal || !(v.IsNativeSSH() || v.Mode == "callback_terminal") {
+			continue
+		}
+		route := n.Name + "/" + v.Name
+		if !engine.ValidDeviceRoute(route) {
+			continue
+		}
+		v.Name = route
+		v.Label = n.Label + " / " + v.Label
+		// Do not duplicate or disclose the owning gateway's credentials/paths.
+		v.URL = ""
+		v.SSHTarget = ""
+		v.SSHIdentity = ""
+		v.SSHConfig = ""
+		v.DefaultCwd = ""
+		v.Workspaces = nil
+		out = append(out, v)
+	}
+	return out, nil
+}
+func routedDirectory(ctx context.Context, s *engine.Store, p engine.Principal) ([]engine.NodeView, map[string]string) {
+	list, e := s.Nodes()
+	out := []engine.NodeView{}
+	errs := map[string]string{}
+	if e != nil {
+		return out, errs
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	out := []engine.NodeView{}
 	for _, n := range list {
 		if !n.IsGateway() {
 			continue
@@ -50,42 +98,62 @@ func routedViews(ctx context.Context, s *engine.Store, p engine.Principal) []eng
 			defer wg.Done()
 			c, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
-			rem, e := (Server{Store: s}).remoteForNode(engine.Admin, n.Name)
-			if e != nil {
-				return
+			views, e := readGatewayDirectory(c, s, n)
+			if e == nil {
+				// This is an offline display cache, never an authorization or routing source.
+				raw, _ := json.Marshal(views)
+				_, _ = s.DB.Exec("INSERT INTO topology_cache(gateway,views,created) VALUES(?,?,?) ON CONFLICT(gateway) DO UPDATE SET views=excluded.views,created=excluded.created WHERE topology_cache.created=excluded.created", n.Name, string(raw), n.Created)
+			} else {
+				var raw string
+				if s.DB.QueryRow("SELECT views FROM topology_cache WHERE gateway=? AND created=?", n.Name, n.Created).Scan(&raw) == nil {
+					_ = json.Unmarshal([]byte(raw), &views)
+				}
+				for i := range views {
+					views[i].Online = false
+					views[i].State = "offline"
+					views[i].ConnState = "offline"
+					views[i].Message = "上游网关不可达"
+				}
 			}
-			raw, e := rem.Request(c, "GET", "/api/v1/nodes", nil)
-			if e != nil {
-				return
-			}
-			var views []engine.NodeView
-			if json.Unmarshal(raw, &views) != nil {
-				return
+			mu.Lock()
+			defer mu.Unlock()
+			if e != nil && p.Admin {
+				errs[n.Name] = "无法读取下属设备，显示最近目录"
 			}
 			for _, v := range views {
-				if v.IsLocal || !v.IsNativeSSH() {
-					continue
+				if p.AllowsNode(v.Name) {
+					out = append(out, v)
 				}
-				route := n.Name + "/" + v.Name
-				if !engine.ValidDeviceRoute(route) || !p.AllowsNode(route) {
-					continue
-				}
-				v.Name = route
-				v.Label = n.Label + " / " + v.Label
-				v.URL = ""
-				v.SSHTarget = ""
-				v.SSHIdentity = ""
-				v.SSHConfig = ""
-				mu.Lock()
-				out = append(out, v)
-				mu.Unlock()
 			}
 		}(n)
 	}
 	wg.Wait()
-	return out
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, errs
 }
-
+func routedViews(ctx context.Context, s *engine.Store, p engine.Principal) []engine.NodeView {
+	views, _ := routedDirectory(ctx, s, p)
+	return views
+}
+func (s Server) topology(ctx context.Context, p engine.Principal) (topologyDirectory, error) {
+	var v topologyDirectory
+	var e error
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); v.Routed, v.Errors = routedDirectory(ctx, s.Store, p) }()
+	v.Devices, e = s.Store.FleetViews(ctx, p, s.BaseURL)
+	wg.Wait()
+	v.RelayByNode = map[string]string{}
+	for _, n := range v.Devices {
+		if rd, err := s.Store.RelayDevice(n.Name); err == nil && rd.Binding != "" {
+			v.RelayByNode[n.Name] = rd.Address
+		}
+	}
+	if p.Admin {
+		v.ConfiguredRelay = s.relayAddress()
+	}
+	return v, e
+}
 func validRoutedArguments(args map[string]json.RawMessage) bool {
 	for k := range args {
 		if k != strings.ToLower(k) {
@@ -170,6 +238,53 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 	return rep, nil
 }
 func (s Server) registerDeviceRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/topology", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		v, e := s.topology(r.Context(), p)
+		respond(w, v, e)
+	}))
+
+	// The selected gateway is the owner of the invitation, not a UI label.
+	for _, pattern := range []string{"GET /api/v1/nodes/{name}/invites", "POST /api/v1/nodes/{name}/invites", "DELETE /api/v1/nodes/{name}/invites/{child}"} {
+		mux.HandleFunc(pattern, s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+			rem, e := s.childGateway(p, r.PathValue("name"))
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			path := "/api/v1/device-invites"
+			var body *bytes.Reader
+			if r.Method == "POST" {
+				var v struct{ Name, Label, Role, Hub string }
+				if e = decode(w, r, &v); e != nil {
+					fail(w, e)
+					return
+				}
+				if v.Role != "terminal" {
+					fail(w, engine.ErrDenied)
+					return
+				}
+				// A public carrier configured on the root may also be used by an
+				// authorized gateway; admission keys remain local to that gateway.
+				raw, _ := json.Marshal(struct{ Name, Label, Role, Hub, RelayAddr string }{v.Name, v.Label, v.Role, v.Hub, s.relayAddress()})
+				body = bytes.NewReader(raw)
+			}
+			if r.Method == "DELETE" {
+				path += "/" + url.PathEscape(r.PathValue("child"))
+			}
+			var raw json.RawMessage
+			if body == nil {
+				raw, e = rem.Request(r.Context(), r.Method, path, nil)
+			} else {
+				raw, e = rem.Request(r.Context(), r.Method, path, body)
+			}
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(raw)
+		}))
+	}
 	mux.HandleFunc("GET /api/v1/routed-nodes", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		views := routedViews(r.Context(), s.Store, p)
 		if views == nil {
@@ -184,8 +299,8 @@ func (s Server) registerDeviceRoutes(mux *http.ServeMux) {
 		}
 		child, tool := r.PathValue("child"), r.PathValue("tool")
 		n, e := s.Store.Node(child)
-		// At this hop only native SSH terminals are independently executable.
-		if e != nil || !n.IsNativeSSH() {
+		// Both native SSH and registered callback terminals are executable.
+		if e != nil || !(n.IsNativeSSH() || n.Mode == "callback_terminal") {
 			fail(w, engine.ErrNotFound)
 			return
 		}
@@ -209,7 +324,7 @@ func (s Server) registerDeviceRoutes(mux *http.ServeMux) {
 		}
 		// A job ID must belong to this child, even though the transport uses the
 		// gateway admin identity. No cross-child signals, reads or session reuse.
-		if tool == "io" || tool == "session" {
+		if n.IsNativeSSH() && (tool == "io" || tool == "session") {
 			var id string
 			if val := args["id"]; len(val) > 0 {
 				if json.Unmarshal(val, &id) != nil {

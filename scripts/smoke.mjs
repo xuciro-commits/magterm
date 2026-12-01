@@ -428,7 +428,8 @@ try {
 
       // Switch node to mini-edge and back from the device page.
       await page.locator('.nav[data-panel="workspaces"][data-nav-root]').click();
-      await page.locator("#active-node-select").selectOption("mini-edge");
+      await page.locator('#device-tree [data-device="mini-edge"]').click();
+      await page.locator("#gateway-cards").getByRole("button",{name:"打开终端",exact:true}).click();
       await page.locator("#remote-context-bar").waitFor({ state: "visible" });
       await page.locator("#switch-back-local").click();
       await page.locator("#remote-context-bar").waitFor({ state: "hidden" });
@@ -441,10 +442,9 @@ try {
       await page.locator("#cancel-node-edit").click();
 
       // Real second Magterm instance backs the tree, not a mocked topology.
+      await page.locator('#device-tree [data-device="mini-edge"]').click();
       const gateway=page.locator('#gateway-cards [data-gateway="mini-edge"]');
-      await gateway.getByRole("button",{name:"▸ 下属设备"}).click();
-      await gateway.getByText("暂无下属终端",{exact:false}).waitFor();
-      await gateway.getByRole("button",{name:"＋ 添加终端",exact:true}).click();
+      await gateway.getByRole("button",{name:"＋ 添加设备",exact:true}).click();
       await page.locator("#node-identity-options summary").click();
       await page.locator("#node-name").fill("tree-edge");
       await page.locator("#node-label").fill("树形终端");
@@ -452,18 +452,19 @@ try {
       await page.locator("#node-ssh-advanced summary").click();
       await page.locator("#node-ssh-port").fill("1");
       await page.locator("#node-submit-btn").click();
-      const child=gateway.locator('[data-child="tree-edge"]');
+      const child=page.locator('#device-tree [data-device="mini-edge/tree-edge"]');
       await child.getByText("树形终端",{exact:true}).waitFor();
       assert.equal((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="tree-edge"),true);
       assert.equal((await ok("/api/v1/nodes")).some(n=>n.name==="tree-edge"),false);
       const refused=await request("/api/v1/nodes/mini-edge/children",{token:fleetIngressTok});
       assert.equal(refused.status,403);
-      await child.getByRole("button",{name:"编辑",exact:true}).click();
+      await child.click();
+      await page.locator("#routed-device-detail").getByRole("button",{name:"编辑",exact:true}).click();
       await page.locator("#node-label").fill("已编辑终端");
       await page.locator("#node-submit-btn").click();
       await child.getByText("已编辑终端",{exact:true}).waitFor();
       page.once("dialog",d=>d.accept());
-      await child.getByRole("button",{name:"移除",exact:true}).click();
+      await page.locator("#routed-device-detail").getByRole("button",{name:"移除",exact:true}).click();
       await child.waitFor({state:"detached"});
       assert.equal((await ok("/api/v1/nodes",{baseUrl:remBase,token:remAdmin})).some(n=>n.name==="tree-edge"),false);
       await page.locator("#open-add-node").click();
@@ -489,9 +490,9 @@ try {
       const command=await page.locator("#invite-command").textContent();
       const code=command.match(/'([a-f0-9]{48})'$/)?.[1];assert.ok(code);
       execFileSync("/bin/sh",["-c",command],{env:{...remEnv,PATH:resolve("bin")+":"+remEnv.PATH},timeout:20000,stdio:"pipe"});
-      const linked=page.locator("#node-cards .node-card").filter({hasText:"邀请终端"});
+      const linked=page.locator('#device-tree [data-device="callback-ui"]');
       await linked.waitFor({timeout:15000});
-      await linked.locator(".node-conn-pill.on").waitFor({timeout:15000});
+      await linked.getByText("在线",{exact:true}).waitFor({timeout:15000});
       const roundtrip=await ok("/api/v1/tools/exec",{method:"POST",body:{node:"callback-ui",argv:["printf","INVITE_CLI_OK"]}});
       assert.match(roundtrip.text,/INVITE_CLI_OK/);
       const replay=await request("/api/v1/device-link/claim",{baseUrl:scopedBase,method:"POST",body:{name:"callback-ui",role:"terminal",code,secret:"b".repeat(64)}});
@@ -535,7 +536,8 @@ try {
 
       console.log("PASS: real gateway tree, remote child create/edit/delete, permission isolation, new gateway modes");
 
-      await page.locator('.nav[data-view="directories"]').click();
+      await page.locator('#device-tree [data-device="local"]').click();
+      await page.locator("#node-cards").getByRole("button",{name:"高级配置",exact:true}).click();
       await page.locator("#focus-add-ws").click();
       await page.locator("#ws-editor-box").waitFor({ state: "visible" });
       await page.locator("#ws-name").fill("web-shell");
@@ -546,7 +548,7 @@ try {
       // Gateway status entry & Devices -> Screen/Desktop Permissions
       await page.locator("#daemon-pill").click();
       await page.locator("#ts-card").waitFor({ state: "visible" });
-      if (await page.locator('.nav[data-panel="desktop"]').isHidden()) await page.locator('.nav-disclosure[aria-controls="nav-library"]').click();
+      await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
       await page.locator('.nav[data-panel="desktop"]').click();
       await page.locator("#desktop-list").getByText("Cua Driver",{exact:true}).waitFor();
       await page.locator("#desktop-list").getByText("Agent Browser",{exact:true}).waitFor();
@@ -559,7 +561,8 @@ try {
 
 
       // Open live interactive PTY session directly from Developer Tools -> Command Console
-      await page.locator("#nav-observation summary").click();
+      await page.locator('.nav[data-panel="gateway"]').click();
+      if(await page.locator("#nav-observation").getAttribute("open")===null)await page.locator("#nav-observation summary").click();
       await page.locator('.nav[data-panel="overview"]').click();
       await page.locator("#workspace").selectOption("web-shell");
       await page.locator("#quick-new-pty").click();
@@ -571,7 +574,8 @@ try {
 
       // Developer Tools -> Pure 5-primitive wire inspector
       if (await page.locator('.nav[data-panel="playground"]').isHidden()) {
-        await page.locator("#nav-observation summary").click();
+        await page.locator('.nav[data-panel="gateway"]').click();
+      if(await page.locator("#nav-observation").getAttribute("open")===null)await page.locator("#nav-observation summary").click();
       }
       await page.locator('.nav[data-panel="playground"]').click();
       await page.locator(".tool-item[data-tool=nodes]").click();

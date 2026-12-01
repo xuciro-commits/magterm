@@ -64,60 +64,27 @@
           <span>智能体</span>
           <span class="nav-count" id="badge-clients">0</span>
         </button>
-        <div class="nav-branch"><div class="nav-root-row"><button type="button" data-panel="workspaces" data-group="设备" data-crumb="设备" data-nav-root="true" class="nav">
+        <button type="button" data-panel="workspaces" data-group="设备" data-crumb="设备" data-nav-root="true" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M6 6.5h.01M6 13.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
           <span>设备</span>
           <span class="nav-count" id="badge-infra">1</span>
-        </button><button type="button" class="nav-disclosure" aria-label="展开设备" aria-expanded="false" aria-controls="nav-terminal"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-terminal" hidden><div class="nav-children-inner"><button type="button" data-panel="workspaces" data-group="设备" data-crumb="目录与权限" data-view="directories" class="nav nav-child"><span>目录与权限</span></button></div></div></div>
-        <div class="nav-branch admin-only"><div class="nav-root-row"><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="工具箱" data-nav-root="true" class="nav admin-only">
+        </button>
+        <button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="工具箱" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3 17 7v6l-7 4-7-4V7zM3 7l7 4 7-4M10 11v6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
           <span>工具箱</span><span class="nav-count" id="badge-capabilities"></span>
-        </button><button type="button" class="nav-disclosure" aria-label="展开工具箱" aria-expanded="false" aria-controls="nav-library"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 3.5 3.5L4 9.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div class="nav-children" id="nav-library" hidden><div class="nav-children-inner"><button type="button" data-panel="desktop" data-group="工具箱" data-crumb="内置工具" class="nav nav-child admin-only">
-          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>内置工具</span>
-        </button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="技能" data-view="skills" class="nav nav-child admin-only"><span>技能</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button></div></div></div>
+        </button>
         <button type="button" data-panel="jobs" data-group="工作台" data-crumb="动态" data-nav-root="true" class="nav">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 5h12v8H9l-4 3v-3H4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>动态</span>
           <span class="nav-count" id="badge-jobs">0</span>
         </button>
-        <details class="nav-section" id="nav-observation">
-          <summary>开发者工具</summary>
-          <div class="nav-children-details">
-            <template data-slot="nav"></template>
-            <button type="button" data-panel="overview" data-group="开发者工具" data-crumb="原生命令台" class="nav nav-child">
-              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              <span>原生命令台</span>
-            </button>
-            <button type="button" data-panel="playground" data-group="开发者工具" data-crumb="协议调试" class="nav nav-child">
-              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-              <span>协议调试</span>
-              <span class="nav-count">5</span>
-            </button>
-          </div>
-        </details>
       </nav>
 
       <div class="side-foot">
-        <details class="nav-section side-settings admin-only" id="nav-settings">
-          <summary>设置</summary>
-          <button type="button" data-panel="gateway" data-group="设置" data-crumb="本机远程接入" class="nav admin-only">
+        <button type="button" data-panel="gateway" data-group="设置" data-crumb="设置" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>本机远程接入</span>
+          <span>设置</span>
         </button>
-        <button type="button" class="side-foot-btn admin-only" id="release-history-open"><span>更新历史</span></button>
-        <div class="side-web admin-only" id="web-console-control" hidden>
-          <button type="button" class="side-foot-btn" id="web-console-toggle" role="switch" aria-checked="false" title="独立浏览器入口，不影响 MCP 网关">
-            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c4 4 4 10 0 14M10 3c-4 4-4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>
-            <span>Web 控制台</span><i class="web-switch" aria-hidden="true"></i>
-          </button>
-          <a id="web-console-link" hidden target="_blank" rel="noopener noreferrer">打开浏览器 ↗</a>
-        </div>
-        <button type="button" class="side-foot-btn admin-only" id="refresh-env-btn" title="重新读取用户的 .zprofile 登录环境变量">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-          <span>同步环境变量</span>
-        </button>
-        </details>
         <button type="button" class="side-gw" id="daemon-pill" title="点击查看网关与受限远程入口">
           <i aria-hidden="true"></i>
           <span id="daemon-label">本机服务运行中</span>
@@ -593,14 +560,21 @@
         </div>
         <div id="pending-invites" class="device-invites" hidden></div>
 
-        <div class="device-section-head"><h3>终端</h3><span id="terminal-count" class="ag-ver"></span></div>
-        <div class="node-grid" id="node-cards"></div>
-        <div class="device-section-head"><h3>网关</h3><span id="gateway-count" class="ag-ver"></span></div>
-        <div id="gateway-cards" class="gateway-grid"></div>
+        <div class="device-browser">
+          <div class="device-tree-pane">
+            <input id="device-search" type="search" placeholder="搜索设备" aria-label="搜索设备">
+            <div id="device-tree" role="list"></div>
+          </div>
+          <div id="device-detail" class="device-detail-pane">
+            <div id="node-cards" class="node-grid"></div>
+            <div id="gateway-cards" class="gateway-grid"></div>
+            <div id="routed-device-detail"></div>
+          </div>
+        </div>
         </div>
         <div id="terminal-directories" hidden>
         <div class="ag-lead">
-          <span>目录与权限 · <b id="ws-layer-node">local</b></span>
+          <span>高级目录配置 · <b id="ws-layer-node">local</b></span><button type="button" id="device-details-back" class="quiet">返回设备</button>
           <div class="ag-lead-acts admin-only">
             <button type="button" class="secondary" id="focus-add-ws">＋ 添加目录</button>
           </div>
@@ -674,10 +648,49 @@
           <div class="ag-ver" style="margin-bottom:6px">同网 Tailnet 设备（点击直接跳转挂载计算节点）：</div>
           <div id="ts-peers-list" class="chip-row"></div>
         </div>
+        <div class="editor-card admin-only">
+          <div class="card-head"><h3>跨网连接</h3><span id="relay-setting-status" class="ag-ver" role="status"></span></div>
+          <p class="cap-hint">配置自己的公网网关后，内网设备和本机都可以主动连接它，无需直接互通。留空使用原有直连或回连方式。</p>
+          <form id="relay-setting-form"><label for="relay-setting-url">网关地址</label><div class="cap-controls"><input id="relay-setting-url" type="url" placeholder="https://gateway.example.com"><button type="submit" class="primary">保存</button><button type="button" id="relay-setting-clear" class="quiet">取消配置</button></div></form>
+          <details class="device-advanced"><summary>如何部署自己的网关</summary><p class="cap-hint">在服务器运行 magterm relay（默认仅本机监听），通过可信 HTTPS 反向代理转发 HTTP Upgrade，或指定 TLS 证书及私钥。不要直接公开管理端口。</p></details>
+        </div>
+        <div class="editor-card admin-only"><h3>应用与更新</h3>
+        <button type="button" class="side-foot-btn admin-only" id="release-history-open"><span>更新历史</span></button>
+        <div class="side-web admin-only" id="web-console-control" hidden>
+          <button type="button" class="side-foot-btn" id="web-console-toggle" role="switch" aria-checked="false" title="独立浏览器入口，不影响 MCP 网关">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c4 4 4 10 0 14M10 3c-4 4-4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>
+            <span>Web 控制台</span><i class="web-switch" aria-hidden="true"></i>
+          </button>
+          <a id="web-console-link" hidden target="_blank" rel="noopener noreferrer">打开浏览器 ↗</a>
+        </div>
+        <button type="button" class="side-foot-btn admin-only" id="refresh-env-btn" title="重新读取用户的 .zprofile 登录环境变量">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>同步环境变量</span>
+        </button>
+        </div>
+                <details class="nav-section" id="nav-observation">
+          <summary>开发者工具</summary>
+          <div class="nav-children-details">
+            <template data-slot="nav"></template>
+            <button type="button" data-panel="overview" data-group="开发者工具" data-crumb="原生命令台" class="nav nav-child">
+              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>原生命令台</span>
+            </button>
+            <button type="button" data-panel="playground" data-group="开发者工具" data-crumb="协议调试" class="nav nav-child">
+              <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+              <span>协议调试</span>
+              <span class="nav-count">5</span>
+            </button>
+          </div>
+        </details>
       </section>
 
       <template data-slot="page"></template>
       <!-- ==================== VIEW 6: CUA DRIVER & MACOS TCC ==================== -->
+      <div id="resource-tabs" class="seg-tabs resource-page-tabs" hidden><button type="button" data-panel="desktop" data-group="工具箱" data-crumb="内置工具" class="nav nav-child admin-only">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>内置工具</span>
+        </button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="MCP 服务器" data-view="mcp" class="nav nav-child admin-only"><span>MCP 服务器</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="技能" data-view="skills" class="nav nav-child admin-only"><span>技能</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="开发工具" data-view="cli" class="nav nav-child admin-only"><span>开发工具</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="按智能体分配" data-view="agents" class="nav nav-child admin-only"><span>按智能体分配</span></button><button type="button" data-panel="capabilities" data-group="工具箱" data-crumb="兼容性" data-view="compat" class="nav nav-child admin-only"><span>兼容性</span></button></div>
       <section id="capabilities" class="panel" hidden>
         <div class="lib-head">
           <div class="cap-controls lib-headacts"><button class="secondary" id="resource-discover-open" type="button">发现资源</button><button class="secondary" id="cap-refresh" type="button">刷新</button></div>

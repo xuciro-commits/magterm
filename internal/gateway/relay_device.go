@@ -1,0 +1,350 @@
+package gateway
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"magterm/internal/engine"
+	"magterm/internal/relay"
+)
+
+const relayBundlePrefix = "mtr_"
+
+type relayBundle struct{ Ticket, Seed string }
+
+func parseRelayBundle(raw string) (relayBundle, relay.JoinTicket, relay.FabricKey, error) {
+	var b relayBundle
+	var t relay.JoinTicket
+	var k relay.FabricKey
+	if !strings.HasPrefix(raw, relayBundlePrefix) || len(raw) > 4096 {
+		return b, t, k, errors.New("无效网关邀请")
+	}
+	data, e := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(raw, relayBundlePrefix))
+	if e != nil {
+		return b, t, k, e
+	}
+	if e = json.Unmarshal(data, &b); e != nil {
+		return b, t, k, e
+	}
+	t, e = relay.ParseAndVerifyJoinTicket(b.Ticket, false)
+	if e != nil {
+		return b, t, k, e
+	}
+	if _, e = ValidateLinkHub(t.Gateway); e != nil {
+		return b, t, k, e
+	}
+	seed, e := hex.DecodeString(b.Seed)
+	if e != nil {
+		return b, t, k, e
+	}
+	k, e = relay.FabricKeyFromSeed(seed)
+	if e != nil {
+		return b, t, k, e
+	}
+	if k.PubHex != t.EndpointPub {
+		return b, t, k, engine.ErrDenied
+	}
+	return b, t, k, nil
+}
+func (s Server) relayAddress() string {
+	b, e := os.ReadFile(filepath.Join(s.Store.Dir, "device-relay"))
+	if e != nil {
+		return ""
+	}
+	v, e := ValidateLinkHub(strings.TrimSpace(string(b)))
+	if e != nil {
+		return ""
+	}
+	return v
+}
+func checkRelay(ctx context.Context, addr string) error {
+	r, e := http.NewRequestWithContext(ctx, "GET", addr+"/healthz", nil)
+	if e != nil {
+		return e
+	}
+	resp, e := linkClient(4 * time.Second).Do(r)
+	if e != nil {
+		return errors.New("中继网关不可达")
+	}
+	defer resp.Body.Close()
+	var v struct{ Role, Status string }
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&v) != nil || v.Role != "magterm-relay" || v.Status != "ok" {
+		return errors.New("地址不是兼容的 Magterm 中继网关")
+	}
+	return nil
+}
+func (s Server) makeRelayInvite(ctx context.Context, p engine.Principal, name, label, role, addr string) (engine.DeviceInvite, string, error) {
+	var inv engine.DeviceInvite
+	addr, e := ValidateLinkHub(addr)
+	if e != nil {
+		return inv, "", e
+	}
+	if e = checkRelay(ctx, addr); e != nil {
+		return inv, "", e
+	}
+	ctrl, e := relay.LoadOrCreateFabricKey("")
+	if e != nil {
+		return inv, "", e
+	}
+	ep, e := relay.LoadOrCreateFabricKey("")
+	if e != nil {
+		return inv, "", e
+	}
+	ticket, _, e := relay.SignJoinTicket(ctrl, addr, "", "enroll", ep.PubHex, 0, 10*time.Minute)
+	if e != nil {
+		return inv, "", e
+	}
+	inv, e = s.Store.CreateDeviceInvite(p, name, label, role)
+	if e != nil {
+		return inv, "", e
+	}
+	v := engine.RelayDevice{Name: name, Role: role, Address: addr, ControllerSeed: hex.EncodeToString(ctrl.Seed), EndpointID: ep.NodeID, EndpointPin: ep.PublicKeyID, Expires: inv.Expires}
+	if e = s.Store.SaveRelayDevice(v, inv.Code); e != nil {
+		_ = s.Store.RevokeDeviceInvite(p, name)
+		return inv, "", e
+	}
+	raw, e := json.Marshal(relayBundle{Ticket: ticket, Seed: hex.EncodeToString(ep.Seed)})
+	if e != nil {
+		return inv, "", e
+	}
+	return inv, relayBundlePrefix + base64.RawURLEncoding.EncodeToString(raw), nil
+}
+func enrollRelayLink(dir, raw, name, role, code string) error {
+	b, t, _, e := parseRelayBundle(raw)
+	if e != nil {
+		return e
+	}
+	if role != "terminal" && role != "gateway" || len(code) != 48 {
+		return engine.ErrDenied
+	}
+	file, e := linkPath(dir, name)
+	if e != nil {
+		return e
+	}
+	if v, e := readDeviceLink(file); e == nil {
+		if v.Hub == raw && v.Name == name && v.Role == role && v.Enrolled {
+			return nil
+		}
+		return errors.New("已有不同的连接配置，请先断开")
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	if _, e = relay.ParseAndVerifyJoinTicket(b.Ticket, true); e != nil {
+		return e
+	}
+	if t.Mode != "enroll" {
+		return engine.ErrDenied
+	}
+	secret, e := engine.Random(32)
+	if e != nil {
+		return e
+	}
+	next, e := relay.LoadOrCreateFabricKey("")
+	if e != nil {
+		return e
+	}
+	return writeDeviceLink(file, DeviceLink{Name: name, Hub: raw, Role: role, Secret: secret, Enrolled: true, RelayCode: code, RelayNextSeed: hex.EncodeToString(next.Seed)})
+}
+func runRelayEndpoint(ctx context.Context, v DeviceLink, dir, base, admin string) {
+	b, currentTicket, key, e := parseRelayBundle(v.Hub)
+	if e != nil {
+		return
+	}
+	host, _ := os.Hostname()
+	local := linkClient(35 * time.Second)
+	_ = relay.RunPersistentAgent(ctx, key, b.Ticket, v.Name, host, runtime.GOOS, runtime.GOARCH, time.Time{}, func(c context.Context, conn net.Conn) error {
+		defer conn.Close()
+		stop := context.AfterFunc(c, func() { conn.Close() })
+		defer stop()
+		_ = conn.SetDeadline(time.Now().Add(40 * time.Second))
+		var req engine.CallbackRequest
+		if e := json.NewDecoder(io.LimitReader(conn, 12<<20)).Decode(&req); e != nil {
+			return e
+		}
+		var result engine.CallbackResult
+		if req.Method == "CLAIM" && req.Path == "/claim" {
+			pub := key.PubHex
+			if v.RelayNextSeed != "" {
+				seed, e := hex.DecodeString(v.RelayNextSeed)
+				if e != nil {
+					return e
+				}
+				next, e := relay.FabricKeyFromSeed(seed)
+				if e != nil {
+					return e
+				}
+				pub = next.PubHex
+			}
+			raw, _ := json.Marshal(struct{ Code, Secret, Name, Role, PublicKey string }{v.RelayCode, v.Secret, v.Name, v.Role, pub})
+			result = engine.CallbackResult{ID: req.ID, Status: 200, Body: raw}
+		} else if req.Method == "ACTIVATE" && req.Path == "/activate" && v.RelayNextSeed != "" {
+			t, e := relay.ParseAndVerifyJoinTicket(string(req.Body), true)
+			if e != nil {
+				return e
+			}
+			seed, e := hex.DecodeString(v.RelayNextSeed)
+			if e != nil {
+				return e
+			}
+			next, e := relay.FabricKeyFromSeed(seed)
+			if e != nil {
+				return e
+			}
+			if t.EndpointPub != next.PubHex || t.CtrlPub != currentTicket.CtrlPub || t.Gateway != currentTicket.Gateway || t.Mode != "owned" {
+				return engine.ErrDenied
+			}
+			file, e := linkPath(dir, v.Name)
+			if e != nil {
+				return e
+			}
+			now, e := readDeviceLink(file)
+			if e != nil || now != v {
+				return engine.ErrDenied
+			}
+			raw, e := json.Marshal(relayBundle{Ticket: string(req.Body), Seed: v.RelayNextSeed})
+			if e != nil {
+				return e
+			}
+			now.Hub = relayBundlePrefix + base64.RawURLEncoding.EncodeToString(raw)
+			now.RelayNextSeed = ""
+			if e = writeDeviceLink(file, now); e != nil {
+				return e
+			}
+			result = engine.CallbackResult{ID: req.ID, Status: 200}
+		} else if v.RelayNextSeed != "" {
+			result = engine.CallbackResult{ID: req.ID, Status: 403}
+		} else {
+			result = executeLinkRequest(c, local, base, admin, v.Role, req)
+		}
+		return json.NewEncoder(conn).Encode(result)
+	}, nil)
+}
+
+// The pending one-time invite is claimed only after verifying both TLS pins.
+func RunRelayEnrollment(ctx context.Context, store *engine.Store) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		pending, _ := store.PendingRelayDevices()
+		for _, v := range pending {
+			if ctx.Err() != nil {
+				return
+			}
+			if v.NextPin != "" {
+				durable := v
+				durable.EndpointID = v.NextID
+				durable.EndpointPin = v.NextPin
+				c, cancel := context.WithTimeout(ctx, 3*time.Second)
+				res, e := durable.Exchange(c, engine.CallbackRequest{ID: "claim", Method: "CLAIM", Path: "/claim"})
+				cancel()
+				var proof struct{ Code, Secret, Name, Role, PublicKey string }
+				if e == nil && res.Status == 200 && json.Unmarshal(res.Body, &proof) == nil && proof.Name == v.Name && proof.Role == v.Role && "pk_"+proof.PublicKey == v.NextPin {
+					_ = store.ClaimRelayDevice(v, proof.Code, proof.Secret)
+					continue
+				}
+				c, cancel = context.WithTimeout(ctx, 3*time.Second)
+				_, _ = v.Exchange(c, engine.CallbackRequest{ID: "activate", Method: "ACTIVATE", Path: "/activate", Body: []byte(v.ActivationTicket)})
+				cancel()
+				continue
+			}
+			c, cancel := context.WithTimeout(ctx, 3*time.Second)
+			res, e := v.Exchange(c, engine.CallbackRequest{ID: "claim", Method: "CLAIM", Path: "/claim"})
+			cancel()
+			if e != nil || res.Status != 200 {
+				continue
+			}
+			var proof struct{ Code, Secret, Name, Role, PublicKey string }
+			if json.Unmarshal(res.Body, &proof) != nil || proof.Name != v.Name || proof.Role != v.Role {
+				continue
+			}
+			pub, e := hex.DecodeString(proof.PublicKey)
+			if e != nil || len(pub) != 32 || "pk_"+proof.PublicKey == v.EndpointPin {
+				continue
+			}
+			nextID, e := relay.NodeIDFromPublicKey(pub)
+			if e != nil {
+				continue
+			}
+			key, e := v.Key()
+			if e != nil {
+				continue
+			}
+			ticket, _, e := relay.SignJoinTicket(key, v.Address, "", "owned", proof.PublicKey, 0, 10*time.Minute)
+			if e != nil {
+				continue
+			}
+			_ = store.PrepareRelayActivation(v, proof.Code, proof.Secret, nextID, "pk_"+proof.PublicKey, ticket)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+func (s Server) registerRelaySettings(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/device-relay", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		addr := s.relayAddress()
+		online := addr != "" && checkRelay(r.Context(), addr) == nil
+		write(w, 200, map[string]any{"address": addr, "online": online})
+	}))
+	mux.HandleFunc("PUT /api/v1/device-relay", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var v struct{ Address string }
+		if e := decode(w, r, &v); e != nil {
+			fail(w, e)
+			return
+		}
+		file := filepath.Join(s.Store.Dir, "device-relay")
+		if strings.TrimSpace(v.Address) == "" {
+			e := os.Remove(file)
+			if errors.Is(e, os.ErrNotExist) {
+				e = nil
+			}
+			respond(w, map[string]any{"address": "", "online": false}, e)
+			return
+		}
+		addr, e := ValidateLinkHub(v.Address)
+		if e == nil {
+			e = checkRelay(r.Context(), addr)
+		}
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		f, e := os.CreateTemp(s.Store.Dir, ".relay-")
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		defer os.Remove(f.Name())
+		_, e = f.WriteString(addr + "\n")
+		ce := f.Close()
+		if e == nil {
+			e = ce
+		}
+		if e == nil {
+			e = os.Rename(f.Name(), file)
+		}
+		respond(w, map[string]any{"address": addr, "online": e == nil}, e)
+	}))
+}

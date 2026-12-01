@@ -104,7 +104,7 @@ func (s *Store) ClaimDevice(name, code, secret, expectedRole string) (string, er
 	if !errors.Is(e, sql.ErrNoRows) {
 		return "", e
 	}
-	e = tx.QueryRow("SELECT role,label FROM device_invites WHERE name=? AND digest=? AND expires>?", name, digest(code), time.Now().UnixMilli()).Scan(&role, &label)
+	e = tx.QueryRow("SELECT role,label FROM device_invites WHERE name=? AND digest=? AND expires>? AND NOT EXISTS(SELECT 1 FROM relay_devices WHERE name=?)", name, digest(code), time.Now().UnixMilli(), name).Scan(&role, &label)
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", ErrDenied
 	}
@@ -292,7 +292,11 @@ func (t callbackTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 	c := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if n.IsCallback() {
-		c.Transport = callbackTransport{store: s, name: n.Name}
+		if _, e := s.RelayDevice(n.Name); e == nil {
+			c.Transport = relayTransport{store: s, name: n.Name}
+		} else {
+			c.Transport = callbackTransport{store: s, name: n.Name}
+		}
 	}
 	return c
 }
