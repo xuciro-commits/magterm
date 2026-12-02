@@ -35,7 +35,6 @@
 
 ### GPT 轨（P2 管道故障注入底座与凭据防重放补丁）
 - [ ] **P2-GPT-1 内存假节点与网络/执行确定性故障注入底座**：新增 `internal/engine/testmode.go`，提供不触碰真机的假终端节点与丢包、半开断连、中继切直连、`effect: unknown` 注入钩子及端到端回归测试集。
-- [ ] **P2-GPT-2 OAuth 授权码落盘单次消费防重启重放**：在 `internal/engine/mcp_oauth.go` 与 `internal/gateway/mcp_oauth_provider.go` 将短期授权码消费记录落入 SQLite（保持现有无状态签名令牌轻量化架构不变，仅堵住守护进程重启窗口内的授权码重放）。
 
 ### Gemini 轨（P2 `Glass` 视觉接管 Sidecar 与一键布防技能）
 - [ ] **P2-Gemini-1 能力墙收编 `Glass` 可选外部视觉接管 Sidecar**：新增 `internal/gateway/sidecar_glass.go`，零内核耦合检测目标主机已安装的 `glass`，在人类需要视觉接管时按需签发单次限时受限的浏览器画面链接并与退出回收联动。
