@@ -20,16 +20,12 @@
 
 ### GPT 轨（P1 局域网零配置发现与远程端口预览）
 - [ ] **P1-GPT-1 可开关同局域网设备发现与公钥指纹漫游记忆**：新增 `internal/gateway/nearby.go` 并联动 `internal/engine/nodes.go`、`store.go`，支持同网段设备自动发现（发现不等于放行，首次连接确认后签发滑动通行证），并在 DHCP 换 IP 或切入 VPN 时凭设备公钥指纹自动重连已记忆节点。
-- [ ] **P1-GPT-2 白名单制 `/fwd/{port}/` 远程开发端口秒级预览**：新增 `internal/gateway/port_forward.go`，仅对主人显式放行的目标端口提供免公网暴露的 HTTP 与 WebSocket 反向代理预览（使用基于令牌派生的安全 HMAC Cookie 鉴权）。
 
 ### Gemini 轨（P1 可续接人类介入状态机与手机锁屏通知）
 - [ ] **P1-Gemini-1 `jobs / io` 内建跨重启 `waiting_for_human` 摇人状态机**：升级 `internal/engine/mcp_jobs.go` 与 `internal/gateway/mcp_job_views.go`，支持 Agent 遇扫码、2FA 验证码或高危确认时转入 `waiting_for_human`（同问题自动去重、单客户端上限 3 单、跨守护进程重启保留至过期、CAS 单次原子应答），并在桌面与 Web 控制台弹出原生应答卡片。
 - [ ] **P1-Gemini-2 宿主直发 RFC 8291 端到端加密手机 Web Push**：新增 `internal/gateway/web_push.go` 与 PWA Service Worker 订阅流，免第三方云账号直接由宿主 VAPID 密钥向主人手机锁屏推送加密通知，支持在外一键批复 `waiting_for_human` 或回传验证码。
 
 ## 第三期：长期深化演进（Phase 3 / P2 —— 故障回归底座 × 视觉接管与自动布防）
-
-### GPT 轨（P2 管道故障注入底座与凭据防重放补丁）
-- [ ] **P2-GPT-1 内存假节点与网络/执行确定性故障注入底座**：新增 `internal/engine/testmode.go`，提供不触碰真机的假终端节点与丢包、半开断连、中继切直连、`effect: unknown` 注入钩子及端到端回归测试集。
 
 ### Gemini 轨（P2 `Glass` 视觉接管 Sidecar 与一键布防技能）
 - [ ] **P2-Gemini-1 能力墙收编 `Glass` 可选外部视觉接管 Sidecar**：新增 `internal/gateway/sidecar_glass.go`，零内核耦合检测目标主机已安装的 `glass`，在人类需要视觉接管时按需签发单次限时受限的浏览器画面链接并与退出回收联动。
