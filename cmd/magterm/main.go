@@ -584,7 +584,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		return errors.New("另一个服务实例已占用此数据目录")
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	if e = store.RecoverMCPJobs(); e != nil {
+	if e = store.RecoverTasks(); e != nil {
 		return e
 	}
 	token, e := store.AdminToken()

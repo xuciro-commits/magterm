@@ -93,31 +93,10 @@ func (m *UpdateManager) defaultBusyCounts() (int, int) {
 	if m.store == nil {
 		return 0, 0
 	}
-	jobs := 0
-	if list, err := m.store.Jobs(engine.Admin); err == nil {
-		for _, j := range list {
-			if j.State == "starting" || j.State == "running" {
-				jobs++
-			}
-		}
-	} else {
-		jobs++
-	}
-	if list, err := m.store.MCPJobs(engine.Admin, "", true, 200); err == nil {
-		jobs += len(list)
-	} else {
-		jobs++
-	} // fail closed on unreadable RPC activity
-	sessions := 0
-	if list, err := m.store.Sessions(engine.Admin); err == nil {
-		for _, s := range list {
-			if s.State == "starting" || s.State == "running" {
-				sessions++
-			}
-		}
-	} else {
-		sessions++
-	}
+	jobs, sessions, e := m.store.ActiveTaskCounts(engine.Admin)
+	if e != nil {
+		return 1, 1
+	} // fail closed on unreadable activity
 	return jobs, sessions
 }
 

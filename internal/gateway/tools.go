@@ -364,7 +364,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 		if name == "io" {
 			var ioCheck IOArgs
-			if json.Unmarshal(raw, &ioCheck) == nil && strings.HasPrefix(strings.TrimSpace(ioCheck.ID), "mcpjob-") {
+			if json.Unmarshal(raw, &ioCheck) == nil && engine.IsRPCTask(strings.TrimSpace(ioCheck.ID)) {
 				if traceID != 0 {
 					s.Routes.Route(traceID)
 				}
@@ -438,20 +438,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					if lim <= 0 || lim > 100 {
 						lim = 30
 					}
-					if localRPC, lErr := s.MCPJobs(p, targetNode, jv.State == "active", lim); lErr == nil && len(localRPC) > 0 {
-						nowMs := time.Now().UnixMilli()
-						var prefix []string
-						for _, mj := range localRPC {
-							k := "mcp"
-							if mj.Capability == "human" {
-								k = "human"
-							}
-							endMs := mj.Updated
-							if mj.Active() {
-								endMs = nowMs
-							}
-							prefix = append(prefix, fmt.Sprintf("id=%s kind=%s state=%s node=%s operation=%q elapsed=%s", mj.ID, k, mj.State, mj.Node, mj.Operation, formatElapsed(endMs-mj.Created)))
-						}
+					if localRPC, lErr := s.Tasks(p, engine.TaskQuery{Node: targetNode, Active: jv.State == "active", Limit: lim, RPCOnly: true}); lErr == nil && len(localRPC) > 0 {
+						prefix := formatTaskLines(localRPC, time.Now().UnixMilli())
 						if strings.TrimSpace(rep.Text) == "" || strings.TrimSpace(rep.Text) == "no jobs" {
 							rep.Text = strings.Join(prefix, "\n")
 						} else {
@@ -522,8 +510,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				waitMs = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
 			}
 			if waitMs > 0 && j.Active() {
-				if waited, e := s.Wait(ctx, p, j.ID, waitMs); e == nil {
-					j = waited
+				if waited, e := s.WaitTask(ctx, p, j.ID, j.Node, waitMs); e == nil {
+					j = *waited.Process
 				} else {
 					return ToolReply{Text: fmt.Sprintf("state=%s job=%s wait interrupted: %v", j.State, j.ID, e), Structured: map[string]any{"job": j.ID, "state": j.State}, IsError: true, Effect: engine.EffectUnknown}, nil
 				}
@@ -718,9 +706,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if v.ID == "" {
 				return ToolReply{}, errors.New("请提供目标任务或会话 id")
 			}
-			if strings.HasPrefix(v.ID, "mcpjob-") {
-				return mcpJobIO(ctx, s, p, execNode, v, dispatchStart)
-			}
 			if typedEncoding(v.Encoding) && (v.Stdin != "" || v.StdinBase64 != "" || v.Signal != "" || v.EOF) {
 				return ToolReply{}, errors.New("typed io is read-only")
 			}
@@ -826,65 +811,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if execNode != "local" {
 				nodeFilter = execNode
 			}
-			list, err := s.JobsByNode(p, nodeFilter)
-			if err != nil {
-				return ToolReply{}, err
-			}
 			limit := v.Limit
 			if limit <= 0 || limit > 100 {
 				limit = 30
 			}
-			now := time.Now().UnixMilli()
-			var lines []string
-			rpcJobs, e := s.MCPJobs(p, nodeFilter, v.State == "active", limit)
-			if e != nil {
-				return ToolReply{}, e
+			list, err := s.Tasks(p, engine.TaskQuery{Node: nodeFilter, Active: v.State == "active", Limit: limit})
+			if err != nil {
+				return ToolReply{}, err
 			}
-			for _, j := range rpcJobs {
-				lines = append(lines, fmt.Sprintf("id=%s kind=mcp state=%s node=%s operation=%q elapsed=%s", j.ID, j.State, j.Node, j.Operation, formatElapsed(func() int64 {
-					if j.Active() {
-						return now - j.Created
-					}
-					return j.Updated - j.Created
-				}())))
-			}
-			for _, j := range list {
-				if len(lines) >= limit {
-					break
-				}
-				if v.State == "active" && !j.Active() {
-					continue
-				}
-				end := now
-				if !j.Active() {
-					end = j.Updated
-				}
-				cmdDesc := j.Spec.Command
-				if cmdDesc == "" {
-					cmdDesc = strings.Join(j.Spec.Argv, " ")
-				}
-				cmdDesc = strings.ReplaceAll(strings.TrimSpace(cmdDesc), "\n", " ; ")
-				if len(cmdDesc) > 72 {
-					cmdDesc = cmdDesc[:72] + "..."
-				}
-				kind := j.Mode
-				if j.Persistent {
-					kind = "session:" + j.Mode
-				}
-				exitStr := "-"
-				if j.ExitCode != nil {
-					exitStr = fmt.Sprintf("%d", *j.ExitCode)
-				}
-				ln := fmt.Sprintf("id=%s kind=%s state=%s exit=%s pid=%d elapsed=%s cwd=%s cmd=%q",
-					j.ID, kind, j.State, exitStr, j.PID, formatElapsed(end-j.Created), j.Cwd, cmdDesc)
-				if j.Effect != "" {
-					ln += " effect=" + string(j.Effect)
-				}
-				lines = append(lines, attachNodeHeader(ln, j.Node))
-				if len(lines) >= limit {
-					break
-				}
-			}
+			lines := formatTaskLines(list, time.Now().UnixMilli())
 			if len(lines) == 0 {
 				return ToolReply{Text: "no matching jobs"}, nil
 			}

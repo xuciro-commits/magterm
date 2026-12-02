@@ -833,6 +833,11 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 }
 
 func (s *Store) Job(p Principal, id string) (Job, error) {
+	fresh, e := s.CurrentPrincipal(p)
+	if e != nil {
+		return Job{}, e
+	}
+	p = fresh
 	if !validJob.MatchString(id) {
 		return Job{}, ErrNotFound
 	}
@@ -853,7 +858,22 @@ func (s *Store) Jobs(p Principal) ([]Job, error) {
 	return s.JobsByNode(p, "")
 }
 
-func (s *Store) JobsByNode(p Principal, nodeFilter string) ([]Job, error) {
+func (s *Store) JobsByNode(p Principal, node string) ([]Job, error) {
+	fresh, e := s.CurrentPrincipal(p)
+	if e != nil {
+		return nil, e
+	}
+	return s.listProcessTasks(fresh, node, false, false, 200, true)
+}
+func (s *Store) Sessions(p Principal) ([]Job, error) { return s.SessionsByNode(p, "") }
+func (s *Store) SessionsByNode(p Principal, node string) ([]Job, error) {
+	fresh, e := s.CurrentPrincipal(p)
+	if e != nil {
+		return nil, e
+	}
+	return s.listProcessTasks(fresh, node, true, true, 0, false)
+}
+func (s *Store) listProcessTasks(p Principal, node string, active, sessions bool, limit int, preferSessions bool) ([]Job, error) {
 	q := "SELECT " + jobCols + " FROM jobs WHERE 1=1"
 	var args []any
 	if !p.Admin {
@@ -864,52 +884,27 @@ func (s *Store) JobsByNode(p Principal, nodeFilter string) ([]Job, error) {
 		q += " AND actor=?"
 		args = append(args, p.Name)
 	}
-	nodeFilter = strings.TrimSpace(nodeFilter)
-	if nodeFilter != "" && nodeFilter != "*" {
-		q += " AND node=?"
-		args = append(args, nodeFilter)
+	scope, vals := taskNodeScope(p, node)
+	q += scope
+	args = append(args, vals...)
+	if active {
+		q += " AND state IN ('starting','running')"
 	}
-	rows, err := s.DB.Query(q+" ORDER BY (state IN ('starting','running')) DESC, persistent DESC, created DESC LIMIT 200", args...)
-	if err != nil {
-		return nil, err
+	if sessions {
+		q += " AND persistent=1"
 	}
-	defer rows.Close()
-	out := []Job{}
-	for rows.Next() {
-		j, e := scanJob(rows)
-		if e != nil {
-			return nil, e
-		}
-		if p.AllowsNode(j.Node) {
-			out = append(out, j)
-		}
+	q += " ORDER BY (state IN ('starting','running')) DESC,"
+	if preferSessions {
+		q += "persistent DESC,"
 	}
-	return out, rows.Err()
-}
-
-func (s *Store) Sessions(p Principal) ([]Job, error) {
-	return s.SessionsByNode(p, "")
-}
-
-func (s *Store) SessionsByNode(p Principal, nodeFilter string) ([]Job, error) {
-	q := "SELECT " + jobCols + " FROM jobs WHERE persistent=1 AND state IN ('starting','running')"
-	var args []any
-	if !p.Admin {
-		q += " AND workspace=?"
-		args = append(args, p.Workspace)
+	q += "created DESC,id DESC"
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
 	}
-	if p.Delegated {
-		q += " AND actor=?"
-		args = append(args, p.Name)
-	}
-	nodeFilter = strings.TrimSpace(nodeFilter)
-	if nodeFilter != "" && nodeFilter != "*" {
-		q += " AND node=?"
-		args = append(args, nodeFilter)
-	}
-	rows, err := s.DB.Query(q+" ORDER BY created DESC", args...)
-	if err != nil {
-		return nil, err
+	rows, e := s.DB.Query(q, args...)
+	if e != nil {
+		return nil, e
 	}
 	defer rows.Close()
 	out := []Job{}
@@ -918,7 +913,7 @@ func (s *Store) SessionsByNode(p Principal, nodeFilter string) ([]Job, error) {
 		if e != nil {
 			return nil, e
 		}
-		if p.AllowsNode(j.Node) {
+		if p.AllowsProcessTask(j.Actor, j.Node, j.Spec.Workspace) {
 			out = append(out, j)
 		}
 	}

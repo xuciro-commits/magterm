@@ -61,6 +61,10 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 		return false
 	}
 	if parent, child, ok := splitDeviceRoute(node); ok {
+		if !p.IsOwner() && strings.HasPrefix(remotePath, "/api/v1/jobs") {
+			fail(w, engine.ErrDenied)
+			return true
+		}
 		if !p.AllowsNode(node) {
 			fail(w, engine.ErrDenied)
 			return true

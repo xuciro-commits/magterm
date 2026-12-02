@@ -572,7 +572,7 @@ func (s Server) Handler() http.Handler {
 			}
 			filter = strings.TrimSpace(node)
 		}
-		v, e := unifiedJobs(s.Store, p, filter)
+		v, e := s.Store.Tasks(p, engine.TaskQuery{Node: filter, Limit: 200})
 		respond(w, v, e)
 	}))
 	mux.HandleFunc("POST /api/v1/jobs", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -628,7 +628,7 @@ func (s Server) Handler() http.Handler {
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/jobs/"+url.PathEscape(r.PathValue("id"))) {
 			return
 		}
-		v, e := s.Store.Job(p, r.PathValue("id"))
+		v, e := s.Store.Task(p, r.PathValue("id"), strings.TrimSpace(node))
 		respond(w, v, e)
 	}))
 	mux.HandleFunc("POST /api/v1/jobs/{id}/stop", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -639,7 +639,7 @@ func (s Server) Handler() http.Handler {
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/jobs/"+url.PathEscape(r.PathValue("id"))+"/stop") {
 			return
 		}
-		v, e := s.Store.Cancel(p, r.PathValue("id"))
+		v, e := s.Store.CancelTask(p, r.PathValue("id"), strings.TrimSpace(node))
 		respond(w, v, e)
 	}))
 	mux.HandleFunc("GET /api/v1/jobs/{id}/result", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

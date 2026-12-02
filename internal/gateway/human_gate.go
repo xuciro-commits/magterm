@@ -294,14 +294,7 @@ func cancelActiveAgentJobs(s *engine.Store) {
 		// Allow any just-dispatched remote HTTP request 40ms to materialize its remote PID before sweeping remote nodes.
 		time.Sleep(40 * time.Millisecond)
 	}
-	s.CancelMCPJobsFor("", "")
-	if jobs, err := s.JobsByNode(engine.Admin, ""); err == nil {
-		for _, j := range jobs {
-			if j.Active() {
-				_, _ = s.Cancel(engine.Admin, j.ID)
-			}
-		}
-	}
+	_ = s.CancelAllTasks(engine.Admin)
 	if nodes, nErr := s.Nodes(); nErr == nil && len(nodes) > 0 {
 		var wg sync.WaitGroup
 		for _, n := range nodes {

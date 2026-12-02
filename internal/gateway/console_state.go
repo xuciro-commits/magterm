@@ -23,7 +23,7 @@ func (s Server) consoleProjection(ctx context.Context, full bool, previous map[s
 		}
 	}
 	if full {
-		jobs, e := unifiedJobs(s.Store, engine.Admin, "local")
+		jobs, e := s.Store.Tasks(engine.Admin, engine.TaskQuery{Node: "local", Limit: 200})
 		put("jobs", jobs, e)
 		ws, e := s.Store.Workspaces(engine.Admin)
 		put("workspaces", ws, e)

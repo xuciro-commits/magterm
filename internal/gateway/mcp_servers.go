@@ -386,20 +386,18 @@ func mcpJobIO(ctx context.Context, s *engine.Store, p engine.Principal, requeste
 	if v.Stdin != "" || v.StdinBase64 != "" || v.EOF || v.Encoding != "" || v.Stream != "" && v.Stream != "all" {
 		return ToolReply{}, engine.WithEffect(errors.New("MCP jobs support result read and cancellation, not process stdin"), engine.EffectNone)
 	}
-	j, e := s.MCPJob(p, v.ID)
+	task, e := s.Task(p, v.ID, requestedNode)
 	if e != nil {
 		return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
 	}
+	j := *task.RPC
 	if !rpcJobAuthorized(s, p, j) {
-		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
-	}
-	if requestedNode != "" && requestedNode != j.Node {
 		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
 	if v.Signal != "" {
 		switch strings.ToUpper(v.Signal) {
 		case "SIGINT", "SIGTERM", "SIGKILL":
-			if e = s.CancelMCPJob(p, j.ID); e != nil {
+			if _, e = s.CancelTask(p, j.ID, requestedNode); e != nil {
 				return ToolReply{}, e
 			}
 		default:
@@ -407,28 +405,11 @@ func mcpJobIO(ctx context.Context, s *engine.Store, p engine.Principal, requeste
 		}
 	}
 	wait := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
-	waited, wErr := s.WaitMCPJob(ctx, p, j.ID, wait)
-	if wErr != nil {
-		if cur, gErr := s.MCPJob(p, j.ID); gErr == nil {
-			rep, rErr := mcpJobReply(s, p, cur, 0)
-			if rErr == nil {
-				if cur.Capability != "human" {
-					rep.Effect = engine.EffectUnknown
-					if rep.Structured != nil {
-						rep.Structured["effect"] = string(engine.EffectUnknown)
-					}
-				}
-				return rep, nil
-			}
-		}
-		return ToolReply{}, engine.WithEffect(wErr, engine.EffectUnknown)
-	}
-	j = waited
 	cursor := int64(0)
 	if v.Cursor != nil {
 		cursor = *v.Cursor
 	}
-	rep, err := mcpJobReply(s, p, j, cursor)
+	rep, err := awaitRPCReceipt(ctx, s, p, j, wait, cursor)
 	if err == nil && j.Node != "" && j.Node != "local" {
 		rep.Text = attachNodeHeader(rep.Text, j.Node)
 	}
@@ -530,13 +511,16 @@ func (s Server) registerMCPServers(mux *http.ServeMux) {
 // Wait cancellation is not launch cancellation. Return the known handle
 // while the caller is still authorized; never discard or replay the launch.
 func awaitRPCLaunch(ctx context.Context, s *engine.Store, p engine.Principal, j engine.MCPJob, wait int) (ToolReply, error) {
-	current, e := s.WaitMCPJob(ctx, p, j.ID, wait)
+	return awaitRPCReceipt(ctx, s, p, j, wait, 0)
+}
+func awaitRPCReceipt(ctx context.Context, s *engine.Store, p engine.Principal, j engine.MCPJob, wait int, cursor int64) (ToolReply, error) {
+	task, e := s.WaitTask(ctx, p, j.ID, j.Node, wait)
 	if e != nil {
 		cur, readErr := s.MCPJob(p, j.ID)
 		if readErr != nil || !rpcJobAuthorized(s, p, cur) {
 			return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", e, j.ID))
 		}
-		rep, replyErr := mcpJobReply(s, p, cur, 0)
+		rep, replyErr := mcpJobReply(s, p, cur, cursor)
 		if replyErr != nil {
 			return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", replyErr, j.ID))
 		}
@@ -549,7 +533,7 @@ func awaitRPCLaunch(ctx context.Context, s *engine.Store, p engine.Principal, j 
 		}
 		return rep, nil
 	}
-	rep, e := mcpJobReply(s, p, current, 0)
+	rep, e := mcpJobReply(s, p, *task.RPC, cursor)
 	if e != nil {
 		return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", e, j.ID))
 	}

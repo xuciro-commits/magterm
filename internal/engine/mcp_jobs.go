@@ -73,21 +73,25 @@ func (s *Store) MCPJobs(p Principal, node string, active bool, limit int) ([]MCP
 	if e != nil {
 		return nil, e
 	}
+	return s.listRPCTasks(fresh, node, active, limit)
+}
+func (s *Store) listRPCTasks(fresh Principal, node string, active bool, limit int) ([]MCPJob, error) {
 	q := "SELECT " + mcpJobCols + " FROM mcp_jobs WHERE 1=1"
 	var args []any
 	if !fresh.IsOwner() {
 		q += " AND actor=?"
 		args = append(args, fresh.Name)
 	}
-	if node != "" && node != "*" {
-		q += " AND node=?"
-		args = append(args, node)
+	scope, vals := taskNodeScope(fresh, node)
+	q += scope
+	args = append(args, vals...)
+	if e := s.ExpireStaleHumanAsks(); e != nil {
+		return nil, e
 	}
-	_ = s.ExpireStaleHumanAsks()
 	if active {
 		q += " AND state IN ('running','waiting_for_human')"
 	}
-	q += " ORDER BY (state IN ('running','waiting_for_human')) DESC,created DESC LIMIT ?"
+	q += " ORDER BY (state IN ('running','waiting_for_human')) DESC,created DESC,id DESC LIMIT ?"
 	args = append(args, limit)
 	rows, e := s.DB.Query(q, args...)
 	if e != nil {

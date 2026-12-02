@@ -148,3 +148,10 @@ MacBook Apple M3 Pro（12 核、36 GiB），Go 1.27.4 darwin/arm64，Node v26.9.
 Go 中集中历史指纹与请求键查询、冲突类型、owner/委托判定、CurrentPrincipal；保留既有数据库和请求键命名空间，不重新编码已落盘的指纹。普通本地 shell 仍依工作区共享，委托任务及 RPC 按调用者隔离。MCP/CUA/Human 使用共用等待回执：等待中断不等同于取消已受理任务，保留授权允许的真实任务句柄，读取失败不得反推启动无副作用。人工介入显式键分别持久绑定，精确重试检查 TTL，匿名同题仍合并。Python/Node 请求键规则与 Go 对齐常用首尾空白、128 字节上限、控制字符；原有轻端点内存键不能跨进程重启恢复，不为此引入持久服务。
 
 新增 `internal/gateway/testdata/task_contract.json`：7 条相同请求契约在本机 Go、原生 SSH、Go 认证直连、强制中继、Python、Node、二级网关的真实路径执行，49/49 通过，每组磁盘仅写入预期的两个字符。独立人工任务重启回读与 TTL 冲突、真实 MCP 等待取消及原任务句柄取消回归通过。测试为同机隔离端点与真实进程/SSH/TLS，而非跨物理机器。O05 仍有目标身份代际、完整运行时矩阵和制品级验证，见 plan。
+
+
+### O06：任务管理门面（2026-12-02）
+
+在 engine 以 Task 组合进程与 RPC 权威记录，不合表、不复制持久状态；Tasks 统一查询条件、活跃/时间/ID 稳定排序与限量，节点权限在 SQL LIMIT 前过滤。HTTP 与 SSE 序列化保留原字段，不在 RPC 元数据中伪造 PID 或泄露 typed result；MCP 文本由单一 formatter 生成，人工任务明确 kind=human（HTTP mode=mcp 保持兼容）。CancelTask、WaitTask、RecoverTasks 分派原生命周期，取消/等待仍保留真实句柄与输出。急停不经展示上限，更新前活跃计数不加载 spec 或结果。普通本地进程工作区共享、RPC/委托 actor 隔离保持；进程读取重新检查当前授权，指定不匹配节点拒绝；二级网关 scoped REST jobs 禁止提升为 admin。
+
+440 条隔离库历史元数据的过滤反例、真实进程和人工取消、错误节点及旧授权拒绝通过；make check 28/28、全量 Go、专项 race（含交叉审计、原生 SSH/E2EE、脚本、多跳、SSE）通过。本轮不宣称远端旧脚本具备统一 REST 或持久恢复能力；跨 Store 排序、分页、真实制品一致性及长流验收余项见 plan。
