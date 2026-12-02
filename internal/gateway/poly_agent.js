@@ -48,14 +48,39 @@ function startOnce(a,pers,actor){
  if(rid)REQUESTS.set(rid,{fingerprint:launch.fingerprint,job:j});
  return j;
 }
+// Append without copying the entire historical output on every data event.
+// The byte cursor is unchanged; read only the requested window.
+class OutputBuffer{
+ constructor(){this.chunks=[];this.length=0;}
+ append(data){this.chunks.push({start:this.length,data});this.length+=data.length;}
+ subarray(start,end){
+  start=Math.max(0,Math.min(start,this.length));end=Math.max(start,Math.min(end,this.length));
+  const out=Buffer.allocUnsafe(end-start);
+  let lo=0,hi=this.chunks.length;
+  while(lo<hi){const m=(lo+hi)>>1,c=this.chunks[m];if(c.start+c.data.length<=start)lo=m+1;else hi=m;}
+  for(let i=lo;i<this.chunks.length;i++){const c=this.chunks[i];if(c.start>=end)break;
+   const from=Math.max(start,c.start),to=Math.min(end,c.start+c.data.length);
+   c.data.copy(out,from-start,from-c.start,to-c.start);
+  }
+  return out;
+ }
+}
+function waitChange(j,ms){
+ return new Promise(resolve=>{
+  let timer;const done=()=>{clearTimeout(timer);j.waiters.delete(done);resolve();};
+  j.waiters.add(done);timer=setTimeout(done,Math.max(0,ms));
+ });
+}
+function waitBudget(a,def){const n=Number(a.yield_ms??a.wait_ms??def);if(!Number.isFinite(n)||n<0)throw startError("invalid wait");return Math.min(n,20000);}
+function readCursor(a){const n=Number(a.cursor??0);if(!Number.isSafeInteger(n)||n<0)throw startError("invalid cursor");return n;}
 function startJob(a,pers,launch){
  const id=crypto.randomBytes(12).toString("hex"),{cwd,argv,input,env}=launch;
  let p;
  try{p=cp.spawn(argv[0],argv.slice(1),{cwd,env:{...process.env,...env},detached:true});}catch(e){throw startError(e.message);}
- const j={id,persistent:pers,state:"running",buf:Buffer.alloc(0),code:null,proc:p,waiters:[]};
- const notify=()=>{for(const w of j.waiters.splice(0))w();};
- p.stdout.on("data",d=>{j.buf=Buffer.concat([j.buf,d]);notify();});
- p.stderr.on("data",d=>{j.buf=Buffer.concat([j.buf,d]);notify();});
+ const j={id,persistent:pers,state:"running",buf:new OutputBuffer(),code:null,proc:p,waiters:new Set()};
+ const notify=()=>{for(const w of [...j.waiters])w();};
+ p.stdout.on("data",d=>{j.buf.append(d);notify();});
+ p.stderr.on("data",d=>{j.buf.append(d);notify();});
  p.on("error",e=>{j.error=e.message;j.effect=p.pid?"unknown":"none";j.state="failed";notify();});
  p.stdin.on("error",()=>{});
  p.on("close",c=>{j.code=c;j.state=c===0&&!j.error?"succeeded":"failed";if(j.state==="failed"&&!j.effect)j.effect="unknown";notify();});
@@ -65,19 +90,21 @@ function startJob(a,pers,launch){
  return j;
 }
 async function waitJob(j,cur,ms,settle=0){
- if(j.state==="running"&&j.buf.length<=cur)await new Promise(r=>{const t=setTimeout(r,ms);j.waiters.push(()=>{clearTimeout(t);r();});});
- if(settle>0&&j.state==="running")await new Promise(r=>setTimeout(r,settle));
+ const end=performance.now()+ms;
+ while(j.state==="running"&&j.buf.length<=cur&&performance.now()<end)await waitChange(j,end-performance.now());
+ if(settle>0&&j.state==="running"&&performance.now()<end)await new Promise(r=>setTimeout(r,Math.min(settle,end-performance.now())));
+ cur=Math.min(cur,j.buf.length);
  const ch=j.buf.subarray(cur,cur+262144),nxt=cur+ch.length;
- return[j.state,j.code,ch,nxt,j.buf.length>nxt];
+ return[j.state,j.code,ch,nxt,j.buf.length>nxt,cur];
 }
 async function handleTool(t,a,actor="owner",allowPTY=true){
  if(!allowPTY&&(a.pty||(t==="session"&&(a.action||"open")==="open"&&(a.pty??true))))throw startError("PTY denied");
  if(!["exec","session","io","jobs"].includes(t))throw startError("unknown tool");
  if(t==="exec"){
-  const j=startOnce(a,false,actor),ms=Math.min(Number(a.yield_ms||a.wait_ms||15000),20000);
-  if(j.state==="running")await new Promise(r=>{const tm=setTimeout(r,ms);const chk=()=>{if(j.state!=="running"){clearTimeout(tm);r();}else j.waiters.push(chk);};j.waiters.push(chk);});
-  const out=j.buf.subarray(0,524288).toString("utf8");
-  return j.state==="running"?{text:"state=running job="+j.id+" next_cursor="+j.buf.length+"\n"+out}:{text:"exit="+j.code+" job="+j.id+"\n"+out,is_error:j.state!=="succeeded",...(j.state==="failed"?{effect:j.effect||"unknown"}:{})};
+  const ms=waitBudget(a,15000),j=startOnce(a,false,actor),end=performance.now()+ms;
+  while(j.state==="running"&&performance.now()<end)await waitChange(j,end-performance.now());
+  const raw=j.buf.subarray(0,524288),out=raw.toString("utf8"),tail=" next_cursor="+raw.length+" more="+(j.buf.length>raw.length)+"\n"+out;
+  return j.state==="running"?{text:"state=running job="+j.id+tail}:{text:"exit="+j.code+" job="+j.id+tail,is_error:j.state!=="succeeded",...(j.state==="failed"?{effect:j.effect||"unknown"}:{})};
  }
  if(t==="session"){
   const act=a.action||"open";
@@ -85,15 +112,16 @@ async function handleTool(t,a,actor="owner",allowPTY=true){
   if(act==="list")return{text:[...JOBS.values()].filter(x=>(actor==="owner"||x.actor===actor)&&x.persistent&&x.state==="running").map(x=>"session="+x.id+" state="+x.state).join("\n")||"no active sessions"};
   const j=JOBS.get(a.id||"");if(!j||(actor!=="owner"&&j.actor!==actor))return{text:"session not found",is_error:true,effect:"none"};
   if(act==="close"){try{process.kill(-j.proc.pid,"SIGTERM");}catch{}return{text:"session="+j.id+" closed"};}
-  if(act==="exec"){const cur=j.buf.length;j.proc.stdin.write((a.command||"")+"\n");const[,,ch,nxt]=await waitJob(j,cur,Number(a.yield_ms||1500),60);return{text:"session="+j.id+" next_cursor="+nxt+"\n"+ch.toString("utf8")};}
+  if(act==="exec"){const budget=waitBudget(a,1500),cur=j.buf.length;j.proc.stdin.write((a.command||"")+"\n");const[,,ch,nxt]=await waitJob(j,cur,budget,60);return{text:"session="+j.id+" next_cursor="+nxt+"\n"+ch.toString("utf8")};}
   return{text:"session="+j.id+" ok"};
  }
  if(t==="io"){
   const j=JOBS.get(a.id||"");if(!j||(actor!=="owner"&&j.actor!==actor))return{text:"job not found",is_error:true,effect:"none"};
+  const cursor=readCursor(a),budget=waitBudget(a,2000);
   if(a.signal){try{process.kill(-j.proc.pid,a.signal);}catch{}}
   if(a.stdin)j.proc.stdin.write(a.stdin);
   if(a.eof)j.proc.stdin.end();
-  const cur=Number(a.cursor||0),[st,ec,ch,nxt,more]=await waitJob(j,cur,Number(a.yield_ms||2000));
+  const [st,ec,ch,nxt,more,cur]=await waitJob(j,cursor,budget);
   return{text:"state="+st+" exit="+ec+" cursor="+cur+" next_cursor="+nxt+" more="+more+"\n"+ch.toString("utf8")};
  }
  return{text:[...JOBS.values()].filter(x=>actor==="owner"||x.actor===actor).map(x=>"id="+x.id+" state="+x.state).join("\n")||"no jobs"};

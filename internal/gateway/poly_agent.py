@@ -103,7 +103,7 @@ def start_job(args,persistent,launch,actor):
   with LOCK: JOBS[jid]=j
   def rdr():
    while True:
-    d=p.stdout.read(8192)
+    d=p.stdout.read1(8192)
     if not d: break
     j.append(d)
    j.finish(p.wait())
@@ -145,34 +145,49 @@ def start_once(args,persistent=False,actor="owner"):
   REQUESTS[rid]=(fp,j)
   return j
 
+def wait_budget(args,default):
+ value=args.get("yield_ms")
+ if value is None: value=args.get("wait_ms")
+ if value is None: value=default
+ try: value=int(value)
+ except (ValueError,TypeError,OverflowError): raise StartError("invalid wait","none")
+ if value<0: raise StartError("invalid wait","none")
+ return min(value,20000)
+
+def read_cursor(args):
+ try: value=int(args.get("cursor") or 0)
+ except (ValueError,TypeError,OverflowError): raise StartError("invalid cursor","none")
+ if value<0 or value>9007199254740991: raise StartError("invalid cursor","none")
+ return value
+
 def wait_job(j,cursor,wait_ms,settle=0.0):
- end=time.time()+(wait_ms/1000.0)
+ end=time.monotonic()+(wait_ms/1000.0)
  with j.cond:
-  while j.state=="running" and len(j.buf)<=cursor and time.time()<end:
-   j.cond.wait(timeout=max(0.02,end-time.time()))
+  while j.state=="running" and len(j.buf)<=cursor and time.monotonic()<end:
+   j.cond.wait(timeout=max(0,end-time.monotonic()))
   if settle>0 and j.state=="running":
-   quiet=min(end,time.time()+settle)
-   while j.state=="running" and time.time()<quiet:
+   quiet=min(end,time.monotonic()+settle)
+   while j.state=="running" and time.monotonic()<quiet:
     prev=len(j.buf)
-    j.cond.wait(timeout=max(0.01,quiet-time.time()))
-    if len(j.buf)>prev: quiet=min(end,time.time()+0.05)
+    j.cond.wait(timeout=max(0,quiet-time.monotonic()))
+    if len(j.buf)>prev: quiet=min(end,time.monotonic()+0.05)
+  cursor=min(cursor,len(j.buf))
   chunk=bytes(j.buf[cursor:cursor+262144])
   nxt=cursor+len(chunk)
   return j.state,j.exit_code,chunk,nxt,len(j.buf)>nxt
-
 def handle_tool(tool,args,actor="owner",allow_pty=True):
  if not allow_pty and (args.get("pty") or (tool=="session" and (args.get("action") or "open")=="open" and args.get("pty",True))): raise StartError("PTY denied","none")
  if tool not in ("exec","session","io","jobs"): raise StartError("unknown tool","none")
  if tool=="exec":
+  wms=wait_budget(args,15000)
   j=start_once(args,False,actor)
-  wms=min(int(args.get("yield_ms") or args.get("wait_ms") or 15000),20000)
-  end=time.time()+(wms/1000.0)
+  end=time.monotonic()+(wms/1000.0)
   with j.cond:
-   while j.state=="running" and time.time()<end: j.cond.wait(timeout=max(0.02,end-time.time()))
-   raw=bytes(j.buf[:524288])
-  if j.state=="running":
-   return {"text":f"state=running job={j.id} next_cursor={len(raw)}\n"+raw.decode("utf-8","replace")}
-  return {"text":f"exit={j.exit_code} job={j.id}\n"+raw.decode("utf-8","replace"),"is_error":j.exit_code!=0,**({"effect":"unknown"} if j.exit_code!=0 else {})}
+   while j.state=="running" and time.monotonic()<end: j.cond.wait(timeout=max(0,end-time.monotonic()))
+   raw=bytes(j.buf[:524288]); state,code,more=j.state,j.exit_code,len(j.buf)>len(raw)
+  if state=="running":
+   return {"text":f"state=running job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace")}
+  return {"text":f"exit={code} job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace"),"is_error":code!=0,**({"effect":"unknown"} if code!=0 else {})}
  if tool=="session":
   act=args.get("action") or "open"
   if act=="open":
@@ -191,13 +206,15 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
    except Exception: pass
    return {"text":f"session={j.id} closed"}
   if act=="exec":
+   budget=wait_budget(args,1500)
    cur=len(j.buf); cmd=(args.get("command") or "")+"\n"
    if j.master: os.write(j.master,cmd.encode())
-   _,_,chunk,nxt,_=wait_job(j,cur,int(args.get("yield_ms") or 1500),0.08)
+   _,_,chunk,nxt,_=wait_job(j,cur,budget,0.08)
    return {"text":f"session={j.id} next_cursor={nxt}\n"+chunk.decode("utf-8","replace")}
  if tool=="io":
   with LOCK: j=JOBS.get(args.get("id") or "")
   if not j or (actor!="owner" and j.actor!=actor): return {"text":"job not found","is_error":True,"effect":"none"}
+  cur=read_cursor(args); budget=wait_budget(args,2000)
   sig=args.get("signal")
   if sig and hasattr(signal,sig):
    try: os.killpg(j.proc.pid,getattr(signal,sig))
@@ -209,8 +226,8 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
    if j.master: os.write(j.master,inp)
    elif j.proc.stdin: j.proc.stdin.write(inp); j.proc.stdin.flush()
   if args.get("eof") and not j.master and j.proc.stdin: j.proc.stdin.close()
-  cur=int(args.get("cursor") or 0)
-  st,ec,chunk,nxt,more=wait_job(j,cur,int(args.get("yield_ms") or 2000))
+  st,ec,chunk,nxt,more=wait_job(j,cur,budget)
+  cur=nxt-len(chunk)
   return {"text":f"state={st} exit={ec} cursor={cur} next_cursor={nxt} more={str(more).lower()}\n"+chunk.decode("utf-8","replace")}
  if tool=="jobs":
   with LOCK: rows=[f"id={x.id} state={x.state} persistent={x.persistent}" for x in JOBS.values() if actor=="owner" or x.actor==actor]

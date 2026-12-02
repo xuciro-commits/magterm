@@ -155,3 +155,10 @@ Go 中集中历史指纹与请求键查询、冲突类型、owner/委托判定�
 在 engine 以 Task 组合进程与 RPC 权威记录，不合表、不复制持久状态；Tasks 统一查询条件、活跃/时间/ID 稳定排序与限量，节点权限在 SQL LIMIT 前过滤。HTTP 与 SSE 序列化保留原字段，不在 RPC 元数据中伪造 PID 或泄露 typed result；MCP 文本由单一 formatter 生成，人工任务明确 kind=human（HTTP mode=mcp 保持兼容）。CancelTask、WaitTask、RecoverTasks 分派原生命周期，取消/等待仍保留真实句柄与输出。急停不经展示上限，更新前活跃计数不加载 spec 或结果。普通本地进程工作区共享、RPC/委托 actor 隔离保持；进程读取重新检查当前授权，指定不匹配节点拒绝；二级网关 scoped REST jobs 禁止提升为 admin。
 
 440 条隔离库历史元数据的过滤反例、真实进程和人工取消、错误节点及旧授权拒绝通过；make check 28/28、全量 Go、专项 race（含交叉审计、原生 SSH/E2EE、脚本、多跳、SSE）通过。本轮不宣称远端旧脚本具备统一 REST 或持久恢复能力；跨 Store 排序、分页、真实制品一致性及长流验收余项见 plan。
+
+
+### O07：输出热路径与等待机制（2026-12-02）
+
+Go 与 SSH 共用原有磁盘帧格式及 worker 事件机制，WaitOutput/WaitExecChunk 统一等待循环、保留交互与满块策略，基于已经观察到的总量等待增长，25ms 收尾受剩余预算限制。帧读取直接进入一次分配的有界缓冲，过滤时跳过 payload，混合流精确分配，单流共享只读字节；不完整尾帧不推进，异常超大帧显式拒绝。Node 输出不再反复拼接整个历史缓冲，分块追加与二分窗口读取；等待者超时后释放。Python read1 及时读取短输出，两脚本改为单调等待、显式零 yield、按实际返回窗口报告续读位置。
+
+同机 M3 Pro 对 81ba846 与候选使用同一 BenchmarkFramedRead（2MiB、512帧、300ms×3）：混合流 23.07→4.22 MB/op，576→16 allocs/op，1.869→1.762ms/op；stdout 过滤 12.51→2.10 MB/op，554→5 allocs/op，1.313→1.091ms/op。分配量并非 RSS，耗时波动明显；真实端点 1MiB ASCII 逐片无丢失、零 yield 和进程结束前短输出三轮通过，Go 分流二进制/不完整帧、原生 SSH/可靠 SSH 与 PTY 回归通过。脚本仍有合并文本、内存保留、完整超时和二进制能力边界，RPC/旧控制通道回退与真实制品压力余项见 plan。

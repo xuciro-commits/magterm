@@ -1216,62 +1216,65 @@ func (s *Store) Wait(ctx context.Context, p Principal, id string, waitMs int) (J
 	}
 }
 
-func (s *Store) WaitOutput(ctx context.Context, p Principal, id string, cursor int64, waitMs int, maxBytes int, streamFilter string) (Job, StreamSlice, error) {
-	j, sl, err := s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-	if err != nil || waitMs <= 0 || !j.Active() || (cursor >= 0 && sl.NextCursor > cursor) {
-		return j, sl, err
-	}
-	waitMs = min(waitMs, MaxYieldMs)
-	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
-	defer cancel()
-	for {
-		if wCtx.Err() != nil {
-			return s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-		}
-		waitCur := sl.TotalSize
-		if cursor >= 0 {
-			waitCur = cursor
-		}
-		s.waitWorkerEvent(wCtx, id, waitCur, -1, false)
-		j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-		if err != nil || !j.Active() || (cursor >= 0 && sl.NextCursor > cursor) || len(sl.Merged) > 0 {
-			if err == nil && j.Active() {
-				sCtx, sCancel := context.WithTimeout(ctx, 25*time.Millisecond)
-				s.waitWorkerEvent(sCtx, id, -1, -1, true)
-				sCancel()
-				j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-			}
-			return j, sl, err
-		}
-	}
+func (s *Store) WaitOutput(ctx context.Context, p Principal, id string, cursor int64, waitMs, maxBytes int, streamFilter string) (Job, StreamSlice, error) {
+	return s.waitStream(ctx, p, id, cursor, waitMs, maxBytes, streamFilter, false)
 }
-
-func (s *Store) WaitExecChunk(ctx context.Context, p Principal, id string, cursor int64, waitMs int, maxBytes int, streamFilter string) (Job, StreamSlice, error) {
+func (s *Store) WaitExecChunk(ctx context.Context, p Principal, id string, cursor int64, waitMs, maxBytes int, streamFilter string) (Job, StreamSlice, error) {
 	if maxBytes <= 0 {
 		maxBytes = 128 << 10
 	}
+	return s.waitStream(ctx, p, id, cursor, waitMs, maxBytes, streamFilter, true)
+}
+
+// Both modes share one deadline, reader and worker event path. Chunk mode
+// waits for a full response or completion; interactive mode yields promptly.
+func (s *Store) waitStream(ctx context.Context, p Principal, id string, cursor int64, waitMs, maxBytes int, streamFilter string, chunk bool) (Job, StreamSlice, error) {
 	j, sl, err := s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-	if err != nil || waitMs <= 0 || !j.Active() || sl.More {
+	if err != nil || waitMs <= 0 || !j.Active() {
 		return j, sl, err
 	}
-	waitMs = min(waitMs, MaxYieldMs)
-	wCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
-	defer cancel()
-	baseCur := sl.TotalSize
-	if cursor >= 0 && cursor < baseCur {
-		baseCur = cursor
+	if chunk && sl.More || !chunk && cursor >= 0 && sl.NextCursor > cursor {
+		return j, sl, nil
 	}
-	threshold := baseCur + int64(maxBytes)
-	for {
-		if wCtx.Err() != nil {
-			return s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
+	wCtx, cancel := context.WithTimeout(ctx, time.Duration(min(waitMs, MaxYieldMs))*time.Millisecond)
+	defer cancel()
+	threshold := sl.TotalSize
+	if chunk {
+		if cursor >= 0 && cursor < threshold {
+			threshold = cursor
 		}
-		s.waitWorkerEvent(wCtx, id, threshold, -1, false)
+		threshold += int64(maxBytes)
+	}
+	for wCtx.Err() == nil {
+		// Wait for growth beyond the observed total, not an old cursor. A
+		// filtered slice can have no payload despite a large existing log.
+		target := sl.TotalSize
+		if chunk {
+			target = max(target, threshold)
+		}
+		s.waitWorkerEvent(wCtx, id, target, -1, false)
 		j, sl, err = s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
-		if err != nil || !j.Active() || sl.More {
+		if err != nil || !j.Active() {
 			return j, sl, err
 		}
+		if chunk {
+			if sl.More {
+				return j, sl, nil
+			}
+		} else if cursor >= 0 && sl.NextCursor > cursor || len(sl.Merged) > 0 {
+			if wCtx.Err() == nil {
+				settle, stop := context.WithTimeout(wCtx, 25*time.Millisecond)
+				s.waitWorkerEvent(settle, id, -1, -1, true)
+				stop()
+				return s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
+			}
+			return j, sl, nil
+		}
+		if wCtx.Err() != nil {
+			return j, sl, nil
+		}
 	}
+	return j, sl, err
 }
 
 func (s *Store) SessionOpen(ctx context.Context, p Principal, spec Spec) (Job, StreamSlice, error) {

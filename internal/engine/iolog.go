@@ -239,6 +239,8 @@ func (f *osc133Filter) Write(p []byte) (int, error) {
 	return origLen, nil
 }
 
+// StreamSlice is a read-only projection. Merged and a single split stream
+// may share the same backing bytes. Cursors are framed-file byte offsets.
 type StreamSlice struct {
 	Stdout     []byte
 	Stderr     []byte
@@ -291,7 +293,7 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 			pos += frameHeaderLen + int64(plen)
 		}
 		if len(frames) == 0 {
-			return StreamSlice{TotalSize: total}, nil
+			return StreamSlice{}, nil
 		}
 		acc := 0
 		startIdx := len(frames) - 1
@@ -310,6 +312,15 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 	}
 
 	out := StreamSlice{Cursor: cursor, NextCursor: cursor, TotalSize: total}
+	// Allocate the bounded read window once. Keep spans only for mixed
+	// streams; a single-stream response can share its merged byte slice.
+	type span struct {
+		start, end int
+		stdout     bool
+	}
+	var spans []span
+	var stdoutBytes, stderrBytes int
+
 	var hdr [frameHeaderLen]byte
 	pos := cursor
 	collected := 0
@@ -332,40 +343,61 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 		if collected > 0 && collected+plen > maxPayload {
 			break
 		}
-		readLen := plen
-		partial := false
-		if collected == 0 && readLen > maxPayload {
-			if readLen <= 4<<20 {
+		// The writer emits bounded frames. Reject malformed oversized legacy
+		// frames explicitly instead of advancing past bytes never returned.
+		if plen > 4<<20 {
+			return out, fmt.Errorf("日志流帧过大: %d", plen)
+		}
+		stdout := stype == StreamStdout || stype == StreamPTY
+		wanted := streamFilter == "" || streamFilter == "all" || (stdout && streamFilter == "stdout") || (!stdout && streamFilter == "stderr")
+		if wanted {
+			start := len(out.Merged)
+			if out.Merged == nil {
+				capacity := max(plen, int(min(int64(maxPayload), total-cursor)))
+				out.Merged = make([]byte, 0, capacity)
+			}
+			out.Merged = out.Merged[:start+plen]
+			if _, e := f.ReadAt(out.Merged[start:], pos+frameHeaderLen); e != nil {
+				return out, e
+			}
+			if len(spans) > 0 && spans[len(spans)-1].stdout == stdout {
+				spans[len(spans)-1].end = start + plen
 			} else {
-				readLen = maxPayload
-				partial = true
+				spans = append(spans, span{start, start + plen, stdout})
+			}
+			if stdout {
+				stdoutBytes += plen
+			} else {
+				stderrBytes += plen
 			}
 		}
-		buf := make([]byte, readLen)
-		if _, e := f.ReadAt(buf, pos+frameHeaderLen); e != nil && !errors.Is(e, io.EOF) {
-			return out, e
-		}
-		switch stype {
-		case StreamStdout, StreamPTY:
-			if streamFilter == "" || streamFilter == "all" || streamFilter == "stdout" {
-				out.Stdout = append(out.Stdout, buf...)
-				out.Merged = append(out.Merged, buf...)
-			}
-		case StreamStderr:
-			if streamFilter == "" || streamFilter == "all" || streamFilter == "stderr" {
-				out.Stderr = append(out.Stderr, buf...)
-				out.Merged = append(out.Merged, buf...)
-			}
-		}
-		collected += readLen
-		if partial {
-			out.NextCursor = pos + frameHeaderLen + int64(plen)
-			break
-		}
+		collected += plen
 		pos += frameHeaderLen + int64(plen)
 		out.NextCursor = pos
 		if collected >= maxPayload {
 			break
+		}
+	}
+	if pos+frameHeaderLen > total && pos < total {
+		committedTotal = pos
+	}
+	// The split streams are exact-sized, not independently grown buffers.
+	// StreamSlice is a read-only projection; single-stream and legacy slices
+	// share backing bytes with Merged.
+	switch {
+	case stderrBytes == 0:
+		out.Stdout = out.Merged
+	case stdoutBytes == 0:
+		out.Stderr = out.Merged
+	default:
+		out.Stdout = make([]byte, 0, stdoutBytes)
+		out.Stderr = make([]byte, 0, stderrBytes)
+		for _, sp := range spans {
+			if sp.stdout {
+				out.Stdout = append(out.Stdout, out.Merged[sp.start:sp.end]...)
+			} else {
+				out.Stderr = append(out.Stderr, out.Merged[sp.start:sp.end]...)
+			}
 		}
 	}
 	out.TotalSize = committedTotal
