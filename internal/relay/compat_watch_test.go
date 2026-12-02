@@ -242,3 +242,50 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 		t.Fatalf("expected offline-revoked endpoint to be rejected, got %q", sc2.Text())
 	}
 }
+
+// Observe registry state at the actual ACK write, independent of scheduling.
+type registrationAckConn struct {
+	net.Conn
+	beforeWrite func()
+}
+
+func (c registrationAckConn) Write(p []byte) (int, error) {
+	c.beforeWrite()
+	return c.Conn.Write(p)
+}
+
+func TestRegistrationVisibleBeforeAck(t *testing.T) {
+	h := NewHub()
+	ctrl, err := LoadOrCreateFabricKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, err := LoadOrCreateFabricKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, obj, err := SignCompatJoinTicket(ctrl, "http://127.0.0.1:12345", "gw_shared", "owned", 0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := hex.EncodeToString(ed25519.Sign(ep.Priv, []byte("mpagent-v1|"+ctrl.PubHex+"|"+ep.NodeID+"|"+obj.Sig)))
+	server, client := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	visible := make(chan bool, 1)
+	go h.serveAgentControl(registrationAckConn{Conn: server, beforeWrite: func() {
+		_, ok := h.getAgent(ctrl.PubHex, ep.NodeID)
+		visible <- ok
+	}}, nil, false)
+	if err := json.NewEncoder(client).Encode(AgentRegistration{NodeID: ep.NodeID, EPPubHex: ep.PubHex, Ticket: ticket, ProofSig: proof}); err != nil {
+		t.Fatal(err)
+	}
+	var ack AgentControlMsg
+	if err := json.NewDecoder(client).Decode(&ack); err != nil || ack.Type != "ack" || ack.Error != "" {
+		t.Fatalf("registration ACK: %+v, %v", ack, err)
+	}
+	if !<-visible {
+		t.Fatal("success ACK was sent before registration became visible")
+	}
+}

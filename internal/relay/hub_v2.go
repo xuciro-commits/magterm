@@ -55,6 +55,10 @@ type liveAgent struct {
 func (a *liveAgent) send(msg AgentControlMsg) error {
 	a.encMu.Lock()
 	defer a.encMu.Unlock()
+	return a.sendLocked(msg)
+}
+
+func (a *liveAgent) sendLocked(msg AgentControlMsg) error {
 	_ = a.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	err := a.enc.Encode(msg)
 	_ = a.conn.SetWriteDeadline(time.Time{})
@@ -581,11 +585,16 @@ func (h *Hub) serveAgentControl(conn net.Conn, r io.Reader, withChallenge bool) 
 		_ = ag.send(AgentControlMsg{Type: "ack", Error: "endpoint revoked by controller"})
 		return
 	}
-	if err := ag.send(AgentControlMsg{Type: "ack", Ts: reg.ConnectedAt}); err != nil {
-		return
-	}
+	// Publish before acknowledging registration. Hold the writer lock so
+	// a concurrent open_stream or revoke cannot precede the initial ACK.
+	ag.encMu.Lock()
 	h.registerAgent(ticket.CtrlPub, ag)
 	defer h.unregisterAgent(ticket.CtrlPub, reg.NodeID, ag)
+	err = ag.sendLocked(AgentControlMsg{Type: "ack", Ts: reg.ConnectedAt})
+	ag.encMu.Unlock()
+	if err != nil {
+		return
+	}
 
 	for {
 		deadline := time.Now().Add(65 * time.Second)
