@@ -234,6 +234,17 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 }
 
 func (s *Store) AddNode(p Principal, v NodeCreate) (Node, error) {
+	return s.addNode(p, v, false)
+}
+
+// AddNearbyNode never overwrites an existing device or its identity.
+func (s *Store) AddNearbyNode(p Principal, v NodeCreate) (Node, error) {
+	if v.Mode != "relay" {
+		return Node{}, ErrDenied
+	}
+	return s.addNode(p, v, true)
+}
+func (s *Store) addNode(p Principal, v NodeCreate, createOnly bool) (Node, error) {
 	if !p.Admin {
 		return Node{}, ErrDenied
 	}
@@ -256,9 +267,12 @@ func (s *Store) AddNode(p Principal, v NodeCreate) (Node, error) {
 		return Node{}, err
 	}
 	defer tx.Rollback()
+	query := `INSERT INTO nodes(name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`
+	if !createOnly {
+		query += ` ON CONFLICT(name) DO UPDATE SET label=excluded.label,mode=excluded.mode,url=excluded.url,ssh_target=excluded.ssh_target,ssh_port=excluded.ssh_port,ssh_identity=excluded.ssh_identity,ssh_config=excluded.ssh_config,default_cwd=excluded.default_cwd,remote_port=excluded.remote_port,tags=excluded.tags`
+	}
 	if _, err = tx.Exec(
-		`INSERT INTO nodes(name,label,mode,url,ssh_target,ssh_port,ssh_identity,ssh_config,default_cwd,remote_port,tags,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(name) DO UPDATE SET label=excluded.label,mode=excluded.mode,url=excluded.url,ssh_target=excluded.ssh_target,ssh_port=excluded.ssh_port,ssh_identity=excluded.ssh_identity,ssh_config=excluded.ssh_config,default_cwd=excluded.default_cwd,remote_port=excluded.remote_port,tags=excluded.tags`,
+		query,
 		n.Name, n.Label, n.Mode, n.URL, n.SSHTarget, n.SSHPort, n.SSHIdentity, n.SSHConfig, n.DefaultCwd, n.RemotePort, string(rawTags), n.Created,
 	); err != nil {
 		return Node{}, errors.New("节点无法保存")

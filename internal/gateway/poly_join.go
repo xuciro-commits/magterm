@@ -22,22 +22,27 @@ func zlibBase64(src string) string {
 	return base64.StdEncoding.EncodeToString(b.Bytes())
 }
 
-func buildPolyJoinScripts(jb JoinBundle, relayURL, encodedBundle string) map[string]string {
+func buildPolyJoinScripts(jb JoinBundle, relayURL, encodedBundle string, nearby bool) map[string]string {
 	sig := jb.ProofSig
 	if sig == "" {
 		sig = jb.Token
 	}
+	nearbyFlag := "0"
+	if nearby {
+		nearbyFlag = "1"
+	}
 	cfgRaw, _ := json.Marshal(map[string]string{
-		"gw": relayURL,
-		"n":  jb.Name,
-		"id": jb.NodeID,
-		"ep": jb.EPPub,
-		"t":  jb.Ticket,
-		"k":  sig,
-		"cp": jb.CtrlPEM,
-		"cf": jb.CtrlFP,
-		"ec": jb.CertPEM,
-		"ek": jb.KeyPEM,
+		"gw":     relayURL,
+		"n":      jb.Name,
+		"id":     jb.NodeID,
+		"ep":     jb.EPPub,
+		"t":      jb.Ticket,
+		"k":      sig,
+		"cp":     jb.CtrlPEM,
+		"cf":     jb.CtrlFP,
+		"ec":     jb.CertPEM,
+		"ek":     jb.KeyPEM,
+		"nearby": nearbyFlag,
 	})
 	pyFull := "CFG_JSON=" + strconvQuote(string(cfgRaw)) + "\n" + pythonPolyAgent
 	pyB64 := zlibBase64(pyFull)

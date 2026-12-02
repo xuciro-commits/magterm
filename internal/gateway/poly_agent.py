@@ -312,23 +312,81 @@ def local_addresses():
   except (OSError,subprocess.SubprocessError): pass
  return sorted(a for a in ips if private_address(a))
 
+# Legacy-unicast DNS-SD for a known enrolled identity only. The query
+# carries no credential; the signed address hint is still pinned by the
+# controller before mTLS. No third-party modules or multicast authority.
+def nearby_question(node):
+ labels=(node+"._magterm._tcp.local").encode().split(b".")
+ return b"".join(bytes([len(p)])+p for p in labels)+b"\0"+struct.pack("!HH",16,1)
+
+def nearby_response(query,candidates):
+ question=nearby_question(CFG["id"])
+ if len(query)!=12+len(question) or query[2:12]!=b"\0\0\0\1\0\0\0\0\0\0" or query[12:]!=question: return None
+ raw=json.dumps(candidates,separators=(",",":")).encode()
+ txt=b""
+ for j,i in enumerate(range(0,len(raw),230)):
+  item=("c"+str(j)+"=").encode()+raw[i:i+230]
+  txt+=bytes([len(item)])+item
+ answer=query[:2]+struct.pack("!HHHHH",0x8400,1,1,0,0)+question+b"\xc0\x0c"+struct.pack("!HHIH",16,1,5,len(txt))+txt
+ return answer if len(answer)<=1400 else None
+
+def signed_hint(addresses):
+ payload=("mt-direct-v1\n"+CFG["id"]+"\n"+"\n".join(addresses)).encode()
+ # Python ssl has no signing API. OpenSSL is optional; failure leaves
+ # the old relay path available and does not open an unverified listener.
+ with tempfile.NamedTemporaryFile(mode="w") as key:
+  key.write(CFG["ek"]); key.flush()
+  sig=subprocess.check_output(["openssl","dgst","-sha256","-sign",key.name],input=payload,stderr=subprocess.DEVNULL,timeout=3)
+ return {"addresses":addresses,"cert":base64.b64encode(ssl.PEM_cert_to_DER_cert(CFG["ec"])).decode(),"signature":sig.hex()}
+
 class DirectListener:
  def __init__(self):
-  self.ln=None; self.active=set(); self.lock=threading.Lock(); self.closed=False; self.candidates=None
+  self.ln=None; self.active=set(); self.lock=threading.Lock(); self.closed=False; self.candidates=None; self.nearby=None
   try:
    self.ln=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
    self.ln.bind(("0.0.0.0",0)); self.ln.listen(32); self.ln.settimeout(1)
    addresses=[a+":"+str(self.ln.getsockname()[1]) for a in local_addresses()][:16]
    if not addresses: self.close(); return
-   payload=("mt-direct-v1\n"+CFG["id"]+"\n"+"\n".join(addresses)).encode()
-   # Python ssl does not expose signing. Reuse the host's OpenSSL executable
-   # when available; otherwise retain the existing relay-only transport.
-   with tempfile.NamedTemporaryFile(mode="w") as key:
-    key.write(CFG["ek"]); key.flush()
-    sig=subprocess.check_output(["openssl","dgst","-sha256","-sign",key.name],input=payload,stderr=subprocess.DEVNULL,timeout=3)
-   self.candidates={"addresses":addresses,"cert":base64.b64encode(ssl.PEM_cert_to_DER_cert(CFG["ec"])).decode(),"signature":sig.hex()}
+   self.candidates=signed_hint(addresses)
+   if os.environ.get("MAGTERM_NEARBY",CFG.get("nearby","0"))=="1":
+    threading.Thread(target=self.advertise,daemon=True).start()
    threading.Thread(target=self.accept,daemon=True).start()
   except Exception: self.close()
+ def advertise(self):
+  group=socket.inet_aton("224.0.0.251")
+  sock=None
+  try:
+   sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+   sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+   if hasattr(socket,"SO_REUSEPORT"): sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1)
+   sock.bind(("",5353));sock.settimeout(.5)
+   with self.lock:
+    if self.closed:return
+    self.nearby=sock
+   joined=set();hint=self.candidates;refresh=0;port=self.ln.getsockname()[1]
+   while not self.closed:
+    now=time.monotonic()
+    if now>=refresh:
+     refresh=now+2
+     ips=set(local_addresses())
+     for a in joined-ips:
+      try:sock.setsockopt(socket.IPPROTO_IP,socket.IP_DROP_MEMBERSHIP,group+socket.inet_aton(a))
+      except OSError:pass
+      joined.discard(a)
+     for a in ips-joined:
+      try:sock.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,group+socket.inet_aton(a));joined.add(a)
+      except OSError:pass
+     addresses=sorted(a+":"+str(port) for a in joined)[:16]
+     if not addresses:hint=None
+     elif not hint or hint["addresses"]!=addresses:hint=signed_hint(addresses)
+    try:data,src=sock.recvfrom(1401)
+    except socket.timeout:continue
+    if src[1]==5353 or not private_address(src[0]) or not hint:continue
+    answer=nearby_response(data,hint)
+    if answer and not self.closed:sock.sendto(answer,src)
+  except (OSError,subprocess.SubprocessError,ValueError):pass
+  finally:
+   if sock:sock.close()
  def accept(self):
   while not self.closed:
    try: raw,_=self.ln.accept()
@@ -360,6 +418,7 @@ class DirectListener:
   with self.lock:
    self.closed=True
    if self.ln: self.ln.close()
+   if self.nearby: self.nearby.close()
    for s in self.active:
     try: s.shutdown(socket.SHUT_RDWR)
     except OSError: pass

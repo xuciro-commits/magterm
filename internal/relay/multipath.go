@@ -44,7 +44,7 @@ func validCandidate(s string) bool {
 	return ip.Is4() && (ip.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip))
 }
 
-func signedCandidates(node string, id Identity, port int) *Candidates {
+func LocalPrivateAddresses(port int) []string {
 	addrs, _ := net.InterfaceAddrs()
 	var addresses []string
 	for _, a := range addrs {
@@ -61,7 +61,11 @@ func signedCandidates(node string, id Identity, port int) *Candidates {
 	if len(addresses) > maxCandidates {
 		addresses = addresses[:maxCandidates]
 	}
-	return signCandidateAddresses(node, id, addresses)
+	return addresses
+}
+
+func signedCandidates(node string, id Identity, port int) *Candidates {
+	return signCandidateAddresses(node, id, LocalPrivateAddresses(port))
 }
 
 func signCandidateAddresses(node string, id Identity, addresses []string) *Candidates {

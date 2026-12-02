@@ -53,6 +53,7 @@ type Server struct {
 	MCPIngress         *MCPIngressManager
 	Updater            *UpdateManager
 	Previews           *PortPreviews
+	Pairing            *NearbyPairing
 }
 
 func write(w http.ResponseWriter, code int, value any) {

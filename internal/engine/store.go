@@ -333,6 +333,7 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS mcp_servers(id TEXT PRIMARY KEY,name TEXT NOT NULL,command TEXT NOT NULL,args TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS mcp_oauth(id TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,revision INTEGER NOT NULL,issuer TEXT NOT NULL,authorization_url TEXT NOT NULL,token_url TEXT NOT NULL,client_id TEXT NOT NULL,scope TEXT NOT NULL,resource TEXT NOT NULL,redirect TEXT NOT NULL,state_hash TEXT NOT NULL DEFAULT '',verifier TEXT NOT NULL DEFAULT '',deadline INTEGER NOT NULL DEFAULT 0,access TEXT NOT NULL DEFAULT '',refresh TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,require_issuer INTEGER NOT NULL DEFAULT 0);
  CREATE UNIQUE INDEX IF NOT EXISTS mcp_oauth_state ON mcp_oauth(state_hash) WHERE state_hash<>'';
+ CREATE TABLE IF NOT EXISTS nearby_passes(ticket_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS mcp_oauth_consumed(nonce_hash TEXT PRIMARY KEY,expires INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS mcp_oauth_consumed_expiry ON mcp_oauth_consumed(expires);
  CREATE TRIGGER IF NOT EXISTS capability_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM capability_bindings WHERE node=OLD.name; DELETE FROM capability_grants WHERE node=OLD.name; END;

@@ -272,12 +272,28 @@
           <div class="ag-lead">
             <div class="device-page-title"><h2>我的设备</h2><span id="device-summary" class="ag-ver" role="status"></span></div>
             <div class="ag-lead-acts admin-only">
+              <button type="button" class="quiet" id="nearby-pair-open" hidden>附近配对</button>
               <button type="button" class="quiet" id="nearby-toggle" aria-pressed="false" hidden>局域网发现：关闭</button>
               <button type="button" class="quiet" id="refresh-nodes-btn">刷新</button>
               <button type="button" class="primary" id="open-add-node">＋ 添加设备</button>
             </div>
           </div>
 
+          <dialog id="nearby-pair-dialog" class="device-wizard" aria-labelledby="nearby-pair-title">
+            <header class="wizard-head"><div><h3 id="nearby-pair-title">附近设备配对</h3><p>发现不是授权，只有设备主人确认后才能执行命令。</p></div><button type="button" class="quiet wizard-close" id="nearby-pair-close">×</button></header>
+            <div class="wizard-body">
+              <h4>让另一台网关连接本机</h4>
+              <div id="nearby-binding" hidden><p id="nearby-binding-status"></p><button type="button" class="quiet" id="nearby-unbind">解除本机绑定</button></div>
+              <p class="ag-ver">仅在你确认对方是自己的网关时，生成并传递一次性配对码（5 分钟有效）。</p>
+              <button type="button" class="secondary" id="nearby-offer-create">生成配对码</button>
+              <div id="nearby-offer-code" hidden><textarea id="nearby-code-value" readonly rows="4"></textarea><button type="button" class="quiet" id="nearby-code-copy">复制配对码</button><button type="button" class="quiet" id="nearby-offer-stop">关闭配对窗口</button></div>
+              <h4>连接另一台设备</h4>
+              <button type="button" class="quiet" id="nearby-scan">查找附近待配对设备</button>
+              <div id="nearby-offers" class="list"></div>
+              <form id="nearby-pair-form"><label for="nearby-pair-code">对方主人提供的配对码</label><textarea id="nearby-pair-code" required rows="3" autocomplete="off" spellcheck="false"></textarea><label for="nearby-pair-label">设备名称</label><input id="nearby-pair-label" maxlength="80" placeholder="附近设备"><button type="submit" class="primary">确认绑定</button></form>
+              <p id="nearby-pair-result" role="status"></p>
+            </div>
+          </dialog>
           <dialog id="port-preview-dialog" class="device-wizard" aria-labelledby="port-preview-title">
             <header class="wizard-head"><div><h3 id="port-preview-title">端口预览</h3><p id="port-preview-node"></p></div><button type="button" class="quiet wizard-close" id="port-preview-close">×</button></header>
             <div class="wizard-body">

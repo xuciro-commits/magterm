@@ -1,4 +1,4 @@
-const net=require("node:net"),tls=require("node:tls"),stream=require("node:stream"),crypto=require("node:crypto"),cp=require("node:child_process"),os=require("node:os");
+const net=require("node:net"),tls=require("node:tls"),stream=require("node:stream"),crypto=require("node:crypto"),cp=require("node:child_process"),os=require("node:os"),dgram=require("node:dgram");
 const CFG=JSON.parse(process.env.MT_CFG),JOBS=new Map(),REQUESTS=new Map(),HOME=os.homedir()||"/tmp",SH=process.env.SHELL||"/bin/sh";
 function dialUpgrade(uStr,path,proto,hdrs){
  return new Promise((res,rej)=>{
@@ -132,23 +132,57 @@ function serveHTTP(ss){
    ss.end("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+pl.length+"\r\n\r\n"+pl);
   });
 }
+function localIPs(){
+ const privateIP=a=>{const p=a.split(".").map(Number);return p[0]===10||p[0]===192&&p[1]===168||p[0]===172&&p[1]>=16&&p[1]<=31||p[0]===100&&p[1]>=64&&p[1]<=127;};
+ return [...new Set(Object.values(os.networkInterfaces()).flat().filter(a=>a&&(a.family==="IPv4"||a.family===4)&&!a.internal&&privateIP(a.address)).map(a=>a.address))].sort();
+}
+function signedHint(addresses){
+ const payload="mt-direct-v1\n"+CFG.id+"\n"+addresses.join("\n");
+ return {addresses,cert:new crypto.X509Certificate(CFG.ec).raw.toString("base64"),signature:crypto.sign("sha256",Buffer.from(payload),CFG.ek).toString("hex")};
+}
+function nearbyResponder(port,initial){
+ const group="224.0.0.251",sock=dgram.createSocket({type:"udp4",reuseAddr:true});
+ const question=Buffer.concat([...(CFG.id+"._magterm._tcp.local").split(".").map(p=>Buffer.concat([Buffer.from([p.length]),Buffer.from(p)])),Buffer.from([0,0,16,0,1])]);
+ let hint=initial,joined=new Set(),timer,closed=false;
+ const stop=()=>{if(closed)return;closed=true;clearInterval(timer);try{sock.close();}catch{}};
+ const refresh=()=>{
+  const ips=new Set(localIPs());
+  for(const ip of joined)if(!ips.has(ip)){try{sock.dropMembership(group,ip);}catch{}joined.delete(ip);}
+  for(const ip of ips)if(!joined.has(ip)){try{sock.addMembership(group,ip);joined.add(ip);}catch{}}
+  const addresses=[...joined].sort().slice(0,16).map(a=>a+":"+port);
+  if(!addresses.length)hint=null;
+  else if(!hint||hint.addresses.join(",")!==addresses.join(","))hint=signedHint(addresses);
+ };
+ sock.on("error",stop);
+ sock.on("message",(b,src)=>{
+  if(closed||!hint||src.port===5353||b.length!==12+question.length||!b.subarray(2,12).equals(Buffer.from([0,0,0,1,0,0,0,0,0,0]))||!b.subarray(12).equals(question))return;
+  const p=src.address.split(".").map(Number);
+  if(!(p[0]===10||p[0]===192&&p[1]===168||p[0]===172&&p[1]>=16&&p[1]<=31||p[0]===100&&p[1]>=64&&p[1]<=127))return;
+  const raw=Buffer.from(JSON.stringify(hint)),parts=[];
+  for(let i=0,j=0;i<raw.length;i+=230,j++){const item=Buffer.concat([Buffer.from("c"+j+"="),raw.subarray(i,i+230)]);parts.push(Buffer.from([item.length]),item);}
+  const txt=Buffer.concat(parts),head=Buffer.from([b[0],b[1],0x84,0,0,1,0,1,0,0,0,0]),rr=Buffer.alloc(12);
+  rr.writeUInt16BE(0xc00c,0);rr.writeUInt16BE(16,2);rr.writeUInt16BE(1,4);rr.writeUInt32BE(5,6);rr.writeUInt16BE(txt.length,10);
+  const answer=Buffer.concat([head,question,rr,txt]);if(answer.length<=1400)sock.send(answer,src.port,src.address,()=>{});
+ });
+ sock.bind(5353,()=>{if(closed)return;try{refresh();timer=setInterval(()=>{try{refresh();}catch{stop();}},2000);}catch{stop();}});
+ return stop;
+}
 async function directListener(){
- const sockets=new Set();
+ const sockets=new Set();let stopNearby=()=>{};
  const server=tls.createServer({...TLS_OPTIONS,handshakeTimeout:3000},ss=>serveHTTP(ss));
  server.on("connection",s=>{
   if(sockets.size>=32){s.destroy();return;}
   sockets.add(s);s.on("close",()=>sockets.delete(s));
  });
  server.on("tlsClientError",(_,s)=>s.destroy());
- const stop=()=>{server.close();for(const s of sockets)s.destroy();};
+ const stop=()=>{stopNearby();server.close();for(const s of sockets)s.destroy();};
  try{
   await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,"0.0.0.0",ok);});
   const port=server.address().port;
-  const privateIP=a=>{const p=a.split(".").map(Number);return p[0]===10||p[0]===192&&p[1]===168||p[0]===172&&p[1]>=16&&p[1]<=31||p[0]===100&&p[1]>=64&&p[1]<=127;};
-  const addresses=[...new Set(Object.values(os.networkInterfaces()).flat().filter(a=>a&&a.family==="IPv4"&&!a.internal&&privateIP(a.address)).map(a=>a.address+":"+port))].sort().slice(0,16);
+  const addresses=localIPs().slice(0,16).map(a=>a+":"+port);
   if(!addresses.length){stop();return {stop:()=>{}};}
-  const payload="mt-direct-v1\n"+CFG.id+"\n"+addresses.join("\n");
-  const candidates={addresses,cert:new crypto.X509Certificate(CFG.ec).raw.toString("base64"),signature:crypto.sign("sha256",Buffer.from(payload),CFG.ek).toString("hex")};
+  const candidates=signedHint(addresses);
+  if((process.env.MAGTERM_NEARBY??CFG.nearby??"0")==="1")stopNearby=nearbyResponder(port,candidates);
   return {candidates,stop};
  }catch{stop();return {stop:()=>{}};}
 }

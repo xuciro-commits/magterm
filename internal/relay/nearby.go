@@ -8,9 +8,13 @@ package relay
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,14 +82,17 @@ func readNearbyName(b []byte, off int) (string, int, bool) {
 func dns16(b []byte, v uint16) []byte { return binary.BigEndian.AppendUint16(b, v) }
 func dns32(b []byte, v uint32) []byte { return binary.BigEndian.AppendUint32(b, v) }
 func nearbyQuery(node string, id uint16) []byte {
+	return nearbyTypedQuery(nearbyInstance(node), nearbyTXT, id)
+}
+func nearbyTypedQuery(name string, typ, id uint16) []byte {
 	b := make([]byte, 12)
 	binary.BigEndian.PutUint16(b, id)
 	binary.BigEndian.PutUint16(b[4:], 1)
-	b = dnsName(b, nearbyInstance(node))
+	b = dnsName(b, name)
 	if b == nil {
 		return nil
 	}
-	return dns16(dns16(b, nearbyTXT), 1)
+	return dns16(dns16(b, typ), 1)
 }
 func nearbyQuestion(b []byte) (string, uint16, int, bool) {
 	if len(b) < 12 || len(b) > nearbyMaxPacket || binary.BigEndian.Uint16(b[4:]) != 1 {
@@ -160,12 +167,25 @@ func nearbyAnswer(query []byte, node string, c *Candidates, ip net.IP, port int)
 	return out
 }
 
+// NearbyOffer is a signed address advertisement, not a trusted device.
+// Its pin must be compared with the one-time code from the target owner.
+type NearbyOffer struct {
+	Node      string   `json:"node"`
+	Pin       string   `json:"pin"`
+	Addresses []string `json:"addresses"`
+}
+
 func readNearbyAnswer(b []byte, node, pin string, id uint16) []string {
+	c := readNearbyCandidates(b, nearbyInstance(node), nearbyTXT, nearbyInstance(node), id)
+	return verifiedCandidates(node, pin, c)
+}
+
+func readNearbyCandidates(b []byte, question string, qtype uint16, instance string, id uint16) *Candidates {
 	if len(b) < 12 || len(b) > nearbyMaxPacket || binary.BigEndian.Uint16(b) != id || binary.BigEndian.Uint16(b[2:])&0x800f != 0x8000 {
 		return nil
 	}
 	name, typ, off, ok := nearbyQuestion(b)
-	if !ok || name != nearbyInstance(node) || typ != nearbyTXT {
+	if !ok || name != question || typ != qtype {
 		return nil
 	}
 	records := int(binary.BigEndian.Uint16(b[6:])) + int(binary.BigEndian.Uint16(b[8:])) + int(binary.BigEndian.Uint16(b[10:]))
@@ -184,7 +204,7 @@ func readNearbyAnswer(b []byte, node, pin string, id uint16) []string {
 		if off > len(b) {
 			return nil
 		}
-		if strings.ToLower(name) != nearbyInstance(node) || typ != nearbyTXT || class != 1 {
+		if strings.ToLower(name) != instance || typ != nearbyTXT || class != 1 {
 			continue
 		}
 		data := b[end+10 : off]
@@ -206,9 +226,112 @@ func readNearbyAnswer(b []byte, node, pin string, id uint16) []string {
 		if json.Unmarshal(raw, &c) != nil {
 			return nil
 		}
-		return verifiedCandidates(node, pin, &c)
+		return &c
 	}
 	return nil
+}
+
+// DiscoverNearbyOffers returns only temporary, explicitly opened pairing
+// windows. Never authorize from this list alone.
+func DiscoverNearbyOffers(ctx context.Context) []NearbyOffer {
+	interfaces := nearbyInterfaces()
+	results := make(chan []NearbyOffer, len(interfaces))
+	for _, i := range interfaces {
+		go func() { results <- browseNearbyInterface(ctx, i) }()
+	}
+	unique := map[string]NearbyOffer{}
+	for range interfaces {
+		select {
+		case <-ctx.Done():
+			return offerList(unique)
+		case offers := <-results:
+			for _, o := range offers {
+				unique[o.Pin] = o
+			}
+		}
+	}
+	return offerList(unique)
+}
+func offerList(m map[string]NearbyOffer) []NearbyOffer {
+	out := make([]NearbyOffer, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b NearbyOffer) int { return strings.Compare(a.Node, b.Node) })
+	return out
+}
+func browseNearbyInterface(ctx context.Context, i nearbyInterface) []NearbyOffer {
+	c, e := net.ListenUDP("udp4", &net.UDPAddr{IP: i.ip})
+	if e != nil {
+		return nil
+	}
+	defer c.Close()
+	if !setNearbyInterface(c, i) {
+		return nil
+	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	c.SetDeadline(time.Now().Add(600 * time.Millisecond))
+	var nonce [2]byte
+	if _, e = rand.Read(nonce[:]); e != nil {
+		return nil
+	}
+	id := binary.BigEndian.Uint16(nonce[:])
+	if _, e = c.WriteToUDP(nearbyTypedQuery(nearbyService, nearbyPTR, id), nearbyGroup); e != nil {
+		return nil
+	}
+	buf := make([]byte, nearbyMaxPacket+1)
+	out := []NearbyOffer{}
+	for len(out) < 32 {
+		n, src, e := c.ReadFromUDP(buf)
+		if e != nil {
+			return out
+		}
+		if n > nearbyMaxPacket || src.Port != 5353 || !i.subnet.Contains(src.IP) {
+			continue
+		}
+		b := buf[:n]
+		name, typ, off, ok := nearbyQuestion(b)
+		if !ok || name != nearbyService || typ != nearbyPTR || binary.BigEndian.Uint16(b) != id || binary.BigEndian.Uint16(b[2:])&0x800f != 0x8000 {
+			continue
+		}
+		// Our responders put the PTR first, with the signed TXT in additional records.
+		name, end, ok := readNearbyName(b, off)
+		if !ok || name != nearbyService || end+10 > len(b) || binary.BigEndian.Uint16(b[end:]) != nearbyPTR {
+			continue
+		}
+		instance, _, ok := readNearbyName(b, end+10)
+		if !ok || !strings.HasPrefix(instance, "pair-") || !strings.HasSuffix(instance, "."+nearbyService) {
+			continue
+		}
+		node := strings.TrimSuffix(instance, "."+nearbyService)
+		if len(node) != len("pair-nd_")+16 {
+			continue
+		}
+		candidates := readNearbyCandidates(b, nearbyService, nearbyPTR, instance, id)
+		if candidates == nil {
+			continue
+		}
+		der, e := base64.StdEncoding.DecodeString(candidates.Cert)
+		if e != nil {
+			continue
+		}
+		h := sha256.Sum256(der)
+		pin := "fp_" + hex.EncodeToString(h[:])
+		if addresses := verifiedCandidates(node, pin, candidates); len(addresses) > 0 {
+			out = append(out, NearbyOffer{Node: strings.TrimPrefix(node, "pair-"), Pin: pin, Addresses: addresses})
+		}
+	}
+	return out
+}
+
+// LookupPairingAddresses verifies a pairing advertisement against the target
+// owner's out-of-band pin before a secret can be transmitted.
+func LookupPairingAddresses(ctx context.Context, node, pin string) []string {
+	return lookupNearby(ctx, "pair-"+node, pin)
+}
+func RunPairingAdvertisement(ctx context.Context, node string, self Identity, port int) {
+	runNearbyResponder(ctx, NearbyOptions{Enabled: func() bool { return ctx.Err() == nil }}, "pair-"+node, self, port)
 }
 
 type nearbyInterface struct {
@@ -284,6 +407,7 @@ func runNearbyResponder(ctx context.Context, opt NearbyOptions, node string, sel
 			go func(c *net.UDPConn, i nearbyInterface) {
 				defer close(done)
 				defer c.Close()
+				candidates := signCandidateAddresses(node, self, []string{net.JoinHostPort(i.ip.String(), strconv.Itoa(port))})
 				buf := make([]byte, nearbyMaxPacket+1)
 				for {
 					n, src, e := c.ReadFromUDP(buf)
@@ -295,10 +419,9 @@ func runNearbyResponder(ctx context.Context, opt NearbyOptions, node string, sel
 					}
 					// Avoid signing unrelated queries (including ordinary Bonjour traffic).
 					name, typ, _, ok := nearbyQuestion(buf[:n])
-					if !ok || !(name == nearbyInstance(node) && typ == nearbyTXT || name == nearbyService && typ == nearbyPTR) {
+					if !ok || !(name == nearbyInstance(node) && typ == nearbyTXT || name == nearbyService && typ == nearbyPTR && strings.HasPrefix(node, "pair-")) {
 						continue
 					}
-					candidates := signCandidateAddresses(node, self, []string{net.JoinHostPort(i.ip.String(), strconv.Itoa(port))})
 					if response := nearbyAnswer(buf[:n], node, candidates, i.ip, port); len(response) > 0 {
 						_, _ = c.WriteToUDP(response, src)
 					}
@@ -319,15 +442,10 @@ func runNearbyResponder(ctx context.Context, opt NearbyOptions, node string, sel
 	}
 }
 
-func lookupNearbyInterface(ctx context.Context, i nearbyInterface, node, pin string) []string {
-	c, e := net.ListenUDP("udp4", &net.UDPAddr{IP: i.ip})
-	if e != nil {
-		return nil
-	}
-	defer c.Close()
+func setNearbyInterface(c *net.UDPConn, i nearbyInterface) bool {
 	raw, e := c.SyscallConn()
 	if e != nil {
-		return nil
+		return false
 	}
 	var sockErr error
 	e = raw.Control(func(fd uintptr) {
@@ -336,7 +454,16 @@ func lookupNearbyInterface(ctx context.Context, i nearbyInterface, node, pin str
 			sockErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 255)
 		}
 	})
-	if e != nil || sockErr != nil {
+	return e == nil && sockErr == nil
+}
+
+func lookupNearbyInterface(ctx context.Context, i nearbyInterface, node, pin string) []string {
+	c, e := net.ListenUDP("udp4", &net.UDPAddr{IP: i.ip})
+	if e != nil {
+		return nil
+	}
+	defer c.Close()
+	if !setNearbyInterface(c, i) {
 		return nil
 	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })

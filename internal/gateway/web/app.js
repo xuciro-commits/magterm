@@ -1126,9 +1126,14 @@ function renderNearbySetting(v) {
   const b = $("nearby-toggle");
   if (!b) return;
   b.hidden = false;
+  $("nearby-pair-open").hidden = !v.enabled && !v.bound;
+  $("nearby-binding").hidden = !v.bound;
+  $("nearby-offer-create").disabled = !!v.bound || !v.enabled;
+  $("nearby-binding-status").textContent = v.bound ? (v.expires > Date.now()/1000 ? "当前绑定有效 · "+new Date(v.expires*1000).toLocaleString()+" 前可续期" : "绑定已过期或撤销") : "";
+  if (v.bound || !v.enabled) { $("nearby-code-value").value=""; $("nearby-offer-code").hidden=true; }
   b.setAttribute("aria-pressed", String(!!v.enabled));
   b.textContent = "局域网发现：" + (v.enabled ? "开启" : "关闭");
-  b.title = "只寻找已配对设备；设备身份与授权保持不变";
+  b.title = "查找附近设备，发现本身不授予权限";
 }
 $("nearby-toggle")?.addEventListener("click", async e => {
   const b = e.currentTarget; b.disabled = true;
@@ -1136,6 +1141,51 @@ $("nearby-toggle")?.addEventListener("click", async e => {
     renderNearbySetting(await api("/nearby", "PUT", { enabled: b.getAttribute("aria-pressed") !== "true" }));
     await refreshFleet(false);
   } catch (err) { showError(err); } finally { b.disabled = false; }
+});
+
+$("nearby-pair-open")?.addEventListener("click", async () => {
+  $("nearby-pair-result").textContent = "";
+  $("nearby-pair-dialog").showModal();
+  try {renderNearbySetting(await api("/nearby"));} catch(e){showError(e);}
+});
+$("nearby-pair-close")?.addEventListener("click", () => $("nearby-pair-dialog").close());
+$("nearby-unbind")?.addEventListener("click", async e => {
+  const b=e.currentTarget;b.disabled=true;
+  try {renderNearbySetting(await api("/nearby/binding","DELETE"));$("nearby-pair-result").textContent="本机绑定已解除";}
+  catch(err){showError(err);}finally{b.disabled=false;}
+});
+$("nearby-offer-create")?.addEventListener("click", async () => {
+  try {
+    const v = await api("/nearby/pair-window", "POST", {});
+    $("nearby-code-value").value = v.code;
+    $("nearby-offer-code").hidden = false;
+    $("nearby-pair-result").textContent = "配对窗口已打开，5 分钟内仅能成功配对一次。";
+  } catch (e) { $("nearby-pair-result").textContent = e.message; }
+});
+$("nearby-code-copy")?.addEventListener("click", () => navigator.clipboard.writeText($("nearby-code-value").value).catch(showError));
+$("nearby-offer-stop")?.addEventListener("click", async () => {
+  try { await api("/nearby/pair-window", "DELETE"); $("nearby-code-value").value = ""; $("nearby-offer-code").hidden = true; }
+  catch (e) { showError(e); }
+});
+$("nearby-scan")?.addEventListener("click", async () => {
+  const list = $("nearby-offers"); list.textContent = "正在查找…";
+  try {
+    const offers = await api("/nearby/offers"); list.replaceChildren();
+    for (const o of offers) {
+      list.append(node("div", o.node + " · " + o.pin.slice(-12) + " · " + o.addresses.join(", ") + "（未授权）", "ag-ver"));
+    }
+    if (!offers.length) list.textContent = "未找到已打开配对窗口的设备";
+  } catch (e) { list.textContent = e.message; }
+});
+$("nearby-pair-form")?.addEventListener("submit", async e => {
+  e.preventDefault(); const b=e.currentTarget.querySelector("button"); b.disabled=true;
+  const result=$("nearby-pair-result");
+  try {
+    const n=await api("/nearby/pair","POST",{code:$("nearby-pair-code").value,label:$("nearby-pair-label").value});
+    $("nearby-pair-code").value="";
+    result.textContent="已登记 "+n.label+"，等待设备上线。";
+    await refreshFleet(false);
+  } catch (err) { result.textContent=err.message; } finally {b.disabled=false;}
 });
 
 async function refreshFleet(withSSH = false) {

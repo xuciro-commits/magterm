@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -25,16 +26,17 @@ import (
 const JoinBundlePrefix = "mtjoin1_"
 
 type JoinBundle struct {
-	Name     string `json:"n"`
-	NodeID   string `json:"id"`
-	Ticket   string `json:"t"`
-	EPPub    string `json:"ep,omitempty"`
-	ProofSig string `json:"ps,omitempty"`
-	Token    string `json:"k,omitempty"`
-	CtrlPEM  string `json:"cp"`
-	CtrlFP   string `json:"cf"`
-	CertPEM  string `json:"ec"`
-	KeyPEM   string `json:"ek"`
+	Name       string `json:"n"`
+	NodeID     string `json:"id"`
+	Ticket     string `json:"t"`
+	EPPub      string `json:"ep,omitempty"`
+	ProofSig   string `json:"ps,omitempty"`
+	Token      string `json:"k,omitempty"`
+	CtrlPEM    string `json:"cp"`
+	CtrlFP     string `json:"cf"`
+	CertPEM    string `json:"ec"`
+	KeyPEM     string `json:"ek"`
+	NearbyPass bool   `json:"nearby_pass,omitempty"`
 }
 
 func EncodeJoinBundle(b JoinBundle) string {
@@ -107,49 +109,58 @@ func RemoveJoinedBundle(dir string) error {
 	return err
 }
 
+// The CLI leave command also revokes a nearby lease when the daemon is down.
+func LeaveJoinedBundle(dir string) error {
+	raw, e := os.ReadFile(joinedStatePath(dir))
+	if errors.Is(e, os.ErrNotExist) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	var jb JoinBundle
+	if json.Unmarshal(raw, &jb) == nil && jb.NearbyPass {
+		store, e := engine.OpenWorker(dir)
+		if e != nil {
+			return e
+		}
+		e = store.RevokeNearbyPass(jb.Ticket)
+		store.Close()
+		if e != nil {
+			return e
+		}
+	}
+	return RemoveJoinedBundle(dir)
+}
+
 type singleConnListener struct {
-	conn net.Conn
-	once sync.Once
-	done chan struct{}
+	conn      net.Conn
+	once      sync.Once
+	closeOnce sync.Once
+	done      chan struct{}
 }
 
 func (l *singleConnListener) Accept() (net.Conn, error) {
 	var c net.Conn
 	l.once.Do(func() { c = l.conn })
 	if c != nil {
-		return &notifyCloseConn{Conn: c, closed: l.done}, nil
+		return &notifyCloseConn{Conn: c, closeListener: l.Close}, nil
 	}
 	<-l.done
 	return nil, net.ErrClosed
 }
 func (l *singleConnListener) Close() error {
-	l.once.Do(func() { _ = l.conn.Close() })
-	select {
-	case <-l.done:
-	default:
-		close(l.done)
-	}
+	l.closeOnce.Do(func() { _ = l.conn.Close(); close(l.done) })
 	return nil
 }
 func (l *singleConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
 
 type notifyCloseConn struct {
 	net.Conn
-	once   sync.Once
-	closed chan struct{}
+	closeListener func() error
 }
 
-func (c *notifyCloseConn) Close() error {
-	err := c.Conn.Close()
-	c.once.Do(func() {
-		select {
-		case <-c.closed:
-		default:
-			close(c.closed)
-		}
-	})
-	return err
-}
+func (c *notifyCloseConn) Close() error { return c.closeListener() }
 
 func ensureRemoteWorkspace(store *engine.Store) {
 	home, _ := os.UserHomeDir()
@@ -164,9 +175,22 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 	if err != nil {
 		return err
 	}
+	if jb.NearbyPass && !store.CheckNearbyPass(jb.Ticket, time.Now()) {
+		return errors.New("局域网配对通行证已过期或撤销")
+	}
 	ensureRemoteWorkspace(store)
 	host, _ := os.Hostname()
-	handler := Server{Store: store, AdminToken: "e2ee", AllowRemote: true}.Handler()
+	var handler http.Handler = Server{Store: store, AdminToken: "e2ee", AllowRemote: true}.Handler()
+	if jb.NearbyPass {
+		original := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !store.TouchNearbyPass(jb.Ticket, time.Now()) {
+				http.Error(w, "pairing expired or revoked", 403)
+				return
+			}
+			original.ServeHTTP(w, r)
+		})
+	}
 	proofOrTok := jb.ProofSig
 	if proofOrTok == "" {
 		proofOrTok = jb.Token
@@ -205,9 +229,42 @@ func RunJoinedRelayAgent(ctx context.Context, store *engine.Store) {
 			time.Sleep(3 * time.Second)
 			continue
 		}
-		_ = ServeRelayBundle(ctx, store, jb, func() {
-			_ = RemoveJoinedBundle(store.Dir)
+		sessionCtx, stop := context.WithCancel(ctx)
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-sessionCtx.Done():
+					return
+				case <-ticker.C:
+					current, e := os.ReadFile(joinedStatePath(store.Dir))
+					if e != nil || !bytes.Equal(current, raw) {
+						if jb.NearbyPass {
+							_ = store.RevokeNearbyPass(jb.Ticket)
+						}
+						stop()
+						return
+					}
+					if jb.NearbyPass && !store.CheckNearbyPass(jb.Ticket, time.Now()) {
+						stop()
+						return
+					}
+				}
+			}
+		}()
+		_ = ServeRelayBundle(sessionCtx, store, jb, func() {
+			if jb.NearbyPass {
+				_ = store.RevokeNearbyPass(jb.Ticket)
+			}
+			if current, e := os.ReadFile(joinedStatePath(store.Dir)); e == nil && bytes.Equal(current, raw) {
+				_ = RemoveJoinedBundle(store.Dir)
+			}
 		})
+		stop()
+		<-watchDone
 		select {
 		case <-ctx.Done():
 			return
@@ -321,7 +378,7 @@ func (s Server) MintRelayJoinWithRole(p engine.Principal, name, label, role, rel
 		"native_cmd":  "magterm join " + bundle + " --autostart",
 		"install_cmd": buildInstallAndJoinCmd(bundle),
 	}
-	for k, v := range buildPolyJoinScripts(jb, normRelay, bundle) {
+	for k, v := range buildPolyJoinScripts(jb, normRelay, bundle, s.Store.NearbyEnabled()) {
 		out[k] = v
 	}
 	return out, nil

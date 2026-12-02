@@ -273,7 +273,7 @@ func run(args []string) error {
 		}
 		return serve(defaultAddr, false, "", "", false, "")
 	case "leave":
-		return gateway.RemoveJoinedBundle(engine.DefaultDir())
+		return gateway.LeaveJoinedBundle(engine.DefaultDir())
 	case "permissions":
 		return runPermissions(args[1:])
 	case "install":
@@ -668,10 +668,13 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	mcpIngress := gateway.NewMCPIngressManager(store, baseURL, scopedPort, embeddedRelay)
 	mcpIngress.Start(ctx)
 	defer mcpIngress.Close()
+	pairing := gateway.NewNearbyPairing(ctx, store)
+	defer pairing.Close()
 	previews := gateway.NewPortPreviews(store)
 	defer previews.Close()
 	handler := gateway.Server{
 		Previews:      previews,
+		Pairing:       pairing,
 		Store:         store,
 		AdminToken:    token,
 		Tunnels:       integrations,

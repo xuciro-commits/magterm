@@ -215,10 +215,14 @@ func TestSSHPortPreview(t *testing.T) {
 // An old relay that omits candidates must still carry the same raw preview
 // tunnel. Use a real blind relay and endpoint, not a proxy success stub.
 func candidateFreeRelay(t *testing.T) *httptest.Server {
+	return httptest.NewServer(candidateFreeRelayHandler(t))
+}
+
+func candidateFreeRelayHandler(t *testing.T) http.Handler {
 	t.Helper()
 	hub := relay.NewHub()
 	handler := hub.HTTPHandler("test")
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v2/agents" {
 			handler.ServeHTTP(w, r)
 			return
@@ -240,7 +244,7 @@ func candidateFreeRelay(t *testing.T) *httptest.Server {
 			agents[i].Candidates = nil
 		}
 		write(w, 200, agents)
-	}))
+	})
 }
 
 func TestRelayOnlyPortPreview(t *testing.T) {
