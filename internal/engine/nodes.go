@@ -400,15 +400,32 @@ func (s *Store) ResolveNodeEndpoint(name string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	return s.ResolvePinnedNodeEndpoint(n)
+}
+
+// ResolvePinnedNodeEndpoint derives both URL and credential from a checked
+// snapshot; it never substitutes a newly configured device by name.
+func (s *Store) ResolvePinnedNodeEndpoint(n Node) (string, string, error) {
+	current, err := s.Node(n.Name)
+	if err != nil {
+		return "", "", err
+	}
+	if current.Identity != n.Identity {
+		return "", "", ErrDenied
+	}
 	if n.IsNativeSSH() {
 		return "", "", errors.New("原生 SSH 节点由本机引擎直接执行")
 	}
 	if n.IsRelay() {
 		return "http://magterm-relay.local", "e2ee", nil
 	}
-	tok, err := s.readNodeToken(name)
+	tok, err := s.readNodeToken(n.Name)
 	if err != nil {
 		return "", "", err
+	}
+	current, err = s.Node(n.Name)
+	if err != nil || current.Identity != n.Identity {
+		return "", "", ErrDenied
 	}
 	return strings.TrimRight(n.URL, "/"), tok, nil
 }

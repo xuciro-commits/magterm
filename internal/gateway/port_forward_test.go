@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +23,7 @@ import (
 	"magterm/internal/testfixture"
 )
 
-func assertPortPreview(t *testing.T, st *engine.Store, node string) {
+func assertPortPreview(t *testing.T, st *engine.Store, node string, revokeChild ...func()) {
 	t.Helper()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, c := range r.Cookies() {
@@ -86,7 +88,7 @@ func assertPortPreview(t *testing.T, st *engine.Store, node string) {
 	r.Body.Close()
 	entry, _ := url.Parse(p.URL)
 	origin := entry.Scheme + "://" + entry.Host
-	hc := &http.Client{Timeout: 5 * time.Second}
+	hc := &http.Client{Timeout: 5 * time.Second, Transport: previewTestTransport()}
 	if r, e = hc.Get(origin + "/"); e != nil || r.StatusCode != 403 {
 		t.Fatalf("unauthenticated preview: %v %v", r, e)
 	} else {
@@ -135,7 +137,7 @@ func assertPortPreview(t *testing.T, st *engine.Store, node string) {
 	wsCtx, cancelWS := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelWS()
 	req = req.WithContext(wsCtx)
-	wsClient := &http.Client{Jar: jar, Transport: &http.Transport{ResponseHeaderTimeout: 3 * time.Second}}
+	wsClient := &http.Client{Jar: jar, Transport: previewTestTransport()}
 	r, e = wsClient.Do(req)
 	if e != nil || r.StatusCode != 101 {
 		t.Fatalf("websocket status %v err=%v", r, e)
@@ -151,6 +153,19 @@ func assertPortPreview(t *testing.T, st *engine.Store, node string) {
 	b := make([]byte, 4)
 	if _, e = io.ReadFull(ws, b); e != nil || string(b) != string([]byte{0x81, 2, 'o', 'k'}) {
 		t.Fatalf("websocket echo %v %v", b, e)
+	}
+	if len(revokeChild) > 0 {
+		revokeChild[0]()
+		if _, e = ws.Read(b); e == nil {
+			t.Fatal("removed child websocket remained open")
+		}
+		r, e = hc.Get(origin + "/")
+		if e == nil {
+			defer r.Body.Close()
+			if r.StatusCode == 200 {
+				t.Fatal("removed child still accessible")
+			}
+		}
 	}
 	revoke, _ := http.NewRequest(http.MethodDelete, control.URL+"/api/v1/port-previews/"+p.ID, nil)
 	revoke.Header.Set("Authorization", "Bearer "+admin)
@@ -267,4 +282,124 @@ func TestRelayOnlyPortPreview(t *testing.T) {
 		}
 	}
 	assertPortPreview(t, ctrl, n.Name)
+}
+
+func previewTestTransport() *http.Transport {
+	return &http.Transport{ResponseHeaderTimeout: 3 * time.Second, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		h, p, e := net.SplitHostPort(addr)
+		if e != nil {
+			return nil, e
+		}
+		if strings.HasSuffix(h, ".localhost") {
+			addr = net.JoinHostPort("127.0.0.1", p)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+}
+
+func TestPreviewCookieIsolationAndReuse(t *testing.T) {
+	st, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer st.Close()
+	var connections atomic.Int32
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") == "" && r.URL.Path == "/login" {
+			http.SetCookie(w, &http.Cookie{Name: "app_session", Value: "private-app", Domain: "localhost", Path: "/", HttpOnly: true})
+		}
+		if r.URL.Path == "/cookie" {
+			fmt.Fprint(w, r.Header.Get("Cookie"))
+			return
+		}
+		fmt.Fprint(w, "ok")
+	}))
+	target.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	target.Start()
+	defer target.Close()
+	u, _ := url.Parse(target.URL)
+	port, _ := strconv.Atoi(u.Port())
+	m := NewPortPreviews(st)
+	defer m.Close()
+	a, e := m.Start(context.Background(), "local", port)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := m.Start(context.Background(), "local", port)
+	if e != nil {
+		t.Fatal(e)
+	}
+	au, _ := url.Parse(a.URL)
+	bu, _ := url.Parse(b.URL)
+	if au.Hostname() == bu.Hostname() || au.Hostname() == "127.0.0.1" {
+		t.Fatal("preview cookie hosts are not unique")
+	}
+	jar, _ := cookiejar.New(nil)
+	hc := &http.Client{Jar: jar, Transport: previewTestTransport(), Timeout: 3 * time.Second}
+	defer hc.CloseIdleConnections()
+	jar.SetCookies(u, []*http.Cookie{{Name: "foreign", Value: "private-unrelated", Path: "/"}})
+	get := func(raw string) string {
+		r, e := hc.Get(raw)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer r.Body.Close()
+		data, e := io.ReadAll(r.Body)
+		if e != nil || r.StatusCode != 200 {
+			t.Fatalf("status=%d body=%s err=%v", r.StatusCode, data, e)
+		}
+		return string(data)
+	}
+	get(a.URL)
+	get(b.URL)
+	originA := "http://" + au.Host
+	originB := "http://" + bu.Host
+	jar.SetCookies(au, []*http.Cookie{{Name: "foreign", Value: "private-unrelated", Path: "/"}})
+	get(originA + "/login")
+	if got := get(originA + "/cookie"); got != "app_session=private-app" {
+		t.Fatalf("unexpected upstream cookies %q", got)
+	}
+	if got := get(originB + "/cookie"); got != "" {
+		t.Fatalf("cross-preview cookie %q", got)
+	}
+	before := connections.Load()
+	for range 20 {
+		get(originA + "/asset.js")
+	}
+	if delta := connections.Load() - before; delta > 1 {
+		t.Fatalf("sequential static resources redialed %d times", delta)
+	}
+	t.Logf("distinct host-only cookies, 20 sequential assets reused upstream connection")
+}
+func TestPreviewClosedSSHPort(t *testing.T) {
+	sshPort, key, cfg, root := testfixture.StartEphemeralSSHD(t)
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	_, e = s.AddNode(engine.Admin, engine.NodeCreate{Name: "ssh-review", Mode: "ssh", SSHTarget: "testbox", SSHPort: sshPort, SSHIdentity: key, SSHConfig: cfg, DefaultCwd: root})
+	if e != nil {
+		t.Fatal(e)
+	}
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	m := NewPortPreviews(s)
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, e = m.Start(ctx, "ssh-review", port); e == nil {
+		t.Fatal("closed target port incorrectly authorized")
+	}
+	if len(m.List()) != 0 {
+		t.Fatal("failed probe left a preview")
+	}
 }

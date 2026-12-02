@@ -211,7 +211,7 @@ func openPinnedDevicePort(ctx context.Context, store *engine.Store, node string,
 		go func() { _ = cmd.Wait(); _ = b.Close() }()
 		return &processConn{Conn: a, cmd: cmd}, nil
 	}
-	base, token, e := store.ResolveNodeEndpoint(node)
+	base, token, e := store.ResolvePinnedNodeEndpoint(n)
 	if e != nil {
 		return nil, e
 	}
@@ -333,9 +333,40 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	// Probe once before publishing a preview link.
 	probe, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
 	c, e := openPinnedDevicePort(probe, m.store, node, port, identity, childIdentity)
-	cancelProbe()
+	defer cancelProbe()
 	if e != nil {
 		return PortPreview{}, e
+	}
+	// SSH -W starts before its remote channel is confirmed. A bounded
+	// HTTP HEAD probe verifies that the selected service actually responds.
+	if root != "local" {
+		n, err := m.store.Node(root)
+		if err != nil || n.Identity != identity {
+			c.Close()
+			if err != nil {
+				return PortPreview{}, err
+			}
+			return PortPreview{}, engine.ErrDenied
+		}
+		if n.IsNativeSSH() {
+			deadline, _ := probe.Deadline()
+			c.SetDeadline(deadline)
+			stop := context.AfterFunc(probe, func() { c.Close() })
+			defer stop()
+			req, _ := http.NewRequest(http.MethodHead, "http://"+portAddress(port)+"/", nil)
+			req.Close = true
+			if err = req.Write(c); err == nil {
+				var resp *http.Response
+				resp, err = http.ReadResponse(bufio.NewReader(c), req)
+				if err == nil {
+					resp.Body.Close()
+				}
+			}
+			if err != nil {
+				c.Close()
+				return PortPreview{}, fmt.Errorf("SSH 目标 HTTP 服务不可用: %w", err)
+			}
+		}
 	}
 	c.Close()
 	token, e := m.store.AdminToken()
@@ -353,7 +384,9 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	expiry := time.Now().Add(previewTTL)
 	pctx, cancel := context.WithCancel(context.Background())
 	p := &previewSession{info: PortPreview{ID: id, Node: node, Port: port, ExpiresAt: expiry.UnixMilli()}, cancel: cancel, active: map[net.Conn]struct{}{}}
-	host := ln.Addr().String()
+	// Cookie isolation is host based, NOT port based. Use a new reserved
+	// loopback hostname for each preview; never share the console's IP host.
+	host := net.JoinHostPort("mt-"+id+".localhost", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	origin := "http://" + host
 	entry := "/fwd/" + strconv.Itoa(port) + "/"
 	key := sha256.Sum256([]byte(token))
@@ -361,13 +394,17 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	session := previewMAC(key[:], "cookie", id, p.info.ExpiresAt)
 	cookieName := previewCookiePrefix + id
 	target := &url.URL{Scheme: "http", Host: portAddress(port)}
-	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	tr := &http.Transport{MaxIdleConns: 8, MaxIdleConnsPerHost: 8, MaxConnsPerHost: 16, IdleConnTimeout: 20 * time.Second, ResponseHeaderTimeout: 15 * time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		if !valid() {
 			return nil, engine.ErrDenied
 		}
-		return openPinnedDevicePort(ctx, m.store, node, port, identity, childIdentity)
+		dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return openPinnedDevicePort(dialCtx, m.store, node, port, identity, childIdentity)
 	}}
 	p.transport = tr
+	var cookieMu sync.RWMutex
+	appCookies := map[string]bool{}
 	proxy := &httputil.ReverseProxy{
 		Transport: tr,
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -375,7 +412,10 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 			r.Out.Host = target.Host
 			r.Out.Header.Del("Cookie")
 			for _, c := range r.In.Cookies() {
-				if !strings.HasPrefix(c.Name, previewCookiePrefix) {
+				cookieMu.RLock()
+				known := appCookies[c.Name]
+				cookieMu.RUnlock()
+				if known && !strings.HasPrefix(c.Name, previewCookiePrefix) {
 					r.Out.AddCookie(c)
 				}
 			}
@@ -390,12 +430,22 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 				loc.Host = host
 				resp.Header.Set("Location", loc.String())
 			}
-			cookies := resp.Header.Values("Set-Cookie")
+			cookies := resp.Cookies()
 			resp.Header.Del("Set-Cookie")
-			for _, v := range cookies {
-				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), previewCookiePrefix) {
-					resp.Header.Add("Set-Cookie", v)
+			for _, c := range cookies {
+				if strings.HasPrefix(strings.ToLower(c.Name), previewCookiePrefix) {
+					continue
 				}
+				c.Domain = "" // do not let an app set cookies for sibling previews.
+				cookieMu.Lock()
+				if len(appCookies) < 256 || appCookies[c.Name] {
+					appCookies[c.Name] = true
+				} else {
+					cookieMu.Unlock()
+					continue
+				}
+				cookieMu.Unlock()
+				resp.Header.Add("Set-Cookie", c.String())
 			}
 			resp.Header.Set("Referrer-Policy", "no-referrer")
 			return nil
@@ -417,7 +467,7 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 					http.Error(w, "预览链接无效或已使用", 403)
 					return
 				}
-				http.SetCookie(w, &http.Cookie{Name: cookieName, Value: session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: expiry})
+				http.SetCookie(w, &http.Cookie{Name: cookieName, Value: session, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expiry})
 				http.Redirect(w, r, "/", http.StatusSeeOther)
 				return
 			}
@@ -425,7 +475,7 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 				http.Error(w, "已拒绝跨源请求", 403)
 				return
 			}
-			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" && !(r.Method == "GET" && r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document") {
 				http.Error(w, "已拒绝跨站请求", 403)
 				return
 			}
@@ -519,9 +569,31 @@ func (s Server) registerPortForward(mux *http.ServeMux) {
 			return
 		}
 		done := make(chan struct{})
+		if expected != "" {
+			watchDone := make(chan struct{})
+			defer close(watchDone)
+			go func() {
+				ticker := time.NewTicker(time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-watchDone:
+						return
+					case <-ticker.C:
+						n, err := s.Store.Node(child)
+						if err != nil || n.Identity != expected {
+							target.Close()
+							conn.Close()
+							return
+						}
+					}
+				}
+			}()
+		}
 		go func() { _, _ = io.Copy(target, rw); target.Close(); close(done) }()
 		_, _ = io.Copy(conn, target)
 		conn.Close()
+		target.Close()
 		<-done
 	}))
 	if s.Previews == nil {
