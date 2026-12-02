@@ -1,15 +1,12 @@
 package gateway
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	"magterm/internal/engine"
-	"magterm/internal/relay"
 	"magterm/internal/tunnel"
 )
 
@@ -94,49 +91,18 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Accel-Buffering", "no")
 
-		var relaySeq atomic.Uint64
-		relaySeq.Store(1)
-		relayWake := make(chan struct{}, 1)
-		wctx, wcancel := context.WithCancel(r.Context())
-		defer wcancel()
-
-		if urls := s.relayWatchURLs(); len(urls) > 0 {
-			if ctrlKey, err := s.Store.FabricKey(); err == nil {
-				for _, relayURL := range urls {
-					u := relayURL
-					go func() {
-						var curRev uint64
-						for wctx.Err() == nil {
-							_, rev, _, err := relay.WatchGatewayAgents(wctx, u, ctrlKey, curRev, 25000)
-							if err != nil || rev == 0 {
-								select {
-								case <-wctx.Done():
-									return
-								case <-time.After(2 * time.Second):
-									continue
-								}
-							}
-							if curRev != 0 && rev != curRev {
-								relaySeq.Add(1)
-								select {
-								case relayWake <- struct{}{}:
-								default:
-								}
-							}
-							curRev = rev
-						}
-					}()
-				}
-			}
-		}
+		sub := s.Store.SubscribeRelays()
+		defer sub.Close()
 
 		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
 		deadline := time.NewTimer(40 * time.Second)
 		defer deadline.Stop()
 		for {
+			sub.Update(s.relayWatchURLs())
+			relaySeq, relayWake := s.Store.RelayEvents.Snapshot()
 			watch := s.Store.MCP.Watch()
-			b, e := json.Marshal(s.connections(r, p, relaySeq.Load()))
+			b, e := json.Marshal(s.connections(r, p, relaySeq))
 			if e != nil {
 				return
 			}

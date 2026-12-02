@@ -221,18 +221,23 @@ type Job struct {
 func (j Job) Active() bool { return j.State == "starting" || j.State == "running" }
 
 type Store struct {
-	Routes            RouteTrace
-	Paths             relay.PathDialer
-	relayConnections  relayConnections
-	MCP               MCPObservations
-	CapabilityRuntime capability.Runtime
-	MCPJobRuntime     MCPJobRuntime
-	DB                *sql.DB
-	Dir               string
-	Mux               *SSHControlPool
-	Broker            *StreamBroker
-	ownsMux           bool
-	sudoFileVault     bool
+	Routes                  RouteTrace
+	Paths                   relay.PathDialer
+	relayConnections        relayConnections
+	nodeObservations        observationCache[Node, NodeView]
+	childObservations       observationCache[Node, []NodeView]
+	relayHealthObservations observationCache[string, relay.HealthView]
+	observationSlots        chan struct{}
+	RelayEvents             RelayEvents
+	MCP                     MCPObservations
+	CapabilityRuntime       capability.Runtime
+	MCPJobRuntime           MCPJobRuntime
+	DB                      *sql.DB
+	Dir                     string
+	Mux                     *SSHControlPool
+	Broker                  *StreamBroker
+	ownsMux                 bool
+	sudoFileVault           bool
 }
 
 func DefaultDir() string {
@@ -296,11 +301,12 @@ func Open(dir string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{
-		DB:      db,
-		Dir:     dir,
-		Mux:     NewSSHControlPool(dir),
-		Broker:  NewStreamBroker(),
-		ownsMux: true,
+		observationSlots: make(chan struct{}, 8),
+		DB:               db,
+		Dir:              dir,
+		Mux:              NewSSHControlPool(dir),
+		Broker:           NewStreamBroker(),
+		ownsMux:          true,
 	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
@@ -434,14 +440,19 @@ func OpenWorker(dir string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	return &Store{
-		DB:     db,
-		Dir:    dir,
-		Mux:    NewSSHControlPool(dir),
-		Broker: NewStreamBroker(),
+		observationSlots: make(chan struct{}, 8),
+		DB:               db,
+		Dir:              dir,
+		Mux:              NewSSHControlPool(dir),
+		Broker:           NewStreamBroker(),
 	}, nil
 }
 
 func (s *Store) Close() error {
+	s.RelayEvents.close()
+	s.nodeObservations.invalidate("", true)
+	s.childObservations.invalidate("", true)
+	s.relayHealthObservations.invalidate("", true)
 	s.relayConnections.close()
 	s.MCPJobRuntime.Close()
 	s.CapabilityRuntime.Close()
@@ -1034,6 +1045,7 @@ func (s *Store) RelayAddress() string {
 }
 
 func (s *Store) SetRelayAddress(addr string) error {
+	defer s.relayHealthObservations.invalidate("", false)
 	addr = strings.TrimSpace(addr)
 	p := filepath.Join(s.Dir, "relay.url")
 	if addr == "" {

@@ -485,7 +485,7 @@ function populateNodeSelects() {
   const baseList = fleetNodes.length ? fleetNodes : [{ name: "local", label: "本机 (local)", is_local: true, online: true }];
   const allTargets = [...baseList, ...routedDevices];
   for (const n of baseList) {
-    const opt = node("option", n.is_local ? "本机 (local)" : ((n.label || n.name) + (n.online ? " · " + n.latency_ms + "ms" : " · 离线")));
+    const opt = node("option", n.is_local ? "本机 (local)" : ((n.label || n.name) + (n.online ? " · " + n.latency_ms + "ms" : n.stale ? " · 待探测" : " · 离线")));
     opt.value = n.name;
     sel.append(opt);
   }
@@ -610,7 +610,7 @@ function treeRow(n, depth = 0, parent = null) {
     : '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M6 8h.01M6 12h.01M9 8h5M9 12h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
   const lbl = node("span", n.label || n.name, "device-tree-name");
   lbl.title = n.label || n.name;
-  const st = node("span", n.online ? "在线" : "离线", "device-tree-state" + (n.online ? " online" : ""));
+  const st = node("span", n.online ? "在线" : n.stale ? "待探测" : "离线", "device-tree-state" + (n.online ? " online" : ""));
   row.append(ic, lbl, st);
   row.onclick = () => {
     deviceSelection = id;
@@ -903,7 +903,7 @@ function renderNodesMatrix() {
 
     const headRight = node("div", undefined, "node-card-head-right");
     const conn = node("span", undefined, "node-conn-pill " + (n.online ? "on" : ""));
-    conn.append(node("i", undefined, "node-dot " + (n.online ? "online" : "offline")), node("span", n.online ? ("在线 · " + n.latency_ms + "ms") : "离线"));
+    conn.append(node("i", undefined, "node-dot " + (n.online ? "online" : "offline")), node("span", n.online ? ("在线 · " + n.latency_ms + "ms") : n.stale ? "待探测" : "离线"));
     const useBtn = node("button", "打开终端", "primary");
     useBtn.type = "button"; useBtn.disabled = !n.online;
     useBtn.onclick = async () => { await switchActiveNode(n.name); panel("jobs"); startNewSession("pty"); };

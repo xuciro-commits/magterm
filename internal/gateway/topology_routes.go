@@ -35,10 +35,12 @@ type TopologySnapshot struct {
 }
 
 func (s Server) fetchGatewayChildren(ctx context.Context, gw engine.Node) ([]engine.NodeView, error) {
-	rem, err := s.remoteForNode(engine.Admin, gw.Name)
+	base, tok, err := s.Store.ResolvePinnedNodeEndpoint(gw)
 	if err != nil {
 		return nil, err
 	}
+	rem := NewRemote(base, tok)
+	rem.HTTP = s.Store.NodeHTTPClient(gw, 3500*time.Millisecond)
 	cctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
 	raw, err := rem.Request(cctx, http.MethodGet, "/api/v1/nodes", nil)
@@ -112,7 +114,7 @@ func (s Server) routedGatewayViews(ctx context.Context, p engine.Principal, prob
 		wg.Add(1)
 		go func(g engine.Node) {
 			defer wg.Done()
-			children, cErr := s.fetchGatewayChildren(ctx, g)
+			children, cErr := s.Store.ObserveGatewayChildren(ctx, g, func(work context.Context) ([]engine.NodeView, error) { return s.fetchGatewayChildren(work, g) })
 			mu.Lock()
 			defer mu.Unlock()
 			if cErr != nil {
@@ -169,7 +171,7 @@ func (s Server) buildTopology(ctx context.Context, p engine.Principal, base stri
 				defer wg.Done()
 				pctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 				defer cancel()
-				h := probeRelayHealth(pctx, addr)
+				h := s.Store.ObserveRelayHealth(pctx, addr)
 				snap.RelayStatus = &h
 			}(snap.ConfiguredRelay)
 		}

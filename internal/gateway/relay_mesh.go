@@ -454,7 +454,7 @@ func (s Server) registerRelayMesh(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		h := probeRelayHealth(r.Context(), req.Address)
+		h := relay.ProbeHealth(r.Context(), req.Address)
 		if !h.Online {
 			fail(w, errors.New(h.Message))
 			return

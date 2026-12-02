@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,62 +23,7 @@ import (
 	"magterm/internal/relay"
 )
 
-type RelayHealthView struct {
-	Address      string `json:"address"`
-	Online       bool   `json:"online"`
-	State        string `json:"state"`
-	LatencyMs    int64  `json:"latency_ms"`
-	Version      string `json:"version,omitempty"`
-	OnlineAgents int    `json:"online_agents"`
-	MCPIngresses int    `json:"mcp_ingresses,omitempty"`
-	Message      string `json:"message,omitempty"`
-}
-
-func probeRelayHealth(ctx context.Context, rawAddr string) RelayHealthView {
-	addr := strings.TrimSpace(rawAddr)
-	if addr == "" {
-		return RelayHealthView{State: "unconfigured", Message: "尚未配置公网中继"}
-	}
-	norm, err := relay.ValidateAddress(addr)
-	if err != nil {
-		return RelayHealthView{Address: addr, State: "error", Message: err.Error()}
-	}
-	client, base, err := relay.HTTPClient(norm, 5*time.Second)
-	if err != nil {
-		return RelayHealthView{Address: norm, State: "error", Message: err.Error()}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
-	if err != nil {
-		return RelayHealthView{Address: norm, State: "error", Message: err.Error()}
-	}
-	t0 := time.Now()
-	resp, err := client.Do(req)
-	rtt := time.Since(t0).Milliseconds()
-	if err != nil {
-		return RelayHealthView{Address: norm, State: "offline", LatencyMs: rtt, Message: "中继不可达: " + err.Error()}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return RelayHealthView{Address: norm, State: "error", LatencyMs: rtt, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
-	}
-	var payload struct {
-		Status       string `json:"status"`
-		Version      string `json:"version"`
-		OnlineAgents int    `json:"online_agents"`
-		MCPIngresses int    `json:"mcp_ingresses"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&payload)
-	return RelayHealthView{
-		Address:      norm,
-		Online:       true,
-		State:        "online",
-		LatencyMs:    rtt,
-		Version:      payload.Version,
-		OnlineAgents: payload.OnlineAgents,
-		MCPIngresses: payload.MCPIngresses,
-		Message:      fmt.Sprintf("在线 · %dms", rtt),
-	}
-}
+type RelayHealthView = relay.HealthView
 
 func shellWord(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
 
@@ -556,7 +500,7 @@ printf 'MAGTERM_RELAY_RESULT|%%s|%%s\n' "$PIN" "$PUB_IP"
 
 	var health RelayHealthView
 	for i := 0; i < 6; i++ {
-		health = probeRelayHealth(ctx, fullURL)
+		health = relay.ProbeHealth(ctx, fullURL)
 		if health.Online {
 			break
 		}

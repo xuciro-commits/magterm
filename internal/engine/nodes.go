@@ -121,6 +121,8 @@ type NodeCreate struct {
 
 type NodeView struct {
 	Node
+	ObservedAt  int64           `json:"observed_at,omitempty"`
+	Stale       bool            `json:"stale,omitempty"`
 	IsLocal     bool            `json:"is_local"`
 	Online      bool            `json:"online"`
 	LatencyMs   int64           `json:"latency_ms"`
@@ -286,6 +288,8 @@ func (s *Store) addNode(p Principal, v NodeCreate, createOnly bool) (Node, error
 	if err = tx.Commit(); err != nil {
 		return Node{}, err
 	}
+	s.invalidateNodeObservations(n.Name)
+	s.relayConnections.invalidate(n.Name)
 	return s.Node(n.Name)
 }
 
@@ -309,6 +313,7 @@ func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error)
 		if _, err = s.DB.Exec("UPDATE nodes SET label=?,default_cwd=? WHERE name=?", label, cwd, name); err != nil {
 			return Node{}, err
 		}
+		s.invalidateNodeObservations(name)
 		return s.Node(name)
 	}
 	v.Name = name
@@ -327,6 +332,7 @@ func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error)
 	if tok != "" {
 		_ = privateFile(s.nodeTokenPath(name), []byte(tok+"\n"))
 	}
+	s.invalidateNodeObservations(name)
 	s.relayConnections.invalidate(name)
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
@@ -376,6 +382,7 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if affected, _ := res.RowsAffected(); affected == 0 {
 		return ErrNotFound
 	}
+	s.invalidateNodeObservations(name)
 	s.relayConnections.invalidate(name)
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
@@ -484,6 +491,10 @@ func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 }
 
 func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
+	return s.observedNode(ctx, n, true)
+}
+
+func (s *Store) probeOneNode(ctx context.Context, n Node) NodeView {
 	sudoEn := s.NodeSudoEnabled(n.Name)
 	view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline, SudoEnabled: sudoEn}
 	if n.IsNativeSSH() {
@@ -630,21 +641,12 @@ func (s *Store) FleetViews(ctx context.Context, p Principal, localBaseURL string
 	}
 	remoteViews := make([]NodeView, len(filtered))
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, 8)
+
 	for i, item := range filtered {
 		wg.Add(1)
 		go func(idx int, node Node) {
 			defer wg.Done()
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-ctx.Done():
-				remoteViews[idx] = NodeView{Node: node, State: "unknown", Message: "探测已取消"}
-				return
-			}
-			cctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
-			defer cancel()
-			remoteViews[idx] = s.ProbeOneNode(cctx, node)
+			remoteViews[idx] = s.observedNode(ctx, node, false)
 		}(i, item)
 	}
 	wg.Wait()

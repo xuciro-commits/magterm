@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,4 +95,85 @@ func TestConnectionEventStream(t *testing.T) {
 	if x := next(); x.Observations["observer"].LastCallAt == 0 {
 		t.Fatal("missing change event")
 	}
+}
+
+func TestThreeConsoleStreamsShareRelayWatcher(t *testing.T) {
+	var calls, active, peak atomic.Int32
+	entered := make(chan struct{}, 8)
+	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/agents-watch" {
+			http.NotFound(w, r)
+			return
+		}
+		calls.Add(1)
+		if r.URL.Query().Get("since_rev") == "0" {
+			write(w, 200, map[string]any{"rev": 1, "agents": []any{}})
+			return
+		}
+		count := active.Add(1)
+		for old := peak.Load(); count > old && !peak.CompareAndSwap(old, count); old = peak.Load() {
+		}
+		defer active.Add(-1)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer relayServer.Close()
+	st, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer st.Close()
+	if e = st.SetRelayAddress(relayServer.URL); e != nil {
+		t.Fatal(e)
+	}
+	tok, e := st.AdminToken()
+	if e != nil {
+		t.Fatal(e)
+	}
+	h := httptest.NewServer(Server{Store: st, AdminToken: tok}.Handler())
+	defer h.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	var closes []context.CancelFunc
+	for i := 0; i < 3; i++ {
+		c, stop := context.WithCancel(ctx)
+		closes = append(closes, stop)
+		req, _ := http.NewRequestWithContext(c, http.MethodGet, h.URL+"/api/v1/integrations/status/events", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		res, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatal(res.StatusCode)
+		}
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("watch did not begin")
+	}
+	time.Sleep(250 * time.Millisecond)
+	if peak.Load() != 1 || active.Load() != 1 || calls.Load() != 2 {
+		t.Fatalf("duplicated watch: peak=%d active=%d calls=%d", peak.Load(), active.Load(), calls.Load())
+	}
+	closes[0]()
+	closes[1]()
+	time.Sleep(50 * time.Millisecond)
+	if active.Load() != 1 {
+		t.Fatal("remaining console lost watcher")
+	}
+	closes[2]()
+	for active.Load() != 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("last console left watcher running")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	t.Log("3 actual SSE clients: one upstream long poll; final disconnect cancels it")
 }

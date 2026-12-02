@@ -315,6 +315,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				st := "offline"
 				if v.Online {
 					st = "online"
+				} else if v.Stale {
+					st = "unknown"
 				}
 				conn := v.ConnState
 				if conn == "" {
