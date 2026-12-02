@@ -382,7 +382,7 @@ async function loginWith(value, restoring = false) {
   }
   try {
     await refresh(true);
-    if (me?.admin) { refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); refreshHumanAsks().catch(() => {}); startHumanAsksPoll(); }
+    if (me?.admin) { refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); refreshHumanAsks().catch(() => {}); startHumanAsksPoll(); refreshWebPushConfig().catch(() => {}); }
   } catch (err) { showError(err); }
 }
 
@@ -3766,4 +3766,83 @@ async function refreshHumanAsks() {
   const res = await api("/human-asks");
   pendingHumanAsks = res?.asks || [];
   renderHumanAsks();
+}
+
+
+/* ==================== HOST-DIRECT E2EE WEB PUSH ==================== */
+let webPushConfig = { public_key: "", subscriptions: [] };
+
+function urlBase64ToUint8Array(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function renderWebPushConfig() {
+  const badge = $("web-push-badge"), list = $("web-push-subs-list"), tbtn = $("web-push-test-btn");
+  const subs = webPushConfig.subscriptions || [];
+  if (badge) badge.textContent = subs.length ? ("已绑定 " + subs.length + " 台设备") : "未订阅";
+  if (tbtn) tbtn.disabled = !subs.length;
+  if (!list) return;
+  list.replaceChildren();
+  for (const s of subs) {
+    const row = node("div", undefined, "cap-row");
+    const who = node("div", undefined, "cap-who");
+    let host = s.endpoint;
+    try { host = new URL(s.endpoint).host; } catch {}
+    who.append(node("strong", s.label || s.id), node("div", "推送通道 " + host, "cap-muted"));
+    const del = node("button", "移除", "quiet");
+    del.type = "button";
+    del.onclick = async () => {
+      try {
+        await api("/web-push/subscriptions/" + encodeURIComponent(s.id), "DELETE");
+        toast("已移除该推送设备");
+        await refreshWebPushConfig();
+      } catch (e) { showError(e); }
+    };
+    row.append(who, del);
+    list.append(row);
+  }
+}
+
+async function refreshWebPushConfig() {
+  if (!me?.admin) return;
+  webPushConfig = await api("/web-push/config");
+  renderWebPushConfig();
+}
+
+if ($("web-push-subscribe-btn")) {
+  $("web-push-subscribe-btn").onclick = async () => {
+    try {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        throw new Error("当前浏览器不支持 Web Push（iOS 请先添加到主屏幕后从桌面图标打开）");
+      }
+      if (!webPushConfig.public_key) await refreshWebPushConfig();
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") throw new Error("通知权限未允许");
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(webPushConfig.public_key)
+      });
+      const j = sub.toJSON();
+      const uaLabel = navigator.platform ? ("设备 · " + navigator.platform) : "浏览器订阅";
+      await api("/web-push/subscribe", "POST", { label: uaLabel, endpoint: j.endpoint, keys: j.keys });
+      toast("已开启本设备端到端加密锁屏通知");
+      await refreshWebPushConfig();
+    } catch (e) { showError(e); }
+  };
+}
+
+if ($("web-push-test-btn")) {
+  $("web-push-test-btn").onclick = async () => {
+    try {
+      const r = await api("/web-push/test", "POST");
+      toast(r.delivered ? ("已向 " + r.delivered + " 台设备发出加密测试通知") : "推送未送达，请检查网络");
+      await refreshWebPushConfig();
+    } catch (e) { showError(e); }
+  };
 }

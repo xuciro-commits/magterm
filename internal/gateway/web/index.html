@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Magterm · 个人 AI 执行网关</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <script src="/kernel.js" defer></script>
   <script src="/app.js" defer></script>
@@ -551,6 +552,15 @@
             <button type="button" class="secondary" id="refresh-env-btn">同步登录 Shell 环境变量</button>
             <button type="button" class="secondary" id="copy-scoped-endpoint">复制远程受限口 <code id="scoped-mcp-url">127.0.0.1:18781/mcp</code></button>
           </div>
+        </div>
+        <div class="editor-card admin-only">
+          <div class="card-head"><h3>手机锁屏加密通知（Web Push）</h3><span id="web-push-badge" class="ag-ver" role="status">未订阅</span></div>
+          <p class="cap-hint">由本机 VAPID 密钥直发 RFC 8291 端到端加密推送（免第三方云账号，苹果/谷歌推送中继仅见密文）。手机添加到主屏幕后订阅，在外即可锁屏一键放行 <code>waiting_for_human</code> 或回填验证码。</p>
+          <div class="cap-controls" style="margin-top:8px">
+            <button type="button" class="primary" id="web-push-subscribe-btn">在本设备开启锁屏通知</button>
+            <button type="button" class="secondary" id="web-push-test-btn">发送加密测试通知</button>
+          </div>
+          <div id="web-push-subs-list" style="margin-top:10px;display:flex;flex-direction:column;gap:6px"></div>
         </div>
       </section>
 

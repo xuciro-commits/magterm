@@ -442,7 +442,7 @@ func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, err
 				State:   "ready",
 			},
 			ShellAllowed: shell,
-			ProxyAllowed: true,
+			ProxyAllowed: false,
 		})
 	}
 	return out, nil

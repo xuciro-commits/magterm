@@ -21,9 +21,6 @@
 ### GPT 轨（P1 局域网零配置发现与远程端口预览）
 - [ ] **P1-GPT-1 可开关同局域网设备发现与公钥指纹漫游记忆**：新增 `internal/gateway/nearby.go` 并联动 `internal/engine/nodes.go`、`store.go`，支持同网段设备自动发现（发现不等于放行，首次连接确认后签发滑动通行证），并在 DHCP 换 IP 或切入 VPN 时凭设备公钥指纹自动重连已记忆节点。
 
-### Gemini 轨（P1 可续接人类介入状态机与手机锁屏通知）
-- [ ] **P1-Gemini-2 宿主直发 RFC 8291 端到端加密手机 Web Push**：新增 `internal/gateway/web_push.go` 与 PWA Service Worker 订阅流，免第三方云账号直接由宿主 VAPID 密钥向主人手机锁屏推送加密通知，支持在外一键批复 `waiting_for_human` 或回传验证码。
-
 ## 第三期：长期深化演进（Phase 3 / P2 —— 故障回归底座 × 视觉接管与自动布防）
 
 ### Gemini 轨（P2 `Glass` 视觉接管 Sidecar 与一键布防技能）
