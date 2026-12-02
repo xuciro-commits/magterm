@@ -127,9 +127,22 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 	if e != nil || !strings.Contains(r.Text, "cua-driver") {
 		t.Fatal(r, e)
 	}
-	v, _ := json.Marshal(r.Structured)
-	if strings.Contains(string(v), `"proxy_allowed":true`) {
-		t.Fatal("proxy granted by default")
+	views, ok := r.Structured["capabilities"].([]capabilityView)
+	if !ok {
+		t.Fatalf("unexpected capability discovery: %+v", r.Structured)
+	}
+	found := false
+	for _, view := range views {
+		if view.ID != "cua-driver" {
+			continue
+		}
+		found = true
+		if view.ProxyAllowed {
+			t.Fatal("CUA proxy granted by default")
+		}
+	}
+	if !found {
+		t.Fatal("CUA missing from discovery")
 	}
 	if _, e = call(agent, "exec", `{"capability":"cua-driver","operation":"list_windows"}`); !errors.Is(e, engine.ErrDenied) {
 		t.Fatal("unauthorized proxy", e)
