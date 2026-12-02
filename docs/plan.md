@@ -18,10 +18,6 @@
 
 ## 第一期：短期立即并行（Phase 1 / P0 —— 零前置依赖，双轨同时启动）
 
-### GPT 轨（P0 连接抢跑与执行管道确定性）
-- [ ] **P0-GPT-1 `Gateway ↔ Equipment` 150ms 直连抢跑 + 盲中继无感兜底**：新增 `internal/relay/multipath.go` 并联动 `internal/gateway/relay_mesh.go`、`poly_agent.py/.js`，端点在 `/v2/agent` 上报私钥签名的局域网 / Tailscale / VPN 候选地址；拨号层并行执行 150ms 直连 TCP 抢跑与 `/v2/bridge` 盲中继回退（全程复用同一套 Ed25519 公钥钉死 `TLS 1.3 E2EE`），并在节点诊断信息中如实暴露当前传输路径、RTT 与回退原因。
-- [ ] **P0-GPT-2 执行管道副作用确定性标记（`effect`）与切路防重跑**：在 `internal/engine/execution.go`、`ssh_exec.go` 与 `internal/gateway/topology_routes.go` 为失败/中断路径精确标注 `effect: "none" | "unknown"`，对齐 `RequestID` 幂等保护，确保多路径切换、SSH 闪断或网关转发中断时绝不自动重复启动已投递命令，并补齐断连/重放确定性测试。
-
 ### Gemini 轨（P0 全量桌面穿透与急停礼让闭环）
 - [ ] **P0-Gemini-2 落盘级 `Pause / Stop` 急停闸门、5 秒键鼠礼让与防自批锁**：新增 `internal/gateway/human_gate.go` 并联动 `desktop.go`、`cmd/magterm/desktop_darwin.go` 与 `internal/gateway/web/*`，原子落盘 `agent-status.json`（重启仍保持 `Stopped` 锁死，急停时即时阻断排队与批处理后续子步），实现物理屏幕人类键鼠活动 5 秒自动礼让（虚拟屏除外）与本机 Agent 动作后 10 秒防屏幕自批锁。
 
