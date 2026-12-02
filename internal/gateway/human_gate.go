@@ -683,31 +683,8 @@ func (s Server) registerHumanGate(mux *http.ServeMux) {
 			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 			return
 		}
-		asks, err := s.Store.PendingHumanAsks(r.URL.Query().Get("node"))
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		views := make([]map[string]any, 0, len(asks))
-		for _, a := range asks {
-			item := map[string]any{
-				"job_id":      a.JobID,
-				"actor":       a.Actor,
-				"node":        a.Node,
-				"kind":        a.Kind,
-				"prompt":      a.Prompt,
-				"choices":     a.Choices,
-				"allow_input": a.AllowInput,
-				"created_at":  a.CreatedAt,
-				"expires_at":  a.ExpiresAt,
-				"state":       a.State,
-			}
-			if lease, ok := GetGlassLeaseForJob(a.JobID, s.Store); ok && lease.URL != "" {
-				item["takeover_url"] = lease.URL
-			}
-			views = append(views, item)
-		}
-		write(w, 200, map[string]any{"asks": views})
+		views, err := s.humanAskViews(r.URL.Query().Get("node"))
+		respond(w, map[string]any{"asks": views}, err)
 	}))
 	mux.HandleFunc("POST /api/v1/human-asks/{id}/answer", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
@@ -744,4 +721,31 @@ func (s Server) registerHumanGate(mux *http.ServeMux) {
 		view, err := ControlHumanGate(s.Store, req.Op)
 		respond(w, view, err)
 	}))
+}
+
+func (s Server) humanAskViews(node string) ([]map[string]any, error) {
+	asks, err := s.Store.PendingHumanAsks(node)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]map[string]any, 0, len(asks))
+	for _, a := range asks {
+		item := map[string]any{
+			"job_id":      a.JobID,
+			"actor":       a.Actor,
+			"node":        a.Node,
+			"kind":        a.Kind,
+			"prompt":      a.Prompt,
+			"choices":     a.Choices,
+			"allow_input": a.AllowInput,
+			"created_at":  a.CreatedAt,
+			"expires_at":  a.ExpiresAt,
+			"state":       a.State,
+		}
+		if lease, ok := GetGlassLeaseForJob(a.JobID, s.Store); ok && lease.URL != "" {
+			item["takeover_url"] = lease.URL
+		}
+		views = append(views, item)
+	}
+	return views, nil
 }

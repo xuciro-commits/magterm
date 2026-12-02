@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
@@ -94,42 +96,124 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 		sub := s.Store.SubscribeRelays()
 		defer sub.Close()
 
+		modern := r.URL.Query().Get("console") == "1"
+		var console *engine.ConsoleSubscription
+		if modern {
+			console = s.Store.SubscribeConsole(s.consoleProjection)
+			defer console.Close()
+		}
 		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
-		deadline := time.NewTimer(40 * time.Second)
-		defer deadline.Stop()
-		for {
-			sub.Update(s.relayWatchURLs())
-			relaySeq, relayWake := s.Store.RelayEvents.Snapshot()
-			watch := s.Store.MCP.Watch()
-			b, e := json.Marshal(s.connections(r, p, relaySeq))
-			if e != nil {
-				return
+		// Older clients retain their original 40s stream contract. Modern clients
+		// renew the actual server write deadline at each heartbeat where supported.
+		rc := http.NewResponseController(w)
+		var deadline <-chan time.Time
+		if !modern || rc.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil {
+			timer := time.NewTimer(40 * time.Second)
+			defer timer.Stop()
+			deadline = timer.C
+		}
+		var previous []byte
+		refreshConnections := true
+		var sent map[string]json.RawMessage
+		send := func(event string, b []byte) bool {
+			if modern && deadline == nil {
+				if rc.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil {
+					return false
+				}
 			}
-			if _, e = fmt.Fprintf(w, "event: connections\ndata: %s\n\n", b); e != nil {
-				return
+			if _, e := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); e != nil {
+				return false
 			}
 			flusher.Flush()
+			return true
+		}
+		for {
+			live, e := s.principal(r)
+			if e != nil || !live.Admin {
+				return
+			}
+			relaySeq, relayWake := s.Store.RelayEvents.Snapshot()
+			watch := s.Store.MCP.Watch()
+			if refreshConnections {
+				sub.Update(s.relayWatchURLs())
+				snapshot := s.connections(r, p, relaySeq)
+				compare := snapshot
+				compare.At = 0
+				key, e := json.Marshal(compare)
+				if e != nil {
+					return
+				}
+				if !modern || !bytes.Equal(previous, key) {
+					b, e := json.Marshal(snapshot)
+					if e != nil || !send("connections", b) {
+						return
+					}
+					previous = key
+				} else if !send("heartbeat", []byte("{}")) {
+					return
+				}
+			}
+			refreshConnections = true
+			var consoleWake <-chan struct{}
+			if modern {
+				seq, state, wake := console.Snapshot()
+				consoleWake = wake
+				delta := map[string]json.RawMessage{}
+				for k, v := range state {
+					if !bytes.Equal(sent[k], v) {
+						if len(v) > 768<<10 {
+							delta[k] = json.RawMessage("null")
+						} else {
+							delta[k] = v
+						}
+					}
+				}
+				if len(delta) > 0 {
+					raw, e := json.Marshal(struct {
+						Revision uint64                     `json:"revision"`
+						Sections map[string]json.RawMessage `json:"sections"`
+					}{seq, delta})
+					if e != nil {
+						return
+					}
+					if len(raw) > 900<<10 {
+						for k, v := range delta {
+							one, e := json.Marshal(map[string]any{"revision": seq, "sections": map[string]json.RawMessage{k: v}})
+							if e != nil || !send("console", one) {
+								return
+							}
+						}
+					} else if !send("console", raw) {
+						return
+					}
+					sent = maps.Clone(state)
+				}
+			}
 			select {
 			case <-r.Context().Done():
 				return
-			case <-deadline.C:
+			case <-deadline:
 				return
 			case <-relayWake:
 			case <-ticker.C:
+			case <-consoleWake:
+				refreshConnections = false
 			case <-watch:
+				// Coalesce bursty MCP activity, but never delay a console state change.
 				delay := time.NewTimer(time.Second)
 				select {
 				case <-r.Context().Done():
 					delay.Stop()
 					return
-				case <-deadline.C:
+				case <-deadline:
 					delay.Stop()
 					return
 				case <-relayWake:
-					delay.Stop()
+				case <-consoleWake:
 				case <-delay.C:
 				}
+				delay.Stop()
 			}
 		}
 	}))

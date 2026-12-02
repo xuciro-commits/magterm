@@ -229,6 +229,7 @@ type Store struct {
 	relayHealthObservations observationCache[string, relay.HealthView]
 	observationSlots        chan struct{}
 	RelayEvents             RelayEvents
+	ConsoleEvents           ConsoleEvents
 	MCP                     MCPObservations
 	CapabilityRuntime       capability.Runtime
 	MCPJobRuntime           MCPJobRuntime
@@ -449,6 +450,7 @@ func OpenWorker(dir string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.ConsoleEvents.close()
 	s.RelayEvents.close()
 	s.nodeObservations.invalidate("", true)
 	s.childObservations.invalidate("", true)

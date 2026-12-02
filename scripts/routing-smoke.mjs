@@ -65,6 +65,7 @@ try {
   await page.locator("#wizard-embedded-port").fill(String(embPort));
   await page.locator("#wizard-embedded-submit").click();
   await page.locator('[data-device="__embedded_relay__"]').waitFor();
+  await page.locator("#node-editor-card").waitFor({state:"hidden"});
 
   // 2. 5-Step Wizard: Terminal -> Local -> No-SSH Invite -> Polymorphic Commands -> Cancel Invite
   await page.locator("#open-add-node").click();
@@ -75,8 +76,10 @@ try {
   await page.locator('[data-device-method="invite"]').click();
   await page.locator("#wizard-next").click();
   await page.locator("#invite-label").fill("Edge Box");
+  assert.equal(Number(await page.locator("#invite-embedded-port").inputValue()),embPort,"invite must preserve the isolated embedded relay port");
   await page.locator("#create-invite-btn").click();
-  await page.locator('#invite-result:not([hidden])').waitFor();
+  try { await page.locator('#invite-result:not([hidden])').waitFor(); }
+  catch(e) { throw new Error("invite failed: "+await page.locator("#wizard-error").textContent(),{cause:e}); }
   assert.match(await page.locator("#poly-cmd-box").textContent(), /mtjoin1_/);
   await page.locator('[data-rt="python_cmd"]').click();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
@@ -113,6 +116,44 @@ try {
   await page.locator("#activity-nav").click();
   await page.locator('.nav[data-panel="gateway"]').click();
   assert.match(await page.locator("#embedded-url-preview").textContent(), /#pk_/);
+  // O04: actual browser request counts, real worker termination, and
+  // human-input preservation. All writes target the disposable daemon.
+  const requestCounts = new Map();
+  page.on("request", r => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() === "GET") requestCounts.set(path,(requestCounts.get(path)||0)+1);
+  });
+  await page.waitForFunction(() => document.querySelector("#human-gate-bar")?.hidden === false);
+  const call = async(path, body) => {
+    const r=await fetch(base+"/api/v1"+path,{method:"POST",headers:{Authorization:"Bearer "+admin,"Content-Type":"application/json"},body:JSON.stringify(body)});
+    assert.ok(r.ok,"fixture request "+path+" HTTP "+r.status);
+    return r.json();
+  };
+  await call("/workspaces",{name:"eventfixture",root:ws});
+  await page.locator('#activity-nav').click();
+  if(await page.locator('#activity-tabs [data-panel=jobs]').isVisible()) await page.locator('#activity-tabs [data-panel=jobs]').click();
+  await page.waitForTimeout(1000);
+  requestCounts.clear();
+  await call("/tools/exec",{workspace:"eventfixture",command:"sleep 0.8; printf O04_REAL_WORKER",yield_ms:10,timeout_s:5});
+  const job=page.locator("#job-list .row",{hasText:"O04_REAL_WORKER"});
+  await job.waitFor();
+  await job.filter({hasText:"已完成"}).waitFor();
+  await call("/tools/exec",{capability:"human",operation:"ask",arguments:{prompt:"O04 fixture",allow_input:true},yield_ms:10});
+  const card=page.locator(".ask-card",{hasText:"O04 fixture"});
+  await card.waitFor();
+  const input=card.locator("input");
+  await input.fill("preserved draft");
+  await call("/workspaces",{name:"eventfixture2",root:ws});
+  await page.waitForTimeout(4500);
+  assert.equal(await input.inputValue(),"preserved draft");
+  await card.getByRole("button",{name:"同意并发送"}).click();
+  await card.waitFor({state:"hidden"});
+  // The explicit answer can perform one GET of asks; there must be no
+  // periodic GET of jobs/workspaces while the event stream is healthy.
+  assert.equal(requestCounts.get("/api/v1/jobs")||0,0,"jobs polling survived");
+  assert.equal(requestCounts.get("/api/v1/workspaces")||0,0,"workspace polling survived");
+  assert.ok((requestCounts.get("/api/v1/human-asks")||0)<=1,"human ask polling survived");
+  console.log("✔ O04 actual browser: real worker terminal state, human draft preserved, zero periodic jobs/workspace GETs");
   assert.deepEqual(errors, [], "unexpected browser JS errors: " + errors.join("; "));
   console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, nearby pairing controls, 0 JS errors)");
 } finally {

@@ -9,6 +9,7 @@ const sudoRequests = new Set();
 let sudoTarget = null;
 let clientsCache = [], tunnels = [], locals = [], mcpIngressState = { ingress_id: "", bridges: [], tokens: {} };
 let connectionAbort = null, connectionSeen = 0, lastRelaySeq = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
+let consoleStreamReady = false, consoleEpoch = 0, consoleSections = {};
 let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
@@ -310,7 +311,7 @@ $("switch-back-local").onclick = () => switchActiveNode("local");
 /* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
   window.magterm?.reset();
-  stopConnectionEvents(); connectionSeen = 0; tunnelStale = localStale = true; observations = {}; protocols = {};
+  stopConnectionEvents(); connectionSeen = 0; consoleSections = {}; consoleEpoch++; workspaces=[]; jobs=[]; pendingHumanAsks=[]; tunnelStale = localStale = true; observations = {}; protocols = {};
   rememberToken("");
   closeEditClient();
   closeRotate();
@@ -396,7 +397,7 @@ async function loginWith(value, restoring = false) {
   }
   try {
     await refresh(true);
-    if (me?.admin) { refreshCapabilities().catch(() => {}); refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); refreshHumanAsks().catch(() => {}); startHumanAsksPoll(); refreshWebPushConfig().catch(() => {}); }
+    if (me?.admin) { refreshCapabilities().catch(() => {}); refreshDesktop().catch(() => {}); refreshWebPushConfig().catch(() => {}); }
   } catch (err) { showError(err); }
 }
 
@@ -3009,17 +3010,18 @@ async function refreshClients(force=true) {
   paintConnections();
 }
 function stopConnectionEvents(){
+  consoleStreamReady=false;consoleEpoch++;
   clearTimeout(connectionRetry);connectionRetry=0;
   if(connectionAbort){connectionAbort.abort();connectionAbort=null;}
 }
 function startConnectionEvents(){
   if(connectionAbort||!me?.admin||document.hidden)return;
   clearTimeout(connectionRetry);connectionRetry=0;
-  const ctrl=new AbortController();connectionAbort=ctrl;
+  const ctrl=new AbortController();connectionAbort=ctrl;consoleSections={};
   const sessionToken=token;
   (async()=>{
     try{
-      const r=await fetch("/api/v1/integrations/status/events",{headers:{Authorization:"Bearer "+sessionToken,Accept:"text/event-stream"},signal:ctrl.signal,cache:"no-store"});
+      const r=await fetch("/api/v1/integrations/status/events?console=1",{headers:{Authorization:"Bearer "+sessionToken,Accept:"text/event-stream"},signal:ctrl.signal,cache:"no-store"});
       if(!r.ok||!r.body)throw Error("connection stream unavailable");
       const reader=r.body.getReader(), decoder=new TextDecoder();let buffer="";
       for(;;){
@@ -3031,7 +3033,12 @@ function startConnectionEvents(){
           const line=frame.split("\n").find(x=>x.startsWith("data: "));
           if(!line)continue;
           const snap=JSON.parse(line.slice(6));
-          connectionSeen=Date.now();tunnelStale=!!snap.tunnel_error;localStale=!!snap.local_error;
+          const event=frame.split("\n").find(x=>x.startsWith("event: "))?.slice(7)||"connections";
+          connectionSeen=Date.now();
+          if(event==="heartbeat")continue;
+          if(event==="console"){applyConsoleSections(snap.sections||{});continue;}
+          if(event!=="connections")continue;
+          tunnelStale=!!snap.tunnel_error;localStale=!!snap.local_error;
           if(!tunnelStale){tunnels=snap.tunnels;tunnelAvailable=snap.available;}
           if(!localStale)locals=snap.locals;
           observations=snap.observations||{}; protocols=snap.protocols||{};
@@ -3044,13 +3051,13 @@ function startConnectionEvents(){
     }catch(e){
       if(!ctrl.signal.aborted&&sessionToken===token){tunnelStale=localStale=true;paintConnections();}
     }finally{
-      if(connectionAbort===ctrl){connectionAbort=null;if(me?.admin&&!document.hidden)connectionRetry=setTimeout(startConnectionEvents,1200);}
+      if(connectionAbort===ctrl){connectionAbort=null;consoleStreamReady=false;consoleEpoch++;if(me?.admin&&!document.hidden)connectionRetry=setTimeout(startConnectionEvents,1200);}
     }
   })();
 }
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden)stopConnectionEvents();
-  else if(me?.admin){if(Date.now()-connectionSeen>15000){tunnelStale=localStale=true;paintConnections();}startConnectionEvents();}
+  else if(me?.admin){if(Date.now()-connectionSeen>15000){tunnelStale=localStale=true;paintConnections();}startConnectionEvents();if(activeNode!=="local")refresh(true).catch(()=>{});}
 });
 
 /* ==================== DESKTOP DRIVER (CUA DRIVER + MACOS TCC) ==================== */
@@ -3148,31 +3155,50 @@ async function refreshDesktop() {
 $("refresh-desktop-btn").onclick = () => refreshDesktop().then(() => toast("已刷新内置工具状态")).catch(showError);
 
 /* ==================== MAIN REFRESH LOOP ==================== */
-async function refresh(forceMeta = false) {
-  const now = Date.now();
-  const needMeta = forceMeta || (now - lastMetaFetch > 8000);
-  const [wsRes, jobRes] = await Promise.allSettled([api(nodePath("/workspaces")), api(nodePath("/jobs"))]);
-  if (wsRes.status !== "fulfilled") throw wsRes.reason;
-  if (jobRes.status !== "fulfilled") throw jobRes.reason;
-  workspaces = wsRes.value;
-  jobs = jobRes.value;
-  renderWorkspaces();
-  renderJobs();
+function sameProjection(a,b){return JSON.stringify(a)===JSON.stringify(b);}
+function applyTaskProjection(nextWS,nextJobs){
+  if(nextWS!==undefined&&!sameProjection(workspaces,nextWS)){workspaces=nextWS;renderWorkspaces();}
+  if(nextJobs!==undefined&&!sameProjection(jobs,nextJobs)){jobs=nextJobs;renderJobs();updateActivityBadge();}
+}
+function applyConsoleSections(sections){
+  const first=!consoleStreamReady;
+  consoleEpoch++;
+  Object.assign(consoleSections,sections);
+  consoleStreamReady=["jobs","workspaces","asks"].every(k=>Array.isArray(consoleSections[k]))&&!!consoleSections.gate;
+  if(first&&activeNode==="local"){renderWorkspaces();renderJobs();}
+  if(activeNode==="local")applyTaskProjection(Array.isArray(sections.workspaces)?sections.workspaces:undefined,Array.isArray(sections.jobs)?sections.jobs:undefined);
+  if(Array.isArray(sections.asks)&&(first||!sameProjection(pendingHumanAsks,sections.asks))){pendingHumanAsks=sections.asks;renderHumanAsks();}
+  if(sections.gate&&(first||!sameProjection(humanGateState,sections.gate))){humanGateState=sections.gate;renderHumanGate();}
+}
 
-  if (needMeta) {
-    lastMetaFetch = now;
-    if (me?.admin) { refreshClients(false).catch(showError); refreshBrowserConsole(); refreshUpdateStatus(); }
-    Promise.allSettled([api(nodePath("/runtime")), api("/topology")]).then(([rtRes, topRes]) => {
-      if (rtRes?.status === "fulfilled") runtimeInfo = rtRes.value;
-      if (topRes?.status === "fulfilled") {
-        applyTopology(topRes.value);
-        populateNodeSelects();
-        renderNodesMatrix();
-        checkPendingInviteOnline();
-        if (me?.admin) renderClients(clientsCache);
-      }
-    });
-  }
+let metaRefreshFlight=null;
+function refreshMeta(force=false){
+  if(metaRefreshFlight)return metaRefreshFlight;
+  if(!force&&Date.now()-lastMetaFetch<=8000)return Promise.resolve();
+  lastMetaFetch=Date.now();
+  const sessionToken=token,target=activeNode;
+  if(me?.admin){refreshClients(false).catch(showError);refreshBrowserConsole();refreshUpdateStatus();}
+  const flight=Promise.allSettled([api(nodePath("/runtime")),api("/topology")]).then(([rtRes,topRes])=>{
+    if(token!==sessionToken||activeNode!==target||!me)return;
+    if(rtRes.status==="fulfilled")runtimeInfo=rtRes.value;
+    if(topRes.status==="fulfilled"){
+      applyTopology(topRes.value);
+      populateNodeSelects();renderNodesMatrix();checkPendingInviteOnline();
+      if(me?.admin)renderClients(clientsCache);
+    }
+  }).finally(()=>{if(metaRefreshFlight===flight)metaRefreshFlight=null;});
+  metaRefreshFlight=flight;return flight;
+}
+async function refresh(forceMeta = false) {
+  const sessionToken=token,target=activeNode,epoch=consoleEpoch;
+  const [wsRes,jobRes]=await Promise.allSettled([api(nodePath("/workspaces")),api(nodePath("/jobs"))]);
+  if(token!==sessionToken||activeNode!==target||!me)return;
+  if(wsRes.status!=="fulfilled")throw wsRes.reason;
+  if(jobRes.status!=="fulfilled")throw jobRes.reason;
+  // An SSE update may have overtaken a manual HTTP read. Do not overwrite
+  // the newer projection with the old response.
+  if(target!=="local"||epoch===consoleEpoch){applyTaskProjection(wsRes.value,jobRes.value);if(forceMeta){renderWorkspaces();renderJobs();updateActivityBadge();}}
+  await refreshMeta(forceMeta);
 }
 
 let browserFailures = 0;
@@ -3186,7 +3212,9 @@ setInterval(() => {
     stopConnectionEvents(); tunnelStale = localStale = true; paintConnections(); startConnectionEvents();
   }
   if (me && !document.hidden) {
-    refresh().catch(() => {});
+    if(!consoleStreamReady||activeNode!=="local")refresh().catch(()=>{});
+    else refreshMeta().catch(()=>{});
+    if(me.admin&&!consoleStreamReady){refreshHumanAsks().catch(()=>{});refreshHumanGate().catch(()=>{});}
     if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(() => {});
   }
 }, 2000);
@@ -3850,8 +3878,10 @@ function renderHumanGate() {
 
 async function refreshHumanGate() {
   if (!me?.admin) return;
-  humanGateState = await api("/human-gate");
-  renderHumanGate();
+  const epoch=consoleEpoch,sessionToken=token;
+  const value=await api("/human-gate");
+  if(epoch!==consoleEpoch||sessionToken!==token||!me?.admin)return;
+  humanGateState=value;renderHumanGate();
 }
 
 if ($("gate-toggle-btn")) {
@@ -3877,14 +3907,7 @@ if ($("gate-stop-btn")) {
 
 
 /* ==================== WAITING_FOR_HUMAN CARDS ==================== */
-let pendingHumanAsks = [], humanAsksTimer = null;
-
-function startHumanAsksPoll() {
-  if (humanAsksTimer) clearInterval(humanAsksTimer);
-  humanAsksTimer = setInterval(() => {
-    if (me?.admin && !document.hidden) refreshHumanAsks().catch(() => {});
-  }, 3500);
-}
+let pendingHumanAsks = [];
 
 async function submitHumanAskAnswer(jobId, approved, reply) {
   try {
@@ -4006,9 +4029,11 @@ function renderHumanAsks() {
 
 async function refreshHumanAsks() {
   if (!me?.admin) return;
+  const epoch=consoleEpoch,sessionToken=token;
   const res = await api("/human-asks");
-  pendingHumanAsks = res?.asks || [];
-  renderHumanAsks();
+  if(epoch!==consoleEpoch||sessionToken!==token||!me?.admin)return;
+  const next=res?.asks||[];
+  if(!sameProjection(pendingHumanAsks,next)){pendingHumanAsks=next;renderHumanAsks();}
 }
 
 
