@@ -27,9 +27,10 @@ type cuaDriverStatus struct {
 }
 
 type desktopStatusResponse struct {
-	MagtermTCC tcc.Status      `json:"magterm_tcc"`
-	CuaDriver  cuaDriverStatus `json:"cua_driver"`
-	Browser    browserStatus   `json:"agent_browser"`
+	MagtermTCC tcc.Status         `json:"magterm_tcc"`
+	CuaDriver  cuaDriverStatus    `json:"cua_driver"`
+	Browser    browserStatus      `json:"agent_browser"`
+	Glass      GlassSidecarStatus `json:"glass"`
 }
 
 type browserStatus struct {
@@ -134,6 +135,7 @@ func (s Server) registerDesktop(mux *http.ServeMux) {
 			MagtermTCC: tccSt,
 			CuaDriver:  probeCuaDriver(r.Context()),
 			Browser:    probeBrowser(r.Context()),
+			Glass:      ProbeGlassSidecar(r.Context(), s.Store, "local"),
 		})
 	}))
 

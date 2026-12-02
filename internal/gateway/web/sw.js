@@ -56,6 +56,10 @@ self.addEventListener("notificationclick", event => {
     );
     return;
   }
+  if (!event.action && data.takeover_url && self.clients.openWindow) {
+    event.waitUntil(self.clients.openWindow(data.takeover_url));
+    return;
+  }
   event.waitUntil(openOrFocusConsole());
 });
 

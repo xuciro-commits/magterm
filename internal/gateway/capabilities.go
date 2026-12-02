@@ -43,6 +43,7 @@ var capabilityCatalog = []CapabilityDescriptor{
 	{"agent-browser", "Agent Browser", "cli", "浏览器操作、网页快照与登录会话", "agent-browser", browserGuide},
 	{"cua-driver", "Cua Driver", "mcp", "全量桌面操控、run_steps 差分批处理与 agent_display 虚拟屏幕", "cua-driver", cuaGuide},
 	{"human", "Human Handoff", "builtin", "扫码登录、2FA 验证码与高危动作可续接人工介入状态机", "", humanGuide},
+	{"glass", "Glass Visual Takeover", "cli", "可选外部 20ms 浏览器远程桌面观看与限时视觉接管 Sidecar", "glass", glassGuide},
 }
 
 var cuaDeprecatedOps = []string{
@@ -432,6 +433,28 @@ func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, err
 			}
 		}
 	}
+	if d, ok := descriptor("glass"); ok && (p.Admin || shell) && p.AllowsNode("local") && resolveGlassBinary() != "" {
+		alreadyBound := false
+		for _, x := range out {
+			if x.ID == "glass" && x.Node == "local" {
+				alreadyBound = true
+				break
+			}
+		}
+		if !alreadyBound {
+			out = append(out, capabilityView{
+				Descriptor: d,
+				CapabilityBinding: engine.CapabilityBinding{
+					ID:      "glass",
+					Node:    "local",
+					Enabled: true,
+					State:   "ready",
+				},
+				ShellAllowed: shell,
+				ProxyAllowed: false,
+			})
+		}
+	}
 	if d, ok := descriptor("human"); ok && (p.Admin || shell) && p.AllowsNode("local") {
 		out = append(out, capabilityView{
 			Descriptor: d,
@@ -582,6 +605,8 @@ func resourceDiscoverySummary(ctx context.Context, s *engine.Store, p engine.Pri
 				lines = append(lines, fmt.Sprintf("browser node=%s state=%s: %s", c.Node, c.State, browserGuide))
 			case "cua-driver":
 				lines = append(lines, fmt.Sprintf("desktop node=%s state=%s: prefer exec(node=%q,capability=\"cua-driver\",operation=\"run_steps\",arguments={...}) and agent_display virtual screens.", c.Node, c.State, c.Node))
+			case "glass":
+				lines = append(lines, fmt.Sprintf("visual_takeover node=%s state=%s: exec(node=%q,capability=\"glass\",operation=\"request_takeover\",arguments={\"prompt\":\"...\"}) sends a private one-time browser takeover link to the owner.", c.Node, c.State, c.Node))
 			}
 			if len(lines) >= maxEntries {
 				break
@@ -649,6 +674,22 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 	x := filtered[0]
 	out := map[string]any{"capability": x, "guide": x.Descriptor.Guide}
 	text := x.Descriptor.Guide
+	if x.ID == "glass" {
+		schema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"prompt":    map[string]any{"type": "string", "description": "Reason the owner needs to visually inspect or take over"},
+				"anywhere":  map[string]any{"type": "boolean", "description": "Allow browser connection from outside tailnet/LAN (default true)"},
+				"view_only": map[string]any{"type": "boolean", "description": "Read-only screen viewing without input"},
+				"duration":  map[string]any{"type": "string", "description": "Bounded pass duration: 15m, 30m, 1h, 2h, 4h, 24h"},
+				"ttl_s":     map[string]any{"type": "integer", "description": "Handoff wait window in seconds (default 1800)"},
+			},
+		}
+		out["operations"] = []string{"status", "request_takeover"}
+		out["input_schema"] = schema
+		out["broker_schema"] = schema
+		return ToolReply{Text: text, Structured: out}, nil
+	}
 	if x.ID == "human" {
 		schema := map[string]any{
 			"type": "object",
@@ -832,6 +873,9 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 	}
 	if v.Capability == "human" {
 		return invokeHumanCapability(ctx, s, p, node, v)
+	}
+	if v.Capability == "glass" {
+		return invokeGlassCapability(ctx, s, p, node, v)
 	}
 	if v.Capability != "cua-driver" || strings.TrimSpace(v.Operation) == "" {
 		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)

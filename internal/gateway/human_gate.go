@@ -192,6 +192,7 @@ func cancelActiveAgentJobs(s *engine.Store) {
 		}
 	}
 	cleanupCuaResources(s, "", "")
+	RevokeAllGlassTakeovers(s, "")
 }
 
 func ControlHumanGate(s *engine.Store, op string) (HumanGateView, error) {
@@ -372,7 +373,7 @@ func isMutatingToolCall(name string, raw json.RawMessage) bool {
 			Capability string `json:"capability"`
 		}
 		_ = json.Unmarshal(raw, &v)
-		if v.Capability == "human" {
+		if v.Capability == "human" || v.Capability == "glass" {
 			return false
 		}
 		return true
@@ -531,11 +532,16 @@ func ResolveHumanAsk(s *engine.Store, jobID string, approved bool, replyText, so
 	if err != nil {
 		return engine.HumanAskRecord{}, false, err
 	}
-	return s.AnswerHumanAsk(jobID, approved, replyText, source, rawBytes)
+	rec, won, ansErr := s.AnswerHumanAsk(jobID, approved, replyText, source, rawBytes)
+	if ansErr == nil && won {
+		go RevokeGlassTakeoverForJob(s, jobID)
+	}
+	return rec, won, ansErr
 }
 
 func (s Server) registerHumanGate(mux *http.ServeMux) {
 	s.registerWebPushRoutes(mux)
+	s.registerGlassSidecarRoutes(mux)
 	mux.HandleFunc("GET /api/v1/human-gate", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		write(w, 200, InspectHumanGate(s.Store))
 	}))
@@ -549,10 +555,26 @@ func (s Server) registerHumanGate(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		if asks == nil {
-			asks = []engine.HumanAskRecord{}
+		views := make([]map[string]any, 0, len(asks))
+		for _, a := range asks {
+			item := map[string]any{
+				"job_id":      a.JobID,
+				"actor":       a.Actor,
+				"node":        a.Node,
+				"kind":        a.Kind,
+				"prompt":      a.Prompt,
+				"choices":     a.Choices,
+				"allow_input": a.AllowInput,
+				"created_at":  a.CreatedAt,
+				"expires_at":  a.ExpiresAt,
+				"state":       a.State,
+			}
+			if lease, ok := GetGlassLeaseForJob(a.JobID); ok && lease.URL != "" {
+				item["takeover_url"] = lease.URL
+			}
+			views = append(views, item)
 		}
-		write(w, 200, map[string]any{"asks": asks})
+		write(w, 200, map[string]any{"asks": views})
 	}))
 	mux.HandleFunc("POST /api/v1/human-asks/{id}/answer", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {

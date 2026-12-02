@@ -445,6 +445,9 @@ func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) {
 			"subscription_id": sub.ID,
 			"action_token":    actTok,
 		}
+		if lease, ok := GetGlassLeaseForJob(ask.JobID); ok && lease.URL != "" {
+			payload["takeover_url"] = lease.URL
+		}
 		_, _ = sendEncryptedPush(ctx, s.Dir, sub, payload)
 	}
 }

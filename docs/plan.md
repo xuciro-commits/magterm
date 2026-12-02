@@ -24,5 +24,4 @@
 ## 第三期：长期深化演进（Phase 3 / P2 —— 故障回归底座 × 视觉接管与自动布防）
 
 ### Gemini 轨（P2 `Glass` 视觉接管 Sidecar 与一键布防技能）
-- [ ] **P2-Gemini-1 能力墙收编 `Glass` 可选外部视觉接管 Sidecar**：新增 `internal/gateway/sidecar_glass.go`，零内核耦合检测目标主机已安装的 `glass`，在人类需要视觉接管时按需签发单次限时受限的浏览器画面链接并与退出回收联动。
 - [ ] **P2-Gemini-2 内置 `magterm-setup` 跨机自动布防技能**：在 `internal/engine/skills/` 内置标准安装与体检技能，支持本地 AI 通过 SSH 自动完成远端机器安装、自检、入网绑定并精准提示必要的系统权限开关。

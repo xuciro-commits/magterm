@@ -3749,6 +3749,15 @@ function renderHumanAsks() {
     card.append(head, node("div", a.prompt, "ask-prompt"));
 
     const controls = node("div", undefined, "ask-controls");
+    if (a.takeover_url) {
+      const link = document.createElement("a");
+      link.href = a.takeover_url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "chip-btn";
+      link.textContent = "打开 Glass 视觉接管 ↗";
+      controls.append(link);
+    }
     let inp = null;
     if (a.allow_input) {
       inp = document.createElement("input");
