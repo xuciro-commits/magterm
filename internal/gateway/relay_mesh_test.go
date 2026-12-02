@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,6 +133,7 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	}
 
 	assertNativeConnectionReuse(t, ctx, ctrlStore, n)
+	assertMixedRelayLanes(t, ctx, ctrlStore, n)
 	assertTaskContract(t, ctx, ctrlStore, n.Name, "remote")
 
 	// Execute real command across double-NAT E2EE Relay
@@ -396,4 +399,87 @@ func assertNativeConnectionReuse(t *testing.T, ctx context.Context, store *engin
 		t.Fatal("shared pool failed to reuse connection")
 	}
 
+}
+
+// Exercise the actual authenticated HTTP lanes with the endpoint's full
+// 16-process capacity occupied. Control reads must still complete and observe
+// running work; the execution lane must return every distinct marker.
+func assertMixedRelayLanes(t *testing.T, ctx context.Context, store *engine.Store, n engine.Node) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	base, tok, e := store.ResolvePinnedNodeEndpoint(n)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var execNew, controlNew atomic.Int32
+	makeRemote := func() *Remote { r := NewRemote(base, tok); r.HTTP = store.NodeHTTPClient(n, 7*time.Second); return &r }
+	traced := func(count *atomic.Int32) context.Context {
+		return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+			if !i.Reused {
+				count.Add(1)
+			}
+		}})
+	}
+	errs := make(chan error, 64)
+	var wg sync.WaitGroup
+	wg.Add(16)
+	for i := range 16 {
+		go func() {
+			defer wg.Done()
+			marker := fmt.Sprintf("MIXED_LANE_%02d", i)
+			raw, _ := json.Marshal(map[string]any{"workspace": "remote", "command": "sleep 2; printf " + marker, "timeout_s": 6, "yield_ms": 6000})
+			rep, e := makeRemote().Dispatch(traced(&execNew), "exec", raw)
+			if e != nil || rep.IsError || !strings.Contains(rep.Text, marker) || !strings.Contains(rep.Text, "exit=0") {
+				errs <- fmt.Errorf("execution %d: %s %v", i, rep.Text, e)
+			}
+		}()
+	}
+	// Wait for the actual runtime, not a sleep, before fanning out control.
+	active := func() (int, error) {
+		raw, e := makeRemote().Request(traced(&controlNew), http.MethodGet, "/api/v1/runtime", nil)
+		if e != nil {
+			return 0, e
+		}
+		var v engine.RuntimeSummary
+		e = json.Unmarshal(raw, &v)
+		return v.ActiveJobs, e
+	}
+	seen := 0
+	for ctx.Err() == nil {
+		x, e := active()
+		if e != nil {
+			errs <- e
+			break
+		}
+		seen = max(seen, x)
+		if x >= 8 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var overlap atomic.Int32
+	wg.Add(16)
+	for range 16 {
+		go func() {
+			defer wg.Done()
+			x, e := active()
+			if e != nil {
+				errs <- e
+				return
+			}
+			if x > 0 {
+				overlap.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Error(e)
+	}
+	if seen < 8 || overlap.Load() == 0 {
+		t.Fatalf("control did not overlap execution: observed=%d control=%d", seen, overlap.Load())
+	}
+	t.Logf("mixed authenticated lanes: 16 executions, 16 controls, overlapping controls=%d, new execution connections=%d, new control connections=%d", overlap.Load(), execNew.Load(), controlNew.Load())
 }

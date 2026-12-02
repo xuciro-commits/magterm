@@ -204,6 +204,18 @@ try {
   await page.waitForFunction(()=>document.querySelector("#output").textContent.includes("O11_STREAM_END"));
   assert.equal(await page.locator("#output").textContent(),"O11_STREAM_STARTO11_STREAM_END","view resume lost or duplicated bytes");
   console.log("✔ O11 real browser: terminal view leave/resume preserves exact bytes");
+  // O12: completed output remains visible without any further log reads.
+  // Explicit filter changes may reread the history; idle display may not.
+  requestCounts.clear();
+  await page.waitForTimeout(10500);
+  const finishedReads=[...requestCounts].filter(([path])=>/\/jobs\/[^/]+\/(logs|events)$/.test(path)).reduce((n,[,count])=>n+count,0);
+  assert.equal(finishedReads,0,"completed process output still polled");
+  assert.equal(requestCounts.get("/api/v1/runtime")||0,0,"unused runtime request survived");
+  assert.equal(await page.locator("#output").textContent(),"O11_STREAM_STARTO11_STREAM_END");
+  await page.locator('#stream-filter-tabs [data-stream="stdout"]').click();
+  await page.waitForFunction(()=>document.querySelector("#output").textContent==="O11_STREAM_STARTO11_STREAM_END");
+  console.log("✔ O12 completed process: zero idle output reads; explicit filter reload is lossless");
+
   assert.deepEqual(errors, [], "unexpected browser JS errors: " + errors.join("; "));
   console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, nearby pairing controls, 0 JS errors)");
 } finally {

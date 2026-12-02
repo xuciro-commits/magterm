@@ -276,7 +276,7 @@ func TestRelayOnlyPortPreview(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = ServeRelayBundle(ctx, ep, jb, nil) }()
 	defer func() { cancel(); <-done }()
@@ -299,6 +299,7 @@ func TestRelayOnlyPortPreview(t *testing.T) {
 		}
 	}
 	assertNativeConnectionReuse(t, ctx, ctrl, n)
+	assertMixedRelayLanes(t, ctx, ctrl, n)
 	assertTaskContract(t, ctx, ctrl, n.Name, "remote")
 	assertPortPreview(t, ctrl, n.Name)
 }

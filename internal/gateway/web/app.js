@@ -12,13 +12,13 @@ if (navigator.userAgent.includes("MagtermDesktop/1")) document.documentElement.c
 const $ = id => document.getElementById(id);
 
 let token = "", me = null, activeNode = "local";
-let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], sshHosts = [], desktopInfo = null;
+let workspaces = [], jobs = [], fleetNodes = [], sshHosts = [], desktopInfo = null;
 const sudoRequests = new Set();
 let sudoTarget = null;
 let clientsCache = [], tunnels = [], locals = [], mcpIngressState = { ingress_id: "", bridges: [], tokens: {} };
 let connectionAbort = null, connectionSeen = 0, lastRelaySeq = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
 let consoleStreamReady = false, consoleEpoch = 0, consoleSections = {};
-let selected = "", offset = 0, logFlight = null, autoScroll = true, sseAbort = null;
+let selected = "", offset = 0, logFlight = null, logDrained = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
 let expandedAgents = new Set(), agentFoldOpen = false;
@@ -207,7 +207,7 @@ function syncActiveNodeChrome() {
 }
 
 function resetTaskView(){
-  stopJobSSE();selected="";offset=0;lastRPCView="";
+  stopJobSSE();selected="";offset=0;logDrained=false;lastRPCView="";
   $("detail").hidden=true;$("output").textContent="";$("term-stdin-input").value="";
   jobs=[];workspaces=[];renderWorkspaces();renderJobs();updateActivityBadge();
   if(activeNode==="local"&&consoleStreamReady)applyTaskProjection(consoleSections.workspaces,consoleSections.jobs);
@@ -239,7 +239,7 @@ function logout() {
   rememberToken("");
   clientsCache=[];tunnels=[];locals=[];mcpIngressState={ingress_id:"",bridges:[],tokens:{}};
   fleetNodes=[];routedDevices=[];relayGroups={};topologyErrors={};sshHosts=[];nodeTelemetry={};nodeTelemetryLoading.clear();
-  configuredRelay="";embeddedRelay=null;relayStatus=null;deviceSelection="local";runtimeInfo=null;lastMetaFetch=0;
+  configuredRelay="";embeddedRelay=null;relayStatus=null;deviceSelection="local";lastMetaFetch=0;
   capData=null;skillData=[];sharedMCP=[];capEpoch++;oauthDrafts.clear();expandedAgents.clear();mcpProbes.clear();
   lastRelaySeq=0;humanGateState={paused:false,stopped:false};
   for(const id of ["job-list","workspace-cards","agents-wired","agents-unwired","device-tree","node-cards","gateway-cards","routed-device-detail","output","rpc-result"])$(id)?.replaceChildren();
@@ -250,7 +250,7 @@ function logout() {
   resetWorkspaceEditor();
   if ($("node-editor-card").open) $("node-editor-card").close();
   stopJobSSE();
-  token = ""; me = null; activeNode = "local"; selected = ""; offset = 0;
+  token = ""; me = null; activeNode = "local"; selected = ""; offset = 0; logDrained=false;
   $("detail").hidden = true;
   $("console").hidden = true;
   $("login").hidden = false;
@@ -1133,19 +1133,29 @@ $("nearby-pair-form")?.addEventListener("submit", async e => {
   } catch (err) { result.textContent=err.message; } finally {b.disabled=false;}
 });
 
-async function refreshFleet(withSSH = false) {
-  const session=api.stamp(),revision=api.revision();
-  const tasks = [api("/topology")];
-  if (withSSH && me?.admin) { tasks.push(api("/ssh-hosts")); api("/nearby").then(v=>{if(api.stamp()===session&&me?.admin)renderNearbySetting(v);}).catch(() => {}); }
-  const [tr, sr] = await Promise.allSettled(tasks);
-  if(api.stamp()!==session||api.revision()!==revision||!me)return;
-  if (tr.status === "fulfilled") applyTopology(tr.value);
-  if (sr && sr.status === "fulfilled") sshHosts = sr.value || [];
-  populateNodeSelects();
-  populateDeviceVia();
-  renderSSHHostCandidates();
-  renderNodesMatrix(false);
-  checkPendingInviteOnline();
+let topologyFlight=null;
+function refreshTopology(){
+  const session=api.stamp(),revision=api.revision(),key=JSON.stringify([session,revision]);
+  if(topologyFlight?.key===key)return topologyFlight.promise;
+  const promise=api("/topology").then(snap=>{
+    if(api.stamp()!==session||api.revision()!==revision||!me)return;
+    applyTopology(snap);populateNodeSelects();renderNodesMatrix(false);
+    if(wizardDialog.open){populateDeviceVia();renderSSHHostCandidates();}
+    checkPendingInviteOnline();
+    if(me.admin)renderClients(clientsCache,false);
+  }).finally(()=>{if(topologyFlight?.promise===promise)topologyFlight=null;});
+  topologyFlight={key,promise};return promise;
+}
+async function refreshFleet(withSSH=false){
+  const tasks=[refreshTopology()];
+  if(withSSH&&me?.admin){
+    const session=api.stamp(),revision=api.revision();
+    const valid=()=>api.stamp()===session&&api.revision()===revision&&me?.admin;
+    tasks.push(api("/ssh-hosts").then(v=>{if(valid()){sshHosts=v||[];if(wizardDialog.open)renderSSHHostCandidates();}}));
+    tasks.push(api("/nearby").then(v=>{if(valid())renderNearbySetting(v);}));
+  }
+  const [result]=await Promise.allSettled(tasks);
+  if(result.status==="rejected")throw result.reason;
 }
 $("refresh-nodes-btn").onclick = () => refreshFleet(true).then(() => toast("已刷新设备拓扑")).catch(showError);
 
@@ -1781,8 +1791,6 @@ function commandLabel(j) {
 
 function renderJobs() {
   const activeJobs = jobs.filter(active);
-  const activeSessions = activeJobs.filter(j => j.persistent);
- const rpcActive=activeJobs.filter(j=>j.mode==="mcp").length;
   $("badge-jobs").textContent = activeJobs.length || jobs.length;
 
   const q = $("job-search").value.trim().toLowerCase();
@@ -1877,13 +1885,14 @@ function applyStreamChunk(v) {
     if (autoScroll) $("output").scrollTop = $("output").scrollHeight;
   }
   offset = v.next_cursor ?? v.offset ?? offset;
+  logDrained=!isRunning&&v.more===false;
   $("log-note").textContent = j.truncated
     ? "较早日志已按容量上限截断。"
     : ("SSE 实时流游标 " + offset + " B · 视图: " + activeStreamFilter);
 }
 
 function resumeJobStream(){
-  if(!selected||sseAbort||currentPanel!=="jobs"||document.hidden||selected.startsWith("mcpjob-"))return;
+  if(!selected||logDrained||sseAbort||currentPanel!=="jobs"||document.hidden||selected.startsWith("mcpjob-"))return;
   const cur=jobs.find(j=>j.id===selected);
   if(!cur||active(cur))startJobSSE(selected);
   else loadLog().catch(()=>{});
@@ -1909,7 +1918,7 @@ async function startJobSSE(id) {
       try{applyStreamChunk(JSON.parse(frame.data));}catch{}
     }
   } catch {
-    if (!ctrl.signal.aborted) await loadLog().catch(() => {});
+    if(sseAbort===ctrl&&!ctrl.signal.aborted){sseAbort=null;await loadLog().catch(()=>{});}
   } finally {
     if (sseAbort === ctrl) sseAbort = null;
   }
@@ -1917,8 +1926,10 @@ async function startJobSSE(id) {
 
 async function openJob(id) {
   stopJobSSE();
+  selected=""; // navigation must not resume the previous task
   panel("jobs");
   selected = id;
+  logDrained=false;
  lastRPCView="";
   offset = 0;
   $("output").textContent = "";
@@ -1928,7 +1939,7 @@ async function openJob(id) {
   await loadLog();
   if(!jobView.valid(stamp)||selected!==id||currentPanel!=="jobs"||document.hidden)return;
   const cur = jobs.find(j => j.id === id);
- if(!id.startsWith("mcpjob-")&&(!cur || active(cur))) startJobSSE(id);
+ if(!logDrained&&!id.startsWith("mcpjob-")&&(!cur || active(cur))) startJobSSE(id);
   if (!$("term-input-form").hidden) $("term-stdin-input").focus();
 }
 
@@ -1964,10 +1975,10 @@ $("rpc-cancel").onclick=async()=>{
  try{await api(nodePath("/jobs/"+encodeURIComponent(selected)+"/stop"),"POST");await loadLog();await refresh()}catch(e){showError(e)}
 };
 function loadLog(){
-  if(!selected)return Promise.resolve();
-  const id=selected,stamp=jobView.current(),target=activeNode,filter=activeStreamFilter,session=api.stamp();
-  const valid=()=>jobView.valid(stamp)&&selected===id&&activeNode===target&&activeStreamFilter===filter&&api.stamp()===session;
-  const key=JSON.stringify([stamp,id,target,filter,offset,session]);
+  if(!selected||logDrained||sseAbort)return Promise.resolve();
+  const id=selected,stamp=jobView.current(),target=activeNode,filter=activeStreamFilter,session=api.stamp(),cursor=offset;
+  const valid=()=>jobView.valid(stamp)&&selected===id&&activeNode===target&&activeStreamFilter===filter&&api.stamp()===session&&offset===cursor;
+  const key=JSON.stringify([stamp,id,target,filter,cursor,session]);
   if(logFlight?.key===key)return logFlight.promise;
   const promise=(async()=>{
     if(id.startsWith("mcpjob-")){
@@ -1975,7 +1986,7 @@ function loadLog(){
       if(valid())applyRPCResult(v);return;
     }
     $("rpc-result").hidden=true;$("rpc-cancel").hidden=true;$("output").hidden=false;$("stream-filter-tabs").hidden=false;$("toggle-autoscroll").hidden=false;
-    const v=await api(nodePath("/jobs/"+encodeURIComponent(id)+"/logs?offset="+offset+"&stream="+filter));
+    const v=await api(nodePath("/jobs/"+encodeURIComponent(id)+"/logs?offset="+cursor+"&stream="+filter));
     if(valid())applyStreamChunk(v);
   })().finally(()=>{if(logFlight?.promise===promise)logFlight=null;});
   logFlight={key,promise};return promise;
@@ -1986,7 +1997,7 @@ for (const b of document.querySelectorAll("#stream-filter-tabs .seg")) {
     activeStreamFilter = b.dataset.stream;
     for (const x of document.querySelectorAll("#stream-filter-tabs .seg")) x.classList.toggle("active", x === b);
     stopJobSSE();
-    offset = 0;
+    offset = 0;logDrained=false;
     $("output").textContent = "";
     const stamp=jobView.current();
     loadLog().then(() => { if(jobView.valid(stamp))resumeJobStream(); }).catch(showError);
@@ -2869,7 +2880,6 @@ function paintConnections() {
     : "未检测到 tunnel-client（brew install openai/tools/tunnel-client）。";
   $("client-submit").disabled = clientSubmitting || (provider === "chatgpt" && !tunnelAvailable);
   const activeClients = clientsCache.filter(c => !c.revoked);
-  const onlineSessions = (localStale?0:locals.filter(l => ["connected", "running"].includes(l.state)).length) + (tunnelStale?0:tunnels.filter(t => t.state === "ready").length);
   $("badge-clients").textContent = activeClients.length;
   renderClients(clientsCache,false);
   if(paints.changed("tunnel-detail",[detailName,tunnels,locals,tunnelStale,localStale]))renderTunnelDetail();
@@ -3046,24 +3056,11 @@ function applyConsoleSections(sections){
   if(sections.gate&&(first||!sameProjection(humanGateState,sections.gate))){humanGateState=sections.gate;renderHumanGate();}
 }
 
-let metaRefreshFlight=null;
 function refreshMeta(force=false){
-  const key=JSON.stringify([api.stamp(),api.revision(),activeNode]);
-  if(metaRefreshFlight?.key===key)return metaRefreshFlight.promise;
-  if(!force&&Date.now()-lastMetaFetch<=8000)return Promise.resolve();
+  if(!force&&Date.now()-lastMetaFetch<=8000)return topologyFlight?.promise||Promise.resolve();
   lastMetaFetch=Date.now();
-  const sessionToken=token,target=activeNode,session=api.stamp(),revision=api.revision();
   if(me?.admin){refreshClients(false).catch(showError);refreshBrowserConsole();refreshUpdateStatus();}
-  const flight=Promise.allSettled([api(nodePath("/runtime")),api("/topology")]).then(([rtRes,topRes])=>{
-    if(token!==sessionToken||api.stamp()!==session||api.revision()!==revision||activeNode!==target||!me)return;
-    if(rtRes.status==="fulfilled")runtimeInfo=rtRes.value;
-    if(topRes.status==="fulfilled"){
-      applyTopology(topRes.value);
-      populateNodeSelects();renderNodesMatrix(false);checkPendingInviteOnline();
-      if(me?.admin)renderClients(clientsCache,false);
-    }
-  }).finally(()=>{if(metaRefreshFlight?.promise===flight)metaRefreshFlight=null;});
-  metaRefreshFlight={key,promise:flight};return flight;
+  return refreshTopology().catch(()=>{});
 }
 async function refresh(forceMeta = false) {
   const sessionToken=token,target=activeNode,epoch=consoleEpoch,session=api.stamp(),revision=api.revision();
@@ -3097,7 +3094,7 @@ setInterval(() => {
 
 /* ==================== LIBRARY: MCP SERVERS, SKILLS & CUA GRANTS ==================== */
 let capData = null, capEpoch = 0, libTab = "mcp", skillData = [], skillPending = null, sharedMCP = [], mcpEditing = null;
-const capExpanded = new Set(), skillExpanded = new Set(), mcpExpanded = new Set(), mcpProbes = new Map(), oauthDrafts = new Map();
+const skillExpanded = new Set(), mcpExpanded = new Set(), mcpProbes = new Map(), oauthDrafts = new Map();
 
 function capButton(label, fn) {
   const b = node("button", label, "secondary");

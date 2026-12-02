@@ -29,9 +29,9 @@ export function brandIcon(src, { tile = false, mono = false, fallbackSvg = "" } 
   return wrap;
 }
 
-export const active = j => ["starting", "running"].includes(j.state);
+export const active = j => ["starting", "running", "waiting_for_human"].includes(j.state);
 export const stateLabel = s => ({
-  starting: "启动中", running: "运行中", succeeded: "已完成",
+  starting: "启动中", running: "运行中", waiting_for_human: "等待人工回复", succeeded: "已完成",
   failed: "非零退出", cancelled: "已终止", timed_out: "已超时", lost: "已失联", interrupted:"已中断（远端结果未知）"
 }[s] || s);
 
