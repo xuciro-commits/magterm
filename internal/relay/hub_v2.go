@@ -157,7 +157,6 @@ func (h *Hub) markAgentRevoked(ctrlPub, nodeID string) {
 		}
 	}
 	m[nodeID] = time.Now().Unix()
-	h.bumpV2RevLocked()
 }
 
 func (h *Hub) popAgentRevoked(ctrlPub, nodeID string) bool {
@@ -346,8 +345,8 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 		}
 		h.markAgentRevoked(ctrlPub, target)
 		if ag, ok := h.getAgent(ctrlPub, target); ok {
-			_ = ag.send(AgentControlMsg{Type: "revoke", Ts: time.Now().UnixMilli()})
 			h.unregisterAgent(ctrlPub, target, ag)
+			_ = ag.send(AgentControlMsg{Type: "revoke", Ts: time.Now().UnixMilli()})
 			_ = ag.conn.Close()
 		}
 		w.Header().Set("Content-Type", "application/json")
