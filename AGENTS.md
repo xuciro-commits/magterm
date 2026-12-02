@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Magterm 是个人 AI 执行网关。产品设计见 [design.md](docs/design.md)，远端网关见 [gateway-routing.md](docs/gateway-routing.md)，验收见 [roadmap.md](docs/roadmap.md)，使用见 [README](README.md)，正式发版见 [发布规范](docs/releases/README.md)。
+Magterm 是个人 AI 执行网关。产品设计见 [design.md](docs/design.md)，架构演进与验收归档见 [roadmap.md](docs/roadmap.md)，使用见 [README](README.md)，正式发版见 [发布规范](docs/releases/README.md)。
 
 ## 开工
 
