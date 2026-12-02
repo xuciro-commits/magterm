@@ -203,9 +203,9 @@ func (s *Store) SetCompatibilityReport(p Principal, v CompatibilityReport) error
 	return tx.Commit()
 }
 
-// Re-read the actor's effective node/workspace grants immediately before a
-// queued broker call. A deleted or revoked identity must not resume a lease.
-func (s *Store) CurrentCapabilityPrincipal(p Principal) (Principal, error) {
+// CurrentPrincipal refreshes authenticated client grants; owner-authenticated
+// delegated principals carry the already narrowed transport scope.
+func (s *Store) CurrentPrincipal(p Principal) (Principal, error) {
 	if p.Admin {
 		return p, nil
 	}

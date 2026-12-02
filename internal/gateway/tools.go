@@ -222,7 +222,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		p := p
 		dispatchStart := time.Now()
 		if !p.Admin {
-			fresh, e := s.CurrentCapabilityPrincipal(p)
+			fresh, e := s.CurrentPrincipal(p)
 			if e != nil {
 				return ToolReply{}, e
 			}

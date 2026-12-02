@@ -37,6 +37,17 @@ func WithEffect(err error, e Effect) error {
 	}
 	return &effectError{e, err}
 }
+
+// AfterDispatchError describes the original accepted launch, not a later
+// failed receipt read. A read denied with effect=none cannot prove that the
+// already accepted launch had no side effects. Preserve the error chain.
+func AfterDispatchError(err error) error {
+	if err == nil || ErrorEffect(err) == EffectUnknown {
+		return err
+	}
+	return &effectError{EffectUnknown, err}
+}
+
 func (s *Store) markDispatched(id string) (bool, error) {
 	// Persist uncertainty BEFORE crossing the process/SSH dispatch boundary.
 	// A crash between this write and launch is conservatively unknown.

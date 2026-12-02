@@ -270,7 +270,7 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 	// Every non-admin lookup checks live identity; never rely on a session's
 	// old grant after revocation. Built-in guidance grants no execution rights.
 	if !p.Admin {
-		if _, e := s.CurrentCapabilityPrincipal(p); e != nil {
+		if _, e := s.CurrentPrincipal(p); e != nil {
 			return nil, e
 		}
 	}
@@ -385,7 +385,7 @@ func (s *Store) DeleteSkill(p Principal, id string) error {
 }
 func (s *Store) ReadSkillFile(p Principal, uri string) (SkillFile, error) {
 	if !p.Admin {
-		if _, e := s.CurrentCapabilityPrincipal(p); e != nil {
+		if _, e := s.CurrentPrincipal(p); e != nil {
 			return SkillFile{}, e
 		}
 	}

@@ -16,7 +16,7 @@ const delegatedActorHeader = "X-Magterm-Execution-Actor"
 const delegatedPTYHeader = "X-Magterm-Execution-PTY"
 
 func executionDelegate(s *engine.Store, p engine.Principal) (string, error) {
-	if p.Admin && !p.Delegated {
+	if p.IsOwner() {
 		return "", nil
 	}
 	if p.Delegated {
@@ -35,7 +35,7 @@ func executionDelegate(s *engine.Store, p engine.Principal) (string, error) {
 	return "delegate-" + hex.EncodeToString(h[:]), nil
 }
 func delegatedPrincipal(owner engine.Principal, actor, pty, node string) (engine.Principal, error) {
-	if !owner.Admin || owner.Delegated || !strings.HasPrefix(actor, "delegate-") || len(actor) != 73 {
+	if !owner.IsOwner() || !strings.HasPrefix(actor, "delegate-") || len(actor) != 73 {
 		return engine.Principal{}, engine.ErrDenied
 	}
 	if _, e := hex.DecodeString(strings.TrimPrefix(actor, "delegate-")); e != nil {

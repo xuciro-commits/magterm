@@ -30,13 +30,15 @@ function launchArgs(a,pers){
  }
  const env=a.env||{};
  if(typeof env!=="object"||Array.isArray(env)||Object.entries(env).some(([k,v])=>typeof v!=="string"||k.includes("\0")||v.includes("\0")))throw startError("invalid env");
- const fingerprint=crypto.createHash("sha256").update(JSON.stringify([pers,a.workspace||"remote",a.command||"",a.argv??null,argv,cwd,Object.entries(env).sort(),input.toString("base64"),!!a.keep_stdin,!!a.pty,a.timeout_s??null,a.cols??null,a.rows??null])).digest("hex");
+ const fingerprint=crypto.createHash("sha256").update(JSON.stringify([pers,a.workspace||"remote",a.command||"",a.argv??null,argv,cwd,Object.entries(env).sort(),input.toString("base64"),!!a.keep_stdin,!!a.pty,a.timeout_s??(a.background||a.keep_stdin?0:null),a.cols??null,a.rows??null])).digest("hex");
  return {argv,cwd,input,env,fingerprint};
 }
 function startOnce(a,pers,actor){
- const raw=a.request_id||"";
- if(typeof raw!=="string"||Buffer.byteLength(raw)>128||Array.from(raw).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))throw startError("invalid request_id");
- const rid=raw.trim()?actor+"|"+raw.trim():"";let launch;try{launch=launchArgs(a,pers);}catch(e){throw startError(e.message);}
+ const raw=a.request_id??"";
+ if(typeof raw!=="string")throw startError("invalid request_id");
+ const key=raw.trim();
+ if(Buffer.byteLength(key)>128||Array.from(key).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))throw startError("invalid request_id");
+ const rid=key?actor+"|"+key:"";let launch;try{launch=launchArgs(a,pers);}catch(e){throw startError(e.message);}
  if(rid&&REQUESTS.has(rid)){
   const old=REQUESTS.get(rid);
   if(old.fingerprint!==launch.fingerprint)throw startError("request_id reused with different launch intent");

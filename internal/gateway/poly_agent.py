@@ -72,7 +72,7 @@ def launch_args(args,persistent):
  if inp and args.get("stdin_base64"): raise StartError("choose stdin or stdin_base64","none")
  if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"],validate=True)
  else: inp=inp.encode()
- fp=hashlib.sha256(json.dumps([persistent,use_pty,args.get("workspace") or "remote",cmd,args.get("argv"),cwd,argv,env,base64.b64encode(inp).decode(),bool(args.get("keep_stdin")),args.get("timeout_s"),args.get("cols"),args.get("rows")],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+ fp=hashlib.sha256(json.dumps([persistent,use_pty,args.get("workspace") or "remote",cmd,args.get("argv"),cwd,argv,env,base64.b64encode(inp).decode(),bool(args.get("keep_stdin")),args.get("timeout_s",0 if args.get("background") or args.get("keep_stdin") else None),args.get("cols"),args.get("rows")],sort_keys=True,separators=(",",":")).encode()).hexdigest()
  return cwd,use_pty,env,argv,inp,fp
 
 def start_job(args,persistent,launch,actor):
@@ -121,9 +121,12 @@ class StartError(Exception):
  def __init__(self,text,effect): super().__init__(text); self.effect=effect
 
 def start_once(args,persistent=False,actor="owner"):
- rid=args.get("request_id") or ""
- if not isinstance(rid,str) or len(rid.encode())>128 or any(ord(c)<32 or ord(c)==127 for c in rid): raise StartError("invalid request_id","none")
- rid=actor+"|"+rid.strip() if rid.strip() else ""
+ rid=args.get("request_id")
+ if rid is None: rid=""
+ if not isinstance(rid,str): raise StartError("invalid request_id","none")
+ rid=rid.strip()
+ if len(rid.encode())>128 or any(ord(c)<32 or ord(c)==127 for c in rid): raise StartError("invalid request_id","none")
+ rid=actor+"|"+rid if rid else ""
  try: launch=launch_args(args,persistent)
  except Exception as e: raise StartError(str(e),"none")
  fp=launch[-1]

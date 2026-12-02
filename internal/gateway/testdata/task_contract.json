@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "cases": [
+    {"name":"first launch", "tool":"exec","args":{"command":"printf x >> {{marker}}","request_id":" \tcontract-once\n"},"expect":"new"},
+    {"name":"same launch, different wait", "tool":"exec","args":{"command":"printf x >> {{marker}}","request_id":"contract-once","yield_ms":1200},"expect":"same"},
+    {"name":"different command", "tool":"exec","args":{"command":"printf y >> {{marker}}","request_id":"contract-once"},"expect":"none"},
+    {"name":"different primitive", "tool":"session","args":{"action":"open","command":"pwd","request_id":"contract-once"},"expect":"none"},
+    {"name":"bad input before launch", "tool":"exec","args":{"command":"printf z >> {{marker}}","stdin_base64":"!bad!","request_id":"contract-bad"},"expect":"none"},
+    {"name":"corrected prelaunch failure", "tool":"exec","args":{"command":"printf r >> {{marker}}","request_id":"contract-bad"},"expect":"new"},
+    {"name":"control character in key", "tool":"exec","args":{"command":"printf z >> {{marker}}","request_id":"bad\nkey"},"expect":"none"}
+  ],
+  "marker": "xr"
+}

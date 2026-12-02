@@ -131,6 +131,7 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	}
 
 	assertNativeConnectionReuse(t, ctx, ctrlStore, n)
+	assertTaskContract(t, ctx, ctrlStore, n.Name, "remote")
 
 	// Execute real command across double-NAT E2EE Relay
 	rep, err := Local(ctrlStore, engine.Admin)(ctx, "exec", json.RawMessage(`{"node":"home-mac","command":"printf hello-e2ee-home"}`))

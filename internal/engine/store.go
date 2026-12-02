@@ -840,10 +840,10 @@ func (s *Store) Job(p Principal, id string) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	if !p.AllowsNode(j.Node) || (p.Delegated && j.Actor != p.Name) {
+	if !p.AllowsNode(j.Node) || (p.Delegated && !p.OwnsTask(j.Actor, j.Node)) {
 		return Job{}, ErrDenied
 	}
-	if !p.Admin && !p.Allows(j.Spec.Workspace) {
+	if !p.AllowsProcessTask(j.Actor, j.Node, j.Spec.Workspace) {
 		return Job{}, ErrNotFound
 	}
 	return j, nil

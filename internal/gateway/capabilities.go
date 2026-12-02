@@ -579,7 +579,7 @@ func cuaNodeAccess(s *engine.Store, p engine.Principal, node string) error {
 	if node == "" {
 		node = "local"
 	}
-	fresh, e := s.CurrentCapabilityPrincipal(p)
+	fresh, e := s.CurrentPrincipal(p)
 	if e != nil {
 		return e
 	}
@@ -961,10 +961,7 @@ func invokeHumanCapability(ctx context.Context, s *engine.Store, p engine.Princi
 	if !v.Background {
 		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
 	}
-	if waited, wErr := s.WaitMCPJob(ctx, p, j.ID, wait); wErr == nil {
-		j = waited
-	}
-	rep, err := mcpJobReply(s, p, j, 0)
+	rep, err := awaitRPCLaunch(ctx, s, p, j, wait)
 	if err != nil {
 		return ToolReply{}, err
 	}
@@ -1055,7 +1052,7 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 			cleanArgs[k] = val
 		}
 	}
-	fingerprint := resourceHash([]any{"cua-driver", node, v.Operation, cleanArgs, timeout})
+	fingerprint := engine.InvocationFingerprint([]any{"cua-driver", node, v.Operation, cleanArgs, timeout})
 	j, _, e := s.StartMCPJob(p, cfg, v.Operation, reqID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
 		if remoteDaemon {
 			if err := authorize(); err != nil {
@@ -1195,7 +1192,7 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 		return raw, failed, err
 	})
 	if e != nil {
-		if strings.Contains(e.Error(), "request id reused") || errors.Is(e, engine.ErrDenied) || errors.Is(e, engine.ErrCapacity) {
+		if errors.Is(e, engine.ErrRequestConflict) || errors.Is(e, engine.ErrDenied) || errors.Is(e, engine.ErrCapacity) {
 			return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
 		}
 		return ToolReply{}, e
@@ -1204,26 +1201,9 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 	if !v.Background {
 		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
 	}
-	waited, wErr := s.WaitMCPJob(ctx, p, j.ID, wait)
-	if wErr != nil {
-		if cur, gErr := s.MCPJob(p, j.ID); gErr == nil {
-			if rep, rErr := mcpJobReply(s, p, cur, 0); rErr == nil {
-				rep.Effect = engine.EffectUnknown
-				if rep.Structured != nil {
-					rep.Structured["effect"] = string(engine.EffectUnknown)
-				}
-				if node != "local" {
-					rep.Text = attachNodeHeader(rep.Text, node)
-				}
-				return rep, nil
-			}
-		}
-		return ToolReply{}, engine.WithEffect(fmt.Errorf("%w (job=%s)", wErr, j.ID), engine.EffectUnknown)
-	}
-	j = waited
-	rep, e := mcpJobReply(s, p, j, 0)
+	rep, e := awaitRPCLaunch(ctx, s, p, j, wait)
 	if e != nil {
-		return ToolReply{}, engine.WithEffect(e, engine.EffectUnknown)
+		return ToolReply{}, e
 	}
 	if node != "local" {
 		rep.Text = attachNodeHeader(rep.Text, node)

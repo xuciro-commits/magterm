@@ -299,6 +299,7 @@ func TestRelayOnlyPortPreview(t *testing.T) {
 		}
 	}
 	assertNativeConnectionReuse(t, ctx, ctrl, n)
+	assertTaskContract(t, ctx, ctrl, n.Name, "remote")
 	assertPortPreview(t, ctrl, n.Name)
 }
 

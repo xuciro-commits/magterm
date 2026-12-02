@@ -34,7 +34,7 @@ func (a mcpHTTPAuth) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func mcpServerAccess(s *engine.Store, p engine.Principal, id string) (engine.MCPServer, error) {
-	fresh, e := s.CurrentCapabilityPrincipal(p)
+	fresh, e := s.CurrentPrincipal(p)
 	if e != nil {
 		return engine.MCPServer{}, e
 	}
@@ -233,7 +233,7 @@ func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, 
 		}
 		return nil
 	}
-	fingerprint := resourceHash([]any{cfg.ID, cfg.Revision, node, v.Operation, v.Arguments, timeout})
+	fingerprint := engine.InvocationFingerprint([]any{cfg.ID, cfg.Revision, node, v.Operation, v.Arguments, timeout})
 	started := time.Now()
 	j, _, e := s.StartMCPJob(p, cfg, v.Operation, v.RequestID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
 		var raw []byte
@@ -271,20 +271,16 @@ func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, 
 	if !v.Background {
 		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
 	}
-	j, e = s.WaitMCPJob(ctx, p, j.ID, wait)
-	if e != nil {
-		return ToolReply{}, e
-	}
-	return mcpJobReply(s, p, j, 0)
+	return awaitRPCLaunch(ctx, s, p, j, wait)
 }
 func rpcJobAuthorized(s *engine.Store, p engine.Principal, j engine.MCPJob) bool {
 	if j.Capability == "human" {
-		fresh, e := s.CurrentCapabilityPrincipal(p)
-		return e == nil && fresh.AllowsNode(j.Node) && ((fresh.Admin && !fresh.Delegated) || j.Actor == fresh.Name)
+		fresh, e := s.CurrentPrincipal(p)
+		return e == nil && fresh.OwnsTask(j.Actor, j.Node)
 	}
 	if j.Capability == "cua-driver" {
-		fresh, e := s.CurrentCapabilityPrincipal(p)
-		if e != nil || ((!fresh.Admin || fresh.Delegated) && j.Actor != fresh.Name) {
+		fresh, e := s.CurrentPrincipal(p)
+		if e != nil || !fresh.OwnsTask(j.Actor, j.Node) {
 			return false
 		}
 		return cuaNodeAccess(s, p, j.Node) == nil
@@ -531,7 +527,31 @@ func (s Server) registerMCPServers(mux *http.ServeMux) {
 	}))
 }
 
-func resourceHash(v any) string {
-	b, _ := json.Marshal(v)
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(b))
+// Wait cancellation is not launch cancellation. Return the known handle
+// while the caller is still authorized; never discard or replay the launch.
+func awaitRPCLaunch(ctx context.Context, s *engine.Store, p engine.Principal, j engine.MCPJob, wait int) (ToolReply, error) {
+	current, e := s.WaitMCPJob(ctx, p, j.ID, wait)
+	if e != nil {
+		cur, readErr := s.MCPJob(p, j.ID)
+		if readErr != nil || !rpcJobAuthorized(s, p, cur) {
+			return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", e, j.ID))
+		}
+		rep, replyErr := mcpJobReply(s, p, cur, 0)
+		if replyErr != nil {
+			return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", replyErr, j.ID))
+		}
+		if j.Capability == "human" {
+			return rep, nil
+		}
+		rep.Effect = engine.EffectUnknown
+		if rep.Structured != nil {
+			rep.Structured["effect"] = string(engine.EffectUnknown)
+		}
+		return rep, nil
+	}
+	rep, e := mcpJobReply(s, p, current, 0)
+	if e != nil {
+		return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", e, j.ID))
+	}
+	return rep, nil
 }

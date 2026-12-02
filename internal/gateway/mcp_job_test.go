@@ -150,6 +150,42 @@ func TestLibraryMCPJobs(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("HTTP request not cancelled")
 	}
+	// Cancellation of the request waiting for an accepted launch must not
+	// discard its ID or cancel/restart the downstream invocation.
+	req.RequestID = "receipt-wait-cancel"
+	req.Background = false
+	waitCtx, stopWait := context.WithCancel(ctx)
+	waitDone := make(chan struct{})
+	var interrupted ToolReply
+	var interruptedErr error
+	go func() {
+		defer close(waitDone)
+		raw, _ := json.Marshal(req)
+		interrupted, interruptedErr = d(waitCtx, "exec", raw)
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stopWait()
+	<-waitDone
+	if interruptedErr != nil || interrupted.Effect != engine.EffectUnknown || interrupted.Structured["job"] == nil {
+		t.Fatalf("missing accepted RPC receipt: %+v %v", interrupted, interruptedErr)
+	}
+	waitID := interrupted.Structured["job"].(string)
+	if j, e := s.MCPJob(p, waitID); e != nil || !j.Active() {
+		t.Fatalf("accepted RPC lost: %+v %v", j, e)
+	}
+	if _, e = call(d, "io", IOArgs{ID: waitID, Signal: "SIGINT"}); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("RPC cancellation not propagated")
+	}
+	req.Background = true
 	req.RequestID = "deadline"
 	req.TimeoutS = new(int)
 	*req.TimeoutS = 1

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -203,12 +202,12 @@ func normalizeHumanAskSpec(spec HumanAskSpec) (HumanAskSpec, string, error) {
 	}
 	spec.RequestID = reqID
 	rawChoices, _ := json.Marshal(spec.Choices)
-	fp := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%s", spec.Node, spec.Kind, spec.Prompt, spec.AllowInput, string(rawChoices)))))
+	fp := "sha256:" + taskHash([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%s", spec.Node, spec.Kind, spec.Prompt, spec.AllowInput, string(rawChoices))))
 	return spec, fp, nil
 }
 
 func (s *Store) StartHumanAsk(p Principal, spec HumanAskSpec) (MCPJob, HumanAskRecord, bool, error) {
-	fresh, err := s.CurrentCapabilityPrincipal(p)
+	fresh, err := s.CurrentPrincipal(p)
 	if err != nil {
 		return MCPJob{}, HumanAskRecord{}, false, WithEffect(err, EffectNone)
 	}
@@ -218,9 +217,6 @@ func (s *Store) StartHumanAsk(p Principal, spec HumanAskSpec) (MCPJob, HumanAskR
 	}
 	if !fresh.AllowsNode(spec.Node) {
 		return MCPJob{}, HumanAskRecord{}, false, WithEffect(ErrDenied, EffectNone)
-	}
-	if len(spec.RequestID) > 256 {
-		return MCPJob{}, HumanAskRecord{}, false, WithEffect(errors.New("invalid request id"), EffectNone)
 	}
 	if err := s.ExpireStaleHumanAsks(); err != nil {
 		return MCPJob{}, HumanAskRecord{}, false, err
@@ -234,48 +230,55 @@ func (s *Store) StartHumanAsk(p Principal, spec HumanAskSpec) (MCPJob, HumanAskR
 	}
 
 	actor := fresh.Name
-	if fresh.Admin && !fresh.Delegated {
+	if fresh.IsOwner() {
 		actor = "admin"
 	}
 
 	// 1. Exact RequestID idempotency check (covers waiting_for_human, succeeded, cancelled, timed_out)
 	if spec.RequestID != "" {
-		var existingID, oldFP string
-		qErr := s.DB.QueryRow("SELECT id,fingerprint FROM mcp_jobs WHERE actor=? AND request_id=?", actor, spec.RequestID).Scan(&existingID, &oldFP)
-		if errors.Is(qErr, sql.ErrNoRows) && fresh.Name != "" && fresh.Name != actor {
-			qErr = s.DB.QueryRow("SELECT id,fingerprint FROM mcp_jobs WHERE actor=? AND request_id=?", fresh.Name, spec.RequestID).Scan(&existingID, &oldFP)
+		existingID, e := lookupRequest(s.DB, rpcRequests, actor, spec.RequestID, fp)
+		if e == nil && existingID == "" && fresh.Name != "" && fresh.Name != actor {
+			existingID, e = lookupRequest(s.DB, rpcRequests, fresh.Name, spec.RequestID, fp)
 		}
-		if qErr == nil {
-			if oldFP != fp {
-				return MCPJob{}, HumanAskRecord{}, false, WithEffect(errors.New("request id reused with different human ask payload"), EffectNone)
-			}
-			j, jErr := s.MCPJob(fresh, existingID)
-			if jErr != nil {
-				return MCPJob{}, HumanAskRecord{}, false, jErr
-			}
-			rec, rErr := s.GetHumanAsk(existingID)
-			return j, rec, true, rErr
+		if e != nil {
+			return MCPJob{}, HumanAskRecord{}, false, WithEffect(e, EffectNone)
 		}
-		if !errors.Is(qErr, sql.ErrNoRows) {
-			return MCPJob{}, HumanAskRecord{}, false, qErr
+		if existingID != "" {
+			j, e := s.MCPJob(fresh, existingID)
+			if e != nil {
+				return MCPJob{}, HumanAskRecord{}, false, WithEffect(e, EffectUnknown)
+			}
+			rec, e := s.GetHumanAsk(existingID)
+			if e != nil {
+				return MCPJob{}, HumanAskRecord{}, false, WithEffect(e, EffectUnknown)
+			}
+			// The historical hash deliberately excludes TTL for same-question
+			// deduplication. Exact keyed replays must nevertheless bind the deadline.
+			if rec.ExpiresAt-rec.CreatedAt != int64(spec.TTLS)*1000 {
+				return MCPJob{}, HumanAskRecord{}, false, WithEffect(ErrRequestConflict, EffectNone)
+			}
+			return j, rec, true, nil
 		}
 	}
 
 	// 2. Same-actor, same-question open ask deduplication (no duplicate popup)
 	now := time.Now().UnixMilli()
-	var dupID string
-	dupErr := s.DB.QueryRow(`
+	if spec.RequestID == "" {
+		var dupID string
+		dupErr := s.DB.QueryRow(`
 SELECT j.id FROM mcp_jobs j
 JOIN human_asks a ON a.job_id = j.id
 WHERE j.actor=? AND j.state=? AND a.fingerprint=? AND a.expires_at > ?
 ORDER BY j.created DESC LIMIT 1`,
-		actor, StateWaitingForHuman, fp, now).Scan(&dupID)
-	if dupErr == nil && dupID != "" {
-		j, jErr := s.MCPJob(fresh, dupID)
-		if jErr == nil {
-			rec, rErr := s.GetHumanAsk(dupID)
-			return j, rec, true, rErr
+			actor, StateWaitingForHuman, fp, now).Scan(&dupID)
+		if dupErr == nil && dupID != "" {
+			j, jErr := s.MCPJob(fresh, dupID)
+			if jErr == nil {
+				rec, rErr := s.GetHumanAsk(dupID)
+				return j, rec, true, rErr
+			}
 		}
+
 	}
 
 	// 3. Enforce per-client cap of 3 open human asks

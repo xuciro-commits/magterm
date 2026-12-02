@@ -55,7 +55,7 @@ func (s *Store) RecoverMCPJobs() error {
 	return e
 }
 func (s *Store) MCPJob(p Principal, id string) (MCPJob, error) {
-	fresh, e := s.CurrentCapabilityPrincipal(p)
+	fresh, e := s.CurrentPrincipal(p)
 	if e != nil {
 		return MCPJob{}, e
 	}
@@ -63,19 +63,19 @@ func (s *Store) MCPJob(p Principal, id string) (MCPJob, error) {
 	if e != nil {
 		return j, e
 	}
-	if ((!fresh.Admin || fresh.Delegated) && j.Actor != fresh.Name) || !fresh.AllowsNode(j.Node) {
+	if !fresh.OwnsTask(j.Actor, j.Node) {
 		return MCPJob{}, ErrDenied
 	}
 	return j, nil
 }
 func (s *Store) MCPJobs(p Principal, node string, active bool, limit int) ([]MCPJob, error) {
-	fresh, e := s.CurrentCapabilityPrincipal(p)
+	fresh, e := s.CurrentPrincipal(p)
 	if e != nil {
 		return nil, e
 	}
 	q := "SELECT " + mcpJobCols + " FROM mcp_jobs WHERE 1=1"
 	var args []any
-	if !fresh.Admin || fresh.Delegated {
+	if !fresh.IsOwner() {
 		q += " AND actor=?"
 		args = append(args, fresh.Name)
 	}
@@ -116,22 +116,14 @@ func (s *Store) StartMCPJob(p Principal, cfg MCPServer, operation, requestID, fi
 	if e := authorize(); e != nil {
 		return MCPJob{}, false, e
 	}
-	if len(requestID) > 256 {
-		return MCPJob{}, false, errors.New("invalid request id")
+	if e := validateRPCRequestID(requestID); e != nil {
+		return MCPJob{}, false, WithEffect(e, EffectNone)
 	}
-	if requestID != "" {
-		var id, old string
-		e := s.DB.QueryRow("SELECT id,fingerprint FROM mcp_jobs WHERE actor=? AND request_id=?", p.Name, requestID).Scan(&id, &old)
-		if e == nil {
-			if old != fingerprint {
-				return MCPJob{}, false, errors.New("request id reused with different MCP invocation")
-			}
-			j, e := s.MCPJob(p, id)
-			return j, true, e
-		}
-		if !errors.Is(e, sql.ErrNoRows) {
-			return MCPJob{}, false, e
-		}
+	if id, e := lookupRequest(s.DB, rpcRequests, p.Name, requestID, fingerprint); e != nil {
+		return MCPJob{}, false, WithEffect(e, EffectNone)
+	} else if id != "" {
+		j, e := s.MCPJob(p, id)
+		return j, true, WithEffect(e, EffectUnknown)
 	}
 	if len(rt.running) >= MaxActive {
 		return MCPJob{}, false, ErrCapacity
