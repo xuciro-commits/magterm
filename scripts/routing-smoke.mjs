@@ -46,13 +46,14 @@ try {
   await page.locator("#login-form button").click();
   await page.locator('#console:not([hidden])').waitFor();
 
-  // 1. Navigate Devices -> 5-Step Wizard: Gateway -> Public Relay -> Embedded #pk_ Relay
+  // 1. Navigate Devices -> verify visible 3-color progress bars & used/total capacity + folded process scope
   await page.locator('.nav[data-panel="workspaces"]').click();
   assert.equal(await page.locator("#terminal-nodes").isVisible(), true);
-  // Resource telemetry must distinguish the gateway process from host load.
-  await page.locator(".telemetry-scope").filter({ hasText: "Magterm 内核 · 本进程" }).waitFor();
-  assert.match(await page.locator(".node-metrics-box").innerText(), /NPU 占用/);
-  assert.match(await page.locator(".node-metrics-box").innerText(), /常驻内存/);
+  await page.locator(".node-bar-track").first().waitFor();
+  const barBox = await page.locator(".node-bar-track").first().boundingBox();
+  assert.ok(barBox && barBox.height >= 4, "expected visible progress bar height >= 4px");
+  await page.locator(".device-metrics-details summary").click();
+  await page.locator(".telemetry-scope").filter({ hasText: "Magterm 后台自身占用" }).waitFor();
 
   await page.locator("#open-add-node").click();
   await page.locator('[data-device-role="gateway"]').click();
@@ -81,11 +82,9 @@ try {
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
   await page.locator("#cancel-node-edit").click();
 
-  // Nearby owner confirmation is opt-in, never a discovery-side grant.
-  await page.locator('#nearby-toggle[aria-pressed="false"]').waitFor();
-  await page.locator("#nearby-toggle").click();
-  await page.locator('#nearby-toggle[aria-pressed="true"]').waitFor();
+  // Opening Nearby Pairing auto-enables discovery without forcing a separate pre-toggle.
   await page.locator("#nearby-pair-open").click();
+  await page.locator("#nearby-offer-create:not([disabled])").waitFor();
   await page.locator("#nearby-offer-create").click();
   await page.locator("#nearby-offer-code:not([hidden])").waitFor();
   assert.match(await page.locator("#nearby-code-value").inputValue(), /^mtpair1_/);
@@ -93,8 +92,6 @@ try {
   await page.locator("#nearby-offer-code").waitFor({state:"hidden"});
   assert.equal(await page.locator("#nearby-code-value").inputValue(), "");
   await page.locator("#nearby-pair-close").click();
-  await page.locator("#nearby-toggle").click();
-  await page.locator('#nearby-toggle[aria-pressed="false"]').waitFor();
 
 
   // 3. Northbound Agent <-> Gateway Bridge: 1-click Remote MCP over Relay & Embedded HTTPS
@@ -108,7 +105,7 @@ try {
   await page.locator("#agent-fold-btn").click();
   const remoteRow = page.locator('#agents-unwired .row', { hasText: "标准远程 MCP" });
   await remoteRow.locator('button[role="switch"]').click();
-  await page.locator('#agents-wired .ag-exp', { hasText: "远程 MCP 入口桥" }).waitFor();
+  await page.locator('#agents-wired .ag-exp', { hasText: "专属远程连接网址" }).waitFor();
   assert.match(await page.locator('#agents-wired .ag-exp').textContent(), /\/mcp\/in_[a-f0-9]+\/mt_/);
 
   // 4. Navigate Capabilities, Activity, Settings (verify #pk_ embedded URL shown & 0 JS errors)

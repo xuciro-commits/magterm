@@ -40,10 +40,10 @@ const browserGuide = "Browser Use: on the approved node use exec argv=[agent-bro
 const humanGuide = `Resumable Human Handoff (no extra MCP tools needed): exec(node=NODE, capability="human", operation="ask"|"confirm"|"handoff", arguments={"prompt":"...","choices":[...],"allow_input":true,"ttl_s":1800}, request_id=..., yield_ms=15000). If unanswered within yield_ms, returns state=waiting_for_human + job=mcpjob-...; resume via io(id="mcpjob-...") or check jobs().`
 
 var capabilityCatalog = []CapabilityDescriptor{
-	{"agent-browser", "Agent Browser", "cli", "浏览器操作、网页快照与登录会话", "agent-browser", browserGuide},
-	{"cua-driver", "Cua Driver", "mcp", "全量桌面操控、run_steps 差分批处理与 agent_display 虚拟屏幕", "cua-driver", cuaGuide},
-	{"human", "Human Handoff", "builtin", "扫码登录、2FA 验证码与高危动作可续接人工介入状态机", "", humanGuide},
-	{"glass", "Glass Visual Takeover", "cli", "可选外部 20ms 浏览器远程桌面观看与限时视觉接管 Sidecar", "glass", glassGuide},
+	{"agent-browser", "自动操作网页浏览器", "cli", "让 AI 打开网页、查资料、填表，并复用你已登录的网站状态", "agent-browser", browserGuide},
+	{"cua-driver", "操控电脑桌面软件", "mcp", "让 AI 在后台查看窗口、截图和点按桌面软件，默认不抢你的鼠标", "cua-driver", cuaGuide},
+	{"human", "遇到问题向你发通知确认", "builtin", "遇到验证码、扫码登录或重要操作时先停下发通知，等你拍板后再继续", "", humanGuide},
+	{"glass", "远程画面亲自接管", "cli", "遇到滑块、扫码或人脸验证时，生成一次性网页画面让你亲自点按几秒钟", "glass", glassGuide},
 }
 
 var cuaDeprecatedOps = []string{

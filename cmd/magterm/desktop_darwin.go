@@ -333,14 +333,14 @@ func desktopLaunch(args []string) error {
 	h.addMenu("打开 Magterm", "openDashboard:")
 	h.addMenu("在浏览器中打开", "openBrowser:")
 	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
-	h.pauseMenuItem = cls("NSMenuItem").Send(sel("alloc")).Send(sel("initWithTitle:action:keyEquivalent:"), str("暂停智能体执行"), sel("togglePauseAgents:"), str(""))
+	h.pauseMenuItem = cls("NSMenuItem").Send(sel("alloc")).Send(sel("initWithTitle:action:keyEquivalent:"), str("暂停 AI 操作"), sel("togglePauseAgents:"), str(""))
 	h.pauseMenuItem.Send(sel("setTarget:"), h.target)
 	h.menu.Send(sel("addItem:"), h.pauseMenuItem)
-	h.addMenu("紧急熔断全部智能体 (Stop)", "stopAgents:")
+	h.addMenu("停止所有正在运行的任务", "stopAgents:")
 	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
 	h.addMenu("刷新连接状态", "refreshStatus:")
 	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
-	h.addMenu("退出桌面界面（保持网关）", "quitDesktop:")
+	h.addMenu("关闭主窗口（后台保持运行）", "quitDesktop:")
 	bar := cls("NSStatusBar").Send(sel("systemStatusBar"))
 	h.item = bar.Send(sel("statusItemWithLength:"), float64(-1))
 	h.item.Send(sel("retain"))
@@ -356,7 +356,7 @@ func desktopLaunch(args []string) error {
 	} else {
 		h.button.Send(sel("setTitle:"), str("MT"))
 	}
-	h.button.Send(sel("setToolTip:"), str("Magterm · 执行资源网关"))
+	h.button.Send(sel("setToolTip:"), str("Magterm · 个人 AI 助手管家"))
 	h.button.Send(sel("setTarget:"), h.target)
 	h.button.Send(sel("setAction:"), sel("trayClicked:"))
 	h.button.Send(sel("sendActionOn:"), uint64((1<<2)|(1<<4)))
@@ -442,17 +442,17 @@ func (h *desktopHost) refresh() {
 	pool := cls("NSAutoreleasePool").Send(sel("new"))
 	defer pool.Send(sel("drain"))
 	st := gateway.LoadGateStatusFromDir(engine.DefaultDir())
-	pauseTitle := "暂停智能体执行"
-	btnTitle := "暂停执行"
-	gateText := "✓  智能体通道开启（物理屏 5s 键鼠礼让）"
+	pauseTitle := "暂停 AI 操作"
+	btnTitle := "暂停 AI 操作"
+	gateText := "✓  允许 AI 操作（你动键鼠时自动避让）"
 	if st.Stopped {
-		pauseTitle = "解除熔断并恢复执行"
-		btnTitle = "解除熔断"
-		gateText = "⛔  已紧急熔断（重启保持锁定）"
+		pauseTitle = "重新允许 AI 操作"
+		btnTitle = "重新允许 AI 操作"
+		gateText = "⛔  已停用全部 AI（需手动重新开启）"
 	} else if st.Paused {
-		pauseTitle = "恢复智能体执行"
-		btnTitle = "恢复执行"
-		gateText = "⏸  已暂停智能体执行"
+		pauseTitle = "恢复 AI 操作"
+		btnTitle = "恢复 AI 操作"
+		gateText = "⏸  已暂停 AI 操作"
 	}
 	if h.pauseMenuItem != 0 {
 		h.pauseMenuItem.Send(sel("setTitle:"), str(pauseTitle))
@@ -466,11 +466,11 @@ func (h *desktopHost) refresh() {
 	if h.label == 0 {
 		return
 	}
-	text := "●  网关未连接"
+	text := "●  后台服务未启动"
 	if daemonReady() {
-		text = "●  本机网关在线"
+		text = "●  本机服务运行正常"
 		if n := pendingHumanAsksCount(); n > 0 {
-			text = fmt.Sprintf("🔔  %d 项协助待批复（点打开控制台）", n)
+			text = fmt.Sprintf("🔔  有 %d 件事正在等你确认（点击打开）", n)
 		}
 	}
 	h.label.Send(sel("setStringValue:"), str(text))
@@ -481,23 +481,23 @@ func (h *desktopHost) createPanel() {
 	h.panel.Send(sel("setContentSize:"), nativeSize{W: 340, H: 232})
 	vc := cls("NSViewController").Send(sel("new"))
 	view := cls("NSView").Send(sel("alloc")).Send(sel("initWithFrame:"), rect(0, 0, 340, 232))
-	title := cls("NSTextField").Send(sel("labelWithString:"), str("Magterm · Execution Gateway"))
+	title := cls("NSTextField").Send(sel("labelWithString:"), str("Magterm · 个人 AI 助手管家"))
 	title.Send(sel("setFrame:"), rect(20, 188, 300, 24))
 	title.Send(sel("setFont:"), cls("NSFont").Send(sel("boldSystemFontOfSize:"), float64(16)))
 	view.Send(sel("addSubview:"), title)
 	h.label = cls("NSTextField").Send(sel("labelWithString:"), str("正在检查…"))
 	h.label.Send(sel("setFrame:"), rect(20, 156, 300, 22))
 	view.Send(sel("addSubview:"), h.label)
-	h.gateLabel = cls("NSTextField").Send(sel("labelWithString:"), str("✓  智能体通道开启"))
+	h.gateLabel = cls("NSTextField").Send(sel("labelWithString:"), str("✓  允许 AI 操作"))
 	h.gateLabel.Send(sel("setFrame:"), rect(20, 128, 300, 22))
 	view.Send(sel("addSubview:"), h.gateLabel)
-	h.pauseBtn = cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("暂停执行"), h.target, sel("togglePauseAgents:"))
+	h.pauseBtn = cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("暂停 AI 操作"), h.target, sel("togglePauseAgents:"))
 	h.pauseBtn.Send(sel("setFrame:"), rect(17, 74, 153, 32))
 	view.Send(sel("addSubview:"), h.pauseBtn)
-	h.stopBtn = cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("紧急熔断"), h.target, sel("stopAgents:"))
+	h.stopBtn = cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("停止所有任务"), h.target, sel("stopAgents:"))
 	h.stopBtn.Send(sel("setFrame:"), rect(180, 74, 143, 32))
 	view.Send(sel("addSubview:"), h.stopBtn)
-	open := cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("打开控制台"), h.target, sel("openDashboard:"))
+	open := cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("打开主界面"), h.target, sel("openDashboard:"))
 	open.Send(sel("setFrame:"), rect(17, 24, 153, 34))
 	view.Send(sel("addSubview:"), open)
 	refresh := cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("刷新状态"), h.target, sel("refreshStatus:"))

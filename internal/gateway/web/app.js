@@ -18,27 +18,40 @@ const sessionKey = "magterm.console.session";
 const themeKey = "magterm.console.theme";
 const sideWidthKey = "magterm.console.sidew";
 
+const builtinSkillLabels = {
+  "magterm-setup": { title: "帮我连接新电脑", desc: "告诉 AI 对方电脑的地址或网络情况，让 AI 自动帮你把另一台电脑、服务器或容器连进来。" },
+  "computer-use": { title: "操控电脑桌面软件", desc: "让 AI 在后台查看软件窗口、截图、点按钮和输入文字，默认不会抢走你的鼠标。" },
+  "agent-browser": { title: "自动操作网页浏览器", desc: "让 AI 打开网页、查资料、填表，并可直接使用你浏览器里已登录的网站状态。" }
+};
+const skillDisplayInfo = (name, desc) => builtinSkillLabels[name] || { title: name, desc: desc || "" };
+const friendlyNodeName = id => {
+  if (id === "*") return "全部电脑";
+  if (id === "local") return "这台电脑";
+  const found = fleetNodes.find(x => x.name === id);
+  return found?.label || id;
+};
+
 const localGuides = {
-  gemini: ["Gemini", "Mac App 本地 MCP 直连", "/icons/gemini-color.svg", false],
-  claude: ["Claude Desktop", "本地 stdio · claude_desktop_config.json", "/icons/claude-color.svg", false],
-  codex: ["Codex", "CLI 与桌面端 · ~/.codex/config.toml", "/icons/codex-color.svg", true],
-  cursor: ["Cursor", "编辑器 MCP · ~/.cursor/mcp.json", "/icons/cursor.svg", false, true],
-  vscode: ["VS Code", "Copilot Agent 本地 stdio", "/icons/vscode.svg", false, true]
+  gemini: ["Gemini", "本机软件自动接入", "/icons/gemini-color.svg", false],
+  claude: ["Claude 桌面版", "本机软件自动接入", "/icons/claude-color.svg", false],
+  codex: ["Codex", "命令行与桌面端自动接入", "/icons/codex-color.svg", true],
+  cursor: ["Cursor", "编辑器自动接入", "/icons/cursor.svg", false, true],
+  vscode: ["VS Code", "编辑器自动接入", "/icons/vscode.svg", false, true]
 };
 const isLocal = p => Object.prototype.hasOwnProperty.call(localGuides, p);
 
 const agentPresets = [
-  { key: "codex", provider: "codex", defaultId: "codex", title: "Codex", ver: "CLI / App · 本地 stdio", icon: "/icons/codex-color.svg", tile: true, hint: "未接入 · 打开右侧开关一键生成 ~/.codex/config.toml 配置" },
-  { key: "claude-code", provider: "claude", defaultId: "claude-code", title: "Claude Code", ver: "CLI · 本地 stdio", icon: "/icons/claudecode-color.svg", tile: true, hint: "未接入 · 打开右侧开关一键生成 claude mcp add 命令" },
-  { key: "claude", provider: "claude", defaultId: "claude-desktop", title: "Claude Desktop", ver: "Desktop · 本地 stdio", icon: "/icons/claude-color.svg", hint: "未接入 · 打开右侧开关生成桌面端零密钥 MCP 配置" },
-  { key: "gemini", provider: "gemini", defaultId: "gemini", title: "Gemini", ver: "Mac App / CLI · 本地 stdio", icon: "/icons/gemini-color.svg", hint: "未接入 · 打开右侧开关一键接入本机 Gemini" },
-  { key: "antigravity", provider: "cursor", defaultId: "antigravity", title: "Antigravity", ver: "IDE / agy CLI · 本地 stdio", icon: "/icons/antigravity-color.svg", hint: "未接入 · 打开右侧开关生成 agy mcp 接入命令" },
-  { key: "cursor", provider: "cursor", defaultId: "cursor", title: "Cursor", ver: "IDE · 本地 stdio", icon: "/icons/cursor.svg", mono: true, hint: "未接入 · 打开右侧开关生成 .cursor/mcp.json 配置" },
-  { key: "vscode", provider: "vscode", defaultId: "vscode", title: "VS Code", ver: "IDE · 本地 stdio", icon: "/icons/vscode.svg", mono: true, hint: "未接入 · 打开右侧开关接入 VS Code Agent" },
-  { key: "opencode", provider: "claude", defaultId: "opencode", title: "OpenCode", ver: "CLI · 本地 stdio", icon: "/icons/opencode.svg", mono: true, hint: "未接入 · 打开右侧开关生成本地 stdio 命令" },
-  { key: "zed", provider: "claude", defaultId: "zed", title: "Zed", ver: "Editor · 本地 stdio", icon: "/icons/zed.svg", mono: true, hint: "未接入 · 打开右侧开关生成 Zed Context Server 配置" },
-  { key: "chatgpt", provider: "chatgpt", defaultId: "chatgpt", title: "ChatGPT", ver: "Web / App · OpenAI 安全隧道", icon: "/icons/openai.svg", mono: true, hint: "未接入 · 需填写 OpenAI 官方隧道 ID 与运行时密钥" },
-  { key: "remote-mcp", provider: "generic", defaultId: "remote-mcp", title: "标准远程 MCP（公网中继入口）", ver: "Streamable HTTP · 公网中继 / 直连", icon: "", hint: "未接入 · 打开右侧开关一键开通跨网公网 MCP 与受限 HTTP 入口" }
+  { key: "codex", provider: "codex", defaultId: "codex", title: "Codex", ver: "桌面版与命令行", icon: "/icons/codex-color.svg", tile: true, hint: "未开启 · 打开右侧开关即可自动配置好 Codex" },
+  { key: "claude-code", provider: "claude", defaultId: "claude-code", title: "Claude Code", ver: "命令行工具", icon: "/icons/claudecode-color.svg", tile: true, hint: "未开启 · 打开右侧开关即可自动接入 Claude Code" },
+  { key: "claude", provider: "claude", defaultId: "claude-desktop", title: "Claude Desktop", ver: "桌面软件", icon: "/icons/claude-color.svg", hint: "未开启 · 打开右侧开关即可自动写入桌面版配置" },
+  { key: "gemini", provider: "gemini", defaultId: "gemini", title: "Gemini", ver: "本机桌面版与命令行", icon: "/icons/gemini-color.svg", hint: "未开启 · 打开右侧开关即可一键接入本机 Gemini" },
+  { key: "antigravity", provider: "cursor", defaultId: "antigravity", title: "Antigravity", ver: "开发工具", icon: "/icons/antigravity-color.svg", hint: "未开启 · 打开右侧开关即可自动配置接入" },
+  { key: "cursor", provider: "cursor", defaultId: "cursor", title: "Cursor", ver: "代码编辑器", icon: "/icons/cursor.svg", mono: true, hint: "未开启 · 打开右侧开关即可自动接入 Cursor" },
+  { key: "vscode", provider: "vscode", defaultId: "vscode", title: "VS Code", ver: "代码编辑器", icon: "/icons/vscode.svg", mono: true, hint: "未开启 · 打开右侧开关即可自动接入 VS Code" },
+  { key: "opencode", provider: "claude", defaultId: "opencode", title: "OpenCode", ver: "命令行工具", icon: "/icons/opencode.svg", mono: true, hint: "未开启 · 打开右侧开关即可生成连接配置" },
+  { key: "zed", provider: "claude", defaultId: "zed", title: "Zed", ver: "代码编辑器", icon: "/icons/zed.svg", mono: true, hint: "未开启 · 打开右侧开关即可自动配置 Zed" },
+  { key: "chatgpt", provider: "chatgpt", defaultId: "chatgpt", title: "ChatGPT", ver: "网页与桌面版", icon: "/icons/openai.svg", mono: true, hint: "未开启 · 需填入 OpenAI 隧道编号与密钥" },
+  { key: "remote-mcp", provider: "generic", defaultId: "remote-mcp", title: "网页版或跨网 AI（标准远程 MCP）", ver: "支持网页版 Claude / Gemini 等外网连入", icon: "", hint: "未开启 · 打开右侧开关即可生成专属远程连接网址" }
 ];
 
 /* ==================== THEME, SIDEBAR & TOASTS ==================== */
@@ -209,8 +222,8 @@ function syncNavigation() {
     if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
   }
   if (!selectedNav) return;
-  $("crumb-group").textContent = selectedNav.dataset.group || "工作台";
-  $("crumb-title").textContent = currentPanel === "workspaces" && currentView === "directories" ? "高级目录配置" : (selectedNav.dataset.crumb || selectedNav.textContent.trim());
+  $("crumb-group").textContent = selectedNav.dataset.group || "日常使用";
+  $("crumb-title").textContent = currentPanel === "workspaces" && currentView === "directories" ? "允许访问的文件夹" : (selectedNav.dataset.crumb || selectedNav.textContent.trim());
 }
 
 function triggerEnterMotion(el) {
@@ -224,7 +237,7 @@ function panel(name, view = "") {
   if (["clients", "gateway", "desktop", "capabilities", "routing"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
   const prevPanel = currentPanel, prevView = currentView;
   currentPanel = name;
-  currentView = name === "workspaces" ? (view === "directories" ? "directories" : "") : name === "capabilities" ? (view || "mcp") : "";
+  currentView = name === "workspaces" ? (view === "directories" ? "directories" : "") : name === "capabilities" ? (view || "skills") : "";
   for (const el of document.querySelectorAll(".panel")) {
     const show = el.id === name;
     el.hidden = !show;
@@ -237,7 +250,7 @@ function panel(name, view = "") {
   if ($("node-switcher-wrap")) $("node-switcher-wrap").hidden = name !== "jobs";
   $("resource-tabs").hidden = !(name === "desktop" || name === "capabilities");
   $("activity-tabs").hidden = !(me?.admin && (name === "routing" || name === "jobs") && document.getElementById("routing"));
-  if (name === "gateway") refreshRelaySettings().catch(showError);
+  if (name === "gateway") { refreshRelaySettings().catch(showError); refreshWebPushConfig().catch(() => {}); }
   syncNavigation();
   clearError();
   if (name === "workspaces" || name === "gateway") {
@@ -256,8 +269,9 @@ function panel(name, view = "") {
 for (const el of document.querySelectorAll(".nav[data-panel]")) {
   el.onclick = () => panel(el.dataset.panel, el.dataset.view || "");
 }
-$("daemon-pill").onclick = () => panel(me?.admin ? "gateway" : "jobs");
+$("daemon-pill").onclick = () => me?.admin ? panel("capabilities", "system") : panel("jobs");
 $("goto-desktop-strip").onclick = () => panel("desktop");
+if ($("system-check-update-btn")) $("system-check-update-btn").onclick = () => checkForUpdates(true).catch(showError);
 
 function syncActiveNodeChrome() {
   const isRemote = activeNode !== "local";
@@ -382,7 +396,7 @@ async function loginWith(value, restoring = false) {
   }
   try {
     await refresh(true);
-    if (me?.admin) { refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); refreshHumanAsks().catch(() => {}); startHumanAsksPoll(); refreshWebPushConfig().catch(() => {}); }
+    if (me?.admin) { refreshCapabilities().catch(() => {}); refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); refreshHumanAsks().catch(() => {}); startHumanAsksPoll(); refreshWebPushConfig().catch(() => {}); }
   } catch (err) { showError(err); }
 }
 
@@ -517,17 +531,24 @@ function shortCPUName(m) {
 }
 function shortOSName(osVer, rt) {
   const raw = (osVer || rt?.os || "").toLowerCase();
-  if (raw.includes("macos") || raw.includes("darwin")) return { text: osVer || "macOS", cls: "nb-mac" };
+  if (raw.includes("macos") || raw.includes("darwin")) return { text: osVer || "macOS", cls: "nb-macos" };
+  if (raw.includes("openwrt")) return { text: (osVer || "OpenWrt").replace(/-SNAPSHOT/i, ""), cls: "nb-openwrt" };
   if (raw.includes("linux") || raw.includes("ubuntu") || raw.includes("debian")) return { text: osVer || "Linux", cls: "nb-linux" };
-  return { text: osVer || rt?.os || "", cls: "" };
+  return { text: osVer || rt?.os || "", cls: "nb-other" };
 }
 function fmtCompactSize(mb) {
-  if (!mb || mb <= 0) return "0G";
-  return mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + "G" : mb + "M";
+  if (!mb || mb <= 0) return "0 GB";
+  if (mb >= 1024) {
+    const gb = mb / 1024;
+    return (gb >= 100 ? Math.round(gb) : Number(gb.toFixed(1))) + " GB";
+  }
+  return Math.round(mb) + " MB";
 }
 function fmtCompactDisk(gb) {
-  if (!gb || gb <= 0) return "0G";
-  return gb >= 1000 ? (gb / 1024).toFixed(1) + "T" : Math.round(gb) + "G";
+  if (!Number.isFinite(gb) || gb < 0) return "0 GB";
+  if (gb >= 1000) return Number((gb / 1024).toFixed(1)) + " TB";
+  if (gb >= 100) return Math.round(gb) + " GB";
+  return Number(gb.toFixed(1)) + " GB";
 }
 function fmtNetRate(bps) {
   if (!bps || bps < 1024) return "0 KB/s";
@@ -539,15 +560,21 @@ function makeInlineStat(label, value, valCls = "") {
   el.append(node("span", label, "node-stat-k"), node("span", value, "node-stat-v " + valCls));
   return el;
 }
-function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
+function makeInlineMetric(label, ratioText, pctText, pct, barCls, muted = false) {
   const el = node("div", undefined, "node-metric" + (muted ? " muted" : ""));
   const top = node("div", undefined, "node-metric-top");
   const left = node("span", label, "node-metric-k");
-  if (subText) left.append(node("small", " " + subText));
-  top.append(left, node("span", pctText, "node-metric-v"));
+  const right = node("span", undefined, "node-metric-v");
+  if (ratioText) right.append(node("span", ratioText));
+  if (pctText) {
+    if (ratioText) right.append(node("span", " · "));
+    right.append(node("b", pctText));
+  }
+  top.append(left, right);
   const track = node("div", undefined, "node-bar-track");
-  const fill = node("div", undefined, "node-bar-fill " + barCls);
-  fill.style.width = (pct != null ? Math.max(2, Math.min(100, pct)) : 0) + "%";
+  const sev = (pct != null && pct >= 92) ? " crit" : (pct != null && pct >= 80) ? " warn" : "";
+  const fill = node("div", undefined, "node-bar-fill " + barCls + sev);
+  fill.style.width = (!muted && pct != null ? Math.max(3, Math.min(100, pct)) : 0) + "%";
   track.append(fill);
   el.append(top, track);
   return el;
@@ -870,7 +897,7 @@ function renderNodesMatrix() {
     const titles = node("div", undefined, "node-card-titles");
     titles.append(
       node("div", n.label || n.name, "node-card-name"),
-      node("div", n.is_local ? "local · 本机内核" : (n.name + " · " + (n.mode === "relay" ? ("邀请回连 · " + relayHostLabel(n.url)) : (n.ssh_target || n.url || ""))), "node-card-sub")
+      node("div", n.is_local ? "这台电脑" : (n.name + " · " + (n.mode === "relay" ? ("跨网连入 · " + relayHostLabel(n.url)) : (n.ssh_target || n.url || ""))), "node-card-sub")
     );
     idBox.append(ic, titles);
 
@@ -886,19 +913,19 @@ function renderNodesMatrix() {
 
     const badgeRow = node("div", undefined, "node-badge-row");
     const badges = node("div", undefined, "node-badges");
-    if (isGw) badges.append(node("span", "执行网关", "node-badge nb-mode"));
+    if (isGw) badges.append(node("span", "异地总管", "node-badge nb-mode"));
     const osBadge = shortOSName(tel?.os_version, n.runtime);
     if (osBadge.text) badges.append(node("span", osBadge.text, "node-badge " + osBadge.cls));
     const cpuShort = shortCPUName(tel?.cpu_model);
     const cores = tel?.cpu_cores || n.runtime?.cpus || 0;
     if (cpuShort || cores) badges.append(node("span", cpuShort ? (cpuShort + (cores ? " · " + cores + "核" : "")) : (cores + "核"), "node-badge"));
-    const modeLabel = n.is_local ? "本机" : n.mode === "relay" ? "E2EE 双向加密" : n.mode === "reliable_ssh" ? "稳定 SSH" : n.mode === "ssh" ? "极速 SSH" : "HTTP 网关";
+    const modeLabel = n.is_local ? "本机直连" : n.mode === "relay" ? "跨网加密连入" : n.mode === "reliable_ssh" ? "断网自动重连" : n.mode === "ssh" ? "SSH 直连" : "远端网关";
     badges.append(node("span", modeLabel, "node-badge nb-mode"));
 
     const telCtrl = node("div", undefined, "node-tel-ctrl");
-    telCtrl.append(node("span", isLoading ? "采样中" : fmtSampleAge(tel?.sampled_at)));
+    telCtrl.append(node("span", isLoading ? "正在刷新…" : fmtSampleAge(tel?.sampled_at)));
     const telBtn = node("button", undefined, "node-tel-btn" + (isLoading ? " spinning" : ""));
-    telBtn.type = "button"; telBtn.disabled = isLoading;
+    telBtn.type = "button"; telBtn.disabled = isLoading; telBtn.title = "立即刷新这台电脑的硬件占用";
     telBtn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     telBtn.onclick = () => refreshNodeTelemetry(n.name);
     telCtrl.append(telBtn);
@@ -908,51 +935,50 @@ function renderNodesMatrix() {
     const mBox = node("div", undefined, "node-metrics-box");
     const mRow1 = node("div", undefined, "node-metrics-row");
     const mRow2 = node("div", undefined, "node-metrics-row sub");
-    const processorRow = node("div", undefined, "node-metrics-row sub");
     const ownRow = node("div", undefined, "node-metrics-row sub");
-    const percent = v => Number.isFinite(v) ? v.toFixed(1) + "%" : "不可测";
+    const percent = v => Number.isFinite(v) ? v.toFixed(1) + "%" : "—";
     if (tel && !tel.error) {
       const cpuPct = Number.isFinite(tel.cpu_percent) ? Math.round(tel.cpu_percent) : null;
-      const memPct = Number.isFinite(tel.mem_percent) ? Math.round(tel.mem_percent) : null;
-      const diskPct = Number.isFinite(tel.disk_percent) ? Math.round(tel.disk_percent) : null;
+      const memPct = Number.isFinite(tel.mem_percent) ? Math.round(tel.mem_percent) : (tel.mem_used_mb > 0 && tel.mem_total_mb > 0 ? Math.round((tel.mem_used_mb / tel.mem_total_mb) * 100) : null);
+      const diskPct = Number.isFinite(tel.disk_percent) ? Math.round(tel.disk_percent) : (tel.disk_used_gb > 0 && tel.disk_total_gb > 0 ? Math.round((tel.disk_used_gb / tel.disk_total_gb) * 100) : null);
+      const cpuRatio = cores ? (cores + " 核") : "";
+      const memRatio = tel.mem_total_mb > 0
+        ? ((tel.mem_used_mb > 0 ? (fmtCompactSize(tel.mem_used_mb) + " / ") : "共 ") + fmtCompactSize(tel.mem_total_mb))
+        : "";
+      const diskRatio = tel.disk_total_gb > 0
+        ? ((Number.isFinite(tel.disk_used_gb) && tel.disk_used_gb >= 0 ? (fmtCompactDisk(tel.disk_used_gb) + " / ") : "共 ") + fmtCompactDisk(tel.disk_total_gb))
+        : "";
       mRow1.append(
-        makeInlineMetric("CPU", "", cpuPct != null ? (cpuPct + "%") : "—", cpuPct, "bar-cpu", cpuPct == null),
-        makeInlineMetric("内存", tel.mem_total_mb > 0 ? fmtCompactSize(tel.mem_total_mb) : "", memPct != null ? (memPct + "%") : "—", memPct, "bar-mem", memPct == null),
-        makeInlineMetric("硬盘", tel.disk_total_gb > 0 ? fmtCompactDisk(tel.disk_total_gb) : "", diskPct != null ? (diskPct + "%") : "—", diskPct, "bar-disk", diskPct == null)
+        makeInlineMetric("CPU", cpuRatio, cpuPct != null ? (cpuPct + "%") : "—", cpuPct, "bar-cpu", cpuPct == null),
+        makeInlineMetric("内存", memRatio, memPct != null ? (memPct + "%") : "—", memPct, "bar-mem", memPct == null),
+        makeInlineMetric("硬盘", diskRatio, diskPct != null ? (diskPct + "%") : "—", diskPct, "bar-disk", diskPct == null)
       );
       mRow2.append(
-        makeInlineStat("显卡", tel.gpu_model || (tel.gpu_cores ? tel.gpu_cores + " 核 GPU" : "—"), "muted"),
-        makeInlineStat("下载", Number.isFinite(tel.net_rx_bps) ? ("↓ " + fmtNetRate(tel.net_rx_bps)) : "—", "stat-rx"),
-        makeInlineStat("上传", Number.isFinite(tel.net_tx_bps) ? ("↑ " + fmtNetRate(tel.net_tx_bps)) : "—", "stat-tx")
+        makeInlineStat("显卡", tel.gpu_model || (tel.gpu_cores ? tel.gpu_cores + " 核显卡" : "—"), "muted"),
+        makeInlineStat("实时下载", Number.isFinite(tel.net_rx_bps) ? ("↓ " + fmtNetRate(tel.net_rx_bps)) : "—", "stat-rx"),
+        makeInlineStat("实时上传", Number.isFinite(tel.net_tx_bps) ? ("↑ " + fmtNetRate(tel.net_tx_bps)) : "—", "stat-tx")
       );
     } else {
-      const msg = isLoading ? "采集中" : "—";
-      mRow1.append(makeInlineMetric("CPU", "", msg, null, "bar-cpu", true), makeInlineMetric("内存", "", msg, null, "bar-mem", true), makeInlineMetric("硬盘", "", msg, null, "bar-disk", true));
-      mRow2.append(makeInlineStat("显卡", msg, "muted"), makeInlineStat("下载", msg, "muted"), makeInlineStat("上传", msg, "muted"));
+      const msg = isLoading ? "正在读取…" : "等待刷新";
+      mRow1.append(
+        makeInlineMetric("CPU", "", msg, null, "bar-cpu", true),
+        makeInlineMetric("内存", "", msg, null, "bar-mem", true),
+        makeInlineMetric("硬盘", "", msg, null, "bar-disk", true)
+      );
+      mRow2.append(makeInlineStat("显卡", msg, "muted"), makeInlineStat("实时下载", msg, "muted"), makeInlineStat("实时上传", msg, "muted"));
     }
     const sample = tel && !tel.error ? tel : null;
-    processorRow.append(
-      makeInlineStat("设备 GPU", percent(sample?.gpu_percent), "stat-gpu"),
-      makeInlineStat("NPU / ANE", sample?.npu_cores ? sample.npu_cores + " 核" : "未报告", "muted"),
-      makeInlineStat("NPU 占用", "不可测", "muted")
-    );
     const own = sample?.process;
-    const ownTitle = node("div", "Magterm 内核 · 本进程", "telemetry-scope");
-    ownTitle.title = "仅统计被采样的 Magterm 内核进程，不计独立 WebView、执行任务与其他程序。CPU 100% 表示占满一个核心。";
-    const ownCPU = makeInlineStat("CPU", percent(own?.cpu_percent), "stat-gpu");
-    ownCPU.title = "进程 CPU 时间 / 采样间隔；100% = 一个核心";
-    const ownGPU = makeInlineStat("GPU", percent(own?.gpu_percent), "stat-gpu");
-    ownGPU.title = "仅为当前进程可读的 GPU 时间计数器估算；不包含独立渲染进程";
-    const ownNPU = makeInlineStat("NPU 占用", "不可测", "muted");
-    ownNPU.title = own?.npu_connected === true ? "观察到当前进程的 ANE 客户端连接，但无法确定占用率" : own?.npu_connected === false ? "未观察到直接 ANE 连接；不能据此断定 NPU 占用为零" : "系统未提供可归因的 NPU 利用率";
-    ownRow.append(ownCPU, ownGPU, ownNPU);
-    const ownExtra = node("div", undefined, "node-metrics-row");
-    ownExtra.append(makeInlineStat("常驻内存", Number.isFinite(own?.rss_mb) ? fmtCompactSize(Math.round(own.rss_mb)) : "不可测"),
-      makeInlineStat("ANE 连接", own?.npu_connected === true ? "已观察到" : own?.npu_connected === false ? "未观察到" : "不可测", "muted"));
-    mBox.append(mRow1, ownTitle, ownRow, ownExtra);
+    const ownTitle = node("div", "Magterm 后台自身占用", "telemetry-scope");
+    ownRow.append(
+      makeInlineStat("设备 GPU", percent(sample?.gpu_percent), "stat-gpu"),
+      makeInlineStat("本程序 CPU", percent(own?.cpu_percent), "muted"),
+      makeInlineStat("本程序内存", Number.isFinite(own?.rss_mb) ? fmtCompactSize(Math.round(own.rss_mb)) : "—", "muted")
+    );
+    mBox.append(mRow1);
     const detail = node("details", undefined, "device-metrics-details");
     detail.open = deviceMetricsExpanded.has(n.name);
-    detail.append(node("summary", "整机加速器与网络"), processorRow, mRow2);
+    detail.append(node("summary", "查看显卡、实时网速与后台占用"), mRow2, ownTitle, ownRow);
     detail.ontoggle = () => { if (detail.open) deviceMetricsExpanded.add(n.name); else deviceMetricsExpanded.delete(n.name); };
     mBox.append(detail);
     card.append(mBox);
@@ -961,7 +987,7 @@ function renderNodesMatrix() {
     if (me?.admin && (n.is_local || ["ssh", "reliable_ssh"].includes(n.mode))) {
       const sudoBtn = node("button", undefined, "sudo-toggle" + (n.sudo_enabled ? " on" : ""));
       sudoBtn.type = "button";
-      sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "管理员权限 · 已开" : "管理员权限"));
+      sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "免输密码管理 · 已开" : "免输密码管理"));
       sudoBtn.disabled = sudoRequests.has(n.name);
       sudoBtn.onclick = () => toggleNodeSudo(n);
       foot.append(sudoBtn);
@@ -970,23 +996,23 @@ function renderNodesMatrix() {
     }
 
     const acts = node("div", undefined, "node-foot-acts");
-    const dirs = node("button", "高级目录", "ag-link");
+    const dirs = node("button", "允许访问的文件夹", "ag-link");
     dirs.type = "button";
     dirs.onclick = async () => { await switchActiveNode(n.name); panel("workspaces", "directories"); };
     acts.append(dirs);
     if (me?.admin && n.online) {
-      const previewBtn = node("button", "端口预览", "ag-link");
+      const previewBtn = node("button", "打开电脑上的网页", "ag-link");
       previewBtn.type = "button"; previewBtn.onclick = () => openPortPreview(n);
       acts.append(previewBtn);
     }
     if (!n.is_local && me?.admin) {
       if (["ssh", "reliable_ssh", "direct"].includes(n.mode)) {
-        const editBtn = node("button", "编辑", "ag-link");
+        const editBtn = node("button", "修改连接", "ag-link");
         editBtn.type = "button";
         editBtn.onclick = () => startEditNode(n);
         acts.append(editBtn);
       }
-      const delBtn = node("button", isGw ? "断开网关" : "移除", "ag-link");
+      const delBtn = node("button", isGw ? "断开中转站" : "移除电脑", "ag-link");
       delBtn.type = "button"; delBtn.style.color = "var(--red)";
       delBtn.onclick = async () => {
         if (!confirm("确定移除" + (isGw ? "执行网关" : "设备") + "「" + (n.label || n.name) + "」吗？")) return;
@@ -1090,8 +1116,8 @@ function renderEmbeddedRelaySettings() {
   const badge = $("embedded-relay-badge"), btn = $("embedded-toggle-btn"), cp = $("embedded-copy-url"), prev = $("embedded-url-preview");
   if (!badge || !btn) return;
   const en = Boolean(st?.enabled);
-  badge.textContent = en ? ("监听中 · :" + st.port) : "未开启";
-  btn.textContent = en ? "更新 / 关闭内置回连" : "开启内置回连";
+  badge.textContent = en ? ("已开启 · 端口 " + st.port) : "未开启";
+  btn.textContent = en ? "保存修改 / 关闭端口" : "开启直接连接端口";
   if ($("embedded-setting-host") && document.activeElement !== $("embedded-setting-host")) {
     $("embedded-setting-host").value = st?.public_host || st?.detected_host || "";
   }
@@ -1156,14 +1182,14 @@ function renderNearbySetting(v) {
   const b = $("nearby-toggle");
   if (!b) return;
   b.hidden = false;
-  $("nearby-pair-open").hidden = !v.enabled && !v.bound;
+  if ($("nearby-pair-open")) $("nearby-pair-open").hidden = false;
   $("nearby-binding").hidden = !v.bound;
   $("nearby-offer-create").disabled = !!v.bound || !v.enabled;
-  $("nearby-binding-status").textContent = v.bound ? (v.expires > Date.now()/1000 ? "当前绑定有效 · "+new Date(v.expires*1000).toLocaleString()+" 前可续期" : "绑定已过期或撤销") : "";
+  $("nearby-binding-status").textContent = v.bound ? (v.expires > Date.now()/1000 ? "当前已绑定 · 有效期至 "+new Date(v.expires*1000).toLocaleString()+"（在线自动续期）" : "之前的绑定已过期") : "";
   if (v.bound || !v.enabled) { $("nearby-code-value").value=""; $("nearby-offer-code").hidden=true; }
   b.setAttribute("aria-pressed", String(!!v.enabled));
-  b.textContent = "局域网发现：" + (v.enabled ? "开启" : "关闭");
-  b.title = "查找附近设备，发现本身不授予权限";
+  b.textContent = "附近发现：" + (v.enabled ? "已开启" : "已关闭");
+  b.title = "开启后可在同一 Wi-Fi 下扫描配对，不输入配对码不会授权任何操作";
 }
 $("nearby-toggle")?.addEventListener("click", async e => {
   const b = e.currentTarget; b.disabled = true;
@@ -1173,10 +1199,22 @@ $("nearby-toggle")?.addEventListener("click", async e => {
   } catch (err) { showError(err); } finally { b.disabled = false; }
 });
 
-$("nearby-pair-open")?.addEventListener("click", async () => {
+async function openNearbyPairingModal() {
   $("nearby-pair-result").textContent = "";
   $("nearby-pair-dialog").showModal();
-  try {renderNearbySetting(await api("/nearby"));} catch(e){showError(e);}
+  try {
+    let st = await api("/nearby");
+    if (!st.enabled) {
+      st = await api("/nearby", "PUT", { enabled: true });
+      await refreshFleet(false);
+    }
+    renderNearbySetting(st);
+  } catch (e) { showError(e); }
+}
+$("nearby-pair-open")?.addEventListener("click", openNearbyPairingModal);
+$("wizard-nearby-shortcut")?.addEventListener("click", () => {
+  if (wizardDialog.open) wizardDialog.close();
+  openNearbyPairingModal();
 });
 $("nearby-pair-close")?.addEventListener("click", () => $("nearby-pair-dialog").close());
 $("nearby-unbind")?.addEventListener("click", async e => {
@@ -2143,7 +2181,7 @@ $("agent-fold-btn").onclick = () => {
 
 function updateFoldLabel(unwiredCount) {
   const n = unwiredCount ?? $("agents-unwired").children.length;
-  $("agent-fold-label").textContent = agentFoldOpen ? "收起" : ("添加智能体 (" + n + ")");
+  $("agent-fold-label").textContent = agentFoldOpen ? "收起可添加列表" : ("添加更多 AI 软件 (" + n + ")");
 }
 
 function renderGrantNodeCheckboxes(container, selectedNodes = ["local"]) {
@@ -2158,7 +2196,7 @@ function renderGrantNodeCheckboxes(container, selectedNodes = ["local"]) {
     cb.type = "checkbox";
     cb.value = n;
     cb.checked = set.has(n);
-    lbl.append(cb, node("span", n === "*" ? "* (全部节点)" : n));
+    lbl.append(cb, node("span", friendlyNodeName(n)));
     container.append(lbl);
   }
 }
@@ -2290,9 +2328,8 @@ function buildAgentInlineExpansion(c, t, local) {
     grid.append(kv);
   };
 
-  addKV("实时权限（免重启）", v => {
-    const note = node("div", "默认全开 · 勾选或关闭均在网关实时静默生效，无需重启宿主软件", "ag-mode-note");
-    v.append(note);
+  addKV("能用哪几台电脑", v => {
+    v.append(node("div", "勾选后立即生效，不需要重启 AI 软件。", "ag-mode-note"));
     const line = node("div", undefined, "ag-vl");
 
     const curNodes = new Set(g.allowed_nodes || ["*"]);
@@ -2302,29 +2339,29 @@ function buildAgentInlineExpansion(c, t, local) {
     allCb.checked = curNodes.has("*");
     allCb.onchange = () => {
       const nextNodes = allCb.checked ? ["*"] : ["local"];
-      patchClientGrants(c, { allowed_nodes: nextNodes }).then(() => toast("已实时更新终端节点范围")).catch(showError);
+      patchClientGrants(c, { allowed_nodes: nextNodes }).then(() => toast("已更新可访问的电脑范围")).catch(showError);
     };
-    allWrap.append(allCb, node("span", "允许全部终端 (*)"));
+    allWrap.append(allCb, node("span", "允许操作全部电脑"));
 
     const ptyWrap = node("label", undefined, "check-chip");
     const ptyCb = document.createElement("input");
     ptyCb.type = "checkbox";
     ptyCb.checked = !!g.allow_pty;
-    ptyCb.onchange = () => patchClientGrants(c, { allow_pty: ptyCb.checked }).then(() => toast("PTY 权限已实时生效")).catch(showError);
-    ptyWrap.append(ptyCb, node("span", "允许持久 PTY 终端"));
+    ptyCb.onchange = () => patchClientGrants(c, { allow_pty: ptyCb.checked }).then(() => toast("已更新长连接终端权限")).catch(showError);
+    ptyWrap.append(ptyCb, node("span", "允许打开持久命令行终端"));
 
     const ingWrap = node("label", undefined, "check-chip");
     const ingCb = document.createElement("input");
     ingCb.type = "checkbox";
     ingCb.checked = !!g.allow_remote_ingress;
-    ingCb.onchange = () => patchClientGrants(c, { allow_remote_ingress: ingCb.checked }).then(() => toast("远程口权限已实时生效")).catch(showError);
-    ingWrap.append(ingCb, node("span", "允许 :18781 远程入口"));
+    ingCb.onchange = () => patchClientGrants(c, { allow_remote_ingress: ingCb.checked }).then(() => toast("已更新远程连接权限")).catch(showError);
+    ingWrap.append(ingCb, node("span", "允许从网页版或外网连入"));
 
     line.append(allWrap, ptyWrap, ingWrap);
     v.append(line);
 
     const nodeLine = node("div", undefined, "ag-vl");
-    const allNodeNames = [...new Set([...deviceGrantNames(),...curNodes].filter(n=>n!=="*"))];
+    const allNodeNames = [...new Set([...deviceGrantNames(), ...curNodes].filter(n => n !== "*"))];
     for (const nn of allNodeNames) {
       const chip = node("label", undefined, "check-chip");
       const cb = document.createElement("input");
@@ -2335,20 +2372,68 @@ function buildAgentInlineExpansion(c, t, local) {
         baseSet.delete("*");
         if (cb.checked) baseSet.add(nn); else baseSet.delete(nn);
         const arr = [...baseSet];
-        patchClientGrants(c, { allowed_nodes: arr.length ? arr : ["local"] }).then(() => toast("节点权限已实时生效")).catch(showError);
+        patchClientGrants(c, { allowed_nodes: arr.length ? arr : ["local"] }).then(() => toast("已更新电脑访问权限")).catch(showError);
       };
-      chip.append(cb, node("span", "节点: " + nn));
+      chip.append(cb, node("span", friendlyNodeName(nn)));
       nodeLine.append(chip);
     }
     v.append(nodeLine);
   });
 
+  if (!c.revoked && capData) {
+    addKV("桌面操控与技能", v => {
+      v.append(node("div", "一处勾选这个 AI 能不能点按电脑桌面窗口、以及开启哪些操作技能：", "ag-mode-note"));
+      const cuaLine = node("div", undefined, "ag-vl");
+      const localCuaOn = !!capData.grants?.[c.name];
+      const cuaChip = node("label", undefined, "check-chip");
+      const cuaCb = document.createElement("input");
+      cuaCb.type = "checkbox";
+      cuaCb.checked = localCuaOn;
+      cuaCb.onchange = async () => {
+        try {
+          await api("/capabilities/grant", "PUT", { actor: c.name, node: "local", enabled: cuaCb.checked });
+          await refreshCapabilities();
+          renderClients(clientsCache);
+          toast(cuaCb.checked ? "已允许操控这台电脑的桌面窗口" : "已关闭桌面窗口操控权限");
+        } catch (e) { cuaCb.checked = localCuaOn; showError(e); }
+      };
+      cuaChip.append(cuaCb, node("span", "允许操控这台电脑的桌面软件窗口"));
+      cuaLine.append(cuaChip);
+      v.append(cuaLine);
+
+      const enabledSkills = (skillData || []).filter(s => s.enabled);
+      if (enabledSkills.length) {
+        const sLine = node("div", undefined, "ag-vl");
+        for (const s of enabledSkills) {
+          const info = skillDisplayInfo(s.entry.frontmatter.name, s.entry.frontmatter.description);
+          const on = (s.agents || []).includes(c.name);
+          const chip = node("label", undefined, "check-chip");
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = on;
+          cb.title = info.desc;
+          cb.onchange = async () => {
+            try {
+              await api("/skills/" + s.id + "/grant", "PUT", { actor: c.name, enabled: cb.checked });
+              await refreshCapabilities();
+              renderClients(clientsCache);
+              toast((cb.checked ? "已开启技能：" : "已关闭技能：") + info.title);
+            } catch (e) { cb.checked = on; showError(e); }
+          };
+          chip.append(cb, node("span", "技能 · " + info.title));
+          sLine.append(chip);
+        }
+        v.append(sLine);
+      }
+    });
+  }
+
   if (local && !c.revoked) {
-    addKV("执行策略（需重启）", v => {
+    addKV("运行前是否每次弹窗询问", v => {
       const autoMode = !g.confirm_before_exec;
       v.append(node("div", autoMode
-        ? "当前为 Auto 自动执行（默认）：授权节点与目录内的命令直接静默运行、免除宿主逐条弹窗；安全边界由上方用户端开关确定性控制，不交给 AI 自行猜测。"
-        : "当前为逐条确认模式：向宿主标记需前置确认，每次执行命令前由客户端弹窗审批（切换后若宿主正在运行，请点行上「重启」生效）。", "ag-mode-note"));
+        ? "当前为自动执行（推荐）：在允许的电脑和文件夹内直接干活，免去每敲一条命令都弹窗打断你。"
+        : "当前为逐条询问：每次执行命令前都在 AI 软件里弹窗让你点确认（修改后点行右侧「重启」生效）。", "ag-mode-note"));
       const line = node("div", undefined, "ag-vl");
       const silentWrap = node("label", undefined, "check-chip");
       const silentCb = document.createElement("input");
@@ -2357,23 +2442,14 @@ function buildAgentInlineExpansion(c, t, local) {
       silentCb.onchange = () => {
         const wantConfirm = !silentCb.checked;
         patchClientGrants(c, { confirm_before_exec: wantConfirm })
-          .then(() => toast(wantConfirm ? "已切换为逐条弹窗确认 · 若宿主正在运行请点行上「重启」" : "已切换为 Auto 自动静默执行 · 若宿主正在运行请点行上「重启」"))
+          .then(() => toast(wantConfirm ? "已切换为每次弹窗询问 · 请点右侧「重启」生效" : "已切换为自动执行 · 请点右侧「重启」生效"))
           .catch(showError);
       };
-      silentWrap.append(silentCb, node("span", "Auto 自动静默执行（默认开启）"));
+      silentWrap.append(silentCb, node("span", "免弹窗自动执行（推荐）"));
       line.append(silentWrap);
-      if (local.config_path) {
-        line.append(node("code", local.config_path, "ag-code"));
-      }
       v.append(line);
     });
   }
-
-  if(!c.revoked) addKV("资源库",v=>{
-    const b=node("button","管理此 Agent 的桌面操作","secondary");b.type="button";
-    b.onclick=()=>{panel("capabilities");selectLibraryTab("agents")};
-    v.append(b);
-  });
   if(local?.wiring_outcomes?.length) addKV("接入配置记录",v=>{
     for(const x of local.wiring_outcomes){
       const label={applied:"已写入",restored:"已恢复",rolled_back:"已回滚",conflict:"冲突（保留）",error:"失败",untracked:"无可逆记录（保留）"}[x.state]||x.state;
@@ -2406,7 +2482,7 @@ function buildAgentInlineExpansion(c, t, local) {
   }
 
   if (!c.revoked && ((c.grants && c.grants.allow_remote_ingress) || (!t && !local))) {
-    addKV("远程 MCP 入口桥", v => {
+    addKV("专属远程连接网址", v => {
       const savedTok = mcpIngressState?.tokens?.[c.name] || "";
       const bridges = mcpIngressState?.bridges || [];
       const hasRelay = bridges.some(b => b.kind === "relay");
@@ -2426,9 +2502,9 @@ function buildAgentInlineExpansion(c, t, local) {
         box.append(headLine);
         const oauthLine = node("div", undefined, "ag-vl");
         oauthLine.append(
-          node("span", "OAuth 2.1 授权地址：", "ag-ver"),
+          node("span", "网页版一键登录地址：", "ag-ver"),
           node("code", b.base_url, "ag-code"),
-          copyControl(b.base_url, "复制 OAuth 地址（Gemini / Claude 网页推荐）")
+          copyControl(b.base_url, "复制地址（推荐网页版 Claude / Gemini 使用）")
         );
         box.append(oauthLine);
         const capURL = savedTok ? (b.base_url + "/" + savedTok) : (b.base_url + "/<客户端令牌>");
@@ -2462,7 +2538,7 @@ function buildAgentInlineExpansion(c, t, local) {
       if (!savedTok) {
         actLine.append(node("span", "旧令牌仅存哈希摘要；点击右侧轮换即可生成可随时复制的新专属 URL：", "ag-ver"));
       }
-      const rotTokBtn = node("button", savedTok ? "轮换入口令牌" : "生成新入口令牌", "secondary");
+      const rotTokBtn = node("button", savedTok ? "更换连接口令" : "生成新连接口令", "secondary");
       rotTokBtn.type = "button";
       rotTokBtn.onclick = async () => {
         if (savedTok && !confirm("轮换后旧的远程 MCP URL 将立即失效，确定轮换吗？")) return;
@@ -2619,8 +2695,8 @@ function renderClients(clients) {
     const who = node("div", undefined, "who");
     const tLine = node("div", undefined, "title-line");
     const relayBridgeOnline = Boolean(g.allow_remote_ingress && mcpIngressState?.bridges?.some(b => b.kind === "relay" && b.online));
-    const kindText = t ? "OpenAI 安全隧道" : local ? (localGuides[local.provider]?.[0] + " · 本地 stdio") : g.allow_remote_ingress ? (relayBridgeOnline ? "标准远程 MCP · 公网中继在线" : "标准远程 MCP") : "受限客户端令牌";
-    tLine.append(node("span", c.label || c.name, "name"), node("span", c.name + " · " + kindText, "ag-ver"));
+    const kindText = t ? "OpenAI 官方通道" : local ? (localGuides[local.provider]?.[0] || "本机软件") : g.allow_remote_ingress ? (relayBridgeOnline ? "支持网页版与外网连入 · 在线" : "支持网页版与外网连入") : "专属口令连接";
+    tLine.append(node("span", c.label || c.name, "name"), node("span", kindText, "ag-ver"));
 
     const stale = t ? tunnelStale : local ? localStale : Date.now()-connectionSeen>15000;
     const recent = observations[c.name]?.last_call_at || 0;
@@ -2630,14 +2706,13 @@ function renderClients(clients) {
     const isErr = c.revoked || (!stale && ((t && ["error", "discovery_failed"].includes(t.state)) || isWiringErr || isLocalErr));
     const st = node("div", undefined, "ag-st " + (isErr ? "bad" : isOnline ? "on" : "wait"));
     st.append(node("i", undefined, "ag-dot"));
-    const statusStr = c.revoked ? "已撤销" : t && !t.enabled ? "已暂停" : stale && (t || local) ? "状态待确认 · 同步中" : isWiringErr ? (local.effect_hint || "接入配置未完成 · 查看冲突或失败详情") : local?.restart_needed ? (local.effect_hint || "配置已更新 · 点右侧「重启」生效") : t ? tunnelState(t.state) : local ? (isOnline || isLocalErr ? localState(local) : (local.effect_hint || localState(local))) : relayBridgeOnline ? "公网与内网 MCP 入口已就绪" : g.allow_remote_ingress ? "远程 MCP 入口已就绪 · 展开复制地址" : isOnline ? "最近 MCP 调用成功" : "已签发令牌 · 待调用";
+    const statusStr = c.revoked ? "已停用" : t && !t.enabled ? "已暂停" : stale && (t || local) ? "正在同步状态…" : isWiringErr ? (local.effect_hint || "配置遇到冲突 · 点开查看") : local?.restart_needed ? (local.effect_hint || "配置已写入 · 点右侧「重启」生效") : t ? tunnelState(t.state) : local ? (isOnline || isLocalErr ? localState(local) : (local.effect_hint || localState(local))) : relayBridgeOnline ? "远程连接网址已就绪" : g.allow_remote_ingress ? "远程连接网址已生成 · 点开复制" : isOnline ? "连接正常" : "已开启 · 等待 AI 调用";
     st.title = [local?.status_message, local?.effect_hint, t?.message].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
-    const nodeSummary = (g.allowed_nodes || []).includes("*") ? "全部终端" : ("节点: " + (g.allowed_nodes || ["local"]).join(","));
+    const nodeSummary = (g.allowed_nodes || []).includes("*") ? "可用全部电脑" : ("可用: " + (g.allowed_nodes || ["local"]).map(friendlyNodeName).join("、"));
     st.append(
       node("span", statusStr, "ag-st-t"),
-      node("span", g.allow_pty ? "PTY ✓" : "无 PTY", "ag-acc"),
       node("span", nodeSummary, "ag-acc"),
-      node("span", g.allow_remote_ingress ? (relayBridgeOnline ? "公网中继 + :18781" : "远程 MCP 已开") : "仅本机进程", "ag-acc")
+      node("span", g.allow_remote_ingress ? (relayBridgeOnline ? "外网可连入" : "远程地址已开") : "仅本机软件", "ag-acc")
     );
     who.append(tLine, st);
     row.append(who);
@@ -2647,7 +2722,7 @@ function renderClients(clients) {
     }
 
     const isExp = expandedAgents.has(c.name);
-    const detBtn = node("button", isExp ? "收起 ▴" : "详情 ›", "ag-link" + (isExp ? " open" : ""));
+    const detBtn = node("button", isExp ? "收起 ▴" : "权限与设置 ›", "ag-link" + (isExp ? " open" : ""));
     detBtn.type = "button";
     detBtn.onclick = () => {
       if (expandedAgents.has(c.name)) expandedAgents.delete(c.name);
@@ -2989,53 +3064,10 @@ async function refreshDesktop() {
   const tcc = desktopInfo.magterm_tcc || {};
   const browser = desktopInfo.agent_browser || {};
 
-  $("cua-strip-summary").textContent = "Agent Browser · " + (browser.version || (browser.installed ? "已安装" : "未安装")) + " / Cua Driver · " + (cua.installed ? "已安装" : "未安装");
-  const br = node("div", undefined, "row conn"), bw = node("div", undefined, "who");
-  br.append(brandIcon("", {fallbackSvg:'<svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c-4 4-4 10 0 14M10 3c4 4 4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>'}));
-  const bt = node("div", undefined, "title-line");
-  bt.append(node("span", "Agent Browser", "name"), node("span", browser.version || (browser.installed ? "已安装 · 版本未确认" : "未安装"), "ag-ver"));
-  bw.append(bt,node("div", "网页操作 · 复用浏览器登录状态 · 通过终端权限调用", "cap-muted"));
-  br.append(bw,copyControl(browser.installed ? "agent-browser skills get core" : "npm install -g agent-browser", browser.installed ? "复制使用指南命令" : "复制安装命令"));
-  if(browser.installed)br.append(copyControl("npm install -g agent-browser@latest", "复制更新命令"));
-  const assign= node("button","分配浏览器技能","secondary");
-  assign.type="button";assign.onclick=()=>{ $("skill-search").value="agent-browser";panel("capabilities","skills"); };
-  br.append(assign);
-  box.append(br);
-
-  /* Row 1: Cua Driver */
-  const r1 = node("div", undefined, "row conn");
-  r1.append(brandIcon("", {
-    fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="8.2" r="2" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
-  }));
-  const w1 = node("div", undefined, "who");
-  const tl1 = node("div", undefined, "title-line");
-  tl1.append(node("span", "Cua Driver", "name"), node("span", (cua.version || "未安装") + (cua.app_bundle ? " · " + cua.app_bundle : ""), "ag-ver"));
   const cuaReady = cua.installed && cua.accessibility && cua.screen_recording;
-  const st1 = node("div", undefined, "ag-st " + (cuaReady ? "on" : cua.installed ? "wait" : ""));
-  st1.append(
-    node("i", undefined, "ag-dot"),
-    node("span", !cua.installed ? "尚未安装 Cua Driver" : cuaReady ? "已就绪 · 支持后台无焦点 AX 操控与单窗口抓图" : "已安装纯 MIT 核心驱动 · 请开启 Cua Driver 权限开关", "ag-st-t"),
-    node("span", "辅助功能: " + (cua.accessibility ? "✓" : "未开"), "ag-acc"),
-    node("span", "屏幕录制: " + (cua.screen_recording ? "✓" : "未开"), "ag-acc")
-  );
-  w1.append(tl1, st1);
-  r1.append(w1);
+  $("cua-strip-summary").textContent = "桌面操控：" + (cuaReady ? "已就绪" : (cua.installed ? "待开权限" : "未安装")) + " · 网页操作：" + (browser.installed ? "已安装" : "未安装");
 
-  if (cua.installed) {
-    if (cua.mcp_command) r1.append(copyControl(cua.mcp_command, "复制 MCP 命令"));
-    const grantBtn = node("button", cuaReady ? "重新校验权限" : "开启 Cua 授权向导", cuaReady ? "secondary" : "primary");
-    grantBtn.type = "button";
-    grantBtn.onclick = async () => {
-      try {
-        await api("/desktop/grant", "POST", { target: "cua" });
-        toast("已唤起 CuaDriver.app 授权窗口，请在系统设置中打开开关");
-      } catch (e) { showError(e); }
-    };
-    r1.append(grantBtn);
-  }
-  box.append(r1);
-
-  /* Row 2: Magterm.app Native Bundle & purego TCC */
+  /* Row 1: System Permissions for Magterm.app */
   const r2 = node("div", undefined, "row conn");
   r2.append(brandIcon("", {
     fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5 15.5 4.5v4.5c0 3.4-2.3 6.1-5.5 7.4-3.2-1.3-5.5-4-5.5-7.4V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
@@ -3043,20 +3075,20 @@ async function refreshDesktop() {
   const w2 = node("div", undefined, "who");
   const tl2 = node("div", undefined, "title-line");
   tl2.append(
-    node("span", "Magterm.app 原生宿主签名", "name"),
-    node("span", (tcc.signing_identifier || "dev.magterm.app") + (tcc.team_identifier ? " · Team " + tcc.team_identifier : "") + " · purego 零外部依赖", "ag-ver")
+    node("span", "Magterm 本机系统权限", "name"),
+    node("span", tcc.accessibility && tcc.screen_capture ? "权限齐全" : "按需开启", "ag-ver")
   );
   const st2 = node("div", undefined, "ag-st " + (tcc.accessibility ? "on" : ""));
   st2.append(
     node("i", undefined, "ag-dot"),
-    node("span", "责任进程 PID " + (tcc.responsible_pid || "-") + " · " + (tcc.responsible_executable || ""), "ag-st-t"),
-    node("span", "辅助功能: " + (tcc.accessibility ? "✓" : "可选"), "ag-acc"),
-    node("span", "屏幕录制: " + (tcc.screen_capture ? "✓" : "可选"), "ag-acc")
+    node("span", "让 Magterm 在这台 Mac 上顺利执行自动化与屏幕操作所需的系统权限", "ag-st-t"),
+    node("span", "辅助功能：" + (tcc.accessibility ? "已开启 ✓" : "未开启"), "ag-acc"),
+    node("span", "屏幕录制：" + (tcc.screen_capture ? "已开启 ✓" : "未开启"), "ag-acc")
   );
   w2.append(tl2, st2);
   r2.append(w2);
 
-  const qrGrantBtn = node("button", "请求本机权限", "secondary");
+  const qrGrantBtn = node("button", "在系统设置中开启", "secondary");
   qrGrantBtn.type = "button";
   qrGrantBtn.onclick = async () => {
     try {
@@ -3067,6 +3099,50 @@ async function refreshDesktop() {
   };
   r2.append(qrGrantBtn);
   box.append(r2);
+
+  /* Row 2: Desktop Window Control (Cua Driver) */
+  const r1 = node("div", undefined, "row conn");
+  r1.append(brandIcon("", {
+    fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="8.2" r="2" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+  }));
+  const w1 = node("div", undefined, "who");
+  const tl1 = node("div", undefined, "title-line");
+  tl1.append(node("span", "操控电脑桌面软件（后台点按与看窗口）", "name"), node("span", cua.version || (cua.installed ? "已安装" : "未安装"), "ag-ver"));
+  const st1 = node("div", undefined, "ag-st " + (cuaReady ? "on" : cua.installed ? "wait" : ""));
+  st1.append(
+    node("i", undefined, "ag-dot"),
+    node("span", !cua.installed ? "尚未安装桌面操控组件" : cuaReady ? "已就绪 · AI 可在后台查看和操作软件窗口，不会抢走你的鼠标" : "还差一步：请点右侧按钮打开辅助功能与屏幕录制开关", "ag-st-t"),
+    node("span", "辅助功能：" + (cua.accessibility ? "已开启 ✓" : "未开启"), "ag-acc"),
+    node("span", "屏幕录制：" + (cua.screen_recording ? "已开启 ✓" : "未开启"), "ag-acc")
+  );
+  w1.append(tl1, st1);
+  r1.append(w1);
+  if (cua.installed) {
+    const grantBtn = node("button", cuaReady ? "重新检查权限" : "去开启桌面权限", cuaReady ? "secondary" : "primary");
+    grantBtn.type = "button";
+    grantBtn.onclick = async () => {
+      try {
+        await api("/desktop/grant", "POST", { target: "cua" });
+        toast("已打开权限引导窗口，请在系统设置里打开开关");
+      } catch (e) { showError(e); }
+    };
+    r1.append(grantBtn);
+  }
+  box.append(r1);
+
+  /* Row 3: Automated Web Browser */
+  const br = node("div", undefined, "row conn"), bw = node("div", undefined, "who");
+  br.append(brandIcon("", {fallbackSvg:'<svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c-4 4-4 10 0 14M10 3c4 4 4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>'}));
+  const bt = node("div", undefined, "title-line");
+  bt.append(node("span", "自动操作网页浏览器", "name"), node("span", browser.version || (browser.installed ? "已安装" : "未安装"), "ag-ver"));
+  bw.append(bt, node("div", "让 AI 自动打开网页、查资料和填表，可直接使用你浏览器里已登录的账号", "cap-muted"));
+  br.append(bw);
+  if (!browser.installed) br.append(copyControl("npm install -g agent-browser", "复制安装命令"));
+  else br.append(copyControl("npm install -g agent-browser@latest", "复制升级命令"));
+  const assign = node("button", "查看操作技能", "secondary");
+  assign.type = "button"; assign.onclick = () => { $("skill-search").value = ""; panel("capabilities", "skills"); };
+  br.append(assign);
+  box.append(br);
 }
 
 $("refresh-desktop-btn").onclick = () => refreshDesktop().then(() => toast("已刷新内置工具状态")).catch(showError);
@@ -3155,9 +3231,11 @@ function selectLibraryTab(tab) {
   libTab = tab;
   $("mcp-library").hidden = tab !== "mcp";
   if (currentPanel === "capabilities") { currentView = tab; syncNavigation(); }
+  if ($("cap-lib-head")) $("cap-lib-head").hidden = (tab === "agents" || tab === "system");
   $("cap-library-pane").hidden = tab !== "mcp";
   $("cap-agent-pane").hidden = tab !== "agents";
   $("cap-skills-pane").hidden = tab !== "skills";
+  if ($("cap-system-pane")) $("cap-system-pane").hidden = tab !== "system";
   if (capData) { renderCapabilityBindings(); if (tab === "skills") renderSkillsLibrary(); if (tab === "mcp") renderSharedMCP(); }
 }
 
@@ -3178,13 +3256,13 @@ function renderCapabilityBindings() {
   const q = $("cap-search").value.trim().toLowerCase(), enabledOnly = $("cap-enabled-only").checked;
   const items = capData.catalog.filter(d => {
     const b = capData.bindings.find(x => x.id === d.id && x.node === target);
-    return (!enabledOnly || b?.enabled) && (!q || (d.name + " " + d.description).toLowerCase().includes(q));
+    return (!enabledOnly || b?.enabled) && (!q || (d.name + " " + d.description + " " + d.id).toLowerCase().includes(q));
   });
   for (const d of items) {
     const b = capData.bindings.find(x => x.id === d.id && x.node === target);
     const group = node("div", undefined, "cap-item"), row = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who");
     const head = node("div", undefined, "cap-title");
-    head.append(node("strong", d.name), node("span", d.kind === "mcp" ? "内置 · MCP" : "内置 · CLI", "tag"));
+    head.append(node("strong", d.name), node("span", "系统内置能力", "tag"));
     who.append(head, node("div", d.description, "cap-muted"));
     const sw = skillSwitch(d.name + " " + target + " 启用", !!b?.enabled, () => api("/capabilities/binding", "PUT", { id: d.id, node: target, enabled: !b?.enabled }));
     row.append(who, sw); group.append(row); box.append(group);
@@ -3225,20 +3303,25 @@ $("cap-test").onclick = async () => {
 function renderSkillsLibrary() {
   const box = $("skill-list"); box.replaceChildren();
   const q = $("skill-search").value.trim().toLowerCase();
-  for (const s of skillData.filter(s => (s.entry.frontmatter.name + " " + s.entry.frontmatter.description).toLowerCase().includes(q))) {
+  const sortedSkills = [...skillData].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin));
+  for (const s of sortedSkills.filter(s => {
+    const info = skillDisplayInfo(s.entry.frontmatter.name, s.entry.frontmatter.description);
+    return (s.entry.frontmatter.name + " " + s.entry.frontmatter.description + " " + info.title + " " + info.desc).toLowerCase().includes(q);
+  })) {
     const { name, description } = s.entry.frontmatter;
+    const info = skillDisplayInfo(name, description);
     const group = node("div", undefined, "cap-item"), r = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who"), title = node("div", undefined, "cap-title");
-    title.append(node("strong", name), node("span", s.builtin ? "内置" : "共享", "tag"));
-    who.append(title, node("div", description, "cap-muted"), node("div", (s.enabled ? "已启用" : "未启用") + " · " + s.entry.resources.length + " 个文件 · " + s.agents.length + " 个智能体", "cap-muted"));
+    title.append(node("strong", info.title), node("span", s.builtin ? "官方内置" : "我导入的", "tag"));
+    who.append(title, node("div", info.desc, "cap-muted"), node("div", (s.enabled ? "已开启" : "已关闭") + " · 已开放给 " + s.agents.length + " 个 AI 软件", "cap-muted"));
     const actions = node("div", undefined, "cap-controls");
     actions.append(
-      capButton(skillExpanded.has(s.id) ? "收起" : "详情 ›", async () => { if (skillExpanded.has(s.id)) skillExpanded.delete(s.id); else skillExpanded.add(s.id); renderSkillsLibrary(); }),
-      skillSwitch(name + " 启用", s.enabled, () => api("/skills/" + s.id, "PUT", { enabled: !s.enabled }))
+      capButton(skillExpanded.has(s.id) ? "收起" : "分配给哪些 AI ›", async () => { if (skillExpanded.has(s.id)) skillExpanded.delete(s.id); else skillExpanded.add(s.id); renderSkillsLibrary(); }),
+      skillSwitch(info.title + " 启用", s.enabled, () => api("/skills/" + s.id, "PUT", { enabled: !s.enabled }))
     );
     r.append(who, actions); group.append(r);
     if (skillExpanded.has(s.id)) {
       const detail = node("div", undefined, "cap-detail");
-      detail.append(node("strong", "分配给智能体"));
+      detail.append(node("strong", "允许哪些 AI 使用这项技能"));
       for (const c of (capData?.clients || []).filter(c => !c.revoked)) {
         const line = node("div", undefined, "cap-row"), on = s.agents.includes(c.name);
         line.append(node("span", c.label || c.name), skillSwitch(name + " 分配给 " + c.name, on, () => api("/skills/" + s.id + "/grant", "PUT", { actor: c.name, enabled: !on })));
@@ -3751,16 +3834,16 @@ function renderHumanGate() {
   if (!me?.admin) { bar.hidden = true; return; }
   bar.hidden = false;
   if (humanGateState.stopped) {
-    if (pill) { pill.hidden = false; pill.textContent = "已熔断锁定"; pill.classList.add("stopped"); }
-    tbtn.textContent = "解除熔断";
+    if (pill) { pill.hidden = false; pill.textContent = "已全部停用"; pill.classList.remove("ok"); pill.classList.add("stopped"); }
+    tbtn.textContent = "重新允许 AI 操作";
     sbtn.disabled = true;
   } else if (humanGateState.paused) {
-    if (pill) { pill.hidden = false; pill.textContent = "已暂停"; pill.classList.remove("stopped"); }
-    tbtn.textContent = "恢复运行";
+    if (pill) { pill.hidden = false; pill.textContent = "已暂停 AI 操作"; pill.classList.remove("ok", "stopped"); }
+    tbtn.textContent = "恢复 AI 操作";
     sbtn.disabled = false;
   } else {
     if (pill) { pill.hidden = true; pill.classList.remove("stopped"); }
-    tbtn.textContent = "暂停";
+    tbtn.textContent = "暂停 AI 操作";
     sbtn.disabled = false;
   }
 }
@@ -3777,7 +3860,7 @@ if ($("gate-toggle-btn")) {
     try {
       humanGateState = await api("/human-gate", "POST", { op });
       renderHumanGate();
-      toast(op === "pause" ? "已暂停全部智能体操作" : "已恢复智能体运行");
+      toast(op === "pause" ? "已暂停，AI 暂时不能执行新操作" : "已恢复，AI 现在可以正常操作");
     } catch (e) { showError(e); }
   };
 }
@@ -3787,7 +3870,7 @@ if ($("gate-stop-btn")) {
     try {
       humanGateState = await api("/human-gate", "POST", { op: "stop" });
       renderHumanGate();
-      toast("已紧急熔断全部智能体任务并落盘锁定");
+      toast("已立即停止所有正在运行的任务，并停用 AI 操作");
     } catch (e) { showError(e); }
   };
 }
@@ -3811,7 +3894,22 @@ async function submitHumanAskAnswer(jobId, approved, reply) {
   } catch (e) { showError(e); }
 }
 
+function updateActivityBadge() {
+  const badge = $("badge-jobs");
+  if (!badge) return;
+  const askCount = pendingHumanAsks.length;
+  const runCount = jobs.filter(active).length;
+  if (askCount > 0) {
+    badge.textContent = "待办 " + askCount;
+    badge.classList.add("alert");
+  } else {
+    badge.textContent = String(runCount);
+    badge.classList.remove("alert");
+  }
+}
+
 function renderHumanAsks() {
+  if (typeof updateActivityBadge === "function") updateActivityBadge();
   const box = $("human-asks-banner");
   if (!box) return;
   if (!me?.admin || !pendingHumanAsks.length) {
@@ -3831,8 +3929,8 @@ function renderHumanAsks() {
   }
   for (const a of pendingHumanAsks) {
     let card = existingByJob.get(a.job_id);
-    const kindLabel = a.kind === "confirm" ? "高危确认" : (a.kind === "handoff" ? "人工接管" : "请求协助");
-    const actorTitle = "智能体「" + a.actor + "」· " + kindLabel + " (" + a.node + ")";
+    const kindLabel = a.kind === "confirm" ? "请你确认是否继续" : (a.kind === "handoff" ? "需要你搭把手操作" : "正在等你回复");
+    const actorTitle = "「" + a.actor + "」" + kindLabel + " · " + (typeof friendlyNodeName === "function" ? friendlyNodeName(a.node) : a.node);
     if (card) {
       const actorEl = card.querySelector(".ask-actor");
       if (actorEl && actorEl.textContent !== actorTitle) actorEl.textContent = actorTitle;
@@ -3846,7 +3944,7 @@ function renderHumanAsks() {
           link.target = "_blank";
           link.rel = "noopener noreferrer";
           link.className = "chip-btn ask-glass-link";
-          link.textContent = "打开 Glass 视觉接管 ↗";
+          link.textContent = "打开电脑画面亲自操作 ↗";
           controls.prepend(link);
         }
         if (link && link.href !== a.takeover_url) link.href = a.takeover_url;
@@ -3869,7 +3967,7 @@ function renderHumanAsks() {
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.className = "chip-btn ask-glass-link";
-      link.textContent = "打开 Glass 视觉接管 ↗";
+      link.textContent = "打开电脑画面亲自操作 ↗";
       controls.append(link);
     }
     let inp = null;
@@ -3877,7 +3975,7 @@ function renderHumanAsks() {
       inp = document.createElement("input");
       inp.type = "text";
       inp.className = "ask-input";
-      inp.placeholder = "可选：输入验证码或补充说明后点允许";
+      inp.placeholder = "在这里填验证码或回复内容…";
       inp.addEventListener("keydown", ev => {
         if (ev.key === "Enter") {
           ev.preventDefault();
@@ -3894,10 +3992,10 @@ function renderHumanAsks() {
         controls.append(cb);
       }
     }
-    const okBtn = node("button", a.allow_input ? "允许并发送" : "允许继续", "primary");
+    const okBtn = node("button", a.allow_input ? "同意并发送" : "同意继续", "primary");
     okBtn.type = "button";
     okBtn.onclick = () => submitHumanAskAnswer(a.job_id, true, inp ? inp.value.trim() : "");
-    const denyBtn = node("button", "拒绝", "chip-btn gate-stop-btn");
+    const denyBtn = node("button", "不同意", "chip-btn gate-stop-btn");
     denyBtn.type = "button";
     denyBtn.onclick = () => submitHumanAskAnswer(a.job_id, false, inp ? inp.value.trim() : "");
     controls.append(okBtn, denyBtn);
@@ -3926,9 +4024,10 @@ function urlBase64ToUint8Array(b64) {
 }
 
 function renderWebPushConfig() {
-  const badge = $("web-push-badge"), list = $("web-push-subs-list"), tbtn = $("web-push-test-btn");
+  const badge = $("web-push-badge"), mobBadge = $("badge-mobile"), list = $("web-push-subs-list"), tbtn = $("web-push-test-btn");
   const subs = webPushConfig.subscriptions || [];
-  if (badge) badge.textContent = subs.length ? ("已绑定 " + subs.length + " 台设备") : "未订阅";
+  if (badge) badge.textContent = subs.length ? ("已绑定 " + subs.length + " 台手机/设备") : "暂未绑定手机";
+  if (mobBadge) mobBadge.textContent = subs.length ? String(subs.length) : "";
   if (tbtn) tbtn.disabled = !subs.length;
   if (!list) return;
   list.replaceChildren();

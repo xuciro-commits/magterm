@@ -36,7 +36,7 @@ magterm.plugin("routing", ctx => {
       const n=el("div","rt-node rt-"+kind); n.dataset.name=name;
       if(kind==="src") { const dot=el("i","rt-agent-dot"); dot.style.background=color(name); n.append(dot); }
       else n.append(el("span","rt-terminal-icon","⌘"));
-      n.append(el("b","",name),el("small","",kind==="src"?"智能体":kind==="carrier"?"连接承载":kind==="gateway"?"远端网关":name==="local"?"本机执行终端":"远程执行终端")); return n;
+      n.append(el("b","",name),el("small","",kind==="src"?"AI 软件":kind==="carrier"?"加密中转":kind==="gateway"?"异地总管":name==="local"?"这台电脑":"远端电脑")); return n;
     }
     function syncCards(col,names,kind,empty){
       const existing=new Map([...col.children].map(n=>[n.dataset.name,n]));
@@ -230,10 +230,10 @@ magterm.plugin("routing", ctx => {
   window.addEventListener("resize",resize);
   ctx.onDispose(()=>{close();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);});
   ctx.slots.add("page",{
-    key:"routing",title:"路由",icon:'<path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
+    key:"routing",title:"调用走向图",icon:'<path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
     html:`<div class="ag-lead"><span>实时观察智能体与执行终端之间的调用。</span><button class="secondary rt-refresh">刷新</button></div>
       <section class="rt"><div class="rt-head"><strong>每一次调用，都有迹可循</strong><span class="rt-live">等待连接</span></div>
-      <div class="rt-summary">正在读取网关调用记录…</div><p class="rt-note rt-delivery">隧道交付：等待统计</p><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>执行资源网关</small></div><div class="rt-carriers" hidden></div><div class="rt-gateways" hidden></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
+      <div class="rt-summary">正在读取网关调用记录…</div><p class="rt-note rt-delivery">隧道交付：等待统计</p><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>这台电脑</small></div><div class="rt-carriers" hidden></div><div class="rt-gateways" hidden></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
       <div class="rt-foot"><span><i class="rt-legend-dot"></i> 请求　<i class="rt-legend-dot returned"></i> 返回　<i class="rt-legend-dot failed"></i> 失败</span><span class="rt-clock"></span></div></section>
       <div class="ag-lead"><strong>最近调用</strong><span>仅记录调用元数据，不记录命令、凭证、输入或输出。</span></div><div class="list rt-ledger"></div>
       <p class="rt-note">飞行按实际选中的逻辑路由展示，并非逐包网络测量。节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期请查看会话页面。</p>`,
