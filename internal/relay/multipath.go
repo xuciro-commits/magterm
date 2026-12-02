@@ -212,7 +212,48 @@ func (d *PathDialer) Last(key string) PathInfo { d.mu.Lock(); defer d.mu.Unlock(
 // Race only authenticated connections. No application request is sent until one
 // path wins, and the loser is always closed. Never retry a dispatched operation.
 func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id Identity, node, pin string) (net.Conn, error) {
-	cacheKey := gateway + "\n" + node + "\n" + pin
+	timer := time.NewTimer(DirectHeadStart)
+	defer timer.Stop()
+	sources := pathSources{
+		discover: func(ctx context.Context) candidateCache {
+			agents, _, e := ListGatewayAgents(ctx, gateway, key)
+			if e != nil {
+				return candidateCache{}
+			}
+			for _, a := range agents {
+				if a.NodeID == node {
+					return candidateCache{addresses: verifiedCandidates(node, pin, a.Candidates), until: time.Now().Add(15 * time.Second)}
+				}
+			}
+			return candidateCache{}
+		},
+		direct: func(ctx context.Context, addr string) (net.Conn, error) {
+			c, e := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+			if e != nil {
+				return nil, e
+			}
+			c, _, e = DialAgentE2EEWithIdentity(ctx, gateway, key, id, node, pin, c)
+			return c, e
+		},
+		relay: func(ctx context.Context) (net.Conn, error) {
+			c, _, e := DialAgentE2EEWithTLS(ctx, gateway, key, id, node, pin)
+			return c, e
+		},
+		headStart: timer.C,
+	}
+	return d.race(ctx, gateway+"\n"+node+"\n"+pin, sources)
+}
+
+// pathSources is deliberately private: tests exercise the production race using
+// in-memory transports and a manually released head-start gate.
+type pathSources struct {
+	discover  func(context.Context) candidateCache
+	direct    func(context.Context, string) (net.Conn, error)
+	relay     func(context.Context) (net.Conn, error)
+	headStart <-chan time.Time
+}
+
+func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSources) (net.Conn, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {
@@ -233,10 +274,7 @@ func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id
 	}
 	direct := func(addr string) {
 		t := time.Now()
-		c, e := (&net.Dialer{}).DialContext(raceCtx, "tcp", addr)
-		if e == nil {
-			c, _, e = DialAgentE2EEWithIdentity(raceCtx, gateway, key, id, node, pin, c)
-		}
+		c, e := sources.direct(raceCtx, addr)
 		send(result{c, e, "direct", time.Since(t).Milliseconds()})
 	}
 	relayStarted, relayDone := false, false
@@ -247,7 +285,7 @@ func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id
 		relayStarted = true
 		go func() {
 			t := time.Now()
-			c, _, e := DialAgentE2EEWithTLS(raceCtx, gateway, key, id, node, pin)
+			c, e := sources.relay(raceCtx)
 			send(result{c, e, "relay", time.Since(t).Milliseconds()})
 		}()
 	}
@@ -264,23 +302,14 @@ func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id
 			detach := context.AfterFunc(raceCtx, stop)
 			defer detach()
 			defer stop()
-			agents, _, e := ListGatewayAgents(discovery, gateway, key)
-			next := candidateCache{}
-			if e == nil {
-				for _, a := range agents {
-					if a.NodeID == node {
-						next = candidateCache{addresses: verifiedCandidates(node, pin, a.Candidates), until: time.Now().Add(15 * time.Second)}
-						break
-					}
+			next := sources.discover(discovery)
+			if !next.until.IsZero() {
+				d.mu.Lock()
+				if d.hints == nil {
+					d.hints = map[string]candidateCache{}
 				}
-				if !next.until.IsZero() {
-					d.mu.Lock()
-					if d.hints == nil {
-						d.hints = map[string]candidateCache{}
-					}
-					d.hints[cacheKey] = next
-					d.mu.Unlock()
-				}
+				d.hints[cacheKey] = next
+				d.mu.Unlock()
 			}
 			discoveries <- next
 		}()
@@ -304,8 +333,6 @@ func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id
 	if remaining == 0 && !discovering {
 		launchRelay()
 	}
-	timer := time.NewTimer(DirectHeadStart)
-	defer timer.Stop()
 	var last error
 	for {
 		if remaining == 0 && !discovering {
@@ -318,7 +345,7 @@ func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id
 		case <-ctx.Done():
 			last = ctx.Err()
 			goto failed
-		case <-timer.C:
+		case <-sources.headStart:
 			launchRelay()
 		case next := <-discoveries:
 			discovering = false
