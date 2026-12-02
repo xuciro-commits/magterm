@@ -167,10 +167,30 @@ def handle_tool(tool,args):
   return {"text":"\n".join(rows) or "no jobs"}
  return {"text":"ok"}
 
+def bridge_sock(raw,rest):
+ if not isinstance(raw,ssl.SSLSocket) and not rest: return raw
+ a,b=socket.socketpair()
+ if rest: b.sendall(rest)
+ def pump(src,dst,close_wr):
+  try:
+   while True:
+    d=src.recv(16384)
+    if not d: break
+    dst.sendall(d)
+  except Exception: pass
+  finally:
+   try:
+    if close_wr: dst.shutdown(socket.SHUT_WR)
+    else: dst.close()
+   except Exception: pass
+ threading.Thread(target=pump,args=(raw,b,True),daemon=True).start()
+ threading.Thread(target=pump,args=(b,raw,False),daemon=True).start()
+ return a
+
 def serve_stream(sid):
  try:
-  raw,_=dial_upgrade(CFG["gw"],"/v2/bridge","magpiper-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid,"X-Magpiper-Role":"endpoint","X-Magpiper-Stream":sid})
-  ss=E2EE_CTX.wrap_socket(raw,server_side=True)
+  raw,rest=dial_upgrade(CFG["gw"],"/v2/bridge","magpiper-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid,"X-Magpiper-Role":"endpoint","X-Magpiper-Stream":sid})
+  ss=E2EE_CTX.wrap_socket(bridge_sock(raw,rest),server_side=True)
   if "fp_"+hashlib.sha256(ss.getpeercert(True)).hexdigest()!=CFG["cf"]: ss.close(); return
   buf=b""
   while b"\r\n\r\n" not in buf:
@@ -203,7 +223,8 @@ def serve_stream(sid):
 while True:
  try:
   compat=bool(CFG.get("ep"))
-  s,rest=dial_upgrade(CFG["gw"],"/v2/agent","magpiper-agent" if compat else "magterm-agent",{})
+  rs,rest=dial_upgrade(CFG["gw"],"/v2/agent","magpiper-agent" if compat else "magterm-agent",{})
+  s=bridge_sock(rs,rest); rest=b""
   f=s.makefile("rb")
   if not compat: _ch=json.loads(rest.split(b"\n",1)[0] if b"\n" in rest else f.readline())
   reg={"node_id":CFG["id"],"name":CFG["n"],"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"ep_pub":CFG.get("ep",""),"ticket":CFG["t"],"proof_sig":CFG["k"]}

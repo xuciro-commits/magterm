@@ -3,7 +3,7 @@ const CFG=JSON.parse(process.env.MT_CFG),JOBS=new Map(),HOME=os.homedir()||"/tmp
 function dialUpgrade(uStr,path,proto,hdrs){
  return new Promise((res,rej)=>{
   const u=new URL(uStr.split("#")[0]),isTls=u.protocol==="https:"||u.protocol==="wss:",port=Number(u.port)||(isTls?443:80);
-  const s=isTls?tls.connect({host:u.hostname,port,servername:u.hostname,rejectUnauthorized:!uStr.includes("#")}):net.connect({host:u.hostname,port});
+  const s=isTls?tls.connect({host:u.hostname,port,...(net.isIP(u.hostname)?{}:{servername:u.hostname}),rejectUnauthorized:!uStr.includes("#")}):net.connect({host:u.hostname,port});
   s.once("error",rej);
   s.once(isTls?"secureConnect":"connect",()=>{
    let r="GET "+path+" HTTP/1.1\r\nHost: "+u.host+"\r\nUpgrade: "+proto+"\r\nConnection: Upgrade\r\n";

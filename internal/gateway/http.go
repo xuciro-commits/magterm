@@ -47,6 +47,7 @@ type Server struct {
 	AllowRemote        bool
 	ScopedMCPPort      int
 	Browser            *BrowserConsole
+	EmbeddedRelay      *EmbeddedRelay
 	Updater            *UpdateManager
 }
 
@@ -167,6 +168,7 @@ func buildStreamChunk(j engine.Job, sl engine.StreamSlice, encoding string) engi
 func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRelayMesh(mux)
+	s.registerTopologyRoutes(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)

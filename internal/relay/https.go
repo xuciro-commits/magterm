@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -86,10 +87,11 @@ func HTTPClient(raw string, timeout time.Duration) (*http.Client, string, error)
 // ManagedTLS uses one persistent key, with automatically renewed certificate
 // wrappers. A missing/corrupt existing key is not silently replaced.
 type ManagedTLS struct {
-	mu    sync.Mutex
-	key   FabricKey
-	cert  *tls.Certificate
-	renew time.Time
+	mu       sync.Mutex
+	key      FabricKey
+	cert     *tls.Certificate
+	p256Cert *tls.Certificate
+	renew    time.Time
 }
 
 func OpenManagedTLS(dir string) (*ManagedTLS, error) {
@@ -181,7 +183,7 @@ func OpenManagedTLS(dir string) (*ManagedTLS, error) {
 	return m, nil
 }
 func (m *ManagedTLS) Pin() string { return m.key.PublicKeyID }
-func (m *ManagedTLS) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+func (m *ManagedTLS) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cert == nil || !time.Now().Before(m.renew) {
@@ -193,11 +195,19 @@ func (m *ManagedTLS) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, e
 		if e != nil {
 			return nil, e
 		}
+		_, _, _, p256ID, e := GenerateP256PEM("magterm-public-relay")
+		if e != nil {
+			return nil, e
+		}
 		m.cert = &identity.Cert
+		m.p256Cert = &p256ID.Cert
 		m.renew = cert.NotAfter.Add(-30 * 24 * time.Hour)
+	}
+	if hello != nil && len(hello.SignatureSchemes) > 0 && !slices.Contains(hello.SignatureSchemes, tls.Ed25519) {
+		return m.p256Cert, nil
 	}
 	return m.cert, nil
 }
 func (m *ManagedTLS) Config() *tls.Config {
-	return &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: m.GetCertificate, NextProtos: []string{"http/1.1"}}
+	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: m.GetCertificate, NextProtos: []string{"http/1.1"}}
 }

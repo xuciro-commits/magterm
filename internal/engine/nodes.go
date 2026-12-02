@@ -74,8 +74,20 @@ type Node struct {
 	Identity    string   `json:"identity"`
 }
 
+func validRouteSeg(s string) bool {
+	return validName.MatchString(s) && s != "local" && s != "local-admin" && s != InternalSSHWorkspace
+}
+
+func ValidDeviceRoute(route string) bool {
+	parent, child, ok := strings.Cut(strings.TrimSpace(route), "/")
+	return ok && !strings.Contains(child, "/") && validRouteSeg(parent) && validRouteSeg(child)
+}
+
 func (n Node) IsNativeSSH() bool { return n.Mode == "ssh" || n.Mode == "reliable_ssh" }
 func (n Node) IsRelay() bool     { return n.Mode == "relay" }
+func (n Node) IsGateway() bool {
+	return n.Mode == "direct" || n.Mode == "tailscale" || slices.Contains(n.Tags, "role:gateway")
+}
 
 func (n Node) RemoteWorkspaces(probedHome string) []Workspace {
 	root := strings.TrimSpace(n.DefaultCwd)

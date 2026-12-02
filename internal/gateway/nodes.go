@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -57,6 +58,19 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 	node = strings.TrimSpace(node)
 	if isLocalNode(node) {
 		return false
+	}
+	if parent, child, ok := splitDeviceRoute(node); ok {
+		if !p.AllowsNode(node) {
+			fail(w, engine.ErrDenied)
+			return true
+		}
+		sep := "?"
+		if strings.Contains(remotePath, "?") {
+			sep = "&"
+		}
+		remotePath = remotePath + sep + "node=" + url.QueryEscape(child)
+		node = parent
+		p = engine.Admin
 	}
 	if !p.AllowsNode(node) {
 		fail(w, engine.ErrDenied)

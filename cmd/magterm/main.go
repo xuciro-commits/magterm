@@ -88,7 +88,7 @@ func main() {
 func usage() {
 	fmt.Print(`Magterm — 透明的本地与跨网络原生执行基础设施
 
-  magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web]
+  magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web] [--relay-addr :18444]
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
@@ -193,10 +193,11 @@ func run(args []string) error {
 		webAddr := f.String("web-addr", gateway.DefaultBrowserConsoleAddr, "独立本机 Web 控制台地址")
 		webEnabled := f.Bool("web", false, "启动时开启浏览器控制台")
 		mcpAddr := f.String("mcp-addr", "", "独立受限 MCP 入口监听地址（供 Tailscale Funnel / Serve / Aperture 使用）")
+		relayAddr := f.String("relay-addr", "", "开启内置公网回连监听地址（如 :18444，自动生成 #pk_ 钉扎）")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
-		return serve(*addr, *allowRemote, *mcpAddr, *webAddr, *webEnabled)
+		return serve(*addr, *allowRemote, *mcpAddr, *webAddr, *webEnabled, *relayAddr)
 	case "relay":
 		if len(args) == 2 && args[1] == "--capabilities" {
 			fmt.Println("managed-tls-v1")
@@ -270,7 +271,7 @@ func run(args []string) error {
 			fmt.Println("已保存接入凭证，本机运行中的 Magterm 将自动建立连接")
 			return nil
 		}
-		return serve(defaultAddr, false, "", "", false)
+		return serve(defaultAddr, false, "", "", false, "")
 	case "leave":
 		return gateway.RemoveJoinedBundle(engine.DefaultDir())
 	case "permissions":
@@ -542,7 +543,7 @@ func run(args []string) error {
 	}
 }
 
-func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bool) error {
+func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bool, relayAddr string) error {
 	host, _, e := net.SplitHostPort(addr)
 	if e != nil {
 		return e
@@ -650,6 +651,17 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 
 	integrations := tunnel.New(store, baseURL)
 	browser := gateway.NewBrowserConsole(webAddr)
+	embeddedRelay := gateway.NewEmbeddedRelay(store.Dir)
+	if relayAddr != "" {
+		st, err := embeddedRelay.StartFromFlag(relayAddr)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "Magterm 内置公网回连已开启:", st.URL)
+	} else {
+		_ = embeddedRelay.RestoreIfEnabled()
+	}
+	defer embeddedRelay.Close()
 	handler := gateway.Server{
 		Store:         store,
 		AdminToken:    token,
@@ -658,6 +670,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		AllowRemote:   allowRemote,
 		ScopedMCPPort: scopedPort,
 		Browser:       browser,
+		EmbeddedRelay: embeddedRelay,
 		Updater:       updater,
 	}.Handler()
 	browser.Bind(handler)

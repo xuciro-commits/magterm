@@ -216,16 +216,41 @@ func RunJoinedRelayAgent(ctx context.Context, store *engine.Store) {
 	}
 }
 
+func buildInstallAndJoinCmd(encodedBundle string) string {
+	return `set -eu; if command -v magterm >/dev/null 2>&1; then magterm join ` + encodedBundle + ` --autostart; else OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; curl -fsSL "https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz"; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name magterm | head -n 1)" "$HOME/.local/bin/magterm"; chmod 0755 "$HOME/.local/bin/magterm"; "$HOME/.local/bin/magterm" join ` + encodedBundle + ` --autostart; fi`
+}
+
 func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, defaultCwd string) (map[string]any, error) {
+	return s.MintRelayJoinWithRole(p, name, label, "terminal", relayOverride, defaultCwd)
+}
+
+func (s Server) MintRelayJoinWithRole(p engine.Principal, name, label, role, relayOverride, defaultCwd string) (map[string]any, error) {
 	if !p.Admin {
 		return nil, engine.ErrDenied
 	}
 	relayURL := strings.TrimSpace(relayOverride)
+	if relayURL == "embedded" {
+		if s.EmbeddedRelay == nil {
+			return nil, errors.New("当前实例未启用内置回连器")
+		}
+		st := s.EmbeddedRelay.Status()
+		if !st.Enabled {
+			var err error
+			st, err = s.EmbeddedRelay.Configure(true, st.Port, st.PublicHost)
+			if err != nil {
+				return nil, err
+			}
+		}
+		relayURL = st.URL
+	}
 	if relayURL == "" {
 		relayURL = s.Store.RelayAddress()
 	}
+	if relayURL == "" && s.EmbeddedRelay != nil && s.EmbeddedRelay.Status().Enabled {
+		relayURL = s.EmbeddedRelay.Status().URL
+	}
 	if relayURL == "" {
-		return nil, errors.New("请先配置公网中继地址")
+		return nil, errors.New("请先配置公网中继地址，或开启本机内置回连")
 	}
 	normRelay, err := relay.ValidateAddress(relayURL)
 	if err != nil {
@@ -257,6 +282,10 @@ func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, de
 	}
 	proofSig := hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte("mpagent-v1|"+ctrlKey.PubHex+"|"+nodeID+"|"+ticketObj.Sig)))
 
+	var tags []string
+	if strings.TrimSpace(role) == "gateway" {
+		tags = []string{"role:gateway"}
+	}
 	node, err := s.Store.AddNode(p, engine.NodeCreate{
 		Name:        name,
 		Label:       label,
@@ -265,6 +294,7 @@ func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, de
 		SSHIdentity: epFP,
 		SSHConfig:   nodeID,
 		DefaultCwd:  defaultCwd,
+		Tags:        tags,
 	})
 	if err != nil {
 		return nil, err
@@ -282,12 +312,14 @@ func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, de
 	}
 	bundle := EncodeJoinBundle(jb)
 	out := map[string]any{
-		"name":       node.Name,
-		"label":      node.Label,
-		"node_id":    nodeID,
-		"relay":      normRelay,
-		"bundle":     bundle,
-		"native_cmd": "magterm join " + bundle + " --autostart",
+		"name":        node.Name,
+		"label":       node.Label,
+		"node_id":     nodeID,
+		"relay":       normRelay,
+		"bundle":      bundle,
+		"role":        strings.TrimSpace(role),
+		"native_cmd":  "magterm join " + bundle + " --autostart",
+		"install_cmd": buildInstallAndJoinCmd(bundle),
 	}
 	for k, v := range buildPolyJoinScripts(jb, normRelay, bundle) {
 		out[k] = v
@@ -322,6 +354,7 @@ func (s Server) registerRelayMesh(mux *http.ServeMux) {
 		var req struct {
 			Name       string `json:"name"`
 			Label      string `json:"label,omitempty"`
+			Role       string `json:"role,omitempty"`
 			Relay      string `json:"relay,omitempty"`
 			DefaultCwd string `json:"default_cwd,omitempty"`
 		}
@@ -329,7 +362,52 @@ func (s Server) registerRelayMesh(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		res, err := s.MintRelayJoin(p, req.Name, req.Label, req.Relay, req.DefaultCwd)
+		res, err := s.MintRelayJoinWithRole(p, req.Name, req.Label, req.Role, req.Relay, req.DefaultCwd)
 		respond(w, res, err)
+	}))
+	mux.HandleFunc("POST /api/v1/relay/probe", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var req struct {
+			Address string `json:"address"`
+			Save    bool   `json:"save,omitempty"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		h := probeRelayHealth(r.Context(), req.Address)
+		if !h.Online {
+			fail(w, errors.New(h.Message))
+			return
+		}
+		if req.Save {
+			if err := s.Store.SetRelayAddress(h.Address); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+		write(w, 200, h)
+	}))
+	mux.HandleFunc("POST /api/v1/relay/deploy", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var req relayDeployInput
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		h, steps, err := s.deployRelayOverSSH(r.Context(), req)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "steps": steps})
+			return
+		}
+		write(w, 200, map[string]any{"relay": h, "steps": steps})
 	}))
 }

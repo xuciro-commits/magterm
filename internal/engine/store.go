@@ -117,7 +117,7 @@ func normalizeGrants(g ClientGrants) ClientGrants {
 			nodes = []string{"*"}
 			break
 		}
-		if (n == "local" || validName.MatchString(n)) && !slices.Contains(nodes, n) {
+		if (n == "local" || validName.MatchString(n) || ValidDeviceRoute(n)) && !slices.Contains(nodes, n) {
 			nodes = append(nodes, n)
 		}
 	}
@@ -150,7 +150,13 @@ func (p Principal) AllowsNode(node string) bool {
 	if p.Grants.AllowedNodes == nil {
 		return node == "local"
 	}
-	return slices.Contains(p.Grants.AllowedNodes, "*") || slices.Contains(p.Grants.AllowedNodes, node)
+	if slices.Contains(p.Grants.AllowedNodes, "*") || slices.Contains(p.Grants.AllowedNodes, node) {
+		return true
+	}
+	if parent, _, ok := strings.Cut(node, "/"); ok && slices.Contains(p.Grants.AllowedNodes, parent+"/*") {
+		return true
+	}
+	return false
 }
 
 func (p Principal) CanUsePTY(_ Workspace) bool {

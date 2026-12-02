@@ -18,7 +18,7 @@ const freePort = () => new Promise((res, rej) => {
 const root = mkdtempSync(join(tmpdir(), "magterm-ui-smoke-"));
 const home = join(root, "home"), ws = join(root, "ws");
 execFileSync("mkdir", ["-p", home, ws]);
-const port = await freePort(), base = `http://127.0.0.1:${port}`;
+const port = await freePort(), embPort = await freePort(), base = `http://127.0.0.1:${port}`;
 const env = { ...process.env, MAGTERM_HOME: home, MAGTERM_URL: base };
 delete env.MAGTERM_TOKEN;
 const srv = spawn(bin, ["serve", "--addr", `127.0.0.1:${port}`, "--web", "--web-addr", "127.0.0.1:0"], { env, stdio: "ignore" });
@@ -38,7 +38,7 @@ try {
   page.on("pageerror", e => errors.push(e.message));
   await page.route("**/api/v1/update*", r => r.fulfill({
     status: 200, contentType: "application/json",
-    body: JSON.stringify({ current: "1.1.0", latest: "1.1.0", state: "idle", can_apply: false }),
+    body: JSON.stringify({ current: "1.1.1", latest: "1.1.1", state: "idle", can_apply: false }),
   }));
 
   await page.goto(base);
@@ -46,28 +46,45 @@ try {
   await page.locator("#login-form button").click();
   await page.locator('#console:not([hidden])').waitFor();
 
-  // Navigate Devices -> 1-step Add Device modal -> Relay polymorphic mint
+  // 1. Navigate Devices -> 5-Step Wizard: Gateway -> Public Relay -> Embedded #pk_ Relay
   await page.locator('.nav[data-panel="workspaces"]').click();
   assert.equal(await page.locator("#terminal-nodes").isVisible(), true);
   await page.locator("#open-add-node").click();
-  await page.locator('[data-addtab="relay"]').click();
-  await page.locator("#relay-node-label").fill("Edge Box");
-  await page.locator("#relay-join-url").fill("https://relay.example.com");
-  await page.locator("#relay-mint-btn").click();
-  await page.locator('#relay-join-result:not([hidden])').waitFor();
+  await page.locator('[data-device-role="gateway"]').click();
+  await page.locator('[data-gateway-kind="relay"]').click();
+  await page.locator("#wizard-next").click();
+  await page.locator('[data-device-route="embedded-relay"]').click();
+  await page.locator("#wizard-next").click();
+  await page.locator("#wizard-embedded-host").fill("127.0.0.1");
+  await page.locator("#wizard-embedded-port").fill(String(embPort));
+  await page.locator("#wizard-embedded-submit").click();
+  await page.locator('[data-device="__embedded_relay__"]').waitFor();
+
+  // 2. 5-Step Wizard: Terminal -> Local -> No-SSH Invite -> Polymorphic Commands -> Cancel Invite
+  await page.locator("#open-add-node").click();
+  await page.locator('[data-device-role="terminal"]').click();
+  await page.locator("#wizard-next").click();
+  await page.locator('[data-device-route="local"]').click();
+  await page.locator("#wizard-next").click();
+  await page.locator('[data-device-method="invite"]').click();
+  await page.locator("#wizard-next").click();
+  await page.locator("#invite-label").fill("Edge Box");
+  await page.locator("#create-invite-btn").click();
+  await page.locator('#invite-result:not([hidden])').waitFor();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /mtjoin1_/);
   await page.locator('[data-rt="python_cmd"]').click();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
-  await page.locator("#wizard-close").click();
+  await page.locator("#cancel-node-edit").click();
 
-  // Navigate Capabilities, Activity, Settings — verify zero JS pageerror
+  // 3. Navigate Capabilities, Activity, Settings (verify #pk_ embedded URL shown & 0 JS errors)
   await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
   await page.locator("#activity-nav").click();
   await page.locator('.nav[data-panel="gateway"]').click();
+  assert.match(await page.locator("#embedded-url-preview").textContent(), /#pk_/);
   assert.deepEqual(errors, [], "unexpected browser JS errors: " + errors.join("; "));
-  console.log("✔ browser UI smoke passed (login, 1-step relay polymorphic mint, navigation, 0 JS errors)");
+  console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, 0 JS errors)");
 } finally {
   if (browser) await browser.close().catch(() => {});
   try { srv.kill("SIGTERM"); } catch {}
-  rmSync(root, { recursive: true, force: true });
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
 }

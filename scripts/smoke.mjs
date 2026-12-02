@@ -83,5 +83,5 @@ try {
   console.log("✔ smoke verification passed (local PTY, lossless binary, E2EE relay + Python/Node zero-binary endpoints)");
 } finally {
   for (const p of procs) { try { p.kill("SIGTERM"); } catch {} }
-  rmSync(root, { recursive: true, force: true });
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
 }

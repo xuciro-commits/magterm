@@ -299,6 +299,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
+			routed, _ := (Server{Store: s}).routedGatewayViews(ctx, p, views)
+			views = append(views, routed...)
 			var lines []string
 			for _, v := range views {
 				st := "offline"
@@ -336,6 +338,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			lines = append(lines, resourceDiscoverySummary(ctx, s, p)...)
 			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text}, nil
+		}
+		if strings.Contains(node, "/") {
+			_, stripped := stripNodeField(raw)
+			return dispatchDeviceRoute(ctx, s, p, node, name, stripped, traceID)
 		}
 
 		targetNode, cleanedRaw := stripNodeField(raw)

@@ -35,6 +35,9 @@ func (s Server) relayWatchURLs() []string {
 		}
 	}
 	add(s.Store.RelayAddress())
+	if s.EmbeddedRelay != nil && s.EmbeddedRelay.Status().Enabled {
+		add(s.EmbeddedRelay.Status().URL)
+	}
 	if nodes, err := s.Store.Nodes(); err == nil {
 		for _, n := range nodes {
 			if n.IsRelay() {

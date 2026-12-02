@@ -410,7 +410,42 @@ $("copy-scoped-endpoint").onclick = async () => {
   } catch {}
 };
 
-/* ==================== FLEET NODES, TELEMETRY & 1-STEP ONBOARDING ==================== */
+/* ==================== TOPOLOGY TREE, GATEWAY CHILDREN & 5-STEP WIZARD ==================== */
+let routedDevices = [], relayGroups = {}, relayStatus = null, embeddedRelay = null, topologyErrors = {};
+const collapsedGateways = new Set();
+const relaySelectionID = "__public_relay__", embeddedSelectionID = "__embedded_relay__";
+let wizardStep = 1, deviceRole = "terminal", wizardGatewayKind = "execution", wizardRoute = "local", deviceMethod = "direct";
+let wizardEditing = false, wizardBusy = false, wizardSettled = false, relayDeployFailed = false, pendingInvite = null, inviteWatchTimer = 0;
+
+function isGatewayNode(n) {
+  return Boolean(n && (n.mode === "direct" || n.mode === "tailscale" || (n.tags || []).includes("role:gateway")));
+}
+function relayHostLabel(addr) {
+  try { return new URL(addr.split("#")[0]).host; } catch { return (addr || "").split("#")[0]; }
+}
+function childInfo(v) {
+  const [parent, name] = (v.name || "").split("/");
+  const g = fleetNodes.find(n => n.name === parent);
+  const prefix = (g?.label || parent) + " / ";
+  return { ...v, name, label: v.label?.startsWith(prefix) ? v.label.slice(prefix.length) : v.label, parent, route: v.name };
+}
+
+function applyTopology(snap) {
+  if (!snap) return;
+  fleetNodes = snap.devices || [];
+  routedDevices = snap.routed || [];
+  topologyErrors = snap.errors || {};
+  relayGroups = snap.relay_by_node || {};
+  if (snap.configured_relay !== undefined) configuredRelay = snap.configured_relay || "";
+  if (snap.relay_status !== undefined) relayStatus = snap.relay_status || null;
+  if (snap.embedded_relay !== undefined) {
+    embeddedRelay = snap.embedded_relay || null;
+    renderEmbeddedRelaySettings();
+  }
+  if ($("relay-setting-url") && document.activeElement !== $("relay-setting-url")) $("relay-setting-url").value = configuredRelay;
+  if ($("relay-setting-status")) $("relay-setting-status").textContent = configuredRelay ? (relayStatus?.online ? ("在线 · " + relayStatus.latency_ms + "ms") : "已配置") : "未配置";
+}
+
 function fillSelect(el, allowAllLabel) {
   if (!el) return;
   const current = el.value;
@@ -433,22 +468,36 @@ function populateNodeSelects() {
   const sel = $("active-node-select");
   const prev = activeNode;
   sel.replaceChildren();
-  const list = fleetNodes.length ? fleetNodes : [{ name: "local", label: "本机 (local)", is_local: true, online: true }];
-  for (const n of list) {
+  const baseList = fleetNodes.length ? fleetNodes : [{ name: "local", label: "本机 (local)", is_local: true, online: true }];
+  const allTargets = [...baseList, ...routedDevices];
+  for (const n of baseList) {
     const opt = node("option", n.is_local ? "本机 (local)" : ((n.label || n.name) + (n.online ? " · " + n.latency_ms + "ms" : " · 离线")));
     opt.value = n.name;
     sel.append(opt);
   }
-  sel.value = list.some(n => n.name === prev) ? prev : "local";
+  for (const r of routedDevices) {
+    const opt = node("option", "↳ " + (r.label || r.name) + (r.online ? " · " + r.latency_ms + "ms" : " · 离线"));
+    opt.value = r.name;
+    sel.append(opt);
+  }
+  sel.value = allTargets.some(n => n.name === prev) ? prev : "local";
   activeNode = sel.value;
   syncActiveNodeChrome();
-  const onlineCount = list.filter(n => n.online).length;
-  $("badge-infra").textContent = list.length;
-  if ($("device-summary")) $("device-summary").textContent = onlineCount + " / " + list.length + " 在线";
+  const totalCount = baseList.length + routedDevices.length;
+  const onlineCount = allTargets.filter(n => n.online).length;
+  $("badge-infra").textContent = totalCount;
+  const relayCnt = (configuredRelay ? 1 : 0) + (embeddedRelay?.enabled && embeddedRelay.url !== configuredRelay ? 1 : 0);
+  if ($("device-summary")) $("device-summary").textContent = totalCount + " 台设备 · " + onlineCount + " 台在线" + (relayCnt ? (" · " + relayCnt + " 个中继入口") : "");
 }
 
 function deviceGrantNames() {
-  return [...new Set(["local", ...fleetNodes.filter(n => !n.is_local).map(n => n.name)])];
+  const extras = [];
+  for (const n of fleetNodes) {
+    if (!n.is_local) extras.push(n.name);
+    if (isGatewayNode(n)) extras.push(n.name + "/*");
+  }
+  for (const r of routedDevices) extras.push(r.name);
+  return [...new Set(["local", ...extras])];
 }
 
 let nodeTelemetry = {};
@@ -505,18 +554,43 @@ function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
 }
 
 async function refreshNodeTelemetry(singleNode = "") {
-  if (singleNode) nodeTelemetryLoading.add(singleNode);
-  else for (const n of fleetNodes) nodeTelemetryLoading.add(n.name);
+  if (!singleNode || singleNode.startsWith("__") || singleNode.includes("/")) return;
+  nodeTelemetryLoading.add(singleNode);
   renderNodesMatrix();
   try {
-    const q = singleNode ? ("?node=" + encodeURIComponent(singleNode)) : "";
-    const data = await api("/nodes/telemetry" + q);
+    const data = await api("/nodes/telemetry?node=" + encodeURIComponent(singleNode));
     Object.assign(nodeTelemetry, data || {});
   } catch {} finally {
-    if (singleNode) nodeTelemetryLoading.delete(singleNode);
-    else nodeTelemetryLoading.clear();
+    nodeTelemetryLoading.delete(singleNode);
     renderNodesMatrix();
   }
+}
+
+function treeRow(n, depth = 0, parent = null) {
+  const id = n.route || n.name;
+  const row = node("button", undefined, "device-tree-row" + (deviceSelection === id ? " selected" : ""));
+  row.type = "button";
+  row.dataset.device = id;
+  row.style.paddingLeft = (8 + depth * 16) + "px";
+  const g = isGatewayNode(n) && !parent;
+  const ic = node("span", undefined, "device-tree-icon");
+  ic.innerHTML = n.mode === "public_relay"
+    ? '<svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="6.5" stroke="currentColor" stroke-width="1.5"/><path d="M3.8 10h12.4M10 3.6c2 2 2 10.8 0 12.8M10 3.6c-2 2-2 10.8 0 12.8" stroke="currentColor" stroke-width="1.3"/></svg>'
+    : g
+    ? '<svg viewBox="0 0 20 20" fill="none"><rect x="7" y="2.5" width="6" height="5" rx="1.2" stroke="currentColor" stroke-width="1.5"/><path d="M10 7.5v4M4 15v-3.5h12V15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="1.5" y="15" width="5" height="3" rx=".8" stroke="currentColor"/><rect x="13.5" y="15" width="5" height="3" rx=".8" stroke="currentColor"/></svg>'
+    : n.is_local
+    ? '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+    : '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M6 8h.01M6 12h.01M9 8h5M9 12h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+  const lbl = node("span", n.label || n.name, "device-tree-name");
+  lbl.title = n.label || n.name;
+  const st = node("span", n.online ? "在线" : "离线", "device-tree-state" + (n.online ? " online" : ""));
+  row.append(ic, lbl, st);
+  row.onclick = () => {
+    deviceSelection = id;
+    renderNodesMatrix();
+    if (n.mode !== "public_relay" && !parent && n.online && !nodeTelemetry[n.name]) refreshNodeTelemetry(n.name);
+  };
+  return row;
 }
 
 function renderDeviceTree() {
@@ -524,37 +598,267 @@ function renderDeviceTree() {
   if (!box) return;
   box.replaceChildren();
   const q = ($("device-search")?.value || "").trim().toLowerCase();
-  const list = fleetNodes.filter(n => !q || (n.name + " " + (n.label || "") + " " + (n.ssh_target || "") + " " + (n.url || "")).toLowerCase().includes(q));
-  if (!list.some(n => n.name === deviceSelection) && list[0]) deviceSelection = list[0].name;
-  for (const n of list) {
-    const btn = node("button", undefined, "device-tree-row" + (deviceSelection === n.name ? " selected" : ""));
-    btn.type = "button";
-    btn.dataset.device = n.name;
-    btn.append(
-      node("span", n.label || n.name, "device-tree-name"),
-      node("span", n.online ? "在线" : "离线", "device-tree-state" + (n.online ? " online" : ""))
-    );
-    btn.onclick = () => {
-      deviceSelection = n.name;
-      renderNodesMatrix();
-      if (!nodeTelemetry[n.name] && n.online) refreshNodeTelemetry(n.name);
+  const match = n => !q || ((n.label || "") + " " + n.name + " " + (n.ssh_target || "") + " " + (n.url || "")).toLowerCase().includes(q);
+  const children = routedDevices.map(childInfo);
+  const roots = [...fleetNodes].sort((a, b) => Number(b.is_local) - Number(a.is_local) || a.name.localeCompare(b.name));
+
+  const validSel = (deviceSelection === relaySelectionID && configuredRelay) ||
+    (deviceSelection === embeddedSelectionID && embeddedRelay?.enabled) ||
+    roots.some(n => n.name === deviceSelection) ||
+    routedDevices.some(n => n.name === deviceSelection);
+  if (!validSel) deviceSelection = roots[0]?.name || "local";
+
+  let visible = 0;
+  function appendRoot(n, depth) {
+    const cs = children.filter(c => c.parent === n.name);
+    if (!match(n) && !cs.some(match)) return;
+    visible++;
+    if (!isGatewayNode(n)) {
+      box.append(treeRow(n, depth));
+      return;
+    }
+    const expanded = Boolean(q) || !collapsedGateways.has(n.name);
+    const wrap = node("div", undefined, "device-gateway-row");
+    wrap.style.paddingLeft = (depth * 14) + "px";
+    const fold = node("button", expanded ? "▾" : "▸", "device-fold");
+    fold.type = "button";
+    fold.onclick = () => {
+      if (collapsedGateways.has(n.name)) collapsedGateways.delete(n.name);
+      else collapsedGateways.add(n.name);
+      renderDeviceTree();
     };
-    box.append(btn);
+    const r = treeRow(n, 0);
+    wrap.append(fold, r);
+    box.append(wrap);
+    if (expanded) {
+      for (const c of cs) {
+        if (match(n) || match(c)) {
+          box.append(treeRow(c, depth + 1, n.name));
+          visible++;
+        }
+      }
+      if (topologyErrors[n.name]) box.append(node("p", "下属设备暂不可达", "ag-ver device-tree-empty"));
+      if (me?.admin) {
+        const add = node("button", "＋ 添加下属设备", "device-tree-add");
+        add.type = "button";
+        add.style.marginLeft = ((depth + 1) * 16 + 8) + "px";
+        add.disabled = !n.online;
+        add.onclick = () => openDeviceWizard(n.name);
+        box.append(add);
+      }
+    }
   }
-  if (!list.length) box.append(node("p", "未找到匹配设备", "device-tree-empty"));
+
+  const directRoots = [];
+  const byRelay = new Map();
+  for (const n of roots) {
+    const rAddr = relayGroups[n.name] || (n.mode === "relay" ? n.url : "");
+    if (rAddr) {
+      if (!byRelay.has(rAddr)) byRelay.set(rAddr, []);
+      byRelay.get(rAddr).push(n);
+    } else {
+      directRoots.push(n);
+    }
+  }
+
+  if (directRoots.length) {
+    box.append(node("div", "直接连接", "device-tree-heading"));
+    for (const n of directRoots) appendRoot(n, 0);
+  }
+
+  if (embeddedRelay?.enabled && embeddedRelay.url) {
+    const eUrl = embeddedRelay.url;
+    const eItems = byRelay.get(eUrl) || [];
+    byRelay.delete(eUrl);
+    const carrier = { name: embeddedSelectionID, label: "本机内置回连 · :" + embeddedRelay.port, mode: "public_relay", online: true };
+    if (match(carrier) || eItems.some(match)) {
+      visible++;
+      box.append(node("div", "本机内置回连", "device-tree-heading"));
+      const expanded = Boolean(q) || !collapsedGateways.has(embeddedSelectionID);
+      const wrap = node("div", undefined, "device-gateway-row");
+      const fold = node("button", expanded ? "▾" : "▸", "device-fold");
+      fold.type = "button";
+      fold.onclick = () => {
+        if (collapsedGateways.has(embeddedSelectionID)) collapsedGateways.delete(embeddedSelectionID);
+        else collapsedGateways.add(embeddedSelectionID);
+        renderDeviceTree();
+      };
+      wrap.append(fold, treeRow(carrier, 0));
+      box.append(wrap);
+      if (expanded) {
+        for (const item of eItems) appendRoot(item, 1);
+        if (!eItems.length) box.append(node("p", "暂无回连设备", "ag-ver device-tree-empty"));
+        if (me?.admin) {
+          const add = node("button", "＋ 发邀请接入本机", "device-tree-add");
+          add.type = "button"; add.style.marginLeft = "22px";
+          add.onclick = () => openQuickInvite("local");
+          box.append(add);
+        }
+      }
+    }
+  }
+
+  if (configuredRelay && (!embeddedRelay?.enabled || configuredRelay !== embeddedRelay.url) && !byRelay.has(configuredRelay)) {
+    byRelay.set(configuredRelay, []);
+  }
+  for (const [addr, items] of byRelay) {
+    const isCfg = addr === configuredRelay;
+    const carrier = {
+      name: relaySelectionID,
+      label: "公网中继 · " + relayHostLabel(addr),
+      mode: "public_relay",
+      online: isCfg ? Boolean(relayStatus?.online) : items.some(x => x.online)
+    };
+    if (!match(carrier) && !items.some(match)) continue;
+    visible++;
+    box.append(node("div", isCfg ? "公网网关" : ("历史中继 · " + relayHostLabel(addr)), "device-tree-heading"));
+    if (isCfg) {
+      const expanded = Boolean(q) || !collapsedGateways.has(relaySelectionID);
+      const wrap = node("div", undefined, "device-gateway-row");
+      const fold = node("button", expanded ? "▾" : "▸", "device-fold");
+      fold.type = "button";
+      fold.onclick = () => {
+        if (collapsedGateways.has(relaySelectionID)) collapsedGateways.delete(relaySelectionID);
+        else collapsedGateways.add(relaySelectionID);
+        renderDeviceTree();
+      };
+      wrap.append(fold, treeRow(carrier, 0));
+      box.append(wrap);
+      if (expanded) {
+        for (const item of items) appendRoot(item, 1);
+        if (!items.length) box.append(node("p", "尚无下属设备", "ag-ver device-tree-empty"));
+        if (me?.admin) {
+          const add = node("button", "＋ 邀请跨网设备", "device-tree-add");
+          add.type = "button"; add.style.marginLeft = "22px";
+          add.onclick = () => openQuickInvite("relay");
+          box.append(add);
+        }
+      }
+    } else {
+      for (const item of items) appendRoot(item, 1);
+    }
+  }
+
+  for (const c of children) {
+    if (!roots.some(r => r.name === c.parent) && match(c)) {
+      box.append(treeRow(c, 0, c.parent));
+      visible++;
+    }
+  }
+  if (!visible) box.append(node("p", "未找到匹配设备", "device-tree-empty"));
 }
+
 $("device-search").oninput = renderDeviceTree;
+$("device-expand-all").onclick = () => { collapsedGateways.clear(); renderDeviceTree(); };
+$("device-collapse-all").onclick = () => {
+  for (const n of fleetNodes.filter(isGatewayNode)) collapsedGateways.add(n.name);
+  collapsedGateways.add(relaySelectionID);
+  collapsedGateways.add(embeddedSelectionID);
+  renderDeviceTree();
+};
 $("device-details-back").onclick = () => panel("workspaces");
 
+function renderCarrierDetail(isEmbedded, box) {
+  const card = node("article", undefined, "node-card");
+  const url = isEmbedded ? (embeddedRelay?.url || "") : configuredRelay;
+  const online = isEmbedded ? Boolean(embeddedRelay?.enabled) : Boolean(relayStatus?.online);
+  card.append(
+    node("h3", isEmbedded ? ("本机内置公网回连 · :" + embeddedRelay.port) : ("公网盲中继 · " + relayHostLabel(url))),
+    node("p", online ? ("运行中" + (!isEmbedded && relayStatus?.latency_ms != null ? (" · " + relayStatus.latency_ms + "ms") : "")) : (relayStatus?.message || "未连接"), "ag-ver"),
+    node("code", url, "ag-ver")
+  );
+  const acts = node("div", undefined, "cap-controls");
+  acts.style.marginTop = "12px";
+  const copyBtn = node("button", "复制完整地址", "secondary");
+  copyBtn.type = "button";
+  copyBtn.onclick = () => navigator.clipboard.writeText(url).then(() => toast("已复制回连地址")).catch(() => {});
+  const invBtn = node("button", "＋ 发邀请添加设备", "primary");
+  invBtn.type = "button";
+  invBtn.onclick = () => openQuickInvite(isEmbedded ? "local" : "relay");
+  acts.append(invBtn, copyBtn);
+  if (me?.admin) {
+    if (isEmbedded) {
+      const stopBtn = node("button", "关闭内置回连", "quiet");
+      stopBtn.type = "button";
+      stopBtn.onclick = async () => {
+        try {
+          await api("/embedded-relay", "PUT", { enabled: false });
+          deviceSelection = "local";
+          await refreshFleet(false);
+          toast("已关闭本机内置回连");
+        } catch (e) { showError(e); }
+      };
+      acts.append(stopBtn);
+    } else {
+      const chgBtn = node("button", "更换中继", "secondary");
+      chgBtn.type = "button";
+      chgBtn.onclick = () => { openDeviceWizard(); selectDeviceRole("gateway"); selectGatewayKind("relay"); showWizardStep(2); };
+      acts.append(chgBtn);
+    }
+  }
+  card.append(acts);
+  box.append(card);
+}
+
+function renderRoutedDetail(v, box) {
+  const n = childInfo(v), g = fleetNodes.find(r => r.name === n.parent);
+  const card = node("article", undefined, "node-card");
+  card.append(
+    node("h3", n.label || n.name),
+    node("div", "所属网关：" + (g?.label || n.parent) + "  ·  路由 ID：" + n.route, "ag-ver"),
+    node("p", n.online ? ("已连接 · " + n.latency_ms + "ms") : (n.message || "设备离线"), "ag-ver")
+  );
+  if (n.runtime) card.append(node("p", n.runtime.os + " / " + n.runtime.arch + " · " + n.runtime.cpus + " 核", "ag-ver"));
+  const acts = node("div", undefined, "cap-controls");
+  acts.style.marginTop = "10px";
+  const termBtn = node("button", "打开终端", "primary");
+  termBtn.type = "button"; termBtn.disabled = !n.online;
+  termBtn.onclick = async () => { await switchActiveNode(n.route); panel("jobs"); startNewSession("pty"); };
+  const testBtn = node("button", "测试执行", "secondary");
+  testBtn.type = "button"; testBtn.disabled = !n.online;
+  const outPre = node("pre", undefined, "pg-pre"); outPre.hidden = true;
+  testBtn.onclick = async () => {
+    testBtn.disabled = true;
+    try {
+      const r = await api("/tools/exec", "POST", { node: n.route, command: "uname -a && pwd" });
+      outPre.textContent = r.text; outPre.hidden = false;
+    } catch (e) { showError(e); } finally { testBtn.disabled = false; }
+  };
+  acts.append(termBtn, testBtn);
+  if (me?.admin && g) {
+    const delBtn = node("button", "移除子设备", "quiet");
+    delBtn.type = "button"; delBtn.style.color = "var(--red)";
+    delBtn.onclick = async () => {
+      if (!confirm("确定从网关「" + (g.label || g.name) + "」移除下属设备「" + (n.label || n.name) + "」吗？")) return;
+      try {
+        await api("/nodes/" + encodeURIComponent(g.name) + "/nodes/" + encodeURIComponent(n.name), "DELETE");
+        deviceSelection = g.name;
+        await refreshFleet(false);
+        toast("已移除子设备：" + n.name);
+      } catch (e) { showError(e); }
+    };
+    acts.append(delBtn);
+  }
+  card.append(acts, outPre);
+  box.append(card);
+}
+
 function renderNodesMatrix() {
-  const listEl = $("node-cards");
-  if (!listEl) return;
-  listEl.replaceChildren();
+  const listEl = $("node-cards"), gwEl = $("gateway-cards"), routedEl = $("routed-device-detail");
+  if (!listEl || !gwEl || !routedEl) return;
+  listEl.replaceChildren(); gwEl.replaceChildren(); routedEl.replaceChildren();
   renderDeviceTree();
+
+  const child = routedDevices.find(n => n.name === deviceSelection);
+  if (child) { renderRoutedDetail(child, routedEl); return; }
+  if (deviceSelection === embeddedSelectionID && embeddedRelay?.enabled) { renderCarrierDetail(true, routedEl); return; }
+  if (deviceSelection === relaySelectionID && configuredRelay) { renderCarrierDetail(false, routedEl); return; }
+
   const ordered = fleetNodes.filter(n => n.name === deviceSelection);
   for (const n of ordered) {
     const tel = nodeTelemetry[n.name];
     const isLoading = nodeTelemetryLoading.has(n.name);
+    const isGw = isGatewayNode(n);
     const card = node("article", undefined, "node-card" + (activeNode === n.name ? " active" : ""));
 
     const head = node("div", undefined, "node-card-head");
@@ -562,11 +866,11 @@ function renderNodesMatrix() {
     const ic = node("div", undefined, "node-card-ic");
     ic.innerHTML = n.is_local
       ? '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
-      : '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>';
+      : '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5" stroke-width="1.5" stroke="currentColor"/></svg>';
     const titles = node("div", undefined, "node-card-titles");
     titles.append(
       node("div", n.label || n.name, "node-card-name"),
-      node("div", n.is_local ? "local · 本机内核" : (n.name + " · " + (n.mode === "relay" ? ("E2EE 中继 · " + n.url.split("#")[0]) : (n.ssh_target || n.url || ""))), "node-card-sub")
+      node("div", n.is_local ? "local · 本机内核" : (n.name + " · " + (n.mode === "relay" ? ("邀请回连 · " + relayHostLabel(n.url)) : (n.ssh_target || n.url || ""))), "node-card-sub")
     );
     idBox.append(ic, titles);
 
@@ -582,12 +886,13 @@ function renderNodesMatrix() {
 
     const badgeRow = node("div", undefined, "node-badge-row");
     const badges = node("div", undefined, "node-badges");
+    if (isGw) badges.append(node("span", "执行网关", "node-badge nb-mode"));
     const osBadge = shortOSName(tel?.os_version, n.runtime);
     if (osBadge.text) badges.append(node("span", osBadge.text, "node-badge " + osBadge.cls));
     const cpuShort = shortCPUName(tel?.cpu_model);
     const cores = tel?.cpu_cores || n.runtime?.cpus || 0;
     if (cpuShort || cores) badges.append(node("span", cpuShort ? (cpuShort + (cores ? " · " + cores + "核" : "")) : (cores + "核"), "node-badge"));
-    const modeLabel = n.is_local ? "本机" : n.mode === "relay" ? "E2EE 跨网穿透" : n.mode === "reliable_ssh" ? "稳定 SSH" : n.mode === "ssh" ? "极速 SSH" : "直连网关";
+    const modeLabel = n.is_local ? "本机" : n.mode === "relay" ? "E2EE 双向加密" : n.mode === "reliable_ssh" ? "稳定 SSH" : n.mode === "ssh" ? "极速 SSH" : "HTTP 网关";
     badges.append(node("span", modeLabel, "node-badge nb-mode"));
 
     const telCtrl = node("div", undefined, "node-tel-ctrl");
@@ -643,34 +948,48 @@ function renderNodesMatrix() {
     }
 
     const acts = node("div", undefined, "node-foot-acts");
-    const dirs = node("button", "高级配置", "ag-link");
+    const dirs = node("button", "高级目录", "ag-link");
     dirs.type = "button";
     dirs.onclick = async () => { await switchActiveNode(n.name); panel("workspaces", "directories"); };
     acts.append(dirs);
     if (!n.is_local && me?.admin) {
-      if (["ssh", "reliable_ssh"].includes(n.mode)) {
+      if (["ssh", "reliable_ssh", "direct"].includes(n.mode)) {
         const editBtn = node("button", "编辑", "ag-link");
         editBtn.type = "button";
         editBtn.onclick = () => startEditNode(n);
         acts.append(editBtn);
       }
-      const delBtn = node("button", "移除", "ag-link");
+      const delBtn = node("button", isGw ? "断开网关" : "移除", "ag-link");
       delBtn.type = "button"; delBtn.style.color = "var(--red)";
       delBtn.onclick = async () => {
-        if (!confirm("确定移除设备「" + (n.label || n.name) + "」吗？")) return;
+        if (!confirm("确定移除" + (isGw ? "执行网关" : "设备") + "「" + (n.label || n.name) + "」吗？")) return;
         try {
           await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
-          if (activeNode === n.name) await switchActiveNode("local");
+          if (activeNode === n.name || activeNode.startsWith(n.name + "/")) await switchActiveNode("local");
           deviceSelection = "local";
           await refreshFleet(false);
-          toast("已移除设备：" + n.name);
+          toast("已移除：" + n.name);
         } catch (e) { showError(e); }
       };
       acts.append(delBtn);
     }
     foot.append(acts);
     card.append(foot);
-    listEl.append(card);
+
+    if (isGw) {
+      const sec = node("section", undefined, "gateway-group");
+      sec.append(card);
+      if (me?.admin) {
+        const addChildBtn = node("button", "＋ 向此网关添加下属设备", "primary");
+        addChildBtn.type = "button";
+        addChildBtn.disabled = !n.online;
+        addChildBtn.onclick = () => openDeviceWizard(n.name);
+        sec.append(addChildBtn);
+      }
+      gwEl.append(sec);
+    } else {
+      listEl.append(card);
+    }
   }
 }
 
@@ -680,9 +999,9 @@ function renderSSHHostCandidates() {
   box.replaceChildren();
   const existing = new Set(fleetNodes.map(n => n.ssh_target || n.name));
   const candidates = (sshHosts || []).filter(h => !existing.has(h.alias));
-  wrap.hidden = candidates.length === 0 || !!$("node-editing-id").value;
+  wrap.hidden = candidates.length === 0 || wizardEditing || Boolean($("node-parent-gateway").value) || $("node-mode").value === "direct";
   for (const h of candidates) {
-    const chip = node("button", "+ " + h.alias + (h.hostname && h.hostname !== h.alias ? " (" + h.hostname + ")" : ""), "chip-btn");
+    const chip = node("button", "+ " + h.alias + (h.hostname && h.hostname !== h.alias ? (" (" + h.hostname + ")") : ""), "chip-btn");
     chip.type = "button";
     chip.onclick = () => {
       $("node-name").value = h.alias.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 48);
@@ -694,147 +1013,596 @@ function renderSSHHostCandidates() {
   }
 }
 
+function renderEmbeddedRelaySettings() {
+  const st = embeddedRelay;
+  const badge = $("embedded-relay-badge"), btn = $("embedded-toggle-btn"), cp = $("embedded-copy-url"), prev = $("embedded-url-preview");
+  if (!badge || !btn) return;
+  const en = Boolean(st?.enabled);
+  badge.textContent = en ? ("监听中 · :" + st.port) : "未开启";
+  btn.textContent = en ? "更新 / 关闭内置回连" : "开启内置回连";
+  if ($("embedded-setting-host") && document.activeElement !== $("embedded-setting-host")) {
+    $("embedded-setting-host").value = st?.public_host || st?.detected_host || "";
+  }
+  if ($("embedded-setting-port") && st?.port && document.activeElement !== $("embedded-setting-port")) {
+    $("embedded-setting-port").value = st.port;
+  }
+  if (cp) cp.hidden = !en || !st?.url;
+  if (prev) { prev.hidden = !en || !st?.url; prev.textContent = st?.url || ""; }
+}
+
+$("embedded-setting-form").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const curEn = Boolean(embeddedRelay?.enabled);
+    const host = $("embedded-setting-host").value.trim();
+    const port = Number($("embedded-setting-port").value) || 18444;
+    const sameParams = curEn && port === embeddedRelay.port && host === (embeddedRelay.public_host || embeddedRelay.detected_host || "");
+    const nextEn = !sameParams;
+    embeddedRelay = await api("/embedded-relay", "PUT", { enabled: nextEn, port, public_host: host, set_default: nextEn && !configuredRelay });
+    renderEmbeddedRelaySettings();
+    await refreshFleet(false);
+    toast(embeddedRelay.enabled ? ("内置公网回连已开启：" + embeddedRelay.url.split("#")[0]) : "已关闭本机内置回连");
+  } catch (err) { showError(err); }
+};
+$("embedded-copy-url").onclick = () => {
+  if (embeddedRelay?.url) navigator.clipboard.writeText(embeddedRelay.url).then(() => toast("已复制带 #pk_ 公钥钉扎的回连地址")).catch(() => {});
+};
+
 async function refreshRelaySettings() {
   if (!me?.admin) return;
-  const v = await api("/relay-settings");
-  configuredRelay = v.address || "";
-  if ($("relay-setting-url")) $("relay-setting-url").value = configuredRelay;
-  if ($("relay-join-url") && !$("relay-join-url").value) $("relay-join-url").value = configuredRelay;
-  if ($("relay-setting-status")) $("relay-setting-status").textContent = configuredRelay ? "已配置" : "未配置";
+  const [rv, ev] = await Promise.allSettled([api("/relay-settings"), api("/embedded-relay")]);
+  if (rv.status === "fulfilled") {
+    configuredRelay = rv.value.address || "";
+    if ($("relay-setting-url")) $("relay-setting-url").value = configuredRelay;
+    if ($("relay-setting-status")) $("relay-setting-status").textContent = configuredRelay ? "已配置" : "未配置";
+  }
+  if (ev.status === "fulfilled") {
+    embeddedRelay = ev.value;
+    renderEmbeddedRelaySettings();
+  }
 }
 $("relay-setting-form").onsubmit = async e => {
   e.preventDefault();
+  const addr = $("relay-setting-url").value.trim();
   try {
-    await api("/relay-settings", "PUT", { address: $("relay-setting-url").value.trim() });
-    await refreshRelaySettings();
-    toast("默认跨网中继已保存");
+    if (addr) await api("/relay/probe", "POST", { address: addr, save: true });
+    else await api("/relay-settings", "PUT", { address: "" });
+    await refreshFleet(false);
+    toast(addr ? "公网中继验证通过并已保存" : "已清空中继配置");
   } catch (err) { showError(err); }
 };
 $("relay-setting-clear").onclick = async () => {
   try {
     await api("/relay-settings", "PUT", { address: "" });
-    await refreshRelaySettings();
+    $("relay-setting-url").value = "";
+    await refreshFleet(false);
     toast("已清空中继配置");
   } catch (err) { showError(err); }
 };
 
 async function refreshFleet(withSSH = false) {
-  const tasks = [api("/nodes")];
+  const tasks = [api("/topology")];
   if (withSSH && me?.admin) tasks.push(api("/ssh-hosts"));
-  const [nr, sr] = await Promise.allSettled(tasks);
-  if (nr.status === "fulfilled") fleetNodes = nr.value || [];
+  const [tr, sr] = await Promise.allSettled(tasks);
+  if (tr.status === "fulfilled") applyTopology(tr.value);
   if (sr && sr.status === "fulfilled") sshHosts = sr.value || [];
   populateNodeSelects();
+  populateDeviceVia();
   renderSSHHostCandidates();
   renderNodesMatrix();
+  checkPendingInviteOnline();
 }
-$("refresh-nodes-btn").onclick = () => refreshFleet(true).then(() => toast("已刷新设备状态")).catch(showError);
+$("refresh-nodes-btn").onclick = () => refreshFleet(true).then(() => toast("已刷新设备拓扑")).catch(showError);
 
 function generatedDeviceName(label, target = "") {
   const s = (label || target || "node").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
   return (s && /^[a-z0-9]/.test(s) ? s : ("node-" + Math.random().toString(36).slice(2, 6))).slice(0, 48);
 }
 
-function selectAddTab(tab) {
-  $("add-pane-ssh").hidden = tab !== "ssh";
-  $("add-pane-relay").hidden = tab !== "relay";
-  for (const b of document.querySelectorAll("#add-node-tabs .seg")) b.classList.toggle("active", b.dataset.addtab === tab);
-  $("wizard-error").hidden = true;
-}
-for (const b of document.querySelectorAll("#add-node-tabs .seg")) b.onclick = () => selectAddTab(b.dataset.addtab);
+/* ---------- 5-Step Wizard State Machine ---------- */
+const wizardDialog = $("node-editor-card");
+const isRelaySetupRoute = () => ["embedded-relay", "deploy-relay", "register-relay"].includes(wizardRoute);
 
-function openAddNodeModal() {
-  $("node-form").reset();
-  $("relay-join-form").reset();
-  $("node-editing-id").value = "";
-  $("node-name").disabled = false;
-  $("node-editor-title").textContent = "添加设备";
-  $("add-node-tabs").hidden = false;
-  $("relay-join-result").hidden = true;
-  $("relay-join-url").value = configuredRelay || "";
-  $("wizard-error").hidden = true;
-  renderSSHHostCandidates();
-  selectAddTab("ssh");
-  $("node-editor-card").showModal();
+function populateDeviceVia() {
+  const sel = $("device-via");
+  if (!sel) return;
+  const prev = sel.value;
+  sel.replaceChildren();
+  const gws = fleetNodes.filter(n => !n.is_local && isGatewayNode(n));
+  if (!gws.length) {
+    sel.append(new Option("暂无已接入的执行网关（请先添加执行网关）", ""));
+    return;
+  }
+  for (const g of gws) {
+    const o = new Option((g.label || g.name) + (g.online ? " · 在线" : " · 离线"), g.name);
+    o.disabled = !g.online;
+    sel.append(o);
+  }
+  sel.value = gws.some(g => g.name === prev && g.online) ? prev : (gws.find(g => g.online)?.name || "");
 }
-function startEditNode(n) {
-  openAddNodeModal();
-  $("add-node-tabs").hidden = true;
+
+function populateRelayDeployHosts() {
+  const sel = $("wizard-relay-node");
+  if (!sel) return;
+  const prev = sel.value;
+  sel.replaceChildren();
+  const hosts = fleetNodes.filter(n => ["ssh", "reliable_ssh"].includes(n.mode));
+  for (const h of hosts) {
+    const o = new Option((h.label || h.name) + (h.online ? "" : " · 离线"), h.name);
+    o.disabled = !h.online;
+    sel.append(o);
+  }
+  sel.append(new Option("输入其他 SSH 服务器地址…", ""));
+  sel.value = hosts.some(h => h.name === prev && h.online) ? prev : (hosts.find(h => h.online)?.name || "");
+  syncRelayDeployManual();
+}
+function syncRelayDeployManual() {
+  const manual = !$("wizard-relay-node").value;
+  $("wizard-relay-new-host").hidden = !manual;
+  $("wizard-relay-ssh-port-row").hidden = !manual;
+  $("wizard-relay-ssh").required = manual;
+}
+$("wizard-relay-node").onchange = syncRelayDeployManual;
+
+function syncDirectModeFields() {
+  const isHTTP = $("node-mode").value === "direct";
+  $("node-http-fields").hidden = !isHTTP;
+  $("node-ssh-target").required = !isHTTP;
+  $("node-password-row").hidden = isHTTP || wizardEditing;
+  $("node-url").required = isHTTP;
+  $("node-token").required = isHTTP && !wizardEditing;
+  renderSSHHostCandidates();
+}
+$("node-mode").onchange = syncDirectModeFields;
+
+function selectDeviceRole(role) {
+  deviceRole = role;
+  for (const b of wizardDialog.querySelectorAll("[data-device-role]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.deviceRole === role));
+  }
+  $("wizard-gateway-kind").hidden = role !== "gateway";
+  if (role === "gateway" && wizardGatewayKind === "relay") setWizardRoute("embedded-relay");
+  else if (isRelaySetupRoute() || (role === "gateway" && wizardRoute === "gateway")) setWizardRoute("local");
+  else setWizardRoute(wizardRoute);
+}
+function selectGatewayKind(kind) {
+  wizardGatewayKind = kind;
+  for (const b of wizardDialog.querySelectorAll("[data-gateway-kind]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.gatewayKind === kind));
+  }
+  if (kind === "relay") setWizardRoute("embedded-relay");
+  else setWizardRoute("local");
+}
+function selectDeviceMethod(m) {
+  deviceMethod = m;
+  for (const b of wizardDialog.querySelectorAll("[data-device-method]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.deviceMethod === m));
+  }
+  showWizardStep(wizardStep);
+}
+function setWizardRoute(route) {
+  if (deviceRole === "gateway" && wizardGatewayKind === "relay") {
+    if (!["embedded-relay", "deploy-relay", "register-relay"].includes(route)) route = "embedded-relay";
+  } else if (["embedded-relay", "deploy-relay", "register-relay"].includes(route) || (deviceRole === "gateway" && route === "gateway")) {
+    route = "local";
+  }
+  wizardRoute = route;
+  const relayOnly = isRelaySetupRoute();
+  for (const b of wizardDialog.querySelectorAll("[data-device-route]")) {
+    const r = b.dataset.deviceRoute;
+    const isRelOpt = ["embedded-relay", "deploy-relay", "register-relay"].includes(r);
+    b.hidden = relayOnly ? !isRelOpt : (isRelOpt || (r === "gateway" && deviceRole === "gateway"));
+    b.setAttribute("aria-pressed", String(r === route));
+  }
+  if (route === "relay") deviceMethod = "invite";
+  const directBtn = wizardDialog.querySelector('[data-device-method="direct"]');
+  if (directBtn) directBtn.disabled = route === "relay";
+  for (const b of wizardDialog.querySelectorAll("[data-device-method]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.deviceMethod === deviceMethod));
+  }
+  showWizardStep(wizardStep);
+}
+
+for (const b of wizardDialog.querySelectorAll("[data-device-role]")) b.onclick = () => selectDeviceRole(b.dataset.deviceRole);
+for (const b of wizardDialog.querySelectorAll("[data-gateway-kind]")) b.onclick = () => selectGatewayKind(b.dataset.gatewayKind);
+for (const b of wizardDialog.querySelectorAll("[data-device-route]")) b.onclick = () => setWizardRoute(b.dataset.deviceRoute);
+for (const b of wizardDialog.querySelectorAll("[data-device-method]")) b.onclick = () => selectDeviceMethod(b.dataset.deviceMethod);
+
+function wizardRouteSummary() {
+  if (wizardRoute === "embedded-relay") return "网关 · 开启本机内置公网回连 (#pk_)";
+  if (wizardRoute === "deploy-relay") return "网关 · SSH 主动部署云服务器中继";
+  if (wizardRoute === "register-relay") return "网关 · 登记已有公网中继";
+  const roleStr = deviceRole === "gateway" ? "执行网关" : "终端";
+  const routeStr = wizardRoute === "gateway"
+    ? ("经执行网关「" + ($("device-via").selectedOptions[0]?.text.split(" · ")[0] || $("device-via").value) + "」")
+    : wizardRoute === "relay" ? "经公网中继" : "本机直连";
+  return roleStr + "  /  " + routeStr + "  /  " + (deviceMethod === "direct" ? "主动连接 (SSH)" : "邀请回连（免对方 SSH）");
+}
+
+function showWizardStep(step) {
+  wizardStep = step;
+  $("wizard-error").hidden = true;
+  const relayOnly = isRelaySetupRoute();
+  $("device-add-choices").hidden = wizardEditing || step > 3;
+  for (const el of wizardDialog.querySelectorAll("[data-wizard-step]")) {
+    el.hidden = Number(el.dataset.wizardStep) !== step;
+  }
+  $("wizard-steps").hidden = wizardEditing;
+  [...$("wizard-steps").children].forEach((li, idx) => {
+    const n = idx + 1;
+    li.classList.toggle("done", n < step);
+    if (n === step) li.setAttribute("aria-current", "step");
+    else li.removeAttribute("aria-current");
+    li.hidden = relayOnly && n === 3;
+  });
+  $("wizard-route-title").textContent = relayOnly ? "如何配置公网中继？" : "如何连接？";
+  $("node-editor-hint").textContent = wizardEditing ? "修改现有设备连接参数" : ("第 " + step + " 步，共 " + (relayOnly ? 4 : 5) + " 步");
+  $("device-via-row").hidden = wizardRoute !== "gateway";
+
+  const sumBox = $("wizard-relay-summary");
+  if (wizardRoute === "relay") {
+    sumBox.hidden = false;
+    const carrier = configuredRelay || (embeddedRelay?.enabled ? embeddedRelay.url : "");
+    sumBox.textContent = carrier ? ("当前可用中继：" + carrier.split("#")[0]) : "提示：尚未登记公网中继，可在第 4 步填写中继地址或返回添加公网中继。";
+  } else {
+    sumBox.hidden = true;
+  }
+
+  $("wizard-method-note").textContent = wizardRoute === "relay"
+    ? "经公网中继无法主动拨入对方内网，自动采用「邀请回连」。"
+    : deviceMethod === "invite"
+    ? (wizardRoute === "local" ? "没有对方 SSH 时，本机将自动开启 #pk_ 加密回连口并生成一键接入命令。" : "由所选执行网关生成下属子设备的接入邀请命令。")
+    : (deviceRole === "gateway" ? "通过 SSH 在远端自动安装并启动执行网关，连接后可在其下挂载子设备。" : "直接通过 SSH 免安装连接目标终端（支持一次性密码自动下发公钥）。");
+
+  $("wizard-context").hidden = wizardEditing;
+  $("wizard-context").textContent = wizardRouteSummary();
+
+  if (!wizardEditing && step === 4) {
+    $("wizard-embedded-form").hidden = wizardRoute !== "embedded-relay";
+    $("wizard-relay-deploy-form").hidden = wizardRoute !== "deploy-relay";
+    $("wizard-relay-form").hidden = wizardRoute !== "register-relay";
+    $("device-direct-form").hidden = relayOnly || deviceMethod !== "direct";
+    $("device-invite-form").hidden = relayOnly || deviceMethod !== "invite";
+
+    if (wizardRoute === "embedded-relay") {
+      $("wizard-embedded-host").value = embeddedRelay?.public_host || embeddedRelay?.detected_host || "";
+      $("wizard-embedded-port").value = embeddedRelay?.port || 18444;
+    } else if (wizardRoute === "deploy-relay") {
+      populateRelayDeployHosts();
+    } else if (wizardRoute === "register-relay") {
+      if (!$("wizard-relay-url").value) $("wizard-relay-url").value = configuredRelay || "";
+    } else if (deviceMethod === "direct") {
+      $("node-parent-gateway").value = wizardRoute === "gateway" ? $("device-via").value : "";
+      syncDirectModeFields();
+    } else if (deviceMethod === "invite") {
+      $("invite-local-box").hidden = wizardRoute !== "local";
+      $("invite-relay-override-wrap").hidden = wizardRoute === "local";
+      if (wizardRoute === "local") {
+        $("invite-embedded-host").value = embeddedRelay?.public_host || embeddedRelay?.detected_host || "";
+        $("invite-embedded-port").value = embeddedRelay?.port || 18444;
+      } else {
+        $("invite-relay-url").value = configuredRelay || "";
+      }
+    }
+  }
+
+  $("wizard-back").hidden = wizardEditing || step === 1 || step === 5;
+  $("wizard-next").hidden = wizardEditing || step >= 4;
+  $("node-submit-btn").hidden = step !== 4 || (!wizardEditing && (relayOnly || deviceMethod !== "direct"));
+  $("create-invite-btn").hidden = step !== 4 || wizardEditing || relayOnly || deviceMethod !== "invite";
+  $("wizard-embedded-submit").hidden = step !== 4 || wizardEditing || wizardRoute !== "embedded-relay";
+  $("wizard-relay-deploy-submit").hidden = step !== 4 || wizardEditing || wizardRoute !== "deploy-relay";
+  $("wizard-relay-submit").hidden = step !== 4 || wizardEditing || wizardRoute !== "register-relay";
+  $("wizard-relay-retry").hidden = step !== 5 || !relayDeployFailed;
+  $("wizard-done").hidden = step !== 5 || !wizardSettled;
+  $("cancel-node-edit").hidden = step === 5 && wizardSettled && !pendingInvite;
+  $("cancel-node-edit").textContent = pendingInvite && !wizardSettled ? "取消邀请" : "取消";
+  $("wizard-body").scrollTop = 0;
+}
+
+function resetWizard() {
+  clearInterval(inviteWatchTimer); inviteWatchTimer = 0;
+  pendingInvite = null; mintedPoly = null;
+  wizardStep = 1; deviceRole = "terminal"; wizardGatewayKind = "execution"; wizardRoute = "local"; deviceMethod = "direct";
+  wizardEditing = false; wizardBusy = false; wizardSettled = false; relayDeployFailed = false;
+  $("node-form").reset(); $("device-invite-form").reset(); $("wizard-embedded-form").reset();
+  $("wizard-relay-deploy-form").reset(); $("wizard-relay-form").reset();
+  $("node-editing-id").value = ""; $("node-parent-gateway").value = ""; $("node-name").disabled = false;
+  $("node-editor-title").textContent = "添加设备";
+  $("node-submit-btn").textContent = "连接";
+  $("invite-result").hidden = true; $("wizard-relay-log").hidden = true; $("wizard-relay-log").replaceChildren();
+  populateDeviceVia();
+  selectDeviceRole("terminal");
+  selectGatewayKind("execution");
+  setWizardRoute("local");
+  selectDeviceMethod("direct");
+  showWizardStep(1);
+}
+
+function openDeviceWizard(parentGateway = "") {
+  resetWizard();
+  wizardDialog.showModal();
+  if (parentGateway) {
+    selectDeviceRole("terminal");
+    populateDeviceVia();
+    $("device-via").value = parentGateway;
+    setWizardRoute("gateway");
+    showWizardStep(3);
+  }
+}
+
+function openQuickInvite(routeMode) {
+  resetWizard();
+  wizardDialog.showModal();
+  selectDeviceRole("terminal");
+  setWizardRoute(routeMode);
+  selectDeviceMethod("invite");
+  showWizardStep(4);
+}
+
+async function cancelWizard() {
+  if (wizardBusy) return;
+  clearInterval(inviteWatchTimer); inviteWatchTimer = 0;
+  if (pendingInvite && !wizardSettled) {
+    const inv = pendingInvite; pendingInvite = null;
+    try {
+      if (inv.parent) await api("/nodes/" + encodeURIComponent(inv.parent) + "/nodes/" + encodeURIComponent(inv.name), "DELETE");
+      else await api("/nodes/" + encodeURIComponent(inv.name), "DELETE");
+      await refreshFleet(false);
+      toast("已取消未完成的接入邀请");
+    } catch {}
+  }
+  if (wizardDialog.open) wizardDialog.close();
+}
+
+$("open-add-node").onclick = () => { panel("workspaces"); openDeviceWizard(); };
+$("wizard-close").onclick = cancelWizard;
+$("cancel-node-edit").onclick = cancelWizard;
+$("wizard-done").onclick = () => { clearInterval(inviteWatchTimer); pendingInvite = null; wizardDialog.close(); };
+$("wizard-relay-retry").onclick = () => { relayDeployFailed = false; showWizardStep(4); };
+$("wizard-back").onclick = () => showWizardStep(wizardStep === 4 && isRelaySetupRoute() ? 2 : wizardStep - 1);
+$("wizard-next").onclick = () => {
+  if (wizardStep === 2) {
+    if (wizardRoute === "gateway" && !$("device-via").value) {
+      $("wizard-error").textContent = "请先选择一台在线的执行网关"; $("wizard-error").hidden = false; return;
+    }
+    if (isRelaySetupRoute()) { showWizardStep(4); return; }
+  }
+  showWizardStep(wizardStep + 1);
+};
+
+function startEditNode(n, parentGw = null) {
+  resetWizard();
+  wizardEditing = true;
+  wizardDialog.showModal();
+  $("wizard-embedded-form").hidden = true; $("wizard-relay-deploy-form").hidden = true;
+  $("wizard-relay-form").hidden = true; $("device-invite-form").hidden = true; $("device-direct-form").hidden = false;
   $("node-editing-id").value = n.name;
-  $("node-editor-title").textContent = "编辑设备：" + (n.label || n.name);
-  $("node-name").value = n.name;
-  $("node-name").disabled = true;
+  $("node-parent-gateway").value = parentGw?.name || "";
+  $("node-editor-title").textContent = "编辑" + (isGatewayNode(n) ? "网关：" : "设备：") + (n.label || n.name);
+  $("node-name").value = n.name; $("node-name").disabled = true;
   $("node-label").value = n.label || n.name;
+  $("node-mode").value = ["ssh", "reliable_ssh", "direct"].includes(n.mode) ? n.mode : "reliable_ssh";
   $("node-ssh-target").value = n.ssh_target || "";
-  $("node-mode").value = n.mode === "ssh" ? "ssh" : "reliable_ssh";
   $("node-ssh-port").value = n.ssh_port || 0;
   $("node-default-cwd").value = n.default_cwd || "~";
-  $("ssh-hosts-wrap").hidden = true;
+  $("node-tags").value = (n.tags || []).filter(t => t !== "role:gateway").join(", ");
+  $("node-url").value = n.url || "";
+  syncDirectModeFields();
+  $("node-submit-btn").textContent = "保存修改";
+  showWizardStep(4);
 }
-$("open-add-node").onclick = () => { panel("workspaces"); openAddNodeModal(); };
-$("wizard-close").onclick = () => $("node-editor-card").close();
+
+/* Step 4 Form Handlers */
+$("wizard-embedded-form").onsubmit = async e => {
+  e.preventDefault();
+  $("wizard-error").hidden = true; wizardBusy = true;
+  const btn = $("wizard-embedded-submit"); btn.disabled = true;
+  try {
+    const host = $("wizard-embedded-host").value.trim();
+    const port = Number($("wizard-embedded-port").value) || 18444;
+    const setDef = $("wizard-embedded-default").checked;
+    embeddedRelay = await api("/embedded-relay", "PUT", { enabled: true, port, public_host: host, set_default: setDef });
+    renderEmbeddedRelaySettings();
+    deviceSelection = embeddedSelectionID;
+    wizardDialog.close();
+    await refreshFleet(false);
+    toast("本机内置公网回连已就绪：" + embeddedRelay.url.split("#")[0]);
+  } catch (err) {
+    $("wizard-error").textContent = err.message || String(err); $("wizard-error").hidden = false;
+  } finally { wizardBusy = false; btn.disabled = false; }
+};
+
+$("wizard-relay-form").onsubmit = async e => {
+  e.preventDefault();
+  $("wizard-error").hidden = true; wizardBusy = true;
+  const btn = $("wizard-relay-submit"); btn.disabled = true;
+  try {
+    const addr = $("wizard-relay-url").value.trim();
+    const h = await api("/relay/probe", "POST", { address: addr, save: true });
+    configuredRelay = h.address;
+    deviceSelection = relaySelectionID;
+    wizardDialog.close();
+    await refreshFleet(false);
+    toast("公网中继已连通并设为默认 (" + h.latency_ms + "ms)");
+  } catch (err) {
+    $("wizard-error").textContent = err.message || String(err); $("wizard-error").hidden = false;
+  } finally { wizardBusy = false; btn.disabled = false; }
+};
+
+$("wizard-relay-deploy-form").onsubmit = async e => {
+  e.preventDefault();
+  $("wizard-error").hidden = true; wizardBusy = true; relayDeployFailed = false; wizardSettled = false;
+  $("invite-result").hidden = true;
+  $("wizard-progress").hidden = false; $("wizard-progress").classList.remove("settled");
+  $("wizard-progress-title").textContent = "正在通过 SSH 部署独立 HTTPS 盲中继…";
+  $("wizard-progress-note").textContent = "自动拉取二进制、生成 #pk_ 公钥钉扎并校验公网端口连通性";
+  $("wizard-relay-log").replaceChildren(); $("wizard-relay-log").hidden = true;
+  showWizardStep(5);
+  try {
+    const res = await api("/relay/deploy", "POST", {
+      node: $("wizard-relay-node").value,
+      ssh_target: $("wizard-relay-ssh").value.trim(),
+      ssh_port: Number($("wizard-relay-ssh-port").value) || 0,
+      password: $("wizard-relay-password").value,
+      host: $("wizard-relay-host").value.trim(),
+      port: Number($("wizard-relay-port").value) || 18444
+    });
+    const logBox = $("wizard-relay-log");
+    for (const s of (res.steps || [])) logBox.append(node("li", "✓ " + s));
+    logBox.hidden = !logBox.childElementCount;
+    configuredRelay = res.relay.address;
+    deviceSelection = relaySelectionID;
+    wizardSettled = true;
+    $("wizard-progress").classList.add("settled");
+    $("wizard-progress-title").textContent = "公网盲中继部署成功";
+    $("wizard-progress-note").textContent = res.relay.address;
+    await refreshFleet(false);
+    showWizardStep(5);
+  } catch (err) {
+    relayDeployFailed = true;
+    $("wizard-progress").classList.add("settled");
+    $("wizard-progress-title").textContent = "自动部署未完成";
+    $("wizard-progress-note").textContent = err.message || String(err);
+    showWizardStep(5);
+  } finally { wizardBusy = false; }
+};
 
 $("node-form").onsubmit = async e => {
   e.preventDefault();
   $("wizard-error").hidden = true;
-  const btn = $("node-submit-btn"); btn.disabled = true;
+  const btn = $("node-submit-btn"); btn.disabled = true; wizardBusy = true;
   const editing = $("node-editing-id").value;
+  const parentGw = $("node-parent-gateway").value;
+  const mode = $("node-mode").value;
+  let sshTarget = $("node-ssh-target").value.trim();
+  const sshUser = $("node-ssh-user").value.trim();
+  if (mode !== "direct" && sshUser && sshTarget && !sshTarget.includes("@")) sshTarget = sshUser + "@" + sshTarget;
+  const rawTags = $("node-tags").value.split(",").map(s => s.trim()).filter(Boolean);
+  if ((deviceRole === "gateway" || (editing && isGatewayNode(fleetNodes.find(x => x.name === editing)))) && !rawTags.includes("role:gateway")) {
+    rawTags.push("role:gateway");
+  }
   const payload = {
-    name: (editing || $("node-name").value).trim() || generatedDeviceName($("node-label").value, $("node-ssh-target").value),
+    name: (editing || $("node-name").value).trim() || generatedDeviceName($("node-label").value, sshTarget),
     label: $("node-label").value.trim(),
-    mode: $("node-mode").value,
-    ssh_target: $("node-ssh-target").value.trim(),
+    mode,
+    ssh_target: mode === "direct" ? "" : sshTarget,
     ssh_port: Number($("node-ssh-port").value) || 0,
-    default_cwd: $("node-default-cwd").value.trim() || "~"
+    default_cwd: $("node-default-cwd").value.trim() || "~",
+    url: mode === "direct" ? $("node-url").value.trim() : "",
+    token: mode === "direct" ? $("node-token").value.trim() : "",
+    tags: rawTags
   };
+  const pw = $("node-ssh-password").value;
   try {
-    if (editing) await api("/nodes/" + encodeURIComponent(editing), "PATCH", payload);
-    else await api("/nodes", "POST", payload);
-    deviceSelection = payload.name;
-    $("node-editor-card").close();
+    let view;
+    if (parentGw) {
+      const base = "/nodes/" + encodeURIComponent(parentGw) + "/nodes";
+      view = editing
+        ? await api(base + "/" + encodeURIComponent(editing), "PATCH", payload)
+        : await api(base, "POST", pw ? { ...payload, password: pw } : payload);
+      deviceSelection = parentGw + "/" + payload.name;
+    } else if (editing) {
+      view = await api("/nodes/" + encodeURIComponent(editing), "PATCH", payload);
+      deviceSelection = payload.name;
+    } else if (pw || deviceRole === "gateway") {
+      view = await api("/device-setup", "POST", { ...payload, role: deviceRole, password: pw });
+      deviceSelection = view.name || payload.name;
+    } else {
+      view = await api("/nodes", "POST", payload);
+      deviceSelection = payload.name;
+    }
+    wizardDialog.close();
     await refreshFleet(true);
-    toast((editing ? "已更新设备：" : "已添加设备：") + payload.label);
+    toast((editing ? "已保存修改：" : "已连接设备：") + payload.label);
   } catch (err) {
-    $("wizard-error").textContent = err.message || String(err);
-    $("wizard-error").hidden = false;
-  } finally { btn.disabled = false; }
+    $("wizard-error").textContent = err.message || String(err); $("wizard-error").hidden = false;
+  } finally { btn.disabled = false; wizardBusy = false; }
 };
 
 function renderPolyTab(rt) {
   activePolyTab = rt;
-  for (const b of document.querySelectorAll("#poly-runtime-tabs .seg")) b.classList.toggle("active", b.dataset.rt === rt);
+  for (const b of document.querySelectorAll("#poly-runtime-tabs .seg")) {
+    const isGwOnly = deviceRole === "gateway" && ["sh_cmd", "python_cmd", "node_cmd"].includes(b.dataset.rt);
+    b.hidden = isGwOnly;
+    b.classList.toggle("active", b.dataset.rt === rt);
+  }
   if (mintedPoly) $("poly-cmd-box").textContent = mintedPoly[rt] || "";
 }
 for (const b of document.querySelectorAll("#poly-runtime-tabs .seg")) b.onclick = () => renderPolyTab(b.dataset.rt);
 $("copy-poly-cmd").onclick = async () => {
   try {
     await navigator.clipboard.writeText($("poly-cmd-box").textContent);
-    toast("已复制一键接入命令");
+    toast("已复制邀请接入命令");
   } catch {}
 };
 
-$("relay-join-form").onsubmit = async e => {
+function checkPendingInviteOnline() {
+  if (!pendingInvite || wizardSettled || !wizardDialog.open) return;
+  const targetRoute = pendingInvite.parent ? (pendingInvite.parent + "/" + pendingInvite.name) : pendingInvite.name;
+  const hit = pendingInvite.parent
+    ? routedDevices.find(x => x.name === targetRoute && x.online)
+    : fleetNodes.find(x => x.name === pendingInvite.name && x.online);
+  if (hit) {
+    wizardSettled = true;
+    clearInterval(inviteWatchTimer); inviteWatchTimer = 0;
+    deviceSelection = targetRoute;
+    $("wizard-progress").hidden = false; $("wizard-progress").classList.add("settled");
+    $("wizard-progress-title").textContent = "✓ 设备已成功回连上线！";
+    $("wizard-progress-note").textContent = (hit.label || hit.name) + " · 双向 TLS 端到端加密已建立";
+    $("invite-result-title").textContent = "已连接";
+    $("invite-result-status").textContent = "目标设备已在线，点击下方「完成」即可使用。";
+    showWizardStep(5);
+    renderNodesMatrix();
+    toast("设备已回连上线：" + (hit.label || hit.name));
+  }
+}
+
+$("device-invite-form").onsubmit = async e => {
   e.preventDefault();
   $("wizard-error").hidden = true;
-  const btn = $("relay-mint-btn"); btn.disabled = true;
-  const label = $("relay-node-label").value.trim();
-  const name = $("relay-node-name").value.trim() || generatedDeviceName(label);
-  const relayAddr = $("relay-join-url").value.trim();
+  const btn = $("create-invite-btn"); btn.disabled = true; wizardBusy = true;
+  const label = $("invite-label").value.trim();
+  const name = $("invite-name").value.trim() || generatedDeviceName(label);
+  const parentGw = wizardRoute === "gateway" ? $("device-via").value : "";
   try {
-    if (relayAddr && relayAddr !== configuredRelay) {
-      await api("/relay-settings", "PUT", { address: relayAddr });
-      configuredRelay = relayAddr;
+    let relayTarget = "";
+    if (wizardRoute === "local") {
+      const host = $("invite-embedded-host").value.trim();
+      const port = Number($("invite-embedded-port").value) || 18444;
+      embeddedRelay = await api("/embedded-relay", "PUT", { enabled: true, port, public_host: host, set_default: !configuredRelay });
+      renderEmbeddedRelaySettings();
+      relayTarget = embeddedRelay.url;
+    } else {
+      relayTarget = $("invite-relay-url").value.trim() || configuredRelay || (embeddedRelay?.enabled ? embeddedRelay.url : "");
+      if (!relayTarget) throw new Error("请先登记公网中继，或在第二步选择「本机直连 → 邀请回连」开启本机回连口");
+      if ($("invite-relay-url").value.trim() && $("invite-relay-url").value.trim() !== configuredRelay) {
+        await api("/relay-settings", "PUT", { address: relayTarget });
+        configuredRelay = relayTarget;
+      }
     }
-    mintedPoly = await api("/relay/join", "POST", { name, label, relay: relayAddr });
-    deviceSelection = mintedPoly.name;
-    $("relay-join-result").hidden = false;
-    renderPolyTab("sh_cmd");
+
+    if (parentGw) {
+      mintedPoly = await api("/nodes/" + encodeURIComponent(parentGw) + "/relay/join", "POST", { name, label, relay: relayTarget });
+    } else {
+      mintedPoly = await api("/relay/join", "POST", { name, label, role: deviceRole, relay: relayTarget });
+    }
+    pendingInvite = { name: mintedPoly.name, parent: parentGw };
+    wizardSettled = false;
+    $("wizard-progress").hidden = false; $("wizard-progress").classList.remove("settled");
+    $("wizard-progress-title").textContent = "等待目标设备执行邀请命令…";
+    $("wizard-progress-note").textContent = "回连入口：" + (mintedPoly.relay || relayTarget).split("#")[0];
+    $("invite-result").hidden = false;
+    $("invite-result-title").textContent = deviceRole === "gateway" ? "在目标网关执行以下命令" : "在目标设备执行以下命令（无需对方 SSH）";
+    $("invite-result-status").textContent = "执行后约 0.3 秒自动建立双向 TLS 加密通道并在此处亮灯完成。";
+    renderPolyTab(deviceRole === "gateway" ? "install_cmd" : "sh_cmd");
+    showWizardStep(5);
     await refreshFleet(false);
-    toast("已生成跨网一键接入凭证");
+    clearInterval(inviteWatchTimer);
+    inviteWatchTimer = setInterval(() => refreshFleet(false).catch(() => {}), 1800);
   } catch (err) {
-    $("wizard-error").textContent = err.message || String(err);
-    $("wizard-error").hidden = false;
-  } finally { btn.disabled = false; }
+    $("wizard-error").textContent = err.message || String(err); $("wizard-error").hidden = false;
+  } finally { btn.disabled = false; wizardBusy = false; }
 };
 
 /* ==================== WORKSPACE ROWS (MAGPIE STYLE) ==================== */
@@ -1962,7 +2730,7 @@ function startConnectionEvents(){
           if(!tunnelStale){tunnels=snap.tunnels;tunnelAvailable=snap.available;}
           if(!localStale)locals=snap.locals;
           observations=snap.observations||{}; protocols=snap.protocols||{};
-          if(snap.relay_seq&&snap.relay_seq!==lastRelaySeq){const prev=lastRelaySeq;lastRelaySeq=snap.relay_seq;if(prev!==0)refreshNodes().catch(()=>{});}
+          if(snap.relay_seq&&snap.relay_seq!==lastRelaySeq){const prev=lastRelaySeq;lastRelaySeq=snap.relay_seq;if(prev!==0)refreshFleet(false).catch(()=>{});}
           document.dispatchEvent(new CustomEvent("magterm:connection-snapshot",{detail:snap}));
           paintConnections();
         }
@@ -2088,12 +2856,13 @@ async function refresh(forceMeta = false) {
   if (needMeta) {
     lastMetaFetch = now;
     if (me?.admin) { refreshClients(false).catch(showError); refreshBrowserConsole(); refreshUpdateStatus(); }
-    Promise.allSettled([api(nodePath("/runtime")), api("/nodes")]).then(([rtRes, ndRes]) => {
+    Promise.allSettled([api(nodePath("/runtime")), api("/topology")]).then(([rtRes, topRes]) => {
       if (rtRes?.status === "fulfilled") runtimeInfo = rtRes.value;
-      if (ndRes?.status === "fulfilled") {
-        fleetNodes = ndRes.value || [];
+      if (topRes?.status === "fulfilled") {
+        applyTopology(topRes.value);
         populateNodeSelects();
         renderNodesMatrix();
+        checkPendingInviteOnline();
         if (me?.admin) renderClients(clientsCache);
       }
     });

@@ -272,79 +272,203 @@
 
           <dialog id="node-editor-card" class="device-wizard" aria-labelledby="node-editor-title">
             <header class="wizard-head">
-              <div><h3 id="node-editor-title">添加设备</h3><p id="node-editor-hint">局域网/公网直连走免装 SSH，无公网设备走端到端加密中继</p></div>
+              <div><h3 id="node-editor-title">添加设备</h3><p id="node-editor-hint"></p></div>
               <button type="button" class="quiet wizard-close" id="wizard-close" aria-label="关闭">×</button>
             </header>
-            <div class="wizard-body">
-              <div class="seg-tabs" id="add-node-tabs" style="margin-bottom:14px">
-                <button type="button" class="seg active" data-addtab="ssh">SSH 免装直连</button>
-                <button type="button" class="seg" data-addtab="relay">跨网一键接入（无公网穿透）</button>
-              </div>
-
-              <div id="add-pane-ssh">
-                <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
-                  <div class="ag-ver" style="margin-bottom:5px">从 <code>~/.ssh/config</code> 发现的主机（点击填入）：</div>
-                  <div id="ssh-hosts-list" class="chip-row"></div>
-                </div>
-                <form id="node-form">
-                  <input type="hidden" id="node-editing-id" value="">
-                  <div class="form-row two-col">
-                    <div><label for="node-label">设备名称</label><input id="node-label" required maxlength="80" placeholder="家里 MacServer"></div>
-                    <div><label for="node-name">标识 ID（可选）</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+            <ol class="wizard-steps" id="wizard-steps" aria-label="接入进度">
+              <li>类型</li><li>路径</li><li>方式</li><li>配置</li><li>连接</li>
+            </ol>
+            <div class="wizard-body" id="wizard-body">
+              <div id="device-add-choices">
+                <section data-wizard-step="1">
+                  <h4>你想添加什么？</h4>
+                  <div class="wizard-options">
+                    <button type="button" data-device-role="terminal" aria-pressed="true"><b>终端</b><small>让 AI 在这台电脑、服务器或容器上执行任务。</small></button>
+                    <button type="button" data-device-role="gateway" aria-pressed="false"><b>网关</b><small>连接另一处网络（下挂多台子设备），或提供公网中继。</small></button>
                   </div>
-                  <div id="node-ssh-fields">
-                    <div class="form-row two-col">
-                      <div><label for="node-ssh-target">SSH 目标</label><input id="node-ssh-target" placeholder="user@host 或 SSH 别名" required></div>
-                      <div><label for="node-mode">直连模式</label><select id="node-mode" class="std-select"><option value="reliable_ssh">稳定直连（断网续跑）</option><option value="ssh">极速直连（原生 SSH）</option></select></div>
+                  <div id="wizard-gateway-kind" hidden>
+                    <h4>这台网关的用途</h4>
+                    <div class="wizard-options">
+                      <button type="button" data-gateway-kind="execution" aria-pressed="true"><b>执行网关</b><small>管理另一处网络中的下属子设备，也可在网关自身执行任务。</small></button>
+                      <button type="button" data-gateway-kind="relay" aria-pressed="false"><b>公网中继</b><small>只承载端到端加密连接，不负责执行任务。</small></button>
                     </div>
-                    <details class="device-advanced"><summary>端口与默认目录（可选）</summary>
-                      <div class="form-row two-col" style="margin-top:8px">
-                        <div><label for="node-ssh-port">SSH 端口（0=默认）</label><input id="node-ssh-port" type="number" value="0" min="0" max="65535"></div>
-                        <div><label for="node-default-cwd">默认目录</label><input id="node-default-cwd" placeholder="~" value="~"></div>
-                      </div>
-                    </details>
                   </div>
-                  <div class="client-actions" style="margin-top:12px">
-                    <button type="submit" class="primary" id="node-submit-btn">保存并连接</button>
+                </section>
+
+                <section data-wizard-step="2" hidden>
+                  <h4 id="wizard-route-title">如何连接？</h4>
+                  <div class="wizard-options">
+                    <button type="button" data-device-route="local" aria-pressed="true"><b>本机直连</b><small>双方有一方网络可达（支持主动 SSH，或开启本机内置回连发邀请）。</small></button>
+                    <button type="button" data-device-route="gateway" aria-pressed="false"><b>经执行网关</b><small>把这台设备挂在某台已在线的执行网关下面管理。</small></button>
+                    <button type="button" data-device-route="relay" aria-pressed="false"><b>经公网中继</b><small>双方均无公网 IP，经零数据库盲中继建立双向 TLS 加密通道。</small></button>
+                    <button type="button" data-device-route="embedded-relay" aria-pressed="false" hidden><b>开启本机内置回连（本机有公网 IP）</b><small>单进程在当前 Magterm 开启 HTTPS 监听并自动生成 #pk_ 公钥钉扎地址，无需域名证书。</small></button>
+                    <button type="button" data-device-route="deploy-relay" aria-pressed="false" hidden><b>主动部署到云服务器（推荐）</b><small>通过 SSH 在云服务器自动安装独立 HTTPS 盲中继并登记 #pk_ 钉扎地址。</small></button>
+                    <button type="button" data-device-route="register-relay" aria-pressed="false" hidden><b>登记已部署的公网中继</b><small>填写已有 HTTPS 中继入口（如自建云节点），验证可达并设为默认。</small></button>
                   </div>
-                </form>
+                  <div id="device-via-row" hidden>
+                    <label for="device-via">选择所属执行网关（必填）</label>
+                    <select id="device-via" class="std-select"><option value="">请选择在线网关</option></select>
+                  </div>
+                  <div id="wizard-relay-summary" class="wizard-context" hidden style="margin-top:12px"></div>
+                </section>
+
+                <section data-wizard-step="3" hidden>
+                  <h4>怎样建立连接？</h4>
+                  <div class="wizard-options">
+                    <button type="button" data-device-method="direct" aria-pressed="true"><b>主动连接（我有对方 SSH）</b><small>填写目标地址与账号密钥/密码，由 Magterm 或所选网关主动发起连接。</small></button>
+                    <button type="button" data-device-method="invite" aria-pressed="false"><b>邀请回连（没有对方 SSH）</b><small>生成专属端到端加密接入命令发给对方，粘贴执行后自动回连上线。</small></button>
+                  </div>
+                  <p id="wizard-method-note" class="ag-ver" style="margin-top:10px"></p>
+                </section>
               </div>
 
-              <div id="add-pane-relay" hidden>
-                <form id="relay-join-form">
+              <section data-wizard-step="4" hidden>
+                <p id="wizard-context" class="wizard-context"></p>
+
+                <form id="wizard-embedded-form" hidden>
                   <div class="form-row two-col">
-                    <div><label for="relay-node-label">设备名称</label><input id="relay-node-label" required maxlength="80" placeholder="家里 Mac / 容器"></div>
-                    <div><label for="relay-node-name">标识 ID（可选）</label><input id="relay-node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+                    <div><label for="wizard-embedded-host">本机公网 IP 或域名</label><input id="wizard-embedded-host" placeholder="自动探测本机地址" autocomplete="off"></div>
+                    <div><label for="wizard-embedded-port">HTTPS 回连端口</label><input id="wizard-embedded-port" type="number" min="1024" max="65535" value="18444" required></div>
                   </div>
-                  <label for="relay-join-url">公网盲中继地址（HTTPS）</label>
-                  <input id="relay-join-url" type="url" required placeholder="https://relay.example.com">
-                  <div class="client-actions" style="margin-top:10px">
-                    <button type="submit" class="primary" id="relay-mint-btn">生成一键接入命令</button>
-                  </div>
+                  <label class="wizard-check"><input id="wizard-embedded-default" type="checkbox" checked> <span>同时设为默认跨网回连地址</span></label>
+                  <p class="ag-ver" style="margin-top:8px">路由器或云安全组放行该 TCP 端口即可；自动生成 Ed25519 <code>#pk_</code> 公钥钉扎，无需购买域名或申请证书。</p>
                 </form>
-                <div id="relay-join-result" class="device-invite-result" hidden>
+
+                <form id="wizard-relay-deploy-form" hidden>
+                  <label for="wizard-relay-node">选择目标 SSH 服务器</label>
+                  <select id="wizard-relay-node" class="std-select"></select>
+                  <div id="wizard-relay-new-host" style="margin-top:8px" hidden>
+                    <div class="form-row two-col">
+                      <div><label for="wizard-relay-ssh">SSH 地址（必填）</label><input id="wizard-relay-ssh" placeholder="root@公网IP 或 SSH 别名" autocomplete="off"></div>
+                      <div><label for="wizard-relay-password">一次性 SSH 密码（可选）</label><input id="wizard-relay-password" type="password" autocomplete="new-password" placeholder="留空使用已有密钥"></div>
+                    </div>
+                  </div>
+                  <details id="wizard-relay-advanced" class="device-advanced"><summary>高级：公网地址与端口</summary>
+                    <div class="form-row two-col" style="margin-top:8px">
+                      <div><label for="wizard-relay-host">对外公网 IP / 域名（可选）</label><input id="wizard-relay-host" placeholder="留空自动探测公网 IP" autocomplete="off"></div>
+                      <div><label for="wizard-relay-port">HTTPS 端口</label><input id="wizard-relay-port" type="number" min="1024" max="65535" value="18444"></div>
+                    </div>
+                    <div id="wizard-relay-ssh-port-row" hidden style="margin-top:8px"><label for="wizard-relay-ssh-port">SSH 端口（0=默认）</label><input id="wizard-relay-ssh-port" type="number" min="0" max="65535" value="0"></div>
+                  </details>
+                </form>
+
+                <form id="wizard-relay-form" hidden>
+                  <label for="wizard-relay-url">公网中继地址（HTTPS）</label>
+                  <input id="wizard-relay-url" type="url" required placeholder="https://relay.example.com 或 https://IP:18444#pk_..." autocomplete="off">
+                  <p class="ag-ver" style="margin-top:6px">支持带 CA 证书的 HTTPS 域名，或 <code>magterm relay --tls-state</code> 生成的 <code>#pk_</code> 公钥钉扎地址。</p>
+                </form>
+
+                <div id="device-direct-form" hidden>
+                  <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
+                    <div class="ag-ver" style="margin-bottom:5px">从 <code>~/.ssh/config</code> 自动发现的主机（点击填入）：</div>
+                    <div id="ssh-hosts-list" class="chip-row"></div>
+                  </div>
+                  <form id="node-form">
+                    <input type="hidden" id="node-editing-id" value="">
+                    <input type="hidden" id="node-parent-gateway" value="">
+                    <div class="form-row two-col">
+                      <div><label for="node-label">设备名称</label><input id="node-label" required maxlength="80" placeholder="例如：家里 MacServer"></div>
+                      <div><label for="node-name">设备标识（可选）</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+                    </div>
+                    <div id="node-ssh-fields">
+                      <div class="form-row two-col">
+                        <div><label for="node-ssh-target">SSH 目标地址</label><input id="node-ssh-target" placeholder="user@host 或 SSH 别名" required></div>
+                        <div><label for="node-mode">直连模式</label><select id="node-mode" class="std-select"><option value="reliable_ssh">稳定直连（推荐 · 断网续跑）</option><option value="ssh">极速直连（原生 SSH）</option><option value="direct">HTTP 远端网关</option></select></div>
+                      </div>
+                      <div id="node-password-row" class="form-row two-col">
+                        <div><label for="node-ssh-user">SSH 账号（可选）</label><input id="node-ssh-user" autocomplete="off" placeholder="目标已含 user@ 可留空"></div>
+                        <div><label for="node-ssh-password">一次性 SSH 密码（可选）</label><input id="node-ssh-password" type="password" autocomplete="new-password" placeholder="自动下发公钥，不存密码"></div>
+                      </div>
+                      <details class="device-advanced"><summary>高级：端口、默认目录与标签</summary>
+                        <div class="form-row two-col" style="margin-top:8px">
+                          <div><label for="node-ssh-port">SSH 端口（0=默认）</label><input id="node-ssh-port" type="number" value="0" min="0" max="65535"></div>
+                          <div><label for="node-default-cwd">默认目录</label><input id="node-default-cwd" placeholder="~" value="~"></div>
+                        </div>
+                        <div style="margin-top:6px"><label for="node-tags">标签（逗号分隔，可选）</label><input id="node-tags" placeholder="home, nas"></div>
+                      </details>
+                    </div>
+                    <div id="node-http-fields" hidden>
+                      <div class="form-row two-col">
+                        <div><label for="node-url">远端网关 URL</label><input id="node-url" placeholder="http://192.168.1.10:18780"></div>
+                        <div><label for="node-token">远端管理员令牌</label><input id="node-token" type="password" autocomplete="off" placeholder="粘贴远端令牌"></div>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+
+                <form id="device-invite-form" hidden>
+                  <div class="form-row two-col">
+                    <div><label for="invite-label">设备名称</label><input id="invite-label" required maxlength="80" placeholder="例如：同事电脑 / 家里容器"></div>
+                    <div><label for="invite-name">设备标识（可选）</label><input id="invite-name" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="自动生成"></div>
+                  </div>
+                  <div id="invite-local-box" class="grant-box" hidden>
+                    <div class="ag-ver" style="margin-bottom:4px">本机直连回连设置（自动开启 <code>#pk_</code> 钉扎监听）：</div>
+                    <div class="form-row two-col">
+                      <div><label for="invite-embedded-host">对方可访问的本机 IP / 域名</label><input id="invite-embedded-host" placeholder="公网 IP 或同局域网 IP"></div>
+                      <div><label for="invite-embedded-port">本机回连端口</label><input id="invite-embedded-port" type="number" min="1024" max="65535" value="18444"></div>
+                    </div>
+                  </div>
+                  <details id="invite-relay-override-wrap" class="device-advanced"><summary>高级：指定回连中继地址</summary>
+                    <div style="margin-top:6px"><label for="invite-relay-url">回连中继 HTTPS 地址</label><input id="invite-relay-url" type="url" placeholder="默认使用已登记的公网中继"></div>
+                  </details>
+                  <p class="ag-ver" id="invite-mode-hint">无需对方提供 SSH 密码或开放入站端口；生成一次性绑定凭证后发给对方粘贴执行即可。</p>
+                </form>
+              </section>
+
+              <section data-wizard-step="5" hidden>
+                <ol id="wizard-relay-log" class="wizard-relay-log" aria-live="polite" hidden></ol>
+                <div id="wizard-progress" class="wizard-progress" role="status">
+                  <span class="wizard-spinner" id="wizard-spinner"></span>
+                  <b id="wizard-progress-title">正在连接…</b>
+                  <p id="wizard-progress-note"></p>
+                </div>
+                <div id="invite-result" class="device-invite-result" hidden>
+                  <div class="card-head" style="margin-bottom:8px">
+                    <div><b id="invite-result-title">等待设备回连…</b><p class="ag-ver" id="invite-result-status" role="status">将下方命令发给目标设备执行，连上后此处会自动完成。</p></div>
+                  </div>
                   <div class="seg-tabs" id="poly-runtime-tabs" style="margin-bottom:8px">
                     <button type="button" class="seg active" data-rt="sh_cmd">自适应 sh</button>
                     <button type="button" class="seg" data-rt="python_cmd">Python 零二进制</button>
                     <button type="button" class="seg" data-rt="node_cmd">Node 零二进制</button>
-                    <button type="button" class="seg" data-rt="native_cmd">原生常驻</button>
+                    <button type="button" class="seg" data-rt="install_cmd">自动安装常驻</button>
+                    <button type="button" class="seg" data-rt="native_cmd">已装 Magterm</button>
                   </div>
                   <pre class="pg-pre" id="poly-cmd-box"></pre>
                   <div class="cap-controls" style="margin-top:8px">
-                    <button type="button" class="primary" id="copy-poly-cmd">复制接入命令</button>
+                    <button type="button" class="primary" id="copy-poly-cmd">复制邀请命令</button>
                   </div>
                 </div>
-              </div>
-              <div id="wizard-error" class="wizard-error" role="alert" hidden></div>
+              </section>
             </div>
+            <div id="wizard-error" class="wizard-error" role="alert" hidden></div>
+            <footer class="wizard-footer">
+              <button type="button" class="quiet" id="cancel-node-edit">取消</button>
+              <div>
+                <button type="button" class="secondary" id="wizard-back" hidden>上一步</button>
+                <button type="button" class="primary" id="wizard-next">下一步</button>
+                <button type="submit" class="primary" form="node-form" id="node-submit-btn" hidden>连接</button>
+                <button type="submit" class="primary" form="device-invite-form" id="create-invite-btn" hidden>生成邀请</button>
+                <button type="submit" class="primary" form="wizard-embedded-form" id="wizard-embedded-submit" hidden>开启内置回连</button>
+                <button type="submit" class="primary" form="wizard-relay-deploy-form" id="wizard-relay-deploy-submit" hidden>部署并连接</button>
+                <button type="submit" class="primary" form="wizard-relay-form" id="wizard-relay-submit" hidden>验证并登记</button>
+                <button type="button" class="secondary" id="wizard-relay-retry" hidden>返回修改</button>
+                <button type="button" class="primary" id="wizard-done" hidden>完成</button>
+              </div>
+            </footer>
           </dialog>
 
           <div class="device-browser">
             <div class="device-tree-pane">
-              <input id="device-search" type="search" placeholder="搜索设备" aria-label="搜索设备" autocomplete="off">
-              <div id="device-tree" role="group" aria-label="设备列表"></div>
+              <input id="device-search" type="search" placeholder="搜索设备、网关或下属节点" aria-label="搜索设备" autocomplete="off">
+              <div class="device-list-tools">
+                <button type="button" class="quiet" id="device-expand-all">全部展开</button>
+                <button type="button" class="quiet" id="device-collapse-all">全部收起</button>
+              </div>
+              <div id="device-tree" role="group" aria-label="设备拓扑树"></div>
             </div>
             <div id="device-detail" class="device-detail-pane">
+              <div id="routed-device-detail"></div>
+              <div id="gateway-cards" class="gateway-grid"></div>
               <div id="node-cards" class="node-grid"></div>
             </div>
           </div>
@@ -374,12 +498,27 @@
       <!-- VIEW 4: SETTINGS -->
       <section id="gateway" class="panel" hidden>
         <div class="editor-card admin-only">
+          <div class="card-head"><h3>本机内置公网回连（场景三）</h3><span id="embedded-relay-badge" class="ag-ver" role="status">未开启</span></div>
+          <p class="cap-hint">当本机拥有公网 IP 或端口映射时，单进程直接开启 HTTPS 盲中继监听并自动生成 <code>#pk_</code> 公钥钉扎，无需域名、证书或单独起 <code>magterm relay</code>。</p>
+          <form id="embedded-setting-form">
+            <div class="form-row two-col">
+              <div><label for="embedded-setting-host">对外公网 IP / 域名</label><input id="embedded-setting-host" placeholder="留空自动探测本机地址"></div>
+              <div><label for="embedded-setting-port">监听端口</label><input id="embedded-setting-port" type="number" min="1024" max="65535" value="18444"></div>
+            </div>
+            <div class="cap-controls" style="margin-top:8px">
+              <button type="submit" class="primary" id="embedded-toggle-btn">开启内置回连</button>
+              <button type="button" class="secondary" id="embedded-copy-url" hidden>复制 #pk_ 接入地址</button>
+            </div>
+            <code id="embedded-url-preview" class="ag-ver" style="display:block;margin-top:6px;word-break:break-all" hidden></code>
+          </form>
+        </div>
+        <div class="editor-card admin-only">
           <div class="card-head"><h3>默认跨网盲中继</h3><span id="relay-setting-status" class="ag-ver" role="status"></span></div>
-          <p class="cap-hint">双端无公网 IP 时，通过你自己的零数据库 HTTPS 盲中继建立双向 TLS 端到端加密通道（<code>magterm relay --addr 127.0.0.1:18443</code> 配合 443 反代）。</p>
+          <p class="cap-hint">双端无公网 IP 时，通过零数据库 HTTPS 盲中继建立双向 TLS 端到端加密通道（个人版与企业版可共用同一套公网中继）。</p>
           <form id="relay-setting-form">
             <div class="cap-controls">
-              <input id="relay-setting-url" type="url" placeholder="https://relay.example.com">
-              <button type="submit" class="primary">保存</button>
+              <input id="relay-setting-url" type="url" placeholder="https://relay.example.com 或 https://IP:18444#pk_...">
+              <button type="submit" class="primary">验证并保存</button>
               <button type="button" id="relay-setting-clear" class="quiet">清空</button>
             </div>
           </form>
