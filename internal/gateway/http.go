@@ -176,6 +176,7 @@ func buildStreamChunk(j engine.Job, sl engine.StreamSlice, encoding string) engi
 func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRelayMesh(mux)
+	s.registerNearby(mux)
 	s.registerPortForward(mux)
 	s.registerTopologyRoutes(mux)
 	s.registerMCPIngressRoutes(mux)

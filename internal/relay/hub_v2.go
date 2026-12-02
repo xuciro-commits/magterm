@@ -1066,6 +1066,7 @@ func RunUniversalAgent(
 	displayName, hostname, osName, archName string,
 	serveStream func(context.Context, net.Conn) error,
 	onRevoke func(),
+	nearby ...NearbyOptions,
 ) error {
 	ticket, err := ParseAndVerifyJoinTicket(encodedTicket, false)
 	if err != nil {
@@ -1105,7 +1106,7 @@ func RunUniversalAgent(
 				continue
 			}
 		}
-		candidates, stopDirect := directListener(ctx, nodeID, selfTLS, ctrlExpectedFP, serveStream)
+		candidates, stopDirect := directListener(ctx, nodeID, selfTLS, ctrlExpectedFP, serveStream, nearby...)
 		reg := AgentRegistration{
 			Candidates: candidates,
 			NodeID:     nodeID,

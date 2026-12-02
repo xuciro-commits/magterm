@@ -1122,9 +1122,25 @@ $("relay-setting-clear").onclick = async () => {
   } catch (err) { showError(err); }
 };
 
+function renderNearbySetting(v) {
+  const b = $("nearby-toggle");
+  if (!b) return;
+  b.hidden = false;
+  b.setAttribute("aria-pressed", String(!!v.enabled));
+  b.textContent = "局域网发现：" + (v.enabled ? "开启" : "关闭");
+  b.title = "只寻找已配对设备；设备身份与授权保持不变";
+}
+$("nearby-toggle")?.addEventListener("click", async e => {
+  const b = e.currentTarget; b.disabled = true;
+  try {
+    renderNearbySetting(await api("/nearby", "PUT", { enabled: b.getAttribute("aria-pressed") !== "true" }));
+    await refreshFleet(false);
+  } catch (err) { showError(err); } finally { b.disabled = false; }
+});
+
 async function refreshFleet(withSSH = false) {
   const tasks = [api("/topology")];
-  if (withSSH && me?.admin) tasks.push(api("/ssh-hosts"));
+  if (withSSH && me?.admin) { tasks.push(api("/ssh-hosts")); api("/nearby").then(renderNearbySetting).catch(() => {}); }
   const [tr, sr] = await Promise.allSettled(tasks);
   if (tr.status === "fulfilled") applyTopology(tr.value);
   if (sr && sr.status === "fulfilled") sshHosts = sr.value || [];

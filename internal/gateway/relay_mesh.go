@@ -183,7 +183,7 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 		}()
 		_ = srv.Serve(ln)
 		return nil
-	}, onRevoke)
+	}, onRevoke, relay.NearbyOptions{Enabled: store.NearbyEnabled})
 }
 
 func RunJoinedRelayAgent(ctx context.Context, store *engine.Store) {

@@ -447,7 +447,7 @@ func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 						return nil, err
 					}
 				}
-				return s.Paths.Dial(ctx, n.URL, ctrlKey, ctrlTLS, n.SSHConfig, n.SSHIdentity)
+				return s.Paths.DialWithNearby(ctx, n.URL, ctrlKey, ctrlTLS, n.SSHConfig, n.SSHIdentity, s.NearbyEnabled())
 			},
 		}
 	}

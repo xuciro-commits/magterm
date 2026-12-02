@@ -61,6 +61,10 @@ func signedCandidates(node string, id Identity, port int) *Candidates {
 	if len(addresses) > maxCandidates {
 		addresses = addresses[:maxCandidates]
 	}
+	return signCandidateAddresses(node, id, addresses)
+}
+
+func signCandidateAddresses(node string, id Identity, addresses []string) *Candidates {
 	if len(addresses) == 0 || len(id.Cert.Certificate) == 0 {
 		return nil
 	}
@@ -129,7 +133,7 @@ func verifiedCandidates(node, pin string, c *Candidates) []string {
 
 // Start the direct listener only for a live registered control session. Closing
 // it closes outstanding direct streams as well (revoke / control loss).
-func directListener(ctx context.Context, node string, self Identity, peer string, serve func(context.Context, net.Conn) error) (*Candidates, func()) {
+func directListener(ctx context.Context, node string, self Identity, peer string, serve func(context.Context, net.Conn) error, nearby ...NearbyOptions) (*Candidates, func()) {
 	ln, e := net.Listen("tcp4", "0.0.0.0:0")
 	if e != nil {
 		return nil, func() {}
@@ -140,6 +144,9 @@ func directListener(ctx context.Context, node string, self Identity, peer string
 		return nil, func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	if len(nearby) > 0 {
+		go runNearbyResponder(ctx, nearby[0], node, self, ln.Addr().(*net.TCPAddr).Port)
+	}
 	var mu sync.Mutex
 	active := map[net.Conn]bool{}
 	closed := false
@@ -205,6 +212,7 @@ type PathDialer struct {
 type candidateCache struct {
 	addresses []string
 	until     time.Time
+	nearby    bool
 }
 
 func (d *PathDialer) Last(key string) PathInfo { d.mu.Lock(); defer d.mu.Unlock(); return d.paths[key] }
@@ -212,6 +220,9 @@ func (d *PathDialer) Last(key string) PathInfo { d.mu.Lock(); defer d.mu.Unlock(
 // Race only authenticated connections. No application request is sent until one
 // path wins, and the loser is always closed. Never retry a dispatched operation.
 func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id Identity, node, pin string) (net.Conn, error) {
+	return d.DialWithNearby(ctx, gateway, key, id, node, pin, false)
+}
+func (d *PathDialer) DialWithNearby(ctx context.Context, gateway string, key FabricKey, id Identity, node, pin string, nearby bool) (net.Conn, error) {
 	timer := time.NewTimer(DirectHeadStart)
 	defer timer.Stop()
 	sources := pathSources{
@@ -241,6 +252,15 @@ func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id
 		},
 		headStart: timer.C,
 	}
+	if nearby {
+		sources.nearby = func(ctx context.Context) candidateCache {
+			a := lookupNearby(ctx, node, pin)
+			if len(a) == 0 {
+				return candidateCache{}
+			}
+			return candidateCache{addresses: a, until: time.Now().Add(15 * time.Second)}
+		}
+	}
 	return d.race(ctx, gateway+"\n"+node+"\n"+pin, sources)
 }
 
@@ -248,6 +268,7 @@ func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id
 // in-memory transports and a manually released head-start gate.
 type pathSources struct {
 	discover  func(context.Context) candidateCache
+	nearby    func(context.Context) candidateCache
 	direct    func(context.Context, string) (net.Conn, error)
 	relay     func(context.Context) (net.Conn, error)
 	headStart <-chan time.Time
@@ -292,28 +313,46 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 	d.mu.Lock()
 	hint, ok := d.hints[cacheKey]
 	d.mu.Unlock()
-	discoveries := make(chan candidateCache, 1)
-	discovering := !ok || time.Now().After(hint.until)
-	if discovering {
-		go func() {
-			// Discovery is not an application connection: do not inherit
-			// its caller's HTTP GotConn trace (which marks possible delivery).
-			discovery, stop := context.WithTimeout(context.Background(), time.Second)
-			detach := context.AfterFunc(raceCtx, stop)
-			defer detach()
-			defer stop()
-			next := sources.discover(discovery)
-			if !next.until.IsZero() {
-				d.mu.Lock()
-				if d.hints == nil {
-					d.hints = map[string]candidateCache{}
-				}
-				d.hints[cacheKey] = next
-				d.mu.Unlock()
-			}
-			discoveries <- next
-		}()
+	if ok && hint.nearby != (sources.nearby != nil) {
+		hint = candidateCache{}
+		ok = false
 	}
+	discoveries := make(chan candidateCache, 2)
+	discovering := 0
+	discoveryStarted := false
+	startDiscovery := func() {
+		if discoveryStarted {
+			return
+		}
+		discoveryStarted = true
+		for _, source := range []func(context.Context) candidateCache{sources.discover, sources.nearby} {
+			if source == nil {
+				continue
+			}
+			discovering++
+			go func(source func(context.Context) candidateCache) {
+				discovery, stop := context.WithTimeout(context.Background(), time.Second)
+				detach := context.AfterFunc(raceCtx, stop)
+				defer detach()
+				defer stop()
+				next := source(discovery)
+				next.nearby = sources.nearby != nil
+				if len(next.addresses) > 0 || (sources.nearby == nil && !next.until.IsZero()) {
+					d.mu.Lock()
+					if d.hints == nil {
+						d.hints = map[string]candidateCache{}
+					}
+					d.hints[cacheKey] = next
+					d.mu.Unlock()
+				}
+				discoveries <- next
+			}(source)
+		}
+	}
+	if !ok || time.Now().After(hint.until) {
+		startDiscovery()
+	}
+
 	attempted := map[string]bool{}
 	remaining := 0
 	launchDirect := func(addrs []string) {
@@ -330,12 +369,12 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 	if remaining > 0 {
 		reason = "direct candidates did not connect within 150ms"
 	}
-	if remaining == 0 && !discovering {
+	if remaining == 0 && discovering == 0 {
 		launchRelay()
 	}
 	var last error
 	for {
-		if remaining == 0 && !discovering {
+		if remaining == 0 && discovering == 0 {
 			if relayDone {
 				break
 			}
@@ -348,7 +387,7 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 		case <-sources.headStart:
 			launchRelay()
 		case next := <-discoveries:
-			discovering = false
+			discovering--
 			launchDirect(next.addresses)
 			if remaining > 0 {
 				reason = "direct candidates did not connect within 150ms"
@@ -382,6 +421,9 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 					d.mu.Lock()
 					delete(d.hints, cacheKey)
 					d.mu.Unlock()
+					if sources.nearby != nil {
+						startDiscovery()
+					}
 				}
 			} else {
 				relayDone = true
