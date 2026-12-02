@@ -398,6 +398,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					s.Routes.Route(traceID)
 				}
 				remote := NewRemote(base, tok)
+				actor, e := executionDelegate(s, p)
+				if e != nil {
+					return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
+				}
+				remote.ExecutionActor = actor
+				remote.ExecutionPTY = p.CanUsePTY(engine.Workspace{})
 				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
 				defer remote.HTTP.CloseIdleConnections()
 				if traceID != 0 {
@@ -479,9 +485,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{Text: fmt.Sprintf("state=%s job=%s wait interrupted: %v", j.State, j.ID, e), Structured: map[string]any{"job": j.ID, "state": j.State}, IsError: true, Effect: engine.EffectUnknown}, nil
 				}
 			}
-			j, sl, err := s.ReadJobStream(p, j.ID, 0, 256<<10, "all")
+			jobID := j.ID
+			j, sl, err := s.ReadJobStream(p, jobID, 0, 256<<10, "all")
 			if err != nil {
-				return ToolReply{}, err
+				return ToolReply{Text: fmt.Sprintf("job=%s output unavailable: %v", jobID, err), Structured: map[string]any{"job": jobID}, IsError: true, Effect: engine.EffectUnknown}, nil
 			}
 			elapsed := time.Since(t0).Milliseconds()
 			if !j.Active() && j.Updated >= j.Created {
@@ -554,15 +561,16 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					mode = "stream"
 				}
 				spec := engine.Spec{
-					Node:       execNode,
-					Workspace:  v.Workspace,
-					RequestID:  v.RequestID,
-					Mode:       mode,
-					Persistent: true,
-					Cwd:        v.Cwd,
-					Env:        v.Env,
-					Cols:       v.Cols,
-					Rows:       v.Rows,
+					Node:           execNode,
+					Workspace:      v.Workspace,
+					RequestID:      v.RequestID,
+					Mode:           mode,
+					Persistent:     true,
+					InitialCommand: v.Command,
+					Cwd:            v.Cwd,
+					Env:            v.Env,
+					Cols:           v.Cols,
+					Rows:           v.Rows,
 				}
 				j, sl, reused, err := s.SessionOpenWithIdempotency(ctx, p, spec)
 				if err != nil {

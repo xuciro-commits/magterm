@@ -173,23 +173,24 @@ type Client struct {
 }
 
 type Spec struct {
-	Node        string            `json:"node,omitempty"`
-	Workspace   string            `json:"workspace,omitempty"`
-	RequestID   string            `json:"request_id,omitempty"`
-	Mode        string            `json:"mode,omitempty"`       // "exec" | "stream" | "pty"
-	Persistent  bool              `json:"persistent,omitempty"` // true = persistent shell session
-	Cwd         string            `json:"cwd,omitempty"`
-	Command     string            `json:"command,omitempty"`
-	Argv        []string          `json:"argv,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
-	Stdin       string            `json:"stdin,omitempty"`
-	StdinBase64 string            `json:"stdin_base64,omitempty"`
-	StdinEOF    bool              `json:"stdin_eof,omitempty"`
-	TimeoutS    int               `json:"timeout_s,omitempty"`
-	NoTimeout   bool              `json:"no_timeout,omitempty"`
-	Cols        uint16            `json:"cols,omitempty"`
-	Rows        uint16            `json:"rows,omitempty"`
-	Label       string            `json:"label,omitempty"`
+	Node           string            `json:"node,omitempty"`
+	Workspace      string            `json:"workspace,omitempty"`
+	RequestID      string            `json:"request_id,omitempty"`
+	Mode           string            `json:"mode,omitempty"`       // "exec" | "stream" | "pty"
+	Persistent     bool              `json:"persistent,omitempty"` // true = persistent shell session
+	Cwd            string            `json:"cwd,omitempty"`
+	Command        string            `json:"command,omitempty"`
+	InitialCommand string            `json:"initial_command,omitempty"`
+	Argv           []string          `json:"argv,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	Stdin          string            `json:"stdin,omitempty"`
+	StdinBase64    string            `json:"stdin_base64,omitempty"`
+	StdinEOF       bool              `json:"stdin_eof,omitempty"`
+	TimeoutS       int               `json:"timeout_s,omitempty"`
+	NoTimeout      bool              `json:"no_timeout,omitempty"`
+	Cols           uint16            `json:"cols,omitempty"`
+	Rows           uint16            `json:"rows,omitempty"`
+	Label          string            `json:"label,omitempty"`
 }
 
 type Job struct {

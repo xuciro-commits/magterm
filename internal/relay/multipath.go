@@ -135,15 +135,15 @@ func verifiedCandidates(node, pin string, c *Candidates) []string {
 	return c.Addresses
 }
 
-// Start the direct listener only for a live registered control session. Closing
-// it closes outstanding direct streams as well (revoke / control loss).
+// Start a pinned direct listener for its authenticated enrollment lifetime.
+// Closing it also closes outstanding direct streams.
 func directListener(ctx context.Context, node string, self Identity, peer string, serve func(context.Context, net.Conn) error, nearby ...NearbyOptions) (*Candidates, func()) {
 	ln, e := net.Listen("tcp4", "0.0.0.0:0")
 	if e != nil {
 		return nil, func() {}
 	}
 	candidates := signedCandidates(node, self, ln.Addr().(*net.TCPAddr).Port)
-	if candidates == nil {
+	if candidates == nil && (len(nearby) == 0 || !nearby[0].Independent) {
 		ln.Close()
 		return nil, func() {}
 	}
@@ -231,6 +231,9 @@ func (d *PathDialer) DialWithNearby(ctx context.Context, gateway string, key Fab
 	defer timer.Stop()
 	sources := pathSources{
 		discover: func(ctx context.Context) candidateCache {
+			if gateway == "" {
+				return candidateCache{}
+			}
 			agents, _, e := ListGatewayAgents(ctx, gateway, key)
 			if e != nil {
 				return candidateCache{}
@@ -251,6 +254,9 @@ func (d *PathDialer) DialWithNearby(ctx context.Context, gateway string, key Fab
 			return c, e
 		},
 		relay: func(ctx context.Context) (net.Conn, error) {
+			if gateway == "" {
+				return nil, errors.New("设备未配置中继")
+			}
 			c, _, e := DialAgentE2EEWithTLS(ctx, gateway, key, id, node, pin)
 			return c, e
 		},
@@ -286,6 +292,7 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 		err       error
 		path      string
 		connectMs int64
+		address   string
 	}
 	results := make(chan result)
 	send := func(r result) {
@@ -300,7 +307,7 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 	direct := func(addr string) {
 		t := time.Now()
 		c, e := sources.direct(raceCtx, addr)
-		send(result{c, e, "direct", time.Since(t).Milliseconds()})
+		send(result{c, e, "direct", time.Since(t).Milliseconds(), addr})
 	}
 	relayStarted, relayDone := false, false
 	launchRelay := func() {
@@ -311,13 +318,13 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 		go func() {
 			t := time.Now()
 			c, e := sources.relay(raceCtx)
-			send(result{c, e, "relay", time.Since(t).Milliseconds()})
+			send(result{c, e, "relay", time.Since(t).Milliseconds(), ""})
 		}()
 	}
 	d.mu.Lock()
 	hint, ok := d.hints[cacheKey]
 	d.mu.Unlock()
-	if ok && hint.nearby != (sources.nearby != nil) {
+	if ok && (hint.nearby != (sources.nearby != nil) || time.Now().After(hint.until)) {
 		hint = candidateCache{}
 		ok = false
 	}
@@ -341,14 +348,6 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 				defer stop()
 				next := source(discovery)
 				next.nearby = sources.nearby != nil
-				if len(next.addresses) > 0 || (sources.nearby == nil && !next.until.IsZero()) {
-					d.mu.Lock()
-					if d.hints == nil {
-						d.hints = map[string]candidateCache{}
-					}
-					d.hints[cacheKey] = next
-					d.mu.Unlock()
-				}
 				discoveries <- next
 			}(source)
 		}
@@ -412,6 +411,15 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 					d.paths = map[string]PathInfo{}
 				}
 				d.paths[cacheKey] = p
+				// Only a successful authenticated direct dial updates the cache.
+				// Discovery goroutines never write, so late stale hints cannot
+				// overwrite a working address after the race has returned.
+				if r.path == "direct" {
+					if d.hints == nil {
+						d.hints = map[string]candidateCache{}
+					}
+					d.hints[cacheKey] = candidateCache{addresses: []string{r.address}, until: time.Now().Add(15 * time.Second), nearby: sources.nearby != nil}
+				}
 				d.mu.Unlock()
 				return &pathConn{Conn: r.conn, path: p}, nil
 			}
@@ -423,7 +431,9 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 				if remaining == 0 {
 					reason = "direct candidates failed"
 					d.mu.Lock()
-					delete(d.hints, cacheKey)
+					if current := d.hints[cacheKey]; slices.Equal(current.addresses, hint.addresses) && current.until.Equal(hint.until) {
+						delete(d.hints, cacheKey)
+					}
 					d.mu.Unlock()
 					if sources.nearby != nil {
 						startDiscovery()

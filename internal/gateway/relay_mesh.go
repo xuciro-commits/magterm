@@ -61,6 +61,9 @@ func DecodeJoinBundle(raw string) (JoinBundle, relay.Identity, relay.JoinTicket,
 	if err != nil {
 		return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("接入票据校验失败")
 	}
+	if ticket.Gateway == "" && !jb.NearbyPass {
+		return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("无中继接入必须经过本地配对")
+	}
 	if jb.EPPub != "" {
 		epBytes, e1 := hex.DecodeString(jb.EPPub)
 		sigBytes, e2 := hex.DecodeString(jb.ProofSig)
@@ -188,6 +191,17 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 				http.Error(w, "pairing expired or revoked", 403)
 				return
 			}
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/nearby/revoke" && r.Header.Get("Authorization") == "Bearer e2ee" {
+				if e := store.RevokeNearbyPass(jb.Ticket); e != nil {
+					fail(w, e)
+					return
+				}
+				if onRevoke != nil {
+					onRevoke()
+				}
+				write(w, 200, map[string]bool{"revoked": true})
+				return
+			}
 			original.ServeHTTP(w, r)
 		})
 	}
@@ -207,7 +221,7 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 		}()
 		_ = srv.Serve(ln)
 		return nil
-	}, onRevoke, relay.NearbyOptions{Enabled: store.NearbyEnabled})
+	}, onRevoke, relay.NearbyOptions{Enabled: store.NearbyEnabled, Independent: jb.NearbyPass})
 }
 
 func RunJoinedRelayAgent(ctx context.Context, store *engine.Store) {

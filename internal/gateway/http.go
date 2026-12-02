@@ -864,6 +864,21 @@ func (s Server) Handler() http.Handler {
 		respond(w, v, e)
 	}))
 
+	mux.HandleFunc("POST /api/v1/delegated-tools/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, owner engine.Principal) {
+		p, e := delegatedPrincipal(owner, r.Header.Get(delegatedActorHeader), r.Header.Get(delegatedPTYHeader), "local")
+		if e != nil {
+			fail(w, engine.WithEffect(e, engine.EffectNone))
+			return
+		}
+		raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+		if e != nil || !delegatedToolAllowed(r.PathValue("name"), raw) {
+			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
+			return
+		}
+		rep, e := LocalWithBase(s.Store, p, s.BaseURL)(r.Context(), r.PathValue("name"), raw)
+		respond(w, rep, e)
+	}))
+
 	mcpHTTP := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		p, e := s.principal(r)
 		if e != nil {
@@ -914,8 +929,10 @@ func (s Server) Handler() http.Handler {
 }
 
 type Remote struct {
-	Base, Token string
-	HTTP        *http.Client
+	Base, Token    string
+	HTTP           *http.Client
+	ExecutionActor string
+	ExecutionPTY   bool
 }
 
 func NewRemote(base, token string) Remote {
@@ -941,6 +958,14 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 	}
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("Content-Type", "application/json")
+	if r.ExecutionActor != "" {
+		req.Header.Set(delegatedActorHeader, r.ExecutionActor)
+		pty := "0"
+		if r.ExecutionPTY {
+			pty = "1"
+		}
+		req.Header.Set(delegatedPTYHeader, pty)
+	}
 	// Never let a transport replay an application body after delivery.
 	req.GetBody = nil
 	resp, e := r.HTTP.Do(req)
@@ -965,7 +990,11 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 }
 
 func (r Remote) Dispatch(ctx context.Context, name string, raw json.RawMessage) (ToolReply, error) {
-	data, e := r.Request(ctx, "POST", "/api/v1/tools/"+name, strings.NewReader(string(raw)))
+	path := "/api/v1/tools/" + name
+	if r.ExecutionActor != "" {
+		path = "/api/v1/delegated-tools/" + name
+	}
+	data, e := r.Request(ctx, "POST", path, strings.NewReader(string(raw)))
 	if e != nil {
 		return ToolReply{}, e
 	}
@@ -973,5 +1002,8 @@ func (r Remote) Dispatch(ctx context.Context, name string, raw json.RawMessage) 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	e = dec.Decode(&v)
+	if e == nil && r.ExecutionActor != "" && v.Text == "" && v.Structured == nil {
+		e = errors.New("远端不支持任务归属协议，请升级端点")
+	}
 	return v, engine.WithEffect(e, engine.EffectUnknown)
 }

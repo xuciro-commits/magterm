@@ -166,6 +166,14 @@ func assertPortPreview(t *testing.T, st *engine.Store, node string, revokeChild 
 				t.Fatal("removed child still accessible")
 			}
 		}
+		deadline := time.Now().Add(5 * time.Second)
+		for len(manager.List()) != 0 && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if len(manager.List()) != 0 {
+			t.Fatal("removed child preview remained in list")
+		}
+		return
 	}
 	revoke, _ := http.NewRequest(http.MethodDelete, control.URL+"/api/v1/port-previews/"+p.ID, nil)
 	revoke.Header.Set("Authorization", "Bearer "+admin)
@@ -367,14 +375,25 @@ func TestPreviewCookieIsolationAndReuse(t *testing.T) {
 	get(b.URL)
 	originA := "http://" + au.Host
 	originB := "http://" + bu.Host
-	jar.SetCookies(au, []*http.Cookie{{Name: "foreign", Value: "private-unrelated", Path: "/"}})
 	get(originA + "/login")
-	if got := get(originA + "/cookie"); got != "app_session=private-app" {
+	jar.SetCookies(au, []*http.Cookie{{Name: "csrftoken", Value: "spa-token-123", Path: "/"}, {Name: "MT_PREVIEW_fake", Value: "reserved", Path: "/"}})
+	if got := get(originA + "/cookie"); !strings.Contains(got, "app_session=private-app") || !strings.Contains(got, "csrftoken=spa-token-123") || strings.Contains(got, "reserved") || strings.Contains(got, "private-unrelated") {
 		t.Fatalf("unexpected upstream cookies %q", got)
 	}
 	if got := get(originB + "/cookie"); got != "" {
 		t.Fatalf("cross-preview cookie %q", got)
 	}
+	if rows := m.List(); len(rows) != 2 || rows[0].URL == "" || rows[1].URL == "" {
+		t.Fatal("missing reopen URL")
+	}
+	newEntry, e := m.Reopen(a.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if newEntry.URL == a.URL {
+		t.Fatal("reissued identical entry")
+	}
+	get(newEntry.URL)
 	before := connections.Load()
 	for range 20 {
 		get(originA + "/asset.js")
@@ -410,5 +429,64 @@ func TestPreviewClosedSSHPort(t *testing.T) {
 	}
 	if len(m.List()) != 0 {
 		t.Fatal("failed probe left a preview")
+	}
+}
+
+// An HTTP service may deliberately never answer HEAD. TCP channel acceptance
+// must not write an HTTP request before the user's browser does.
+func TestSSHPreviewDoesNotProbeHTTPHead(t *testing.T) {
+	sshPort, key, cfg, root := testfixture.StartEphemeralSSHD(t)
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if _, e = s.AddNode(engine.Admin, engine.NodeCreate{Name: "ssh-stream", Mode: "ssh", SSHTarget: "testbox", SSHPort: sshPort, SSHIdentity: key, SSHConfig: cfg, DefaultCwd: root}); e != nil {
+		t.Fatal(e)
+	}
+	var requests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method == http.MethodHead {
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Path == "/stream" {
+			fmt.Fprint(w, "stream-ok")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer target.Close()
+	u, _ := url.Parse(target.URL)
+	port, _ := strconv.Atoi(u.Port())
+	m := NewPortPreviews(s)
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	v, e := m.Start(ctx, "ssh-stream", port)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("preview sent application request")
+	}
+	jar, _ := cookiejar.New(nil)
+	hc := &http.Client{Jar: jar, Transport: previewTestTransport(), Timeout: 5 * time.Second}
+	defer hc.CloseIdleConnections()
+	r, e := hc.Get(v.URL)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.Body.Close()
+	p, _ := url.Parse(v.URL)
+	r, e = hc.Get("http://" + p.Host + "/stream")
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := io.ReadAll(r.Body)
+	r.Body.Close()
+	if e != nil || string(b) != "stream-ok" {
+		t.Fatalf("stream=%q err=%v", b, e)
 	}
 }

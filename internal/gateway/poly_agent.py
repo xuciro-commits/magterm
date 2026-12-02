@@ -68,15 +68,17 @@ def launch_args(args,persistent):
  if not isinstance(argv,list) or not argv or not argv[0] or any(not isinstance(x,str) or "\0" in x for x in argv) or (cmd and args.get("argv") is not None): raise StartError("invalid command or argv","none")
  if not isinstance(env,dict) or any(not isinstance(k,str) or not isinstance(v,str) or "\0" in k or "\0" in v for k,v in env.items()): raise StartError("invalid env","none")
  inp=args.get("stdin") or ""
+ if args.get("workspace") not in (None,"","remote"): raise StartError("workspace not found","none")
+ if inp and args.get("stdin_base64"): raise StartError("choose stdin or stdin_base64","none")
  if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"],validate=True)
  else: inp=inp.encode()
- fp=hashlib.sha256(json.dumps([persistent,use_pty,cwd,argv,env,base64.b64encode(inp).decode(),bool(args.get("keep_stdin")),args.get("timeout_s"),args.get("cols"),args.get("rows")],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+ fp=hashlib.sha256(json.dumps([persistent,use_pty,args.get("workspace") or "remote",cmd,args.get("argv"),cwd,argv,env,base64.b64encode(inp).decode(),bool(args.get("keep_stdin")),args.get("timeout_s"),args.get("cols"),args.get("rows")],sort_keys=True,separators=(",",":")).encode()).hexdigest()
  return cwd,use_pty,env,argv,inp,fp
 
-def start_job(args,persistent,launch):
+def start_job(args,persistent,launch,actor):
  jid=os.urandom(12).hex()
  cwd,use_pty,env,argv,inp,_=launch
- j=Job(jid,persistent,use_pty,cwd)
+ j=Job(jid,persistent,use_pty,cwd);j.actor=actor
  env={**os.environ,**env}
  if use_pty:
   m,sl=pty.openpty()
@@ -118,14 +120,14 @@ def start_job(args,persistent,launch):
 class StartError(Exception):
  def __init__(self,text,effect): super().__init__(text); self.effect=effect
 
-def start_once(args,persistent=False):
+def start_once(args,persistent=False,actor="owner"):
  rid=args.get("request_id") or ""
  if not isinstance(rid,str) or len(rid.encode())>128 or any(ord(c)<32 or ord(c)==127 for c in rid): raise StartError("invalid request_id","none")
- rid=rid.strip()
+ rid=actor+"|"+rid.strip() if rid.strip() else ""
  try: launch=launch_args(args,persistent)
  except Exception as e: raise StartError(str(e),"none")
  fp=launch[-1]
- if not rid: return start_job(args,persistent,launch)
+ if not rid: return start_job(args,persistent,launch,actor)
  with START_LOCK:
   if rid in REQUESTS:
    old,j=REQUESTS[rid]
@@ -133,7 +135,7 @@ def start_once(args,persistent=False):
    if j is None: raise StartError("previous launch result unknown; inspect jobs before retrying","unknown")
    return j
   REQUESTS[rid]=(fp,None)
-  try: j=start_job(args,persistent,launch)
+  try: j=start_job(args,persistent,launch,actor)
   except StartError as e:
    if e.effect=="none": del REQUESTS[rid]
    raise
@@ -155,9 +157,11 @@ def wait_job(j,cursor,wait_ms,settle=0.0):
   nxt=cursor+len(chunk)
   return j.state,j.exit_code,chunk,nxt,len(j.buf)>nxt
 
-def handle_tool(tool,args):
+def handle_tool(tool,args,actor="owner",allow_pty=True):
+ if not allow_pty and (args.get("pty") or (tool=="session" and (args.get("action") or "open")=="open" and args.get("pty",True))): raise StartError("PTY denied","none")
+ if tool not in ("exec","session","io","jobs"): raise StartError("unknown tool","none")
  if tool=="exec":
-  j=start_once(args,False)
+  j=start_once(args,False,actor)
   wms=min(int(args.get("yield_ms") or args.get("wait_ms") or 15000),20000)
   end=time.time()+(wms/1000.0)
   with j.cond:
@@ -169,13 +173,13 @@ def handle_tool(tool,args):
  if tool=="session":
   act=args.get("action") or "open"
   if act=="open":
-   j=start_once(args,True); time.sleep(0.05)
+   j=start_once(args,True,actor); time.sleep(0.05)
    return {"text":f"session={j.id} state={j.state}"}
   if act=="list":
-   with LOCK: rows=[f"session={x.id} state={x.state}" for x in JOBS.values() if x.persistent and x.state=="running"]
+   with LOCK: rows=[f"session={x.id} state={x.state}" for x in JOBS.values() if (actor=="owner" or x.actor==actor) and x.persistent and x.state=="running"]
    return {"text":"\n".join(rows) or "no active sessions"}
   with LOCK: j=JOBS.get(args.get("id") or "")
-  if not j: return {"text":"session not found","is_error":True,"effect":"none"}
+  if not j or (actor!="owner" and j.actor!=actor): return {"text":"session not found","is_error":True,"effect":"none"}
   if act=="resize":
    if j.master: set_winsz(j.master,args.get("rows") or 36,args.get("cols") or 120)
    return {"text":f"session={j.id} resized"}
@@ -190,7 +194,7 @@ def handle_tool(tool,args):
    return {"text":f"session={j.id} next_cursor={nxt}\n"+chunk.decode("utf-8","replace")}
  if tool=="io":
   with LOCK: j=JOBS.get(args.get("id") or "")
-  if not j: return {"text":"job not found","is_error":True,"effect":"none"}
+  if not j or (actor!="owner" and j.actor!=actor): return {"text":"job not found","is_error":True,"effect":"none"}
   sig=args.get("signal")
   if sig and hasattr(signal,sig):
    try: os.killpg(j.proc.pid,getattr(signal,sig))
@@ -206,7 +210,7 @@ def handle_tool(tool,args):
   st,ec,chunk,nxt,more=wait_job(j,cur,int(args.get("yield_ms") or 2000))
   return {"text":f"state={st} exit={ec} cursor={cur} next_cursor={nxt} more={str(more).lower()}\n"+chunk.decode("utf-8","replace")}
  if tool=="jobs":
-  with LOCK: rows=[f"id={x.id} state={x.state} persistent={x.persistent}" for x in JOBS.values()]
+  with LOCK: rows=[f"id={x.id} state={x.state} persistent={x.persistent}" for x in JOBS.values() if actor=="owner" or x.actor==actor]
   return {"text":"\n".join(rows) or "no jobs"}
  return {"text":"ok"}
 
@@ -254,8 +258,9 @@ def serve_http(ss):
    d=ss.recv(8192)
    if not d: return
    body+=d
-  path=path.split("?",1)[0]
+  path,_,query=path.partition("?")
   if path.startswith("/api/v1/preview-stream/"):
+   if query: ss.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");return
    part=path.rsplit("/",1)[1]
    if not part.isdecimal() or not 1<=int(part)<=65535 or not any(x.lower().strip()=="upgrade: magterm-port" for x in lines[1:]): return
    try: target=socket.create_connection(("127.0.0.1",int(part)),timeout=5)
@@ -293,11 +298,18 @@ def serve_http(ss):
    out={"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"cpus":os.cpu_count() or 1,"shell":SHELL,"version":"py-agent","max_active":32}
   elif path=="/api/v1/workspaces":
    out=[{"name":"remote","root":HOME}]
-  elif path.startswith("/api/v1/tools/"):
+  elif path.startswith("/api/v1/tools/") or path.startswith("/api/v1/delegated-tools/"):
    try: args=json.loads(body[:clen].decode() or "{}")
    except Exception: out={"text":"invalid request","is_error":True,"effect":"none"}
    else:
-    try: out=handle_tool(path.rsplit("/",1)[1],args)
+    try:
+     actor="owner";allow_pty=True
+     if path.startswith("/api/v1/delegated-tools/"):
+      headers={k.strip().lower():v.strip() for k,v in (line.split(":",1) for line in lines[1:] if ":" in line)}
+      actor=headers.get("x-magterm-execution-actor","");flag=headers.get("x-magterm-execution-pty","")
+      if len(actor)!=73 or not actor.startswith("delegate-") or any(c not in "0123456789abcdef" for c in actor[9:]) or flag not in ("0","1"): raise StartError("invalid execution delegation","none")
+      allow_pty=flag=="1"
+     out=handle_tool(path.rsplit("/",1)[1],args,actor,allow_pty)
     except StartError as e: out={"text":str(e),"is_error":True,"effect":e.effect}
     except Exception as e: out={"text":str(e),"is_error":True,"effect":"unknown"}
   else: out={"status":"ok"}

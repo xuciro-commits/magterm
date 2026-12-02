@@ -138,3 +138,53 @@ func TestPathRaceMemoryFaults(t *testing.T) {
 		})
 	}
 }
+
+func TestLateRelayHintCannotOverwriteAuthenticatedWinner(t *testing.T) {
+	var d PathDialer
+	late := make(chan struct{})
+	finished := make(chan struct{})
+	var fresh, dead atomic.Int32
+	src := pathSources{
+		discover: func(context.Context) candidateCache {
+			<-late
+			defer close(finished)
+			return candidateCache{addresses: []string{"dead"}, until: time.Now().Add(time.Minute)}
+		},
+		nearby: func(context.Context) candidateCache {
+			return candidateCache{addresses: []string{"fresh"}, until: time.Now().Add(time.Minute)}
+		},
+		direct: func(ctx context.Context, addr string) (net.Conn, error) {
+			if addr == "dead" {
+				dead.Add(1)
+				return nil, errors.New("dead")
+			}
+			fresh.Add(1)
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		},
+		relay:     func(context.Context) (net.Conn, error) { return nil, errors.New("relay down") },
+		headStart: time.After(150 * time.Millisecond),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	c, e := d.race(ctx, "roam", src)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.Close()
+	close(late)
+	<-finished
+	// Explicitly let any late discovery goroutine finish. The next dial must
+	// try the previously authenticated winner, not wait out a stale hint.
+	src.discover = func(context.Context) candidateCache { return candidateCache{} }
+	src.nearby = func(context.Context) candidateCache { return candidateCache{} }
+	c, e = d.race(ctx, "roam", src)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.Close()
+	if fresh.Load() != 2 || dead.Load() != 0 {
+		t.Fatalf("fresh=%d dead=%d", fresh.Load(), dead.Load())
+	}
+}

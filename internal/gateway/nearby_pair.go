@@ -197,7 +197,7 @@ func (m *NearbyPairing) Open() (string, int64, error) {
 			return
 		}
 		ticket, e := relay.ParseAndVerifyJoinTicket(req.Ticket, true)
-		if _, ve := relay.ValidateAddress(ticket.Gateway); ve != nil {
+		if _, ve := relay.ValidateAddress(ticket.Gateway); ticket.Gateway != "" && ve != nil {
 			http.Error(rw, "invalid relay", 400)
 			return
 		}
@@ -291,9 +291,12 @@ func (s Server) PairNearby(ctx context.Context, raw, label string) (engine.Node,
 	if !s.Store.NearbyEnabled() {
 		return engine.Node{}, errors.New("请先开启局域网发现")
 	}
-	norm, e := relay.ValidateAddress(s.Store.RelayAddress())
-	if e != nil {
-		return engine.Node{}, errors.New("请先配置中继地址")
+	norm := s.Store.RelayAddress()
+	if norm != "" {
+		norm, e = relay.ValidateAddress(norm)
+		if e != nil {
+			return engine.Node{}, e
+		}
 	}
 	name := "nearby-" + strings.TrimPrefix(c.Node, "nd_")
 	if existing, e := s.Store.Node(name); e == nil {
@@ -342,7 +345,7 @@ func (s Server) PairNearby(ctx context.Context, raw, label string) (engine.Node,
 	defer stop()
 	// Persist the local enrollment first. An ambiguous acknowledgment leaves
 	// a recoverable offline node instead of an unmanageable remote binding.
-	node, e := s.Store.AddNearbyNode(engine.Admin, engine.NodeCreate{Name: name, Label: label, Mode: "relay", URL: norm, SSHConfig: c.Node, SSHIdentity: c.Pin, DefaultCwd: "~"})
+	node, e := s.Store.AddNearbyNode(engine.Admin, engine.NodeCreate{Name: name, Label: label, Mode: "relay", URL: norm, SSHConfig: c.Node, SSHIdentity: c.Pin, DefaultCwd: "~", Tags: []string{"nearby:paired"}})
 	if e != nil {
 		return engine.Node{}, e
 	}

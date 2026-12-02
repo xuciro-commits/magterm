@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -54,6 +55,9 @@ type previewSession struct {
 	mu        sync.Mutex
 	stop      sync.Once
 	used      atomic.Bool
+	entryMu   sync.Mutex
+	entryKey  string
+	entryURL  string
 }
 
 func NewPortPreviews(s *engine.Store) *PortPreviews {
@@ -141,6 +145,26 @@ func (m *PortPreviews) List() []PortPreview {
 	return out
 }
 
+func (m *PortPreviews) Reopen(id string) (PortPreview, error) {
+	m.mu.Lock()
+	p := m.rows[id]
+	m.mu.Unlock()
+	if p == nil {
+		return PortPreview{}, engine.ErrNotFound
+	}
+	k, e := engine.Random(32)
+	if e != nil {
+		return PortPreview{}, e
+	}
+	p.entryMu.Lock()
+	defer p.entryMu.Unlock()
+	p.entryKey = k
+	p.used.Store(false)
+	out := p.info
+	out.URL = p.entryURL + "?key=" + k
+	return out, nil
+}
+
 func validPreviewPort(port int) bool { return port > 0 && port <= 65535 }
 func portAddress(port int) string    { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 
@@ -197,19 +221,51 @@ func openPinnedDevicePort(ctx context.Context, store *engine.Store, node string,
 			return nil, e
 		}
 		a, b := net.Pipe()
-		args := append(store.Mux.MuxArgs(n, true), "-W", portAddress(port), n.SSHTarget)
+		args := append([]string{"-vv", "-o", "ControlMaster=no", "-o", "ControlPath=none"}, store.Mux.MuxArgs(n, false)...)
+		args = append(args, "-W", portAddress(port), n.SSHTarget)
 		cmd := exec.Command("ssh", args...)
 		cmd.Stdin = b
 		cmd.Stdout = b
-		cmd.Stderr = io.Discard
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			a.Close()
+			b.Close()
+			return nil, err
+		}
 		cmd.WaitDelay = time.Second
 		if e = cmd.Start(); e != nil {
 			a.Close()
 			b.Close()
 			return nil, e
 		}
+		pc := &processConn{Conn: a, cmd: cmd}
+		ready := make(chan error, 1)
+		go func() {
+			sc := bufio.NewScanner(stderr)
+			confirmed := false
+			for sc.Scan() {
+				line := sc.Text()
+				if !confirmed && strings.Contains(line, "open confirm") {
+					confirmed = true
+					ready <- nil
+				}
+			}
+			if !confirmed {
+				ready <- errors.New("SSH 目标 TCP 通道未建立")
+			}
+		}()
 		go func() { _ = cmd.Wait(); _ = b.Close() }()
-		return &processConn{Conn: a, cmd: cmd}, nil
+		select {
+		case err := <-ready:
+			if err != nil {
+				pc.Close()
+				return nil, err
+			}
+			return pc, nil
+		case <-ctx.Done():
+			pc.Close()
+			return nil, ctx.Err()
+		}
 	}
 	base, token, e := store.ResolvePinnedNodeEndpoint(n)
 	if e != nil {
@@ -337,37 +393,6 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	if e != nil {
 		return PortPreview{}, e
 	}
-	// SSH -W starts before its remote channel is confirmed. A bounded
-	// HTTP HEAD probe verifies that the selected service actually responds.
-	if root != "local" {
-		n, err := m.store.Node(root)
-		if err != nil || n.Identity != identity {
-			c.Close()
-			if err != nil {
-				return PortPreview{}, err
-			}
-			return PortPreview{}, engine.ErrDenied
-		}
-		if n.IsNativeSSH() {
-			deadline, _ := probe.Deadline()
-			c.SetDeadline(deadline)
-			stop := context.AfterFunc(probe, func() { c.Close() })
-			defer stop()
-			req, _ := http.NewRequest(http.MethodHead, "http://"+portAddress(port)+"/", nil)
-			req.Close = true
-			if err = req.Write(c); err == nil {
-				var resp *http.Response
-				resp, err = http.ReadResponse(bufio.NewReader(c), req)
-				if err == nil {
-					resp.Body.Close()
-				}
-			}
-			if err != nil {
-				c.Close()
-				return PortPreview{}, fmt.Errorf("SSH 目标 HTTP 服务不可用: %w", err)
-			}
-		}
-	}
 	c.Close()
 	token, e := m.store.AdminToken()
 	if e != nil {
@@ -390,7 +415,14 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	origin := "http://" + host
 	entry := "/fwd/" + strconv.Itoa(port) + "/"
 	key := sha256.Sum256([]byte(token))
-	bootstrap := previewMAC(key[:], "entry", id, p.info.ExpiresAt)
+	bootstrap, e := engine.Random(32)
+	if e != nil {
+		ln.Close()
+		cancel()
+		return PortPreview{}, e
+	}
+	p.entryKey = bootstrap
+	p.entryURL = origin + entry
 	session := previewMAC(key[:], "cookie", id, p.info.ExpiresAt)
 	cookieName := previewCookiePrefix + id
 	target := &url.URL{Scheme: "http", Host: portAddress(port)}
@@ -403,8 +435,6 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 		return openPinnedDevicePort(dialCtx, m.store, node, port, identity, childIdentity)
 	}}
 	p.transport = tr
-	var cookieMu sync.RWMutex
-	appCookies := map[string]bool{}
 	proxy := &httputil.ReverseProxy{
 		Transport: tr,
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -412,10 +442,7 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 			r.Out.Host = target.Host
 			r.Out.Header.Del("Cookie")
 			for _, c := range r.In.Cookies() {
-				cookieMu.RLock()
-				known := appCookies[c.Name]
-				cookieMu.RUnlock()
-				if known && !strings.HasPrefix(c.Name, previewCookiePrefix) {
+				if !strings.HasPrefix(strings.ToLower(c.Name), previewCookiePrefix) {
 					r.Out.AddCookie(c)
 				}
 			}
@@ -437,14 +464,6 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 					continue
 				}
 				c.Domain = "" // do not let an app set cookies for sibling previews.
-				cookieMu.Lock()
-				if len(appCookies) < 256 || appCookies[c.Name] {
-					appCookies[c.Name] = true
-				} else {
-					cookieMu.Unlock()
-					continue
-				}
-				cookieMu.Unlock()
 				resp.Header.Add("Set-Cookie", c.String())
 			}
 			resp.Header.Set("Referrer-Policy", "no-referrer")
@@ -463,7 +482,10 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 				return
 			}
 			if r.Method == "GET" && r.URL.Path == entry && r.URL.Query().Has("key") {
-				if !equalSecret(r.URL.Query().Get("key"), bootstrap) || !p.used.CompareAndSwap(false, true) {
+				p.entryMu.Lock()
+				ok := equalSecret(r.URL.Query().Get("key"), p.entryKey) && p.used.CompareAndSwap(false, true)
+				p.entryMu.Unlock()
+				if !ok {
 					http.Error(w, "预览链接无效或已使用", 403)
 					return
 				}
@@ -494,6 +516,7 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 		cancel()
 		return PortPreview{}, engine.ErrCapacity
 	}
+	p.info.URL = origin + "/"
 	m.rows[id] = p
 	m.mu.Unlock()
 	go func() { _ = p.server.Serve(&previewListener{Listener: ln, p: p}); m.stopOne(id) }()
@@ -514,17 +537,75 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 					m.stopOne(id)
 					return
 				}
+				if childIdentity != "" {
+					n, e := m.store.Node(root)
+					if e != nil {
+						m.stopOne(id)
+						return
+					}
+					check, stop := context.WithTimeout(pctx, 2*time.Second)
+					matched, e := previewChildMatches(check, m.store, n, node, childIdentity)
+					stop()
+					if e == nil && !matched {
+						m.stopOne(id)
+						return
+					}
+				}
 			}
 		}
 	}()
 	out := p.info
-	out.URL = origin + entry + "?key=" + bootstrap
+	out.URL = p.entryURL + "?key=" + bootstrap
 	return out, nil
+}
+
+// An identity-only lookup avoids probing unrelated offline children on every
+// preview sweep. Transport errors are not authoritative deletion notices.
+func previewChildMatches(ctx context.Context, store *engine.Store, n engine.Node, route, expected string) (bool, error) {
+	_, child, ok := splitDeviceRoute(route)
+	if !ok {
+		return false, engine.ErrDenied
+	}
+	base, tok, e := store.ResolvePinnedNodeEndpoint(n)
+	if e != nil {
+		return false, e
+	}
+	rem := NewRemote(base, tok)
+	rem.HTTP = store.NodeHTTPClient(n, 2*time.Second)
+	defer rem.HTTP.CloseIdleConnections()
+	raw, e := rem.Request(ctx, http.MethodGet, "/api/v1/preview-child/"+url.PathEscape(child), nil)
+	if e != nil {
+		return false, e
+	}
+	var v struct {
+		Identity string `json:"identity"`
+	}
+	if e = json.Unmarshal(raw, &v); e != nil {
+		return false, e
+	}
+	return v.Identity == expected, nil
 }
 
 // Only an already authenticated owner can open a byte tunnel to a chosen
 // loopback port. All browser traffic stays on the isolated preview listener.
 func (s Server) registerPortForward(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/preview-child/{child}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin || p.Delegated {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		n, e := s.Store.Node(r.PathValue("child"))
+		if errors.Is(e, engine.ErrNotFound) {
+			write(w, 200, map[string]string{"identity": ""})
+			return
+		}
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		write(w, 200, map[string]string{"identity": n.Identity})
+	}))
+
 	mux.HandleFunc("GET /api/v1/preview-stream/{port}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin || !strings.EqualFold(r.Header.Get("Upgrade"), previewUpgrade) {
 			fail(w, engine.ErrDenied)
@@ -630,6 +711,14 @@ func (s Server) registerPortForward(mux *http.ServeMux) {
 			v.Opened = exec.CommandContext(ctx, opener, v.URL).Run() == nil
 			cancel()
 		}
+		respond(w, v, e)
+	}))
+	mux.HandleFunc("POST /api/v1/port-previews/{id}/reopen", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		v, e := s.Previews.Reopen(r.PathValue("id"))
 		respond(w, v, e)
 	}))
 	mux.HandleFunc("DELETE /api/v1/port-previews/{id}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

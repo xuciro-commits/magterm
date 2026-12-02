@@ -194,6 +194,10 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 		requireToken = false
 	} else if mode == "relay" {
 		norm, e := relay.ValidateAddress(rawURL)
+		if rawURL == "" && strings.HasPrefix(sshIdentity, "fp_") && slices.Contains(v.Tags, "nearby:paired") {
+			norm = ""
+			e = nil
+		}
 		if e != nil || sshConfig == "" || sshIdentity == "" {
 			return Node{}, "", errors.New("跨网中继节点缺少有效中继地址或端点公钥绑定")
 		}
@@ -339,6 +343,33 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if err != nil {
 		return err
 	}
+	if existing.IsRelay() && slices.Contains(existing.Tags, "nearby:paired") {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hc := s.NodeHTTPClient(existing, 5*time.Second)
+		defer hc.CloseIdleConnections()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://magterm-relay.local/api/v1/nearby/revoke", nil)
+		req.Header.Set("Authorization", "Bearer e2ee")
+		resp, e := hc.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if e != nil || resp == nil || resp.StatusCode != 200 {
+			if existing.URL == "" {
+				return errors.New("设备离线或未确认撤销，请在目标设备解除绑定后重试")
+			}
+			key, ke := s.FabricKey()
+			if ke != nil {
+				return ke
+			}
+			rc, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if e = relay.RevokeGatewayAgent(rc, existing.URL, key, existing.SSHConfig); e != nil {
+				return fmt.Errorf("未确认远端撤销: %w", e)
+			}
+		}
+	}
+
 	res, err := s.DB.Exec("DELETE FROM nodes WHERE name=?", name)
 	if err != nil {
 		return err
@@ -349,7 +380,7 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
 	}
-	if existing.IsRelay() {
+	if existing.IsRelay() && existing.URL != "" && !slices.Contains(existing.Tags, "nearby:paired") {
 		if ctrlKey, kErr := s.FabricKey(); kErr == nil {
 			go func(relayURL, nodeID string) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

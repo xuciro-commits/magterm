@@ -199,6 +199,7 @@ func TestExecutionGatewayOverRelayWithChildDevicesAndRoutedExec(t *testing.T) {
 	if err != nil || execRep.IsError || !strings.Contains(execRep.Text, "two-hop-nas-ok") || !strings.Contains(execRep.Text, "node=home-gw/nas-box") {
 		t.Fatalf("2-hop routed exec failed: rep=%+v err=%v", execRep, err)
 	}
+	assertExecutionOwnership(t, ctx, ctrlStore, "home-gw/nas-box")
 	assertPortPreview(t, ctrlStore, "home-gw/nas-box", func() {
 		if e := homeStore.DeleteNode(engine.Admin, "nas-box"); e != nil {
 			t.Fatal(e)

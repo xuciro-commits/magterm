@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -220,16 +219,6 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 	if !validRoutedArgs(args) {
 		return ToolReply{}, engine.ErrDenied
 	}
-	if val := args["request_id"]; len(val) > 0 {
-		var id string
-		if json.Unmarshal(val, &id) != nil {
-			return ToolReply{}, errors.New("无效 request_id")
-		}
-		if id != "" {
-			h := sha256.Sum256([]byte(p.Name + "\x00" + route + "\x00" + id))
-			args["request_id"], _ = json.Marshal(fmt.Sprintf("route-%x", h))
-		}
-	}
 	payload, err := json.Marshal(args)
 	if err != nil {
 		return ToolReply{}, err
@@ -246,7 +235,17 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 			}
 		}})
 	}
-	data, err := rem.Request(ctx, http.MethodPost, "/api/v1/routed-tools/"+url.PathEscape(child)+"/"+tool, bytes.NewReader(payload))
+	actor, e := executionDelegate(s, p)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	rem.ExecutionActor = actor
+	rem.ExecutionPTY = p.CanUsePTY(engine.Workspace{})
+	path := "/api/v1/routed-tools/"
+	if actor != "" {
+		path = "/api/v1/delegated-routed-tools/"
+	}
+	data, err := rem.Request(ctx, http.MethodPost, path+url.PathEscape(child)+"/"+tool, bytes.NewReader(payload))
 	if err != nil {
 		return ToolReply{}, err
 	}
@@ -522,12 +521,20 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 	}))
 
 	// Execute one-hop routed tools on a child node owned by this Gateway
-	mux.HandleFunc("POST /api/v1/routed-tools/{child}/{tool}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+	handler := s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
 			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 			return
 		}
 		child, tool := r.PathValue("child"), r.PathValue("tool")
+		if strings.HasPrefix(r.URL.Path, "/api/v1/delegated-routed-tools/") {
+			delegated, e := delegatedPrincipal(p, r.Header.Get(delegatedActorHeader), r.Header.Get(delegatedPTYHeader), child)
+			if e != nil {
+				fail(w, engine.WithEffect(e, engine.EffectNone))
+				return
+			}
+			p = delegated
+		}
 		n, err := s.Store.Node(child)
 		if err != nil || n.IsGateway() {
 			fail(w, engine.WithEffect(engine.ErrNotFound, engine.EffectNone))
@@ -571,5 +578,7 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 		raw, _ := json.Marshal(args)
 		rep, err := LocalWithBase(s.Store, p, s.BaseURL)(r.Context(), tool, raw)
 		respond(w, rep, err)
-	}))
+	})
+	mux.HandleFunc("POST /api/v1/routed-tools/{child}/{tool}", handler)
+	mux.HandleFunc("POST /api/v1/delegated-routed-tools/{child}/{tool}", handler)
 }

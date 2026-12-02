@@ -29,7 +29,10 @@ const nearbyMaxPacket = 1400
 
 var nearbyGroup = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
 
-type NearbyOptions struct{ Enabled func() bool }
+type NearbyOptions struct {
+	Enabled     func() bool
+	Independent bool
+}
 
 func nearbyInstance(node string) string { return node + "." + nearbyService }
 

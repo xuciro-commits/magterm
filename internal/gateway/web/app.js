@@ -1008,6 +1008,14 @@ async function refreshPortPreviews() {
     const stop = node("button", "关闭预览", "quiet");
     stop.type = "button";
     stop.onclick = async () => { try { await api("/port-previews/" + encodeURIComponent(v.id), "DELETE"); await refreshPortPreviews(); } catch (e) { showError(e); } };
+    const reopen = node("button", "重新打开", "quiet");
+    reopen.type="button";
+    reopen.onclick=async()=>{try{
+      const v2=await api("/port-previews/"+encodeURIComponent(v.id)+"/reopen","POST",{});
+      const result=$("port-preview-result");result.replaceChildren();
+      const link=node("a","打开预览","ag-link");link.href=v2.url;link.target="_blank";link.rel="noopener noreferrer";result.append(link);
+    }catch(e){showError(e);}};
+    row.append(reopen);
     row.append(stop); list.append(row);
   }
 }

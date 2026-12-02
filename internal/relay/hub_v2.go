@@ -1077,6 +1077,25 @@ func RunUniversalAgent(
 	if useCompat {
 		proto = "magpiper-agent"
 	}
+	// Locally paired endpoints have a persisted owner lease independent of
+	// relay availability. Start the authenticated direct listener before
+	// attempting the optional relay. Other enrollment modes keep their
+	// original relay-controlled lifetime.
+	var independentCandidates *Candidates
+	independent := len(nearby) > 0 && nearby[0].Independent
+	if independent {
+		var stop func()
+		independentCandidates, stop = directListener(ctx, nodeID, selfTLS, ctrlExpectedFP, serveStream, nearby...)
+		defer stop()
+	}
+	if ticket.Gateway == "" {
+		if !independent {
+			return errors.New("missing relay for non-local enrollment")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
@@ -1106,7 +1125,10 @@ func RunUniversalAgent(
 				continue
 			}
 		}
-		candidates, stopDirect := directListener(ctx, nodeID, selfTLS, ctrlExpectedFP, serveStream, nearby...)
+		candidates, stopDirect := independentCandidates, func() {}
+		if !independent {
+			candidates, stopDirect = directListener(ctx, nodeID, selfTLS, ctrlExpectedFP, serveStream, nearby...)
+		}
 		reg := AgentRegistration{
 			Candidates: candidates,
 			NodeID:     nodeID,

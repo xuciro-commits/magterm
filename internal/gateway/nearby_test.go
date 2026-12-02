@@ -343,3 +343,84 @@ func TestNearbyScriptEndToEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestNearbyOfflineColdStart(t *testing.T) {
+	if os.Getenv("MAGTERM_TEST_MDNS") != "1" {
+		t.Skip("explicit multicast acceptance")
+	}
+	for _, mode := range []string{"no-relay", "unreachable-relay"} {
+		t.Run(mode, func(t *testing.T) {
+			ctrl, e := engine.Open(t.TempDir())
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer ctrl.Close()
+			ep, e := engine.Open(t.TempDir())
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer ep.Close()
+			if mode == "unreachable-relay" {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unavailable", 503) }))
+				addr := srv.URL
+				srv.Close()
+				if e = ctrl.SetRelayAddress(addr); e != nil {
+					t.Fatal(e)
+				}
+			}
+			for _, s := range []*engine.Store{ctrl, ep} {
+				if e = s.SetNearbyEnabled(true); e != nil {
+					t.Fatal(e)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			m := NewNearbyPairing(ctx, ep)
+			defer m.Close()
+			code, _, e := m.Open()
+			if e != nil {
+				t.Fatal(e)
+			}
+			n, e := (Server{Store: ctrl}).PairNearby(ctx, code, "offline")
+			if e != nil {
+				t.Fatal(e)
+			}
+			raw, e := os.ReadFile(joinedStatePath(ep.Dir))
+			if e != nil {
+				t.Fatal(e)
+			}
+			var jb JoinBundle
+			if e = json.Unmarshal(raw, &jb); e != nil {
+				t.Fatal(e)
+			}
+			if mode == "no-relay" && n.URL != "" {
+				t.Fatal("unexpected relay")
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); RunJoinedRelayAgent(ctx, ep) }()
+			defer func() { cancel(); <-done }()
+			for {
+				v := ctrl.ProbeOneNode(ctx, n)
+				if v.Online && v.Path.Transport == "direct" {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatalf("offline cold start failed: %+v", v)
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
+			rep, e := Local(ctrl, engine.Admin)(ctx, "exec", json.RawMessage(fmt.Sprintf(`{"node":%q,"command":"printf offline-lan-ok"}`, n.Name)))
+			if e != nil || rep.IsError || !strings.Contains(rep.Text, "offline-lan-ok") {
+				t.Fatalf("offline execution: %+v %v", rep, e)
+			}
+			if e = ctrl.DeleteNode(engine.Admin, n.Name); e != nil {
+				t.Fatal(e)
+			}
+			if ep.CheckNearbyPass(jb.Ticket, time.Now()) {
+				t.Fatal("offline revoke retained authorization")
+			}
+			t.Log("real cold start, direct execution and owner revoke without usable relay")
+		})
+	}
+}

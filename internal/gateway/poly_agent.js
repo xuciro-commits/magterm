@@ -20,6 +20,8 @@ function launchArgs(a,pers){
  const argv=a.argv??(a.command?[SH,"-lc",a.command]:pers?[SH]:null);
  if(!Array.isArray(argv)||!argv.length||argv.some(x=>typeof x!=="string"||x.includes("\0"))||!argv[0]||(a.command&&a.argv))throw startError("invalid command or argv");
  const cwd=(a.cwd||HOME).replace(/^~(?=\/|$)/,HOME);
+ if(a.workspace&&a.workspace!=="remote")throw startError("workspace not found");
+ if(a.stdin&&a.stdin_base64)throw startError("choose stdin or stdin_base64");
  let input=Buffer.from(a.stdin||"","utf8");
  if(a.stdin_base64){
   const b=a.stdin_base64;
@@ -28,19 +30,19 @@ function launchArgs(a,pers){
  }
  const env=a.env||{};
  if(typeof env!=="object"||Array.isArray(env)||Object.entries(env).some(([k,v])=>typeof v!=="string"||k.includes("\0")||v.includes("\0")))throw startError("invalid env");
- const fingerprint=crypto.createHash("sha256").update(JSON.stringify([pers,argv,cwd,Object.entries(env).sort(),input.toString("base64"),!!a.keep_stdin,!!a.pty,a.timeout_s??null,a.cols??null,a.rows??null])).digest("hex");
+ const fingerprint=crypto.createHash("sha256").update(JSON.stringify([pers,a.workspace||"remote",a.command||"",a.argv??null,argv,cwd,Object.entries(env).sort(),input.toString("base64"),!!a.keep_stdin,!!a.pty,a.timeout_s??null,a.cols??null,a.rows??null])).digest("hex");
  return {argv,cwd,input,env,fingerprint};
 }
-function startOnce(a,pers){
+function startOnce(a,pers,actor){
  const raw=a.request_id||"";
  if(typeof raw!=="string"||Buffer.byteLength(raw)>128||Array.from(raw).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))throw startError("invalid request_id");
- const rid=raw.trim();let launch;try{launch=launchArgs(a,pers);}catch(e){throw startError(e.message);}
+ const rid=raw.trim()?actor+"|"+raw.trim():"";let launch;try{launch=launchArgs(a,pers);}catch(e){throw startError(e.message);}
  if(rid&&REQUESTS.has(rid)){
   const old=REQUESTS.get(rid);
   if(old.fingerprint!==launch.fingerprint)throw startError("request_id reused with different launch intent");
   return old.job;
  }
- const j=startJob(a,pers,launch);
+ const j=startJob(a,pers,launch);j.actor=actor;
  if(rid)REQUESTS.set(rid,{fingerprint:launch.fingerprint,job:j});
  return j;
 }
@@ -66,31 +68,33 @@ async function waitJob(j,cur,ms,settle=0){
  const ch=j.buf.subarray(cur,cur+262144),nxt=cur+ch.length;
  return[j.state,j.code,ch,nxt,j.buf.length>nxt];
 }
-async function handleTool(t,a){
+async function handleTool(t,a,actor="owner",allowPTY=true){
+ if(!allowPTY&&(a.pty||(t==="session"&&(a.action||"open")==="open"&&(a.pty??true))))throw startError("PTY denied");
+ if(!["exec","session","io","jobs"].includes(t))throw startError("unknown tool");
  if(t==="exec"){
-  const j=startOnce(a,false),ms=Math.min(Number(a.yield_ms||a.wait_ms||15000),20000);
+  const j=startOnce(a,false,actor),ms=Math.min(Number(a.yield_ms||a.wait_ms||15000),20000);
   if(j.state==="running")await new Promise(r=>{const tm=setTimeout(r,ms);const chk=()=>{if(j.state!=="running"){clearTimeout(tm);r();}else j.waiters.push(chk);};j.waiters.push(chk);});
   const out=j.buf.subarray(0,524288).toString("utf8");
   return j.state==="running"?{text:"state=running job="+j.id+" next_cursor="+j.buf.length+"\n"+out}:{text:"exit="+j.code+" job="+j.id+"\n"+out,is_error:j.state!=="succeeded",...(j.state==="failed"?{effect:j.effect||"unknown"}:{})};
  }
  if(t==="session"){
   const act=a.action||"open";
-  if(act==="open"){const j=startOnce(a,true);return{text:"session="+j.id+" state="+j.state};}
-  if(act==="list")return{text:[...JOBS.values()].filter(x=>x.persistent&&x.state==="running").map(x=>"session="+x.id+" state="+x.state).join("\n")||"no active sessions"};
-  const j=JOBS.get(a.id||"");if(!j)return{text:"session not found",is_error:true,effect:"none"};
+  if(act==="open"){const j=startOnce(a,true,actor);return{text:"session="+j.id+" state="+j.state};}
+  if(act==="list")return{text:[...JOBS.values()].filter(x=>(actor==="owner"||x.actor===actor)&&x.persistent&&x.state==="running").map(x=>"session="+x.id+" state="+x.state).join("\n")||"no active sessions"};
+  const j=JOBS.get(a.id||"");if(!j||(actor!=="owner"&&j.actor!==actor))return{text:"session not found",is_error:true,effect:"none"};
   if(act==="close"){try{process.kill(-j.proc.pid,"SIGTERM");}catch{}return{text:"session="+j.id+" closed"};}
   if(act==="exec"){const cur=j.buf.length;j.proc.stdin.write((a.command||"")+"\n");const[,,ch,nxt]=await waitJob(j,cur,Number(a.yield_ms||1500),60);return{text:"session="+j.id+" next_cursor="+nxt+"\n"+ch.toString("utf8")};}
   return{text:"session="+j.id+" ok"};
  }
  if(t==="io"){
-  const j=JOBS.get(a.id||"");if(!j)return{text:"job not found",is_error:true,effect:"none"};
+  const j=JOBS.get(a.id||"");if(!j||(actor!=="owner"&&j.actor!==actor))return{text:"job not found",is_error:true,effect:"none"};
   if(a.signal){try{process.kill(-j.proc.pid,a.signal);}catch{}}
   if(a.stdin)j.proc.stdin.write(a.stdin);
   if(a.eof)j.proc.stdin.end();
   const cur=Number(a.cursor||0),[st,ec,ch,nxt,more]=await waitJob(j,cur,Number(a.yield_ms||2000));
   return{text:"state="+st+" exit="+ec+" cursor="+cur+" next_cursor="+nxt+" more="+more+"\n"+ch.toString("utf8")};
  }
- return{text:[...JOBS.values()].map(x=>"id="+x.id+" state="+x.state).join("\n")||"no jobs"};
+ return{text:[...JOBS.values()].filter(x=>actor==="owner"||x.actor===actor).map(x=>"id="+x.id+" state="+x.state).join("\n")||"no jobs"};
 }
 function serveStream(sid){
  dialUpgrade(CFG.gw,"/v2/bridge","magpiper-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid,"X-Magpiper-Role":"endpoint","X-Magpiper-Stream":sid}).then(([raw,rest])=>{
@@ -119,6 +123,7 @@ function serveHTTP(ss){
    handled=true;
    const body=b.subarray(i+4,i+4+cl).toString(),p=pPath.split("?")[0];
    if(p.startsWith("/api/v1/preview-stream/")){
+    if(pPath.includes("?")){ss.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");return;}
     const part=p.split("/").pop(),port=Number(part);
     if(!/^\d+$/.test(part)||port<1||port>65535||!/^upgrade:\s*magterm-port\s*$/im.test(hd)){ss.destroy();return;}
     let connected=false;
@@ -137,10 +142,19 @@ function serveHTTP(ss){
    let out={status:"ok"};
    if(p==="/api/v1/runtime")out={hostname:os.hostname(),os:process.platform,arch:process.arch,cpus:os.cpus().length,shell:SH,version:"node-agent",max_active:32};
    else if(p==="/api/v1/workspaces")out=[{name:"remote",root:HOME}];
-   else if(p.startsWith("/api/v1/tools/")){
+   else if(p.startsWith("/api/v1/tools/")||p.startsWith("/api/v1/delegated-tools/")){
     let args;
     try{args=JSON.parse(body||"{}");}catch(e){out={text:"invalid request",is_error:true,effect:"none"};}
-    if(args!==undefined)try{out=await handleTool(p.split("/").pop(),args);}catch(e){out={text:String(e.message),is_error:true,effect:e.effect||"unknown"};}
+    if(args!==undefined)try{
+     let actor="owner",pty=true;
+     if(p.startsWith("/api/v1/delegated-tools/")){
+      actor=hd.match(/(?:^|\r\n)x-magterm-execution-actor:\s*(delegate-[0-9a-f]{64})\s*(?:\r\n|$)/i)?.[1];
+      const flag=hd.match(/(?:^|\r\n)x-magterm-execution-pty:\s*([01])\s*(?:\r\n|$)/i)?.[1];
+      if(!actor||flag===undefined)throw startError("invalid execution delegation");
+      pty=flag==="1";
+     }
+     out=await handleTool(p.split("/").pop(),args,actor,pty);
+    }catch(e){out={text:String(e.message),is_error:true,effect:e.effect||"unknown"};}
    }
    const pl=Buffer.from(JSON.stringify(out));
    ss.end("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+pl.length+"\r\n\r\n"+pl);

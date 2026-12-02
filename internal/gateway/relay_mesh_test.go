@@ -89,6 +89,7 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	}
 
 	assertSwitchNoReplay(t, ctx, ctrlStore, n)
+	assertExecutionOwnership(t, ctx, ctrlStore, n.Name)
 	assertPortPreview(t, ctrlStore, n.Name)
 
 	// Revoke by deleting node -> triggers immediate revoke signal to endpoint
@@ -221,6 +222,7 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 				t.Fatalf("early exit with stdin: %+v", ok)
 			}
 
+			assertExecutionOwnership(t, ctx, ctrlStore, n.Name)
 			assertSwitchNoReplay(t, ctx, ctrlStore, n)
 			assertPortPreview(t, ctrlStore, n.Name)
 

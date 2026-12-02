@@ -34,3 +34,32 @@ func TestExecCancelledWaitKeepsJobHandle(t *testing.T) {
 		t.Fatalf("lost created job: %+v %v", j, e)
 	}
 }
+
+func TestSessionOpenInitialCommandFingerprint(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir()}); e != nil {
+		t.Fatal(e)
+	}
+	d := Local(s, engine.Admin)
+	raw := json.RawMessage(`{"workspace":"ws","action":"open","request_id":"session-key","command":"printf first","yield_ms":200}`)
+	rep, e := d(context.Background(), "session", raw)
+	if e != nil || rep.IsError {
+		t.Fatalf("open %v %+v", e, rep)
+	}
+	jobs, e := s.Sessions(engine.Admin)
+	if e != nil || len(jobs) != 1 {
+		t.Fatalf("sessions %v %v", jobs, e)
+	}
+	defer s.Cancel(engine.Admin, jobs[0].ID)
+	if _, e = d(context.Background(), "session", json.RawMessage(`{"workspace":"ws","action":"open","request_id":"session-key","command":"printf second"}`)); e == nil || engine.ErrorEffect(e) != engine.EffectNone {
+		t.Fatalf("session collision: %v", e)
+	}
+	rep, e = d(context.Background(), "session", raw)
+	if e != nil || rep.IsError || !strings.Contains(rep.Text, "reused=true") {
+		t.Fatalf("session replay %v %+v", e, rep)
+	}
+}
