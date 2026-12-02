@@ -99,7 +99,11 @@ func verifyPinnedFingerprint(expectedPin string) func([][]byte, [][]*x509.Certif
 			return nil
 		}
 		sum := sha256.Sum256(rawCerts[0])
-		got := "fp_" + hex.EncodeToString(sum[:])
+		prefix := "fp_"
+		if strings.HasPrefix(expectedPin, "sfp_") {
+			prefix = "sfp_"
+		}
+		got := prefix + hex.EncodeToString(sum[:])
 		if subtle.ConstantTimeCompare([]byte(got), []byte(expectedPin)) != 1 {
 			return fmt.Errorf("%w: got %s want %s", ErrPeerFingerprintMismatch, got, expectedPin)
 		}
@@ -221,4 +225,21 @@ func LoadOrCreateP256Identity(path, commonName string) (Identity, error) {
 		_ = os.WriteFile(path, raw, 0600)
 	}
 	return id, nil
+}
+
+// WrapScriptClientE2EE establishes a server-pinned TLS session to a script-runtime
+// Endpoint whose certificate SHA-256 ("sfp_<hex>") was signed by its Ed25519 key.
+func WrapScriptClientE2EE(conn net.Conn, expectedScriptPin string) (*tls.Conn, error) {
+	cfg := &tls.Config{
+		MinVersion:            tls.VersionTLS12,
+		MaxVersion:            tls.VersionTLS13,
+		InsecureSkipVerify:    true,
+		VerifyPeerCertificate: verifyPinnedFingerprint(expectedScriptPin),
+	}
+	tc := tls.Client(conn, cfg)
+	if err := tc.Handshake(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return tc, nil
 }

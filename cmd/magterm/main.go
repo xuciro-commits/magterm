@@ -92,7 +92,7 @@ func usage() {
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
-  magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR]
+  magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR] [--dl-dir DIR]
   magterm join BUNDLE [--background] [--autostart]
   magterm leave
   magterm client add NAME WORKSPACE [--pty=true] [--nodes local] [--remote-ingress=false] | list | edit NAME LABEL WORKSPACE | revoke NAME | delete NAME
@@ -207,6 +207,7 @@ func run(args []string) error {
 		cert := f.String("cert", "", "TLS 证书")
 		key := f.String("key", "", "TLS 私钥")
 		tlsState := f.String("tls-state", "", "自动管理 TLS 密钥的目录")
+		dlDir := f.String("dl-dir", "", "可选静态引导脚本与分发目录")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -223,7 +224,7 @@ func run(args []string) error {
 		if *tlsState == "" && *cert == "" && host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
 			return errors.New("公网中继必须使用 TLS；反向代理请监听回环")
 		}
-		srv := &http.Server{Addr: *addr, Handler: relay.NewHub().HTTPHandler(engine.Version), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 32 << 10}
+		srv := &http.Server{Addr: *addr, Handler: relay.NewHub().HTTPHandlerWithStatic(engine.Version, *dlDir), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 32 << 10}
 		if *tlsState != "" {
 			m, e := relay.OpenManagedTLS(*tlsState)
 			if e != nil {

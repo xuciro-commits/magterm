@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,20 +27,20 @@ type pendingPeer struct {
 	paired chan net.Conn
 }
 
-// Hub is the ultra-minimal, stateless, in-memory rendezvous relay.
+// Hub is the ultra-minimal, stateless, in-memory blind relay shared by magterm and magpiper.
 // It holds zero SQLite state, zero user keys, zero UI, and zero execution authority.
-// It solely pairs a controller and an endpoint by opaque session ID and forwards
-// opaque E2EE ciphertext streams with per-session goroutine isolation (K4 / K10).
 type Hub struct {
 	mu             sync.Mutex
 	waiting        map[string]*pendingPeer
 	agents         map[string]map[string]*liveAgent
+	revoked        map[string]map[string]int64
+	v2Rev          uint64
+	v2Notify       chan struct{}
 	activeSessions atomic.Int64
 	totalRelayed   atomic.Int64
 	connections    chan struct{}
 
 	// OnRawBytes is an optional test/audit hook called with raw relayed bytes.
-	// In production this is nil; security tests use it to prove K4 zero-plaintext.
 	OnRawBytes func(sessionID, dir string, raw []byte)
 }
 
@@ -51,6 +53,9 @@ func NewHubWithCapacity(limit int) *Hub {
 		connections: make(chan struct{}, limit),
 		waiting:     make(map[string]*pendingPeer),
 		agents:      make(map[string]map[string]*liveAgent),
+		revoked:     make(map[string]map[string]int64),
+		v2Rev:       1,
+		v2Notify:    make(chan struct{}),
 	}
 }
 
@@ -79,7 +84,6 @@ func (h *Hub) Pair(ctx context.Context, sessionID, role string, conn net.Conn) e
 		delete(h.waiting, sessionID)
 		h.mu.Unlock()
 
-		// Hand our conn to the waiting peer's goroutine and pump in this one.
 		peer.paired <- conn
 		return h.pumpBidirectional(sessionID, conn, peer.conn)
 	}
@@ -94,7 +98,6 @@ func (h *Hub) Pair(ctx context.Context, sessionID, role string, conn net.Conn) e
 
 	select {
 	case <-p.paired:
-		// The arriving peer's goroutine owns pumpBidirectional.
 		return nil
 	case <-ctx.Done():
 		h.mu.Lock()
@@ -152,13 +155,20 @@ func (h *Hub) pumpBidirectional(sessionID string, a, b net.Conn) error {
 	return nil
 }
 
-// HTTPHandler exposes /healthz and /v2/* E2EE blind-relay streams.
+// HTTPHandler exposes /healthz, /v1/rendezvous, and /v2/* E2EE blind-relay streams
+// with full dual-protocol compatibility for both magterm and magpiper.
 func (h *Hub) HTTPHandler(version string) http.Handler {
+	return h.HTTPHandlerWithStatic(version, "")
+}
+
+// HTTPHandlerWithStatic optionally mounts static bootstrap scripts (/join.* and /dl/*) when dlDir is set.
+func (h *Hub) HTTPHandlerWithStatic(version, dlDir string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"role":             "magterm-relay",
+			"compat":           []string{"magterm-v2", "magpiper-v2"},
 			"status":           "ok",
 			"version":          version,
 			"active_sessions":  h.ActiveSessions(),
@@ -167,9 +177,54 @@ func (h *Hub) HTTPHandler(version string) http.Handler {
 			"connection_limit": cap(h.connections),
 		})
 	})
+	mux.HandleFunc("/v1/rendezvous", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := headerAny(r, "Session")
+		role := headerAny(r, "Role")
+		if sessionID == "" || (role != "controller" && role != "endpoint") {
+			http.Error(w, "invalid relay headers", http.StatusBadRequest)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijacking unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		proto := "magterm-relay"
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "magpiper-relay") {
+			proto = "magpiper-relay"
+		}
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + proto + "\r\nConnection: Upgrade\r\n\r\n")
+		if rw.Flush() != nil {
+			_ = conn.Close()
+			return
+		}
+		var wrapped net.Conn = conn
+		if rw.Reader.Buffered() > 0 {
+			wrapped = &bufferedConn{Conn: conn, r: rw.Reader}
+		}
+		_ = h.Pair(r.Context(), sessionID, role, wrapped)
+	})
+	if strings.TrimSpace(dlDir) != "" {
+		for _, scriptName := range []string{"join.sh", "join.py", "join.js", "join.mjs", "join.ps1"} {
+			sn := scriptName
+			mux.HandleFunc("GET /"+sn, func(w http.ResponseWriter, r *http.Request) {
+				p := filepath.Join(dlDir, strings.Replace(sn, ".mjs", ".js", 1))
+				if _, err := os.Stat(p); err != nil {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				http.ServeFile(w, r, p)
+			})
+		}
+		mux.Handle("GET /dl/", http.StripPrefix("/dl/", http.FileServer(http.Dir(dlDir))))
+	}
 	h.mountV2Routes(mux)
 	return h.limitUpgrades(mux)
 }
 
-// Compile-time check that io.EOF is referenced cleanly if extended.
 var _ = io.EOF

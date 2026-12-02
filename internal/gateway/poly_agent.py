@@ -169,7 +169,7 @@ def handle_tool(tool,args):
 
 def serve_stream(sid):
  try:
-  raw,_=dial_upgrade(CFG["gw"],"/v2/bridge","magterm-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid})
+  raw,_=dial_upgrade(CFG["gw"],"/v2/bridge","magpiper-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid,"X-Magpiper-Role":"endpoint","X-Magpiper-Stream":sid})
   ss=E2EE_CTX.wrap_socket(raw,server_side=True)
   if "fp_"+hashlib.sha256(ss.getpeercert(True)).hexdigest()!=CFG["cf"]: ss.close(); return
   buf=b""
@@ -202,12 +202,13 @@ def serve_stream(sid):
 
 while True:
  try:
-  s,rest=dial_upgrade(CFG["gw"],"/v2/agent","magterm-agent",{})
+  compat=bool(CFG.get("ep"))
+  s,rest=dial_upgrade(CFG["gw"],"/v2/agent","magpiper-agent" if compat else "magterm-agent",{})
   f=s.makefile("rb")
-  _ch=json.loads(rest.split(b"\n",1)[0] if b"\n" in rest else f.readline())
-  reg={"node_id":CFG["id"],"name":CFG["n"],"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"ticket":CFG["t"],"proof_sig":CFG["k"]}
+  if not compat: _ch=json.loads(rest.split(b"\n",1)[0] if b"\n" in rest else f.readline())
+  reg={"node_id":CFG["id"],"name":CFG["n"],"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"ep_pub":CFG.get("ep",""),"ticket":CFG["t"],"proof_sig":CFG["k"]}
   s.sendall((json.dumps(reg)+"\n").encode())
-  ack=json.loads(f.readline())
+  ack=json.loads((rest.split(b"\n",1)[0] if (compat and b"\n" in rest) else f.readline()))
   if ack.get("error"): os._exit(1)
   stop=threading.Event()
   def hb():

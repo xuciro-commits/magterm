@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,9 +26,10 @@ type AgentRegistration struct {
 	Hostname    string `json:"hostname"`
 	OS          string `json:"os"`
 	Arch        string `json:"arch"`
-	Mode        string `json:"mode"` // "owned" | "assist"
-	EPPubHex    string `json:"ep_pub"`
-	EPPubKeyID  string `json:"ep_pub_id"` // "pk_<hex>"
+	Mode        string `json:"mode"` // "owned" | "assist" | "enroll"
+	EPPubHex    string `json:"ep_pub,omitempty"`
+	EPPubKeyID  string `json:"ep_pub_id,omitempty"` // "pk_<hex>" or "sfp_<hex>"
+	TLSCertFP   string `json:"tls_fp,omitempty"`    // optional "sfp_<64 hex>" for magpiper script runtime
 	Ticket      string `json:"ticket"`
 	ExpiresAt   int64  `json:"expires_at,omitempty"` // unix ms (0 = no lease expiry)
 	ConnectedAt int64  `json:"connected_at"`
@@ -35,7 +37,7 @@ type AgentRegistration struct {
 }
 
 type AgentControlMsg struct {
-	Type     string `json:"type"` // "hello" | "ping" | "pong" | "open_stream" | "revoke" | "ack"
+	Type     string `json:"type"` // "challenge" | "ping" | "pong" | "open_stream" | "revoke" | "ack" | "bye"
 	StreamID string `json:"stream_id,omitempty"`
 	Ts       int64  `json:"ts,omitempty"`
 	Error    string `json:"error,omitempty"`
@@ -59,7 +61,7 @@ func (a *liveAgent) send(msg AgentControlMsg) error {
 	return err
 }
 
-// AgentView is returned to an authenticated Controller querying GET /v2/agents.
+// AgentView is returned to an authenticated Controller querying GET /v2/agents or /v2/agents-watch.
 type AgentView struct {
 	NodeID      string `json:"node_id"`
 	Name        string `json:"name"`
@@ -72,9 +74,112 @@ type AgentView struct {
 	ConnectedAt int64  `json:"connected_at"`
 }
 
+func headerAny(r *http.Request, suffix string) string {
+	if v := strings.TrimSpace(r.Header.Get("X-Magterm-" + suffix)); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.Header.Get("X-Magpiper-" + suffix))
+}
+
+func verifyCtrlReq(r *http.Request, action string) (string, error) {
+	if sig := strings.TrimSpace(r.Header.Get("X-Magterm-Sig")); sig != "" {
+		pub := strings.TrimSpace(r.Header.Get("X-Magterm-Ctrl-Pub"))
+		ts := strings.TrimSpace(r.Header.Get("X-Magterm-Ts"))
+		if err := VerifyControllerAuth(pub, ts, sig, action); err == nil {
+			return pub, nil
+		}
+	}
+	pub := strings.TrimSpace(r.Header.Get("X-Magpiper-Ctrl-Pub"))
+	ts := strings.TrimSpace(r.Header.Get("X-Magpiper-Ts"))
+	sig := strings.TrimSpace(r.Header.Get("X-Magpiper-Sig"))
+	if sig != "" {
+		if err := VerifyControllerAuth(pub, ts, sig, action); err == nil {
+			return pub, nil
+		}
+	}
+	// Final fallback if mixed headers were provided
+	pub = headerAny(r, "Ctrl-Pub")
+	ts = headerAny(r, "Ts")
+	sig = headerAny(r, "Sig")
+	if err := VerifyControllerAuth(pub, ts, sig, action); err != nil {
+		return "", err
+	}
+	return pub, nil
+}
+
 func (h *Hub) ensureV2() {
 	if h.agents == nil {
 		h.agents = make(map[string]map[string]*liveAgent)
+	}
+	if h.revoked == nil {
+		h.revoked = make(map[string]map[string]int64)
+	}
+	if h.v2Notify == nil {
+		h.v2Notify = make(chan struct{})
+	}
+	if h.v2Rev == 0 {
+		h.v2Rev = 1
+	}
+}
+
+func (h *Hub) bumpV2RevLocked() {
+	h.ensureV2()
+	h.v2Rev++
+	close(h.v2Notify)
+	h.v2Notify = make(chan struct{})
+}
+
+func (h *Hub) snapshotV2Rev() (uint64, chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ensureV2()
+	return h.v2Rev, h.v2Notify
+}
+
+func (h *Hub) markAgentRevoked(ctrlPub, nodeID string) {
+	if ctrlPub == "" || nodeID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ensureV2()
+	m, ok := h.revoked[ctrlPub]
+	if !ok {
+		m = make(map[string]int64)
+		h.revoked[ctrlPub] = m
+	}
+	if len(m) > 4096 {
+		cutoff := time.Now().Add(-7 * 24 * time.Hour).Unix()
+		for k, ts := range m {
+			if ts < cutoff {
+				delete(m, k)
+			}
+		}
+	}
+	m[nodeID] = time.Now().Unix()
+	h.bumpV2RevLocked()
+}
+
+func (h *Hub) popAgentRevoked(ctrlPub, nodeID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.revoked == nil {
+		return false
+	}
+	if m, ok := h.revoked[ctrlPub]; ok {
+		if _, rev := m[nodeID]; rev {
+			delete(m, nodeID)
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) clearAgentRevoked(ctrlPub, nodeID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m, ok := h.revoked[ctrlPub]; ok {
+		delete(m, nodeID)
 	}
 }
 
@@ -90,18 +195,24 @@ func (h *Hub) registerAgent(ctrlPub string, a *liveAgent) {
 		_ = prev.conn.Close()
 	}
 	byNode[a.info.NodeID] = a
+	h.bumpV2RevLocked()
 	h.mu.Unlock()
 }
 
 func (h *Hub) unregisterAgent(ctrlPub, nodeID string, target *liveAgent) {
 	h.mu.Lock()
+	changed := false
 	if byNode, ok := h.agents[ctrlPub]; ok {
 		if cur, ok2 := byNode[nodeID]; ok2 && (target == nil || cur == target) {
 			delete(byNode, nodeID)
+			changed = true
 		}
 		if len(byNode) == 0 {
 			delete(h.agents, ctrlPub)
 		}
+	}
+	if changed {
+		h.bumpV2RevLocked()
 	}
 	h.mu.Unlock()
 }
@@ -157,8 +268,14 @@ func (h *Hub) TotalOnlineAgents() int {
 }
 
 func (h *Hub) mountV2Routes(mux *http.ServeMux) {
-	// 1. Persistent Outbound Control Channel from Endpoint -> Gateway
+	// 1. Persistent Outbound Control Channel from Endpoint -> Gateway (magterm-agent & magpiper-agent)
 	mux.HandleFunc("GET /v2/agent", func(w http.ResponseWriter, r *http.Request) {
+		up := strings.ToLower(strings.TrimSpace(r.Header.Get("Upgrade")))
+		withChallenge := up != "magpiper-agent"
+		proto := "magterm-agent"
+		if !withChallenge {
+			proto = "magpiper-agent"
+		}
 		hijacker, ok := w.(http.Hijacker)
 		if !ok {
 			http.Error(w, "hijacking unsupported", http.StatusInternalServerError)
@@ -168,20 +285,18 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 		if err != nil {
 			return
 		}
-		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-agent\r\nConnection: Upgrade\r\n\r\n")
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + proto + "\r\nConnection: Upgrade\r\n\r\n")
 		if rw.Flush() != nil {
 			_ = conn.Close()
 			return
 		}
-		go h.serveAgentControl(conn, rw.Reader)
+		go h.serveAgentControl(conn, rw.Reader, withChallenge)
 	})
 
 	// 2. Authenticated Controller Discovery: list online Endpoints under this Controller's FabricKey
 	mux.HandleFunc("GET /v2/agents", func(w http.ResponseWriter, r *http.Request) {
-		ctrlPub := strings.TrimSpace(r.Header.Get("X-Magterm-Ctrl-Pub"))
-		ts := r.Header.Get("X-Magterm-Ts")
-		sig := r.Header.Get("X-Magterm-Sig")
-		if err := VerifyControllerAuth(ctrlPub, ts, sig, "list_agents"); err != nil {
+		ctrlPub, err := verifyCtrlReq(r, "list_agents")
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
@@ -189,53 +304,86 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(h.listAgents(ctrlPub))
 	})
 
-	// 3. Authenticated Controller Revoke: immediately disconnect & terminate an Endpoint
-	mux.HandleFunc("POST /v2/revoke-agent", func(w http.ResponseWriter, r *http.Request) {
-		ctrlPub := strings.TrimSpace(r.Header.Get("X-Magterm-Ctrl-Pub"))
-		target := strings.TrimSpace(r.Header.Get("X-Magterm-Target"))
-		ts := r.Header.Get("X-Magterm-Ts")
-		sig := r.Header.Get("X-Magterm-Sig")
-		if err := VerifyControllerAuth(ctrlPub, ts, sig, "revoke:"+target); err != nil {
+	// 2b. Event-Driven Long-Poll Watch: wakes Controller in 0ms when any Endpoint connects, disconnects, or is revoked
+	mux.HandleFunc("GET /v2/agents-watch", func(w http.ResponseWriter, r *http.Request) {
+		ctrlPub, err := verifyCtrlReq(r, "list_agents")
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
+		sinceRev, _ := strconv.ParseUint(r.URL.Query().Get("since_rev"), 10, 64)
+		waitMs, _ := strconv.Atoi(r.URL.Query().Get("wait_ms"))
+		if waitMs > 30000 {
+			waitMs = 30000
+		}
+		curRev, ch := h.snapshotV2Rev()
+		if sinceRev != 0 && curRev == sinceRev && waitMs > 0 {
+			timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+			select {
+			case <-ch:
+				timer.Stop()
+			case <-timer.C:
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			}
+			curRev, _ = h.snapshotV2Rev()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"rev":    curRev,
+			"agents": h.listAgents(ctrlPub),
+		})
+	})
+
+	// 3. Authenticated Controller Revoke: immediately disconnect & block target Endpoint
+	mux.HandleFunc("POST /v2/revoke-agent", func(w http.ResponseWriter, r *http.Request) {
+		target := headerAny(r, "Target")
+		ctrlPub, err := verifyCtrlReq(r, "revoke:"+target)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		h.markAgentRevoked(ctrlPub, target)
 		if ag, ok := h.getAgent(ctrlPub, target); ok {
 			_ = ag.send(AgentControlMsg{Type: "revoke", Ts: time.Now().UnixMilli()})
 			h.unregisterAgent(ctrlPub, target, ag)
 			_ = ag.conn.Close()
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"revoked":true}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "revoked": true})
 	})
 
-	// 4. On-Demand E2EE Stream Bridge: Controller upgrades with target NodeID -> Gateway wakes Endpoint -> splices TLS 1.3 stream
+	// 4. On-Demand E2EE Stream Bridge (magterm-bridge & magpiper-bridge)
 	mux.HandleFunc("GET /v2/bridge", func(w http.ResponseWriter, r *http.Request) {
-		role := strings.TrimSpace(r.Header.Get("X-Magterm-Role"))
+		role := headerAny(r, "Role")
+		proto := "magterm-bridge"
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "magpiper-bridge") {
+			proto = "magpiper-bridge"
+		}
 		switch role {
 		case "controller":
-			ctrlPub := strings.TrimSpace(r.Header.Get("X-Magterm-Ctrl-Pub"))
-			target := strings.TrimSpace(r.Header.Get("X-Magterm-Target"))
-			ts := r.Header.Get("X-Magterm-Ts")
-			sig := r.Header.Get("X-Magterm-Sig")
-			if err := VerifyControllerAuth(ctrlPub, ts, sig, "bridge:"+target); err != nil {
+			target := headerAny(r, "Target")
+			ctrlPub, err := verifyCtrlReq(r, "bridge:"+target)
+			if err != nil {
 				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
 			}
 			ag, ok := h.getAgent(ctrlPub, target)
 			if !ok {
-				http.Error(w, "target endpoint offline", http.StatusNotFound)
+				http.Error(w, "endpoint offline", http.StatusBadGateway)
 				return
 			}
-			streamHex, err := randHex(16)
+			randPart, err := randHex(16)
 			if err != nil {
-				http.Error(w, "rng failure", http.StatusInternalServerError)
+				http.Error(w, "entropy error", http.StatusInternalServerError)
 				return
 			}
-			streamID := "st_" + streamHex
+			streamID := "st_" + randPart
 			if err := ag.send(AgentControlMsg{Type: "open_stream", StreamID: streamID, Ts: time.Now().UnixMilli()}); err != nil {
 				h.unregisterAgent(ctrlPub, target, ag)
 				_ = ag.conn.Close()
-				http.Error(w, "endpoint control channel closed", http.StatusBadGateway)
+				http.Error(w, "endpoint unreachable", http.StatusBadGateway)
 				return
 			}
 			hijacker, ok := w.(http.Hijacker)
@@ -247,7 +395,7 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 			if err != nil {
 				return
 			}
-			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-bridge\r\nConnection: Upgrade\r\n\r\n")
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + proto + "\r\nConnection: Upgrade\r\n\r\n")
 			if rw.Flush() != nil {
 				_ = conn.Close()
 				return
@@ -256,12 +404,12 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 			if rw.Reader.Buffered() > 0 {
 				wrapped = &bufferedConn{Conn: conn, r: rw.Reader}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 			defer cancel()
 			_ = h.Pair(ctx, streamID, "controller", wrapped)
 
 		case "endpoint":
-			streamID := strings.TrimSpace(r.Header.Get("X-Magterm-Stream"))
+			streamID := headerAny(r, "Stream")
 			if !strings.HasPrefix(streamID, "st_") {
 				http.Error(w, "invalid stream id", http.StatusBadRequest)
 				return
@@ -275,7 +423,7 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 			if err != nil {
 				return
 			}
-			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: magterm-bridge\r\nConnection: Upgrade\r\n\r\n")
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + proto + "\r\nConnection: Upgrade\r\n\r\n")
 			if rw.Flush() != nil {
 				_ = conn.Close()
 				return
@@ -284,54 +432,59 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 			if rw.Reader.Buffered() > 0 {
 				wrapped = &bufferedConn{Conn: conn, r: rw.Reader}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 			defer cancel()
 			_ = h.Pair(ctx, streamID, "endpoint", wrapped)
 
 		default:
-			http.Error(w, "invalid role", http.StatusBadRequest)
+			http.Error(w, "invalid bridge role", http.StatusBadRequest)
 		}
 	})
 }
 
-func (h *Hub) serveAgentControl(conn net.Conn, initialReader *bufio.Reader) {
+func (h *Hub) serveAgentControl(conn net.Conn, r io.Reader, withChallenge bool) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-
-	var r io.Reader = conn
-	if initialReader != nil && initialReader.Buffered() > 0 {
-		r = io.MultiReader(initialReader, conn)
+	if r == nil {
+		r = conn
 	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 512*1024)
-	challenge, e := randHex(32)
-	if e != nil {
-		return
+
+	var challenge string
+	if withChallenge {
+		var e error
+		challenge, e = randHex(32)
+		if e != nil {
+			return
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if json.NewEncoder(conn).Encode(AgentControlMsg{Type: "challenge", StreamID: challenge}) != nil {
+			return
+		}
+		_ = conn.SetWriteDeadline(time.Time{})
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if json.NewEncoder(conn).Encode(AgentControlMsg{Type: "challenge", StreamID: challenge}) != nil {
-		return
-	}
-	_ = conn.SetWriteDeadline(time.Time{})
+
 	if !sc.Scan() {
 		return
 	}
 	var reg AgentRegistration
 	if err := json.Unmarshal(sc.Bytes(), &reg); err != nil {
+		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid registration json"})
 		return
 	}
-	// Owned endpoints can reconnect indefinitely using their signed ticket;
-	// assist endpoints enforce lease expiry.
 	ticket, err := ParseAndVerifyJoinTicket(reg.Ticket, false)
 	if err != nil {
-		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: err.Error()})
+		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "ticket verification failed: " + err.Error()})
 		return
 	}
 	if ticket.Mode == "assist" && reg.ExpiresAt > 0 && time.Now().UnixMilli() >= reg.ExpiresAt {
 		_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "assist lease expired"})
 		return
 	}
+
 	if strings.HasPrefix(ticket.EndpointPub, "sh_") {
+		// Magterm bound token-hash proof
 		wantHash := strings.TrimPrefix(ticket.EndpointPub, "sh_")
 		wantNodeID := "nd_" + wantHash[:16]
 		secretBytes, err := hex.DecodeString(strings.TrimSpace(reg.ProofSig))
@@ -341,7 +494,9 @@ func (h *Hub) serveAgentControl(conn net.Conn, initialReader *bufio.Reader) {
 			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint token proof invalid"})
 			return
 		}
-	} else {
+		reg.EPPubKeyID = "pk_" + strings.ToLower(reg.EPPubHex)
+	} else if ticket.EndpointPub != "" {
+		// Magterm bound Ed25519 challenge-response proof
 		epPubBytes, err := hex.DecodeString(strings.TrimSpace(reg.EPPubHex))
 		if err != nil || len(epPubBytes) != ed25519.PublicKeySize {
 			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid endpoint pubkey"})
@@ -353,21 +508,65 @@ func (h *Hub) serveAgentControl(conn net.Conn, initialReader *bufio.Reader) {
 			return
 		}
 		proofBytes, err := hex.DecodeString(strings.TrimSpace(reg.ProofSig))
-		proofMsg := []byte("mtagent-v1|" + ticket.CtrlPub + "|" + reg.NodeID + "|" + ticket.Sig + "|" + challenge)
-		if err != nil || len(proofBytes) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(epPubBytes), proofMsg, proofBytes) {
+		okSig := false
+		if err == nil && len(proofBytes) == ed25519.SignatureSize {
+			if challenge != "" && ed25519.Verify(ed25519.PublicKey(epPubBytes), []byte("mtagent-v1|"+ticket.CtrlPub+"|"+reg.NodeID+"|"+ticket.Sig+"|"+challenge), proofBytes) {
+				okSig = true
+			} else if ed25519.Verify(ed25519.PublicKey(epPubBytes), []byte("mpagent-v1|"+ticket.CtrlPub+"|"+reg.NodeID+"|"+ticket.Sig), proofBytes) {
+				okSig = true
+			}
+		}
+		if !okSig {
 			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint proof signature invalid"})
 			return
+		}
+		reg.EPPubKeyID = "pk_" + strings.ToLower(reg.EPPubHex)
+		// Explicit fresh bound ticket re-authorizes a previously deleted node ID
+		h.clearAgentRevoked(ticket.CtrlPub, reg.NodeID)
+	} else {
+		// Magpiper / Universal mpjoin_ Ed25519 proof (native + sfp_ script runtime)
+		epPubBytes, err := hex.DecodeString(strings.TrimSpace(reg.EPPubHex))
+		if err != nil || len(epPubBytes) != ed25519.PublicKeySize {
+			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid endpoint pubkey"})
+			return
+		}
+		epKey, err := parseEndpointPubIdentity(epPubBytes)
+		if err != nil || epKey.NodeID != reg.NodeID {
+			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint node_id mismatch"})
+			return
+		}
+		tlsFP := strings.ToLower(strings.TrimSpace(reg.TLSCertFP))
+		proofInput := "mpagent-v1|" + ticket.CtrlPub + "|" + reg.NodeID + "|" + ticket.Sig
+		if tlsFP != "" {
+			if !strings.HasPrefix(tlsFP, "sfp_") || len(tlsFP) != 68 {
+				_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid tls_fp format"})
+				return
+			}
+			if _, fErr := hex.DecodeString(tlsFP[4:]); fErr != nil {
+				_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid tls_fp hex"})
+				return
+			}
+			proofInput += "|" + tlsFP
+		}
+		proofBytes, err := hex.DecodeString(strings.TrimSpace(reg.ProofSig))
+		if err != nil || len(proofBytes) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(epPubBytes), []byte(proofInput), proofBytes) {
+			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "endpoint proof signature invalid"})
+			return
+		}
+		if tlsFP != "" {
+			reg.EPPubKeyID = tlsFP
+		} else {
+			reg.EPPubKeyID = "pk_" + strings.ToLower(reg.EPPubHex)
 		}
 	}
 
 	if ticket.Mode == "enroll" || ticket.Mode == "assist" {
 		signedExpiry := ticket.ExpiresAt * 1000
-		if reg.ExpiresAt == 0 || signedExpiry < reg.ExpiresAt || ticket.Mode == "enroll" {
+		if signedExpiry > 0 && (reg.ExpiresAt == 0 || signedExpiry < reg.ExpiresAt || ticket.Mode == "enroll") {
 			reg.ExpiresAt = signedExpiry
 		}
 	}
 	reg.Mode = ticket.Mode
-	reg.EPPubKeyID = "pk_" + strings.ToLower(reg.EPPubHex)
 	reg.ConnectedAt = time.Now().UnixMilli()
 	if strings.TrimSpace(reg.Name) == "" {
 		reg.Name = reg.Hostname
@@ -378,6 +577,10 @@ func (h *Hub) serveAgentControl(conn net.Conn, initialReader *bufio.Reader) {
 		ctrlPub: ticket.CtrlPub,
 		conn:    conn,
 		enc:     json.NewEncoder(conn),
+	}
+	if h.popAgentRevoked(ticket.CtrlPub, reg.NodeID) {
+		_ = ag.send(AgentControlMsg{Type: "ack", Error: "endpoint revoked by controller"})
+		return
 	}
 	if err := ag.send(AgentControlMsg{Type: "ack", Ts: reg.ConnectedAt}); err != nil {
 		return
@@ -396,6 +599,9 @@ func (h *Hub) serveAgentControl(conn net.Conn, initialReader *bufio.Reader) {
 		}
 		var msg AgentControlMsg
 		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+			return
+		}
+		if msg.Type == "bye" {
 			return
 		}
 		if msg.Type == "ping" {
@@ -420,9 +626,7 @@ func parseEndpointPubIdentity(pub ed25519.PublicKey) (FabricKey, error) {
 	}, nil
 }
 
-// Client helpers for Controller & Endpoint to talk to a V2 Gateway Hub:
-
-// ListGatewayAgents queries GET /v2/agents on a Gateway using Controller's FabricKey.
+// ListGatewayAgents queries GET /v2/agents with dual magterm/magpiper headers.
 func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey) ([]AgentView, int64, error) {
 	client, base, err := HTTPClient(normalizeHTTPURL(gatewayURL), 10*time.Second)
 	if err != nil {
@@ -432,10 +636,7 @@ func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey
 	if err != nil {
 		return nil, 0, err
 	}
-	pub, ts, sig := SignControllerAuth(ctrlKey, "list_agents")
-	req.Header.Set("X-Magterm-Ctrl-Pub", pub)
-	req.Header.Set("X-Magterm-Ts", ts)
-	req.Header.Set("X-Magterm-Sig", sig)
+	SetDualControllerHeaders(req, ctrlKey, "list_agents", "")
 	t0 := time.Now()
 	resp, err := client.Do(req)
 	rtt := time.Since(t0).Milliseconds()
@@ -454,7 +655,49 @@ func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey
 	return out, rtt, nil
 }
 
-// RevokeGatewayAgent tells the Gateway to immediately disconnect & revoke target NodeID.
+// WatchGatewayAgents performs an authenticated 0ms event-driven long-poll on GET /v2/agents-watch,
+// returning immediately when the relay's agent revision differs from sinceRev.
+func WatchGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey, sinceRev uint64, waitMs int) ([]AgentView, uint64, int64, error) {
+	timeout := time.Duration(waitMs)*time.Millisecond + 10*time.Second
+	if timeout < 15*time.Second {
+		timeout = 15 * time.Second
+	}
+	client, base, err := HTTPClient(normalizeHTTPURL(gatewayURL), timeout)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	u := fmt.Sprintf("%s/v2/agents-watch?since_rev=%d&wait_ms=%d", base, sinceRev, waitMs)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	SetDualControllerHeaders(req, ctrlKey, "list_agents", "")
+	t0 := time.Now()
+	resp, err := client.Do(req)
+	rtt := time.Since(t0).Milliseconds()
+	if err != nil {
+		return nil, 0, rtt, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		agents, r2, lErr := ListGatewayAgents(ctx, gatewayURL, ctrlKey)
+		return agents, 0, r2, lErr
+	}
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, 0, rtt, fmt.Errorf("gateway HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var payload struct {
+		Rev    uint64      `json:"rev"`
+		Agents []AgentView `json:"agents"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, 0, rtt, err
+	}
+	return payload.Agents, payload.Rev, rtt, nil
+}
+
+// RevokeGatewayAgent tells the Relay to immediately disconnect & revoke target NodeID.
 func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKey, nodeID string) error {
 	client, base, err := HTTPClient(normalizeHTTPURL(gatewayURL), 10*time.Second)
 	if err != nil {
@@ -464,11 +707,7 @@ func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKe
 	if err != nil {
 		return err
 	}
-	pub, ts, sig := SignControllerAuth(ctrlKey, "revoke:"+nodeID)
-	req.Header.Set("X-Magterm-Ctrl-Pub", pub)
-	req.Header.Set("X-Magterm-Target", nodeID)
-	req.Header.Set("X-Magterm-Ts", ts)
-	req.Header.Set("X-Magterm-Sig", sig)
+	SetDualControllerHeaders(req, ctrlKey, "revoke:"+nodeID, nodeID)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -478,46 +717,74 @@ func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKe
 		return fmt.Errorf("relay revoke HTTP %d", resp.StatusCode)
 	}
 	var ack struct {
-		Revoked bool `json:"revoked"`
+		Status  string `json:"status"`
+		Revoked bool   `json:"revoked"`
 	}
-	if e := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&ack); e != nil || !ack.Revoked {
+	if e := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&ack); e != nil || (!ack.Revoked && ack.Status != "ok") {
 		return errors.New("relay did not acknowledge revoke")
 	}
 	return nil
 }
 
-// DialAgentE2EE opens an on-demand TLS 1.3 E2EE stream from Controller -> Gateway -> Endpoint.
+// DialAgentE2EE opens an on-demand TLS E2EE stream from Controller -> Relay -> Endpoint.
 func DialAgentE2EE(ctx context.Context, gatewayURL string, ctrlKey FabricKey, nodeID, expectedEPPubID string) (net.Conn, int64, error) {
-	pub, ts, sig := SignControllerAuth(ctrlKey, "bridge:"+nodeID)
-	rawConn, err := dialUpgradeWithHeaders(ctx, gatewayURL, "/v2/bridge", "magterm-bridge", map[string]string{
-		"X-Magterm-Role":     "controller",
-		"X-Magterm-Ctrl-Pub": pub,
-		"X-Magterm-Target":   nodeID,
-		"X-Magterm-Ts":       ts,
-		"X-Magterm-Sig":      sig,
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-	return DialAgentE2EEWithIdentity(ctx, gatewayURL, ctrlKey, Identity{}, nodeID, expectedEPPubID, rawConn)
+	return DialAgentE2EEWithTLS(ctx, gatewayURL, ctrlKey, Identity{}, nodeID, expectedEPPubID)
 }
 
 func DialAgentE2EEWithTLS(ctx context.Context, gatewayURL string, ctrlKey FabricKey, ctrlTLS Identity, nodeID, expectedEPPubID string) (net.Conn, int64, error) {
-	pub, ts, sig := SignControllerAuth(ctrlKey, "bridge:"+nodeID)
-	rawConn, err := dialUpgradeWithHeaders(ctx, gatewayURL, "/v2/bridge", "magterm-bridge", map[string]string{
-		"X-Magterm-Role":     "controller",
-		"X-Magterm-Ctrl-Pub": pub,
-		"X-Magterm-Target":   nodeID,
-		"X-Magterm-Ts":       ts,
-		"X-Magterm-Sig":      sig,
-	})
+	hdrs := DualControllerHeaders(ctrlKey, "bridge:"+nodeID, nodeID, "controller")
+	rawConn, err := dialUpgradeWithHeaders(ctx, gatewayURL, "/v2/bridge", "magpiper-bridge", hdrs)
 	if err != nil {
 		return nil, 0, err
 	}
 	return DialAgentE2EEWithIdentity(ctx, gatewayURL, ctrlKey, ctrlTLS, nodeID, expectedEPPubID, rawConn)
 }
 
-func DialAgentE2EEWithIdentity(_ context.Context, _ string, ctrlKey FabricKey, ctrlID Identity, _ string, expectedEPPubID string, rawConn net.Conn) (net.Conn, int64, error) {
+func DialAgentE2EEWithIdentity(_ context.Context, _ string, ctrlKey FabricKey, ctrlID Identity, nodeID, expectedEPPubID string, rawConn net.Conn) (net.Conn, int64, error) {
+	t0 := time.Now()
+	if strings.HasPrefix(expectedEPPubID, "sfp_") {
+		_ = rawConn.SetDeadline(time.Now().Add(8 * time.Second))
+		e2eeConn, sErr := WrapScriptClientE2EE(rawConn, expectedEPPubID)
+		if sErr != nil {
+			return nil, 0, sErr
+		}
+		tsNow := strconv.FormatInt(time.Now().Unix(), 10)
+		authMsg := []byte("mpbridge-v1|" + expectedEPPubID + "|" + nodeID + "|" + tsNow)
+		authSig := hex.EncodeToString(ed25519.Sign(ctrlKey.Priv, authMsg))
+		frame, _ := json.Marshal(map[string]string{"type": "ctrl_auth", "ts": tsNow, "sig": authSig})
+		_ = e2eeConn.SetDeadline(time.Now().Add(8 * time.Second))
+		if _, wErr := e2eeConn.Write(append(frame, '\n')); wErr != nil {
+			_ = e2eeConn.Close()
+			return nil, 0, wErr
+		}
+		br := bufio.NewReader(e2eeConn)
+		line, rErr := br.ReadBytes('\n')
+		_ = e2eeConn.SetDeadline(time.Time{})
+		if rErr != nil {
+			_ = e2eeConn.Close()
+			return nil, 0, rErr
+		}
+		var ack struct {
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}
+		if uErr := json.Unmarshal(line, &ack); uErr != nil || !ack.OK {
+			_ = e2eeConn.Close()
+			if ack.Error != "" {
+				return nil, 0, errors.New(ack.Error)
+			}
+			return nil, 0, errors.New("script endpoint auth rejected")
+		}
+		rtt := time.Since(t0).Milliseconds()
+		if rtt <= 0 {
+			rtt = 1
+		}
+		if br.Buffered() > 0 {
+			return &bufferedConn{Conn: e2eeConn, r: br}, rtt, nil
+		}
+		return e2eeConn, rtt, nil
+	}
+
 	var err error
 	if len(ctrlID.Cert.Certificate) == 0 {
 		ctrlID, err = ctrlKey.TLSIdentity("magterm-controller")
@@ -526,7 +793,6 @@ func DialAgentE2EEWithIdentity(_ context.Context, _ string, ctrlKey FabricKey, c
 			return nil, 0, err
 		}
 	}
-	t0 := time.Now()
 	_ = rawConn.SetDeadline(time.Now().Add(6 * time.Second))
 	e2eeConn, err := WrapClientE2EE(rawConn, ctrlID, expectedEPPubID)
 	if err != nil {
@@ -540,16 +806,12 @@ func DialAgentE2EEWithIdentity(_ context.Context, _ string, ctrlKey FabricKey, c
 	return e2eeConn, rtt, nil
 }
 
-// RunPersistentAgent maintains a persistent, auto-reconnecting outbound control
-// connection from an Endpoint (inside NAT) to the Public Gateway, spawning
-// mutually-pinned TLS 1.3 E2EE stream handlers whenever the Controller connects.
+// RunPersistentAgent maintains an outbound Ed25519-authenticated control connection.
 func RunPersistentAgent(
 	ctx context.Context,
 	epKey FabricKey,
 	encodedTicket string,
-	displayName string,
-	hostname string,
-	osName, archName string,
+	displayName, hostname, osName, archName string,
 	expiresAt time.Time,
 	serveStream func(context.Context, net.Conn) error,
 	onRevoke func(),
@@ -574,27 +836,30 @@ func RunPersistentAgent(
 		expMs = expiresAt.UnixMilli()
 	}
 
+	useCompat := ticket.EndpointPub == ""
+	proto := "magterm-agent"
+	if useCompat {
+		proto = "magpiper-agent"
+	}
+
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !expiresAt.IsZero() && !time.Now().Before(expiresAt) {
-			if onRevoke != nil {
-				onRevoke()
-			}
-			return nil
+		if !expiresAt.IsZero() && time.Now().After(expiresAt) {
+			return errors.New("temporary assistance lease expired")
 		}
 
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, dErr := dialUpgradeWithHeaders(dialCtx, ticket.Gateway, "/v2/agent", "magterm-agent", nil)
+		conn, dErr := dialUpgradeWithHeaders(dialCtx, ticket.Gateway, "/v2/agent", proto, nil)
 		cancel()
 		if dErr != nil {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(backoff):
-				if backoff < 8*time.Second {
+				if backoff < 15*time.Second {
 					backoff *= 2
 				}
 				continue
@@ -603,7 +868,7 @@ func RunPersistentAgent(
 
 		reg := AgentRegistration{
 			NodeID:    epKey.NodeID,
-			Name:      strings.TrimSpace(displayName),
+			Name:      displayName,
 			Hostname:  hostname,
 			OS:        osName,
 			Arch:      archName,
@@ -612,13 +877,16 @@ func RunPersistentAgent(
 			Ticket:    encodedTicket,
 			ExpiresAt: expMs,
 		}
-		revoked, sessionErr := runSingleAgentControlSession(ctx, conn, epKey, ticket.Gateway, ctrlExpectedPin, reg, serveStream)
+		revoked, sessionErr := runSingleAgentControlSession(ctx, conn, epKey, ticket.Gateway, ctrlExpectedPin, reg, !useCompat, serveStream)
 		_ = conn.Close()
 		if revoked {
 			if onRevoke != nil {
 				onRevoke()
 			}
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if sessionErr == nil {
 			backoff = time.Second
@@ -627,7 +895,7 @@ func RunPersistentAgent(
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(backoff):
-			if backoff < 8*time.Second {
+			if backoff < 10*time.Second {
 				backoff *= 2
 			}
 		}
@@ -641,24 +909,29 @@ func runSingleAgentControlSession(
 	gatewayURL string,
 	ctrlExpectedPin string,
 	reg AgentRegistration,
+	withChallenge bool,
 	serveStream func(context.Context, net.Conn) error,
 ) (revoked bool, err error) {
 	enc := json.NewEncoder(conn)
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 64*1024), 512*1024)
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if !sc.Scan() {
-		return false, errors.New("missing gateway challenge")
-	}
-	var challenge AgentControlMsg
-	if json.Unmarshal(sc.Bytes(), &challenge) != nil || challenge.Type != "challenge" || len(challenge.StreamID) != 64 {
-		return false, errors.New("invalid gateway challenge")
-	}
 	ticket, e := ParseAndVerifyJoinTicket(reg.Ticket, false)
 	if e != nil {
 		return false, e
 	}
-	reg.ProofSig = hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte("mtagent-v1|"+ticket.CtrlPub+"|"+reg.NodeID+"|"+ticket.Sig+"|"+challenge.StreamID)))
+	if withChallenge {
+		if !sc.Scan() {
+			return false, errors.New("missing gateway challenge")
+		}
+		var challenge AgentControlMsg
+		if json.Unmarshal(sc.Bytes(), &challenge) != nil || challenge.Type != "challenge" || len(challenge.StreamID) != 64 {
+			return false, errors.New("invalid gateway challenge")
+		}
+		reg.ProofSig = hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte("mtagent-v1|"+ticket.CtrlPub+"|"+reg.NodeID+"|"+ticket.Sig+"|"+challenge.StreamID)))
+	} else {
+		reg.ProofSig = hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte("mpagent-v1|"+ticket.CtrlPub+"|"+reg.NodeID+"|"+ticket.Sig)))
+	}
 	if e = enc.Encode(reg); e != nil {
 		return false, e
 	}
@@ -671,7 +944,7 @@ func runSingleAgentControlSession(
 		return false, uErr
 	}
 	if ack.Error != "" {
-		if strings.Contains(ack.Error, "expired") || strings.Contains(ack.Error, "failed") {
+		if strings.Contains(ack.Error, "expired") || strings.Contains(ack.Error, "failed") || strings.Contains(ack.Error, "revoked") {
 			return true, errors.New(ack.Error)
 		}
 		return false, errors.New(ack.Error)
@@ -679,15 +952,18 @@ func runSingleAgentControlSession(
 
 	done := make(chan struct{})
 	defer close(done)
-
-	// Heartbeat goroutine (20s ping) + context cancellation watcher
 	var writeMu sync.Mutex
+
 	go func() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(400 * time.Millisecond))
+				_ = enc.Encode(AgentControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
+				writeMu.Unlock()
 				_ = conn.Close()
 				return
 			case <-done:
@@ -706,11 +982,11 @@ func runSingleAgentControlSession(
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(50 * time.Second))
 		if !sc.Scan() {
-			return false, sc.Err()
+			return false, errors.New("control channel EOF")
 		}
 		var msg AgentControlMsg
-		if uErr := json.Unmarshal(sc.Bytes(), &msg); uErr != nil {
-			return false, uErr
+		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+			return false, err
 		}
 		switch msg.Type {
 		case "revoke":
@@ -725,9 +1001,11 @@ func runSingleAgentControlSession(
 			go func(sid string) {
 				defer func() { <-streams }()
 				dCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-				rawStream, dErr := dialUpgradeWithHeaders(dCtx, gatewayURL, "/v2/bridge", "magterm-bridge", map[string]string{
-					"X-Magterm-Role":   "endpoint",
-					"X-Magterm-Stream": sid,
+				rawStream, dErr := dialUpgradeWithHeaders(dCtx, gatewayURL, "/v2/bridge", "magpiper-bridge", map[string]string{
+					"X-Magterm-Role":    "endpoint",
+					"X-Magterm-Stream":  sid,
+					"X-Magpiper-Role":   "endpoint",
+					"X-Magpiper-Stream": sid,
 				})
 				cancel()
 				if dErr != nil {
@@ -751,11 +1029,13 @@ func runSingleAgentControlSession(
 	}
 }
 
-// RunUniversalAgent connects an Endpoint using a universal P-256 + token-bound JoinTicket.
+// RunUniversalAgent connects an Endpoint using a universal P-256 identity + either
+// dual-compatible mpagent-v1 proof (when epPubHex != "") or legacy sh_ token proof.
 func RunUniversalAgent(
 	ctx context.Context,
 	nodeID string,
-	tokenHex string,
+	epPubHex string,
+	proofOrTokenHex string,
 	selfTLS Identity,
 	ctrlExpectedFP string,
 	encodedTicket string,
@@ -767,13 +1047,18 @@ func RunUniversalAgent(
 	if err != nil {
 		return err
 	}
+	useCompat := epPubHex != ""
+	proto := "magterm-agent"
+	if useCompat {
+		proto = "magpiper-agent"
+	}
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, dErr := dialUpgradeWithHeaders(dialCtx, ticket.Gateway, "/v2/agent", "magterm-agent", nil)
+		conn, dErr := dialUpgradeWithHeaders(dialCtx, ticket.Gateway, "/v2/agent", proto, nil)
 		cancel()
 		if dErr != nil {
 			select {
@@ -790,9 +1075,11 @@ func RunUniversalAgent(
 		sc := bufio.NewScanner(conn)
 		sc.Buffer(make([]byte, 64*1024), 512*1024)
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		if !sc.Scan() {
-			_ = conn.Close()
-			continue
+		if !useCompat {
+			if !sc.Scan() {
+				_ = conn.Close()
+				continue
+			}
 		}
 		reg := AgentRegistration{
 			NodeID:   nodeID,
@@ -801,8 +1088,9 @@ func RunUniversalAgent(
 			OS:       osName,
 			Arch:     archName,
 			Mode:     ticket.Mode,
+			EPPubHex: epPubHex,
 			Ticket:   encodedTicket,
-			ProofSig: tokenHex,
+			ProofSig: proofOrTokenHex,
 		}
 		_ = enc.Encode(reg)
 		if !sc.Scan() {
@@ -813,7 +1101,7 @@ func RunUniversalAgent(
 		var ack AgentControlMsg
 		if json.Unmarshal(sc.Bytes(), &ack) != nil || ack.Error != "" {
 			_ = conn.Close()
-			if strings.Contains(ack.Error, "invalid") || strings.Contains(ack.Error, "expired") {
+			if strings.Contains(ack.Error, "invalid") || strings.Contains(ack.Error, "expired") || strings.Contains(ack.Error, "revoked") {
 				if onRevoke != nil {
 					onRevoke()
 				}
@@ -831,6 +1119,10 @@ func RunUniversalAgent(
 			for {
 				select {
 				case <-ctx.Done():
+					writeMu.Lock()
+					_ = conn.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+					_ = enc.Encode(AgentControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
+					writeMu.Unlock()
 					_ = conn.Close()
 					return
 				case <-done:
@@ -861,9 +1153,11 @@ func RunUniversalAgent(
 			if msg.Type == "open_stream" {
 				go func(sid string) {
 					dCtx, c := context.WithTimeout(ctx, 12*time.Second)
-					rawStream, err := dialUpgradeWithHeaders(dCtx, ticket.Gateway, "/v2/bridge", "magterm-bridge", map[string]string{
-						"X-Magterm-Role":   "endpoint",
-						"X-Magterm-Stream": sid,
+					rawStream, err := dialUpgradeWithHeaders(dCtx, ticket.Gateway, "/v2/bridge", "magpiper-bridge", map[string]string{
+						"X-Magterm-Role":    "endpoint",
+						"X-Magterm-Stream":  sid,
+						"X-Magpiper-Role":   "endpoint",
+						"X-Magpiper-Stream": sid,
 					})
 					c()
 					if err != nil {

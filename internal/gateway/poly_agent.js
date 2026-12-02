@@ -62,7 +62,7 @@ async function handleTool(t,a){
  return{text:[...JOBS.values()].map(x=>"id="+x.id+" state="+x.state).join("\n")||"no jobs"};
 }
 function serveStream(sid){
- dialUpgrade(CFG.gw,"/v2/bridge","magterm-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid}).then(([raw,rest])=>{
+ dialUpgrade(CFG.gw,"/v2/bridge","magpiper-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid,"X-Magpiper-Role":"endpoint","X-Magpiper-Stream":sid}).then(([raw,rest])=>{
   const dup=new stream.Duplex({read(){},write(c,e,cb){raw.write(c,e,cb);},final(cb){raw.end(cb);},destroy(err,cb){raw.destroy(err);cb(err);}});
   if(rest&&rest.length)dup.push(rest);
   raw.on("data",d=>dup.push(d));raw.on("end",()=>dup.push(null));raw.on("error",e=>dup.destroy(e));
@@ -94,8 +94,10 @@ function serveStream(sid){
 (async()=>{
  while(true){
   try{
-   const[s,rest]=await dialUpgrade(CFG.gw,"/v2/agent","magterm-agent",{});
-   let buf=rest.toString(),stage=0;
+   const compat=Boolean(CFG.ep);
+   const[s,rest]=await dialUpgrade(CFG.gw,"/v2/agent",compat?"magpiper-agent":"magterm-agent",{});
+   let buf=rest.toString(),stage=compat?1:0;
+   if(compat)s.write(JSON.stringify({node_id:CFG.id,name:CFG.n,hostname:os.hostname(),os:process.platform,arch:process.arch,ep_pub:CFG.ep,ticket:CFG.t,proof_sig:CFG.k})+"\n");
    const hb=setInterval(()=>{try{s.write('{"type":"ping"}\n');}catch{}},20000);
    await new Promise((res)=>{
     const proc=()=>{

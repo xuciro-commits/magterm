@@ -8,7 +8,7 @@ let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], sshHosts = 
 const sudoRequests = new Set();
 let sudoTarget = null;
 let clientsCache = [], tunnels = [], locals = [];
-let connectionAbort = null, connectionSeen = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
+let connectionAbort = null, connectionSeen = 0, lastRelaySeq = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
 let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
 let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
@@ -1962,6 +1962,7 @@ function startConnectionEvents(){
           if(!tunnelStale){tunnels=snap.tunnels;tunnelAvailable=snap.available;}
           if(!localStale)locals=snap.locals;
           observations=snap.observations||{}; protocols=snap.protocols||{};
+          if(snap.relay_seq&&snap.relay_seq!==lastRelaySeq){const prev=lastRelaySeq;lastRelaySeq=snap.relay_seq;if(prev!==0)refreshNodes().catch(()=>{});}
           document.dispatchEvent(new CustomEvent("magterm:connection-snapshot",{detail:snap}));
           paintConnections();
         }

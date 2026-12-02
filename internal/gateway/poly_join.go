@@ -23,12 +23,17 @@ func zlibBase64(src string) string {
 }
 
 func buildPolyJoinScripts(jb JoinBundle, relayURL, encodedBundle string) map[string]string {
+	sig := jb.ProofSig
+	if sig == "" {
+		sig = jb.Token
+	}
 	cfgRaw, _ := json.Marshal(map[string]string{
 		"gw": relayURL,
 		"n":  jb.Name,
 		"id": jb.NodeID,
+		"ep": jb.EPPub,
 		"t":  jb.Ticket,
-		"k":  jb.Token,
+		"k":  sig,
 		"cp": jb.CtrlPEM,
 		"cf": jb.CtrlFP,
 		"ec": jb.CertPEM,

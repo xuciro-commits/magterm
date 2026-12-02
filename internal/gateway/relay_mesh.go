@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -25,14 +25,16 @@ import (
 const JoinBundlePrefix = "mtjoin1_"
 
 type JoinBundle struct {
-	Name    string `json:"n"`
-	NodeID  string `json:"id"`
-	Ticket  string `json:"t"`
-	Token   string `json:"k"`
-	CtrlPEM string `json:"cp"`
-	CtrlFP  string `json:"cf"`
-	CertPEM string `json:"ec"`
-	KeyPEM  string `json:"ek"`
+	Name     string `json:"n"`
+	NodeID   string `json:"id"`
+	Ticket   string `json:"t"`
+	EPPub    string `json:"ep,omitempty"`
+	ProofSig string `json:"ps,omitempty"`
+	Token    string `json:"k,omitempty"`
+	CtrlPEM  string `json:"cp"`
+	CtrlFP   string `json:"cf"`
+	CertPEM  string `json:"ec"`
+	KeyPEM   string `json:"ek"`
 }
 
 func EncodeJoinBundle(b JoinBundle) string {
@@ -53,15 +55,28 @@ func DecodeJoinBundle(raw string) (JoinBundle, relay.Identity, relay.JoinTicket,
 	if err := json.Unmarshal(b, &jb); err != nil {
 		return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("接入凭证格式无效")
 	}
-	tokBytes, err := hex.DecodeString(jb.Token)
-	if err != nil || len(tokBytes) != 32 {
-		return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("端点令牌无效")
-	}
-	sum := sha256.Sum256(tokBytes)
-	wantPub := "sh_" + hex.EncodeToString(sum[:])
 	ticket, err := relay.ParseAndVerifyJoinTicket(jb.Ticket, false)
-	if err != nil || ticket.EndpointPub != wantPub || jb.NodeID != "nd_"+wantPub[3:19] {
-		return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("接入签名校验失败")
+	if err != nil {
+		return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("接入票据校验失败")
+	}
+	if jb.EPPub != "" {
+		epBytes, e1 := hex.DecodeString(jb.EPPub)
+		sigBytes, e2 := hex.DecodeString(jb.ProofSig)
+		wantID, e3 := relay.NodeIDFromPublicKey(epBytes)
+		msg := []byte("mpagent-v1|" + ticket.CtrlPub + "|" + jb.NodeID + "|" + ticket.Sig)
+		if e1 != nil || e2 != nil || e3 != nil || jb.NodeID != wantID || len(sigBytes) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(epBytes), msg, sigBytes) {
+			return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("端点身份签名校验失败")
+		}
+	} else {
+		tokBytes, err := hex.DecodeString(jb.Token)
+		if err != nil || len(tokBytes) != 32 {
+			return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("端点令牌无效")
+		}
+		sum := sha256.Sum256(tokBytes)
+		wantPub := "sh_" + hex.EncodeToString(sum[:])
+		if ticket.EndpointPub != wantPub || jb.NodeID != "nd_"+wantPub[3:19] {
+			return JoinBundle{}, relay.Identity{}, relay.JoinTicket{}, errors.New("接入签名校验失败")
+		}
 	}
 	epTLS, err := relay.IdentityFromPEM([]byte(jb.CertPEM), []byte(jb.KeyPEM))
 	if err != nil || !strings.HasPrefix(jb.CtrlFP, "fp_") {
@@ -126,8 +141,7 @@ type notifyCloseConn struct {
 
 func (c *notifyCloseConn) Close() error {
 	err := c.Conn.Close()
-	tc := &c.once
-	tc.Do(func() {
+	c.once.Do(func() {
 		select {
 		case <-c.closed:
 		default:
@@ -153,7 +167,11 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 	ensureRemoteWorkspace(store)
 	host, _ := os.Hostname()
 	handler := Server{Store: store, AdminToken: "e2ee", AllowRemote: true}.Handler()
-	return relay.RunUniversalAgent(ctx, jb.NodeID, jb.Token, epTLS, jb.CtrlFP, jb.Ticket, jb.Name, host, runtime.GOOS, runtime.GOARCH, func(sctx context.Context, conn net.Conn) error {
+	proofOrTok := jb.ProofSig
+	if proofOrTok == "" {
+		proofOrTok = jb.Token
+	}
+	return relay.RunUniversalAgent(ctx, jb.NodeID, jb.EPPub, proofOrTok, epTLS, jb.CtrlFP, jb.Ticket, jb.Name, host, runtime.GOOS, runtime.GOARCH, func(sctx context.Context, conn net.Conn) error {
 		ln := &singleConnListener{conn: conn, done: make(chan struct{})}
 		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 		go func() {
@@ -223,23 +241,22 @@ func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, de
 	}
 	ctrlPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ctrlTLS.Cert.Certificate[0]}))
 
-	tokRaw := make([]byte, 32)
-	if _, err := rand.Read(tokRaw); err != nil {
+	epKey, err := relay.LoadOrCreateFabricKey("")
+	if err != nil {
 		return nil, err
 	}
-	tokHex := hex.EncodeToString(tokRaw)
-	sum := sha256.Sum256(tokRaw)
-	epPubHash := "sh_" + hex.EncodeToString(sum[:])
-	nodeID := "nd_" + epPubHash[3:19]
+	nodeID := epKey.NodeID
 
 	certPEM, keyPEM, epFP, _, err := relay.GenerateP256PEM("magterm-endpoint-" + nodeID)
 	if err != nil {
 		return nil, err
 	}
-	ticket, _, err := relay.SignJoinTicket(ctrlKey, normRelay, "", "owned", epPubHash, 0, 365*24*time.Hour)
+	ticket, ticketObj, err := relay.SignCompatJoinTicket(ctrlKey, normRelay, "", "owned", 0, 365*24*time.Hour)
 	if err != nil {
 		return nil, err
 	}
+	proofSig := hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte("mpagent-v1|"+ctrlKey.PubHex+"|"+nodeID+"|"+ticketObj.Sig)))
+
 	node, err := s.Store.AddNode(p, engine.NodeCreate{
 		Name:        name,
 		Label:       label,
@@ -253,14 +270,15 @@ func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, de
 		return nil, err
 	}
 	jb := JoinBundle{
-		Name:    node.Name,
-		NodeID:  nodeID,
-		Ticket:  ticket,
-		Token:   tokHex,
-		CtrlPEM: ctrlPEM,
-		CtrlFP:  ctrlTLS.Fingerprint,
-		CertPEM: string(certPEM),
-		KeyPEM:  string(keyPEM),
+		Name:     node.Name,
+		NodeID:   nodeID,
+		Ticket:   ticket,
+		EPPub:    epKey.PubHex,
+		ProofSig: proofSig,
+		CtrlPEM:  ctrlPEM,
+		CtrlFP:   ctrlTLS.Fingerprint,
+		CertPEM:  string(certPEM),
+		KeyPEM:   string(keyPEM),
 	}
 	bundle := EncodeJoinBundle(jb)
 	out := map[string]any{

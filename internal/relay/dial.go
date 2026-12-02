@@ -104,3 +104,13 @@ func dialUpgradeWithHeaders(ctx context.Context, relayURL, subPath, upgradeProto
 	}
 	return rawConn, nil
 }
+
+// DialRendezvous connects outbound to /v1/rendezvous with dual magterm/magpiper headers.
+func DialRendezvous(ctx context.Context, relayURL, sessionID, role string) (net.Conn, error) {
+	return dialUpgradeWithHeaders(ctx, relayURL, "/v1/rendezvous", "magpiper-relay", map[string]string{
+		"X-Magterm-Session":  sessionID,
+		"X-Magterm-Role":     role,
+		"X-Magpiper-Session": sessionID,
+		"X-Magpiper-Role":    role,
+	})
+}
