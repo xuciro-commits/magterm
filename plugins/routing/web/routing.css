@@ -70,3 +70,30 @@
 @media(prefers-reduced-motion:reduce){.rt-sky .pkt.held{animation:none}.rt-node{transition:none}}
 
 .rt-flier .wing use,.rt-flier .tern-tail use,.rt-flier .tern-body use{fill:currentColor}
+
+.rt-ledger{display:grid;gap:10px;min-width:0}
+.rt-activity-group{border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden}
+.rt-accordion-head{display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;list-style:none;min-width:0}
+.rt-accordion-head::-webkit-details-marker{display:none}
+.rt-accordion-head::before{content:"›";display:block;flex:none;color:var(--muted);font-size:18px;line-height:1;transition:transform .15s}
+details[open]>.rt-accordion-head::before{transform:rotate(90deg)}
+.rt-group-title,.rt-command-title{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:550}
+.rt-group-title{font-size:13px}
+.rt-command-title{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:500}
+.rt-group-body{padding:0 10px 10px;display:grid;gap:5px}
+.rt-command{border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.rt-command-body{padding:10px 12px;border-top:1px solid var(--line);display:grid;gap:8px;min-width:0}
+.rt-command-status,.rt-meta{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.rt-command-status{flex:none}
+.rt-command-status.ok{color:var(--green)}
+.rt-command-status.bad{color:var(--red)}
+.rt-tabs{display:flex;gap:5px;flex-wrap:wrap}
+.rt-tabs button{font-size:12px;padding:5px 9px}
+.rt-tabs .rt-tab-active{background:var(--fg);color:var(--card)}
+.rt-tab-body{display:grid;gap:7px;min-width:0}
+.rt-payload{font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card-2);color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;margin:0;user-select:text}
+.rt-invocation{border:1px solid var(--line);border-radius:7px;min-width:0}
+.rt-invocation .rt-accordion-head{font-size:12px;justify-content:space-between}
+.rt-invocation .rt-accordion-head>span:first-of-type{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rt-call-select{max-width:100%;min-width:0}
+@media(max-width:650px){.rt-accordion-head{flex-wrap:wrap}.rt-group-title,.rt-command-title{min-width:50%}.rt-command-status{flex:none}.rt-meta{font-size:10px}}

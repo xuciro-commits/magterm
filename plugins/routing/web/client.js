@@ -179,7 +179,7 @@ magterm.plugin("routing", ctx => {
     else if(r.routed&&!r.ended)hold(r);
   }
   function render(rows){
-    const recent=rows.slice().reverse(), next=new Map(rows.map(r=>[key(r),r]));
+    const next=new Map(rows.map(r=>[key(r),r]));
     const previousForRender = previous;
     previous = next;
     cards(rows);drawWires();
@@ -198,19 +198,207 @@ magterm.plugin("routing", ctx => {
     for(const r of rows)if(!r.ended&&arrivals.get(key(r))==="terminal")hold(r);
     for(const [k] of arrivals)if(!next.has(k))arrivals.delete(k);
     previous=next;
-    const lk=JSON.stringify(recent.slice(0,50));if(lk===ledgerKey)return;ledgerKey=lk;
-    ledger.replaceChildren(...recent.slice(0,50).map(r=>{
-      const right=el("div","rt-result "+(r.phase==="failed"?"bad":r.ended?"ok":"pending"),status(r));
-      if(r.ended)right.append(el("small","",(r.ended-r.started)+" ms"));
-      const n=row(r.actor+"  →  "+(r.routed?[...(r.hops||[]),r.node].join(" → "):"网关"),r.tool+" · "+new Date(r.started).toLocaleTimeString("zh-CN"),right);
-      return n;
-    }));
-    if(!recent.length)ledger.append(row("还没有路由记录","从任意已接入智能体发起 exec、session 或 io 调用后，这里会显示真实记录。"));
+  }
+  // Handle identity is exact; activity grouping is a display heuristic only.
+  let activitySeeded=false;
+  const openKeys=new Set(), tabs=new Map(), selectedCalls=new Map(), detailsCache=new Map(), outputCache=new Map(), outputFlights=new Map(), liveReaders=new Map();
+  const groupKey=(actor,node,handle)=>JSON.stringify([actor,node,handle]);
+  const fmt=ms=>ms<1000?Math.max(0,ms)+" ms":(ms/1000).toFixed(1)+" 秒";
+  const when=ts=>new Date(ts).toLocaleTimeString("zh-CN");
+  function activityGroups(data){
+    const all=new Map();
+    for(const j of data.jobs){
+      const k=groupKey(j.actor,j.node,j.id);
+      all.set(k,{key:k,actor:j.actor,node:j.node,handle:j.id,job:j,command:j.command,cwd:j.cwd,started:j.created,calls:[]});
+    }
+    for(const r of data.calls){
+      const k=groupKey(r.actor,r.node,r.handle||"call:"+key(r));
+      let c=all.get(k);
+      if(!c){c={key:k,actor:r.actor,node:r.node,handle:r.handle,command:"",cwd:"",started:r.started,calls:[]};all.set(k,c);}
+      c.calls.push(r);c.started=Math.min(c.started,r.started);
+      if(!c.command&&r.command)c.command=r.command;
+      if(!c.cwd&&r.cwd)c.cwd=r.cwd;
+    }
+    const buckets=new Map();
+    for(const c of all.values()){
+      c.calls.sort((a,b)=>a.started-b.started||a.id-b.id);
+      c.last=Math.max(c.job?.updated||c.started,...c.calls.map(r=>r.ended||r.started));
+      const k=JSON.stringify([c.actor,c.node,c.cwd||""]);
+      if(!buckets.has(k))buckets.set(k,[]);
+      buckets.get(k).push(c);
+    }
+    const groups=[];
+    for(const items of buckets.values()){
+      items.sort((a,b)=>a.started-b.started);
+      let g;
+      for(const c of items){
+        if(!g||c.started-g.last>300000){g={key:"group:"+c.key,actor:c.actor,node:c.node,cwd:c.cwd,started:c.started,last:c.last,items:[]};groups.push(g);}
+        g.items.push(c);g.last=Math.max(g.last,c.last);
+      }
+    }
+    return groups.sort((a,b)=>Number(b.items.some(isActive))-Number(a.items.some(isActive))||b.last-a.last);
+  }
+  function isActive(c){return c.job?["starting","running","waiting_for_human"].includes(c.job.state):c.calls.some(r=>!r.ended);}
+  function taskStatus(c){
+    if(c.job){
+      if(c.job.persistent&&isActive(c))return "会话在线";
+      return ({starting:"启动中",running:"后台运行中",waiting_for_human:"等待输入",succeeded:"已完成",failed:"失败",cancelled:"已取消",lost:"已失联"}[c.job.state]||c.job.state)+(c.job.exit!==undefined?" · Exit "+c.job.exit:"");
+    }
+    if(isActive(c))return "调用等待中";
+    const last=c.calls.at(-1);
+    if(last?.return_state==="running"||last?.return_state==="starting")return "上次返回时仍在运行 · 远端状态待续读";
+    if(last?.return_state==="waiting_for_human")return "上次返回时等待输入";
+    if(last?.return_state==="succeeded")return "已返回成功"+(last.exit_code!==undefined?" · Exit "+last.exit_code:"");
+    if(last?.phase==="failed"||last?.return_state==="failed")return "调用失败";
+    if(last?.return_state==="cancelled")return "已取消";
+    return "调用已返回 · 任务状态未同步";
+  }
+  function accordion(k,cls,header){
+    const d=el("details",cls);d.dataset.key=k;d.open=openKeys.has(k);
+    const head=el("summary","rt-accordion-head");head.append(...header);d.append(head);
+    d.addEventListener("toggle",()=>{if(!d.isConnected)return;if(d.open)openKeys.add(k);else openKeys.delete(k);});
+    return d;
+  }
+  function callLabel(r,c){
+    if(!r.ended)return status(r);
+    if(r.phase==="failed"&&r.exit_code===undefined)return "调用失败"+(r.return_state==="running"?" · 任务仍运行":"");
+    if(r.return_state==="running"||r.return_state==="starting")return (r.tool==="io"?"续读返回":"让出")+" · 任务继续";
+    if(r.tool==="io")return "续读返回";
+    if(r.exit_code!==undefined)return "Exit "+r.exit_code;
+    return "调用已返回";
+  }
+  function pre(value){return el("pre","rt-payload",value||"（无文本内容）");}
+  async function loadCall(r){
+    const k=key(r)+":"+String(r.ended||0);
+    if(detailsCache.has(k))return detailsCache.get(k);
+    const v=await ctx.api("/plugins/routing/calls/"+r.id+"?started="+r.started);
+    if(detailsCache.size>=256)detailsCache.delete(detailsCache.keys().next().value);
+    detailsCache.set(k,v);return v;
+  }
+  async function loadOutput(c,more=false){
+    if(outputFlights.has(c.key))return outputFlights.get(c.key);
+    const promise=(async()=>{
+      let v=more?outputCache.get(c.key):null;
+      if(!v)v={stdout:"",stderr:"",cursor:0,more:false};
+      const query=new URLSearchParams({cursor:String(v.cursor),actor:c.actor,node:c.node});
+      const res=await ctx.api("/plugins/routing/output/"+encodeURIComponent(c.handle)+"?"+query);
+      const cap=512*1024;
+      v={stdout:v.stdout+(res.stdout||""),stderr:v.stderr+(res.stderr||""),cursor:res.next_cursor,more:res.more,capped:v.capped};
+      if(v.stdout.length+v.stderr.length>cap){v.capped=true;v.stdout=v.stdout.slice(-cap/2);v.stderr=v.stderr.slice(-cap/2);}
+      if(!outputCache.has(c.key)&&outputCache.size>=20)outputCache.delete(outputCache.keys().next().value);
+      outputCache.set(c.key,v);return v;
+    })().finally(()=>outputFlights.delete(c.key));
+    outputFlights.set(c.key,promise);return promise;
+  }
+  function refreshVisibleOutputs(){
+    for(const [k,reader] of liveReaders){
+      if(!reader.card.isConnected||!reader.card.open||tabs.get(k)&&tabs.get(k)!=="output"){liveReaders.delete(k);continue;}
+      if(!reader.card.closest(".rt-activity-group")?.open||!shown()||reader.busy||Date.now()-reader.last<1000)continue;
+      reader.busy=true;reader.last=Date.now();
+      reader.refresh().catch(()=>{}).finally(()=>reader.busy=false);
+    }
+  }
+  function commandCard(c){
+    const state=taskStatus(c), duration=c.job?fmt((isActive(c)?Date.now():c.job.updated)-c.job.created):"";
+    const title=el("span","rt-command-title",c.command||(c.job?.persistent?"交互会话":c.calls[0]?.tool||"执行任务"));
+    const right=el("span","rt-command-status "+(isActive(c)?"pending":c.job?.state==="succeeded"?"ok":c.job?.state==="failed"||c.calls.at(-1)?.phase==="failed"?"bad":"pending"),state+(duration?" · "+duration:""));
+    const d=accordion(c.key,"rt-command",[title,right]);
+    if(c.job&&isActive(c)){right.dataset.runningSince=String(c.job.created);right.dataset.state=state;}
+    const content=el("div","rt-command-body");d.append(content);
+    let revision=0;
+    async function show(){
+      const token=++revision;
+      liveReaders.delete(c.key);
+      if(!d.open)return;
+      const tab=tabs.get(c.key)||"output";
+      const current=selectedCalls.get(c.key);
+      const r=c.calls.find(x=>key(x)===current)||c.calls.find(x=>x.tool==="exec"||x.tool==="session")||c.calls[0];
+      const header=el("div","rt-meta",[(c.cwd||"工作目录未提供"),c.handle?"ID "+c.handle:"无执行 ID",c.job?"任务耗时 "+duration:""].filter(Boolean).join(" · "));
+      const strip=el("div","rt-tabs");
+      for(const [id,label] of [["output","终端输出"],["request","发送请求"],["response","返回结果"],["calls","底层调用"]]){
+        const b=el("button","secondary"+(tab===id?" rt-tab-active":""),label);b.type="button";b.onclick=()=>{tabs.set(c.key,id);show()};strip.append(b);
+      }
+      const body=el("div","rt-tab-body");content.replaceChildren(header,strip,body);
+      try {
+        if(tab==="output"&&c.job&&!c.job.id.startsWith("mcpjob-")){
+          const stdout=pre(""),stderr=pre(""),ctrl=el("div","rt-tabs"),note=el("p","rt-note");
+          body.replaceChildren(el("small","rt-meta","stdout"),stdout,el("small","rt-meta","stderr"),stderr,ctrl,note);
+          const refresh=el("button","secondary","刷新输出"),next=el("button","secondary","读取更多");ctrl.append(refresh,next);
+          const render=async(append=true)=>{
+            const v=await loadOutput(c,append);
+            if(token!==revision||!d.isConnected)return;
+            const patch=(n,text)=>{const value=text||"（无文本内容）";if(n.textContent!==value){const bottom=n.scrollTop+n.clientHeight>=n.scrollHeight-8;n.textContent=value;if(bottom)n.scrollTop=n.scrollHeight;}};
+            patch(stdout,v.stdout);patch(stderr,v.stderr);
+            next.hidden=!v.more;
+            note.hidden=!v.capped;note.textContent="界面仅保留最近 512 KB；原始任务日志不受影响。";
+          };
+          refresh.onclick=next.onclick=()=>render().catch(e=>{note.hidden=false;note.textContent=e.message;});
+          await render();
+          if(token===revision&&isActive(c)&&d.isConnected)liveReaders.set(c.key,{card:d,refresh:render,last:Date.now(),busy:false});
+          return;
+        }
+        if(tab==="calls"){
+          if(!c.calls.length){body.append(el("p","rt-note","历史任务：本次网关运行期间没有调用明细。"));return;}
+          for(const r of c.calls){
+            const k="call:"+key(r);
+            const item=accordion(k,"rt-invocation",[el("span","",r.tool+(r.command?" · "+r.command:"")+" · "+when(r.started)),el("span","rt-meta",callLabel(r,c)+" · "+(r.ended?fmt(r.ended-r.started):"等待中"))]);
+            const detail=el("div","rt-command-body");
+            item.append(detail);
+            const expand=async()=>{
+              if(!item.open)return;
+              const timing=el("p","rt-meta","选择节点 "+(r.routed_at?fmt(r.routed_at-r.started):"未选择")+" · 调用总耗时 "+(r.ended?fmt(r.ended-r.started):"等待中")+" · 节点选择后 "+(r.ended&&r.routed_at?fmt(r.ended-r.routed_at):"—")+"（含执行与等待） · 本地等待 "+(r.waited_ms!==undefined?fmt(r.waited_ms):"未单独测量"));
+              detail.replaceChildren(timing);
+              if(!r.routed){detail.append(el("p","rt-note","未授权或未选择节点；没有请求内容。"));return;}
+              try{const v=await loadCall(r);if(!item.isConnected)return;detail.append(el("small","rt-meta","发送请求"),pre(JSON.stringify(v.request||{},null,2)),el("small","rt-meta","返回结果"),pre(v.response),...(v.response_truncated?[el("p","rt-note","返回预览已截断；终端原始日志另见输出。")]:[]));}
+              catch(e){detail.append(el("p","rt-note","调用明细不可用："+e.message));}
+            };
+            item.addEventListener("toggle",expand);body.append(item);if(item.open)expand();
+          }
+          return;
+        }
+        if(c.calls.length>1){
+          const select=el("select","rt-call-select");
+          for(const x of c.calls){const option=el("option","",x.tool+" · "+when(x.started)+" · "+callLabel(x,c));option.value=key(x);select.append(option);}
+          select.value=r?key(r):"";select.onchange=()=>{selectedCalls.set(c.key,select.value);show()};body.append(select);
+        }
+        if(!r){body.append(el("p","rt-note","历史任务没有本次调用明细。"));return;}
+        if(!r.routed){body.append(el("p","rt-note","未选择节点；请求未记录。"));return;}
+        const v=await loadCall(r);if(token!==revision||!d.isConnected)return;
+        if(tab==="request")body.append(pre(JSON.stringify(v.request||{},null,2)));
+        else {if(tab==="output")body.append(el("p","rt-note","远端或 RPC 调用：显示已返回的文本预览，不代表完整终端日志。"));body.append(pre(v.response));if(v.response_truncated)body.append(el("p","rt-note","响应预览已截断（16 KB）。"));}
+      }catch(e){if(token===revision)body.append(el("p","rt-note","读取失败："+e.message));}
+    }
+    d.addEventListener("toggle",show);
+    if(d.open)queueMicrotask(show);
+    return d;
+  }
+  function renderActivity(data){
+    for(const n of ledger.querySelectorAll("[data-running-since]"))n.textContent=n.dataset.state+" · "+fmt(Date.now()-Number(n.dataset.runningSince));
+    const groups=activityGroups(data);
+    if(!activitySeeded&&groups.length){openKeys.add(groups[0].key);activitySeeded=true;}
+    const lk=JSON.stringify(data);
+    if(lk===ledgerKey){refreshVisibleOutputs();return;}
+    ledgerKey=lk;
+    // Preserve the user's disclosure state and selected tabs across snapshots.
+    for(const d of ledger.querySelectorAll("details[data-key]")){if(d.open)openKeys.add(d.dataset.key);else openKeys.delete(d.dataset.key);}
+    const existing=new Map([...ledger.children].map(n=>[n.dataset.key,n]));
+    const next=[];
+    for(const g of groups.slice(0,60)){
+      const signature=JSON.stringify(g),old=existing.get(g.key);
+      if(old?._signature===signature){next.push(old);continue;}
+      const ghead=el("span","rt-group-title",g.actor+" → "+g.node+(g.cwd?" · "+g.cwd:""));
+      const info=el("span","rt-meta",g.items.length+" 个执行实例 · "+g.items.filter(isActive).length+" 运行中 · "+when(g.started));
+      const d=accordion(g.key,"rt-activity-group",[ghead,info]);d._signature=signature;
+      const body=el("div","rt-group-body");for(const c of g.items.slice().reverse())body.append(commandCard(c));d.append(body);next.push(d);
+    }
+    if(!next.length)next.push(row("还没有执行记录","从任意已接入 AI 发起调用后显示真实执行记录。"));
+    ledger.replaceChildren(...next);
+    refreshVisibleOutputs();
   }
   async function poll(g){
     if(!shown()||busy===g||g!==generation)return;
     busy=g;
-    try{const rows=await ctx.api("/plugins/routing/trace");if(g!==generation||!shown())return;render(rows);indicator.textContent="● 实时";indicator.className="rt-live";}
+    try{const data=await ctx.api("/plugins/routing/activity");if(g!==generation||!shown())return;render(data.calls);renderActivity(data);indicator.textContent="● 实时";indicator.className="rt-live";}
     catch(e){if(g===generation){indicator.textContent="连接异常";indicator.className="rt-live bad";summary.textContent=e.message;}}
     finally{if(busy===g)busy=0;if(g===generation&&shown())timer=setTimeout(()=>poll(g),500);}
   }
@@ -228,15 +416,15 @@ magterm.plugin("routing", ctx => {
   document.addEventListener("magterm:connection-snapshot",onConnections);
   document.addEventListener("visibilitychange",visibility);
   window.addEventListener("resize",resize);
-  ctx.onDispose(()=>{close();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);});
+  ctx.onDispose(()=>{close();detailsCache.clear();outputCache.clear();liveReaders.clear();openKeys.clear();tabs.clear();selectedCalls.clear();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);});
   ctx.slots.add("page",{
     key:"routing",title:"调用走向图",icon:'<path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
     html:`<div class="ag-lead"><span>实时观察智能体与执行终端之间的调用。</span><button class="secondary rt-refresh">刷新</button></div>
       <section class="rt"><div class="rt-head"><strong>每一次调用，都有迹可循</strong><span class="rt-live">等待连接</span></div>
       <div class="rt-summary">正在读取网关调用记录…</div><p class="rt-note rt-delivery">隧道交付：等待统计</p><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>这台电脑</small></div><div class="rt-carriers" hidden></div><div class="rt-gateways" hidden></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
       <div class="rt-foot"><span><i class="rt-legend-dot"></i> 请求　<i class="rt-legend-dot returned"></i> 返回　<i class="rt-legend-dot failed"></i> 失败</span><span class="rt-clock"></span></div></section>
-      <div class="ag-lead"><strong>最近调用</strong><span>仅记录调用元数据，不记录命令、凭证、输入或输出。</span></div><div class="list rt-ledger"></div>
-      <p class="rt-note">飞行按实际选中的逻辑路由展示，并非逐包网络测量。节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期请查看会话页面。</p>`,
+      <div class="ag-lead"><strong>执行记录</strong><span>按 AI、节点和工作目录归组 · 活动间隔 5 分钟 · 非 AI 待办</span></div><div class="rt-ledger"></div><p class="rt-note">命令和文本可能含敏感信息，仅管理员可查看。调用明细仅本次网关运行期间最近 256 条；环境变量、输入流、任意能力参数及非文本响应不记录。历史任务复用原有日志。</p>
+      <p class="rt-note">飞行按实际选中的逻辑路由展示，并非逐包网络测量。节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期见下方执行记录。</p>`,
     mount,open,close
   });
 });

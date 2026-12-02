@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"encoding/json"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
-// RouteTrace records metadata only. Never records command arguments, environment,
-// credentials, stdin or output. IDs are unique for this daemon's lifetime.
+// RouteTrace exposes a metadata-only routing feed. Details are isolated from that feed. IDs are unique for this daemon's lifetime.
+// Payload previews are bounded, memory-only and separate from the metadata feed.
 type RouteTrace struct {
 	mu   sync.Mutex
 	next uint64
@@ -14,22 +17,42 @@ type RouteTrace struct {
 }
 
 type RouteCall struct {
-	ID       uint64   `json:"id"`
-	Actor    string   `json:"actor"`
-	Node     string   `json:"node"`
-	Tool     string   `json:"tool"`
-	Phase    string   `json:"phase"`
-	Routed   bool     `json:"routed"`
-	Hops     []string `json:"hops,omitempty"`
-	Started  int64    `json:"started"`
-	RoutedAt int64    `json:"routed_at,omitempty"`
-	Ended    int64    `json:"ended,omitempty"`
+	ID          uint64   `json:"id"`
+	Actor       string   `json:"actor"`
+	Node        string   `json:"node"`
+	Tool        string   `json:"tool"`
+	Phase       string   `json:"phase"`
+	Routed      bool     `json:"routed"`
+	Hops        []string `json:"hops,omitempty"`
+	Started     int64    `json:"started"`
+	RoutedAt    int64    `json:"routed_at,omitempty"`
+	Ended       int64    `json:"ended,omitempty"`
+	Handle      string   `json:"handle,omitempty"`
+	ReturnState string   `json:"return_state,omitempty"`
+	ExitCode    *int     `json:"exit_code,omitempty"`
+	WaitedMs    *int64   `json:"waited_ms,omitempty"`
+	detail      RouteDetail
 }
 
+func validTraceNode(node string) bool {
+	if node == "local" {
+		return true
+	}
+	parts := strings.Split(node, "/")
+	if len(parts) > 2 {
+		return false
+	}
+	for _, p := range parts {
+		if !validRouteSeg(p) {
+			return false
+		}
+	}
+	return true
+}
 func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if node != "local" && !validName.MatchString(node) {
+	if !validTraceNode(node) {
 		node = "(invalid)"
 	}
 	t.next++
@@ -71,4 +94,140 @@ func (t *RouteTrace) Snapshot() []RouteCall {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]RouteCall{}, t.rows...)
+}
+
+// RouteDetail is available only through the administrator's explicit detail view.
+// Never copies environment, stdin, arbitrary capability arguments or binary payloads.
+type RouteDetail struct {
+	Request           map[string]json.RawMessage `json:"request,omitempty"`
+	Response          string                     `json:"response,omitempty"`
+	ResponseTruncated bool                       `json:"response_truncated,omitempty"`
+}
+
+func tracePreview(v string, limit int) (string, bool) {
+	if len(v) <= limit {
+		return strings.ToValidUTF8(v, "�"), false
+	}
+	n := limit
+	for n > 0 && !utf8.RuneStart(v[n]) {
+		n--
+	}
+	return strings.ToValidUTF8(v[:n], "�"), true
+}
+func (t *RouteTrace) Bind(id uint64, handle string) {
+	if id == 0 || handle == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			t.rows[i].Handle = handle
+			return
+		}
+	}
+}
+func (t *RouteTrace) Request(id uint64, raw json.RawMessage) {
+	var src map[string]json.RawMessage
+	if json.Unmarshal(raw, &src) != nil {
+		return
+	}
+	dst := map[string]json.RawMessage{}
+	budget := 16384
+	for _, k := range []string{"node", "workspace", "cwd", "command", "argv", "action", "id", "request_id", "cursor", "stream", "encoding", "yield_ms", "wait_ms", "background", "pty", "keep_stdin", "timeout_s", "signal", "eof", "capability", "operation", "cols", "rows"} {
+		v, ok := src[k]
+		if !ok {
+			continue
+		}
+		valid := false
+		switch k {
+		case "argv":
+			var args []string
+			valid = json.Unmarshal(v, &args) == nil
+		case "cursor", "yield_ms", "wait_ms", "timeout_s", "cols", "rows":
+			var n int64
+			valid = json.Unmarshal(v, &n) == nil
+		case "background", "pty", "keep_stdin", "eof":
+			var flag bool
+			valid = json.Unmarshal(v, &flag) == nil
+		default:
+			var x string
+			valid = json.Unmarshal(v, &x) == nil
+		}
+		if !valid {
+			dst[k] = json.RawMessage(`"[无效类型，未记录]"`)
+			continue
+		}
+		if len(v) > 8192 || len(v) > budget {
+			dst[k] = json.RawMessage(`"[内容过长，未保留]"`)
+			continue
+		}
+		dst[k] = v
+		budget -= len(v)
+	}
+	for _, k := range []string{"env", "stdin", "stdin_base64", "arguments"} {
+		if _, ok := src[k]; ok {
+			dst[k] = json.RawMessage(`"[未记录]"`)
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			t.rows[i].detail.Request = dst
+			return
+		}
+	}
+}
+func (t *RouteTrace) Response(id uint64, response string) {
+	v, truncated := tracePreview(response, 16384)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			t.rows[i].detail.Response = v
+			t.rows[i].detail.ResponseTruncated = truncated
+			return
+		}
+	}
+}
+func (t *RouteTrace) Detail(id uint64) (RouteCall, RouteDetail, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			r := t.rows[i]
+			return r, r.detail, true
+		}
+	}
+	return RouteCall{}, RouteDetail{}, false
+}
+
+// Waited records measured local wait, not network latency or total job life.
+func (t *RouteTrace) Waited(id uint64, ms int64) {
+	if id == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			if t.rows[i].WaitedMs != nil {
+				ms += *t.rows[i].WaitedMs
+			}
+			t.rows[i].WaitedMs = &ms
+			return
+		}
+	}
+}
+func (t *RouteTrace) Outcome(id uint64, state string, exit *int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			t.rows[i].ReturnState = state
+			t.rows[i].ExitCode = exit
+			return
+		}
+	}
 }

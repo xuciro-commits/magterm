@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -269,13 +270,40 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if node == "" {
 			node = "local"
 		}
+		traceRaw := raw
 		var traceID uint64
 		switch name {
 		case "exec", "session", "io":
 			traceID = s.Routes.Begin(p.Name, node, name)
 		}
 		if traceID != 0 {
-			defer func() { s.Routes.End(traceID, retErr != nil || reply.IsError) }()
+			defer func() {
+				// Record only authorized routes, and preserve explicit local bindings.
+				if row, _, ok := s.Routes.Detail(traceID); ok && row.Routed {
+					s.Routes.Request(traceID, traceRaw)
+					if row.Handle == "" && retErr == nil {
+						s.Routes.Bind(traceID, traceReplyHandle(name, traceRaw, reply))
+					}
+					response := reply.Text
+					if retErr != nil {
+						response = retErr.Error()
+					}
+					var args map[string]json.RawMessage
+					_ = json.Unmarshal(raw, &args)
+					var encoding string
+					_ = json.Unmarshal(args["encoding"], &encoding)
+					if encoding == "base64" || typedEncoding(encoding) || len(reply.Contents) > 0 || reply.Native != nil {
+						response, _, _ = strings.Cut(response, "\n")
+						response += "\n[非文本内容未记录]"
+					}
+					s.Routes.Response(traceID, response)
+					if retErr == nil {
+						state, exit := traceReplyOutcome(name, reply)
+						s.Routes.Outcome(traceID, state, exit)
+					}
+				}
+				s.Routes.End(traceID, retErr != nil || reply.IsError)
+			}()
 		}
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 			return ToolReply{}, err
@@ -436,6 +464,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if traceID != 0 {
 			s.Routes.Route(traceID)
 		}
+		if traceID != 0 {
+			s.Routes.Request(traceID, traceRaw)
+		}
 		raw = cleanedRaw
 		effect := engine.EffectNone
 		defer func() { retErr = engine.WithEffect(retErr, effect) }()
@@ -484,13 +515,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
+			s.Routes.Bind(traceID, j.ID)
 			effect = engine.EffectUnknown
 			waitMs := 0
 			if !v.Background {
 				waitMs = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
 			}
 			if waitMs > 0 && j.Active() {
-				if waited, e := s.WaitTask(ctx, p, j.ID, j.Node, waitMs); e == nil {
+				waitStarted := time.Now()
+				waited, e := s.WaitTask(ctx, p, j.ID, j.Node, waitMs)
+				s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
+				if e == nil {
 					j = *waited.Process
 				} else {
 					return ToolReply{Text: fmt.Sprintf("state=%s job=%s wait interrupted: %v", j.State, j.ID, e), Structured: map[string]any{"job": j.ID, "state": j.State}, IsError: true, Effect: engine.EffectUnknown}, nil
@@ -587,6 +622,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if err != nil {
 					return ToolReply{}, err
 				}
+				s.Routes.Bind(traceID, j.ID)
 				effect = engine.EffectUnknown
 				if v.Command != "" && !reused && j.Active() {
 					waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
@@ -595,6 +631,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					}
 					t0 := time.Now()
 					j, sl, err = s.SessionExec(ctx, p, j.ID, v.Command, waitMs)
+					s.Routes.Waited(traceID, time.Since(t0).Milliseconds())
 					if err != nil {
 						return ToolReply{}, err
 					}
@@ -618,12 +655,16 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if v.ID == "" || v.Command == "" {
 					return ToolReply{}, errors.New("session exec 需要提供会话 id 与 command")
 				}
+				if j, e := s.Job(p, v.ID); e == nil && j.Node == execNode {
+					s.Routes.Bind(traceID, v.ID)
+				}
 				waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
 				if waitMs == 0 {
 					waitMs = 1
 				}
 				t0 := time.Now()
 				j, sl, err := s.SessionExec(ctx, p, v.ID, v.Command, waitMs)
+				s.Routes.Waited(traceID, time.Since(t0).Milliseconds())
 				if err != nil {
 					return ToolReply{}, err
 				}
@@ -686,6 +727,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if v.ID == "" {
 				return ToolReply{}, errors.New("请提供目标任务或会话 id")
 			}
+			if j, e := s.Job(p, v.ID); e == nil && j.Node == execNode {
+				s.Routes.Bind(traceID, v.ID)
+			}
 			if typedEncoding(v.Encoding) && (v.Stdin != "" || v.StdinBase64 != "" || v.Signal != "" || v.EOF) {
 				return ToolReply{}, errors.New("typed io is read-only")
 			}
@@ -746,6 +790,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				sl  engine.StreamSlice
 				err error
 			)
+			waitStarted := time.Now()
 			if !hasExplicitWait && !wroteOrSignaled && v.Cursor != nil {
 				if curJob, jErr := s.Job(p, v.ID); jErr == nil && curJob.Active() && curJob.Mode == "exec" && !curJob.Persistent {
 					j, sl, err = s.WaitExecChunk(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
@@ -754,6 +799,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 			} else {
 				j, sl, err = s.WaitOutput(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+			}
+			if waitMs > 0 {
+				s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
 			}
 			if err != nil {
 				return ToolReply{}, err
@@ -913,3 +961,81 @@ func NewMCPWithWall(d Dispatch, opts *mcp.ServerOptions, wallSignboard string) *
 }
 
 func ErrorText(err error) string { return fmt.Sprint(err) }
+
+// Remote transports carry the canonical handle in the gateway-generated first
+// line. Only accept a complete handle token, never search command output.
+func traceReplyHandle(tool string, raw json.RawMessage, rep ToolReply) string {
+	var a struct {
+		ID      string `json:"id"`
+		Action  string `json:"action"`
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(raw, &a)
+	if tool == "session" && (a.Action == "list" || a.Action == "" && a.ID != "" && a.Command == "") {
+		return ""
+	}
+	valid := func(v string) bool {
+		v = strings.TrimPrefix(v, "mcpjob-")
+		if len(v) != 32 {
+			return false
+		}
+		for _, c := range v {
+			if !strings.ContainsRune("0123456789abcdef", c) {
+				return false
+			}
+		}
+		return true
+	}
+	if (tool == "io" || tool == "session" && a.Action != "list") && valid(a.ID) {
+		return a.ID
+	}
+	for _, k := range []string{"job", "session", "id"} {
+		if v, ok := rep.Structured[k].(string); ok && valid(v) {
+			return v
+		}
+	}
+	first, _, _ := strings.Cut(rep.Text, "\n")
+	fields := strings.Fields(first)
+	for i := len(fields) - 1; i >= 0; i-- {
+		k, v, ok := strings.Cut(fields[i], "=")
+		if ok && (k == "job" || k == "session" || k == "id") && valid(v) {
+			return v
+		}
+	}
+	return ""
+}
+
+func traceReplyOutcome(tool string, rep ToolReply) (string, *int) {
+	var state string
+	if v, ok := rep.Structured["state"].(string); ok {
+		state = v
+	}
+	first, _, _ := strings.Cut(rep.Text, "\n")
+	var exit *int
+	for _, f := range strings.Fields(first) {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok {
+			continue
+		}
+		if k == "state" && state == "" {
+			switch v {
+			case "starting", "running", "waiting_for_human", "succeeded", "failed", "cancelled", "lost", "timed_out":
+				state = v
+			}
+		}
+		if k == "exit" && exit == nil {
+			if n, e := strconv.Atoi(v); e == nil {
+				exit = &n
+			}
+		}
+	}
+	if state == "" && exit != nil {
+		if *exit == 0 {
+			state = "succeeded"
+		} else {
+			state = "failed"
+		}
+	}
+	// For persistent sessions this is the invocation's outcome, not session life.
+	return state, exit
+}
