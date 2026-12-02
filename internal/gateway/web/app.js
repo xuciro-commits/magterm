@@ -3328,18 +3328,82 @@ $("cap-test").onclick = async () => {
   } finally { b.disabled = false; }
 };
 
+const skillPackageExpanded = new Set();
 function renderSkillsLibrary() {
   const box = $("skill-list"); box.replaceChildren();
   const q = $("skill-search").value.trim().toLowerCase();
-  const sortedSkills = [...skillData].sort((a, b) => Number(!!b.builtin) - Number(!!a.builtin));
-  for (const s of sortedSkills.filter(s => {
-    const info = skillDisplayInfo(s.entry.frontmatter.name, s.entry.frontmatter.description);
-    return (s.entry.frontmatter.name + " " + s.entry.frontmatter.description + " " + info.title + " " + info.desc).toLowerCase().includes(q);
-  })) {
+  const groups = new Map();
+  for (const s of skillData || []) {
+    const key = s.source?.package || (s.builtin ? "@builtin" : s.source?.path ? "@local" : "@manual");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  const labels = {"@builtin":"Magterm 内置", "@local":"本机独立技能", "@manual":"手动导入"};
+  const ordered = [...groups].sort(([a],[b]) => a === "@builtin" ? -1 : b === "@builtin" ? 1 : a.localeCompare(b));
+  for (const [key, members] of ordered) {
+    const title = labels[key] || key.split("/").pop();
+    const packageMatch = (key + " " + title).toLowerCase().includes(q);
+    const matched = members.filter(s => {
+      const info = skillDisplayInfo(s.entry.frontmatter.name, s.entry.frontmatter.description);
+      return packageMatch || (s.entry.frontmatter.name + " " + s.entry.frontmatter.description + " " + info.title + " " + info.desc).toLowerCase().includes(q);
+    }).sort((a,b) => a.entry.frontmatter.name.localeCompare(b.entry.frontmatter.name));
+    if (!matched.length) continue;
+    const open = !!q || skillPackageExpanded.has(key);
+    const group = node("div", undefined, "cap-item skill-package");
+    const header = node("div", undefined, "cap-row");
+    const who = node("div", undefined, "cap-who");
+    const expand = capButton((open ? "▾ " : "▸ ") + title, () => {
+      if (skillPackageExpanded.has(key)) skillPackageExpanded.delete(key); else skillPackageExpanded.add(key);
+      renderSkillsLibrary();
+    });
+    const count = members.filter(s => s.enabled).length;
+    const commits = [...new Set(members.map(s => s.source?.commit).filter(Boolean))];
+    const subtitle = [labels[key] ? "" : key, members.length + " 个技能 · " + count + " 已启用", commits.length === 1 ? commits[0].slice(0,8) : commits.length ? "混合版本" : "", members.some(s=>s.source?.missing) ? "部分或全部原文件已移除" : ""].filter(Boolean).join(" · ");
+    who.append(expand, node("div", subtitle, "cap-muted"));
+    header.append(who);
+    if (!labels[key]) {
+      const actions = node("div", undefined, "cap-controls");
+      const setEnabled = async enabled => {
+        try { await api("/skills/package", "PUT", {package:key, enabled}); await refreshCapabilities(); } catch(e) {showError(e);}
+      };
+      if (count < members.length) actions.append(capButton("全部启用", () => setEnabled(true)));
+      if (count > 0) actions.append(capButton("全部停用", () => setEnabled(false)));
+      if (members.some(s=>s.source?.missing)) actions.append(capButton("清理已卸载副本", async () => {
+        if (!confirm("只清理原文件已移除的 Magterm 技能副本，不删除电脑文件。继续？")) return;
+        try { await api("/skills/package/remove-missing","POST",{package:key}); await refreshCapabilities(); } catch(e) {showError(e);}
+      }));
+      header.append(actions);
+    }
+    group.append(header); box.append(group);
+    if (!open) continue;
+    if (!labels[key]) {
+      const controls = node("div", undefined, "cap-detail");
+      controls.append(node("div", "整包分配给 AI（保留单项调整）", "cap-muted"));
+      for (const c of (capData?.clients || []).filter(c => !c.revoked)) {
+        const row = node("div", undefined, "cap-row");
+        const n = members.filter(s => s.agents.includes(c.name)).length;
+        row.append(node("span", (c.label || c.name) + " · " + n + "/" + members.length));
+        const setGrant = async enabled => {
+          try { await api("/skills/package/grant","PUT",{package:key,actor:c.name,enabled}); await refreshCapabilities(); } catch(e) {showError(e);}
+        };
+        if(n<members.length) row.append(capButton("全部分配",()=>setGrant(true)));
+        if(n>0) row.append(capButton("全部取消",()=>setGrant(false)));
+        controls.append(row);
+      }
+      group.append(controls);
+    }
+    const list = node("div", undefined, "cap-detail");
+    for (const s of matched) renderSkillRow(list,s);
+    group.append(list);
+  }
+  if (!box.childNodes.length) box.append(node("div", "没有符合条件的技能", "cap-empty"));
+}
+
+function renderSkillRow(box,s) {
     const { name, description } = s.entry.frontmatter;
     const info = skillDisplayInfo(name, description);
     const group = node("div", undefined, "cap-item"), r = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who"), title = node("div", undefined, "cap-title");
-    title.append(node("strong", info.title), node("span", s.builtin ? "官方内置" : "我导入的", "tag"));
+    title.append(node("strong", info.title), node("span", s.builtin ? "官方内置" : s.source?.missing ? "原文件已移除" : s.source?.path ? "本机同步" : "我导入的", "tag"));
     who.append(title, node("div", info.desc, "cap-muted"), node("div", (s.enabled ? "已开启" : "已关闭") + " · 已开放给 " + s.agents.length + " 个 AI 软件", "cap-muted"));
     const actions = node("div", undefined, "cap-controls");
     actions.append(
@@ -3355,16 +3419,17 @@ function renderSkillsLibrary() {
         line.append(node("span", c.label || c.name), skillSwitch(name + " 分配给 " + c.name, on, () => api("/skills/" + s.id + "/grant", "PUT", { actor: c.name, enabled: !on })));
         detail.append(line);
       }
-      if (!s.builtin) {
+      if (s.source?.path && !s.source?.missing) {
+        detail.append(node("div", "来源：" + s.source.path + " · 由安装器管理；可停用，不会删除原始文件。", "cap-muted"));
+      } else if (!s.builtin) {
         detail.append(capButton("移除技能", async () => { if (!confirm("移除此技能？")) return; await api("/skills/" + s.id, "DELETE"); await refreshCapabilities(); }));
       }
       group.append(detail);
     }
     box.append(group);
-  }
-  if (!box.childNodes.length) box.append(node("div", "没有符合条件的技能", "cap-empty"));
 }
 $("skill-search").oninput = renderSkillsLibrary;
+setInterval(() => { if (currentPanel === "capabilities" && currentView === "skills" && !document.hidden) refreshCapabilities().catch(() => {}); }, 30000);
 $("skill-add").onclick = () => { $("skill-folder").value = ""; $("skill-folder").click(); };
 $("skill-folder").onchange = () => {
   const fs = [...$("skill-folder").files]; if (!fs.length) return;
@@ -3845,8 +3910,9 @@ if ($("wall-sync-btn")) {
     btn.disabled = true;
     try {
       const res = await api("/wall/sync", "POST");
-      const m = (res.imported_mcps || []).length, s = (res.imported_skills || []).length;
-      toast(m || s ? `已新收编 ${m} 个 MCP 与 ${s} 个技能上墙` : `本机墙面已是最新（共 ${res.total_mcps || 0} 个 MCP · ${res.total_skills || 0} 个技能）`);
+      const m = (res.imported_mcps || []).length, s = (res.imported_skills || []).length, u = (res.updated_skills || []).length;
+      toast(m || s || u ? `已发现 ${m} 个 MCP、${s} 个新技能，更新 ${u} 个技能` : `本机墙面已是最新（共 ${res.total_mcps || 0} 个 MCP · ${res.total_skills || 0} 个技能）`);
+      await refreshCapabilities();
       window.magterm?.load(api, panel).catch(() => {});
     } catch (e) { showError(e); } finally { btn.disabled = false; }
   };

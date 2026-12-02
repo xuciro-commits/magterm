@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"magterm/internal/engine"
 )
@@ -17,6 +18,7 @@ import (
 type WallSyncResult struct {
 	ImportedMCPs   []string `json:"imported_mcps"`
 	ImportedSkills []string `json:"imported_skills"`
+	UpdatedSkills  []string `json:"updated_skills"`
 	TotalMCPs      int      `json:"total_mcps"`
 	TotalSkills    int      `json:"total_skills"`
 }
@@ -408,17 +410,70 @@ func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 		res.ImportedMCPs = append(res.ImportedMCPs, added.Name)
 	}
 
+	SyncHostSkills(s, userHome, activeActors, &res)
+
+	if allM, err := s.MCPServers(engine.Admin); err == nil {
+		res.TotalMCPs = len(allM)
+	}
+	if allS, err := s.SkillViews(engine.Admin); err == nil {
+		res.TotalSkills = len(allS)
+	}
+	return res
+}
+
+// Serialize periodic and user-triggered skill discovery.
+var skillSyncMu sync.Mutex
+
+type skillLockEntry struct {
+	Source    string `json:"source"`
+	SourceURL string `json:"sourceUrl"`
+	Commit    string `json:"commit"`
+	Hash      string `json:"skillFolderHash"`
+}
+
+func readSkillLock(home string) map[string]skillLockEntry {
+	var lock struct {
+		Skills map[string]skillLockEntry `json:"skills"`
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".agents", ".skill-lock.json"))
+	if err == nil && len(b) <= 4<<20 {
+		_ = json.Unmarshal(b, &lock)
+	}
+	return lock.Skills
+}
+func SyncHostSkills(s *engine.Store, userHome string, activeActors []string, res *WallSyncResult) {
+	skillSyncMu.Lock()
+	defer skillSyncMu.Unlock()
+	if userHome == "" {
+		userHome, _ = os.UserHomeDir()
+	}
+	if userHome == "" {
+		return
+	}
+	if activeActors == nil {
+		if clients, e := s.Clients(engine.Admin); e == nil {
+			for _, c := range clients {
+				if !c.Revoked {
+					activeActors = append(activeActors, c.Name)
+				}
+			}
+		}
+	}
 	// 2. Sync Host Skill Directories (~/.agents/skills, ~/.claude/skills, ~/.codex/skills)
-	existingSkills, _ := s.SkillViews(engine.Admin)
+	existingSkills, err := s.SkillViews(engine.Admin)
+	if err != nil {
+		return
+	}
+	sources := readSkillLock(userHome)
 	seenSkills := map[string]string{}
 	for _, sk := range existingSkills {
 		nm := strings.ToLower(strings.TrimSpace(asString(sk.Entry.Frontmatter["name"])))
 		if nm != "" {
 			seenSkills[nm] = sk.ID
 		}
-		if sk.Enabled {
-			for _, actor := range activeActors {
-				_ = s.SetSkillGrant(engine.Admin, sk.ID, actor, true)
+		if sk.Source.Path != "" && !sk.Source.Missing {
+			if _, e := os.Stat(filepath.Join(sk.Source.Path, "SKILL.md")); os.IsNotExist(e) {
+				_ = s.MarkSkillSourceMissing(engine.Admin, sk.ID, sk.Source)
 			}
 		}
 	}
@@ -428,6 +483,8 @@ func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 		filepath.Join(userHome, ".claude", "skills"),
 		filepath.Join(userHome, ".codex", "skills"),
 	}
+	agentRoot, _ := filepath.EvalSymlinks(skillRoots[0])
+	visited := map[string]bool{}
 	for _, root := range skillRoots {
 		entries, err := os.ReadDir(root)
 		if err != nil {
@@ -446,13 +503,17 @@ func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 			if err != nil {
 				continue
 			}
+			realDir, err := filepath.EvalSymlinks(dirPath)
+			if err != nil {
+				continue
+			}
 			files := map[string][]byte{"SKILL.md": skillMD}
 			totalBytes := len(skillMD)
-			_ = filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, wErr error) error {
-				if wErr != nil || p == dirPath {
+			_ = filepath.WalkDir(realDir, func(p string, d fs.DirEntry, wErr error) error {
+				if wErr != nil || p == realDir {
 					return nil
 				}
-				rel, rErr := filepath.Rel(dirPath, p)
+				rel, rErr := filepath.Rel(realDir, p)
 				if rErr != nil {
 					return nil
 				}
@@ -497,29 +558,45 @@ func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 				}
 			}
 			nm := strings.ToLower(strings.TrimSpace(asString(preview.Frontmatter["name"])))
-			if nm == "" || seenSkills[nm] != "" {
+			if nm == "" || visited[nm] {
 				continue
 			}
-			id, err := s.ImportSkill(engine.Admin, engine.SkillImport{Folder: folder, Files: files})
+			visited[nm] = true
+			in := engine.SkillImport{Folder: folder, Files: files}
+			source := engine.SkillSource{Path: dirPath}
+			if agentRoot != "" && filepath.Dir(realDir) == agentRoot {
+				if locked, ok := sources[nm]; ok {
+					source.Package, source.Repository, source.Commit, source.Hash = locked.Source, locked.SourceURL, locked.Commit, locked.Hash
+				}
+			}
+			if id := seenSkills[nm]; id != "" {
+				changed, _ := s.SyncSkillSource(engine.Admin, id, in, source)
+				if changed {
+					res.UpdatedSkills = append(res.UpdatedSkills, nm)
+				}
+				continue
+			}
+			enabled, actors, found, err := s.SkillPackageDefaults(source.Package)
 			if err != nil {
 				continue
 			}
-			_ = s.SetSkillEnabled(engine.Admin, id, true)
-			for _, actor := range activeActors {
+			if !found {
+				actors = activeActors
+			}
+			id, err := s.ImportSkill(engine.Admin, in)
+			if err != nil {
+				continue
+			}
+			_ = s.SetSkillEnabled(engine.Admin, id, enabled)
+			for _, actor := range actors {
 				_ = s.SetSkillGrant(engine.Admin, id, actor, true)
 			}
+			_, _ = s.SyncSkillSource(engine.Admin, id, in, source)
 			seenSkills[nm] = id
 			res.ImportedSkills = append(res.ImportedSkills, nm)
 		}
 	}
 
-	if allM, err := s.MCPServers(engine.Admin); err == nil {
-		res.TotalMCPs = len(allM)
-	}
-	if allS, err := s.SkillViews(engine.Admin); err == nil {
-		res.TotalSkills = len(allS)
-	}
-	return res
 }
 
 func (s Server) registerWallRoutes(mux *http.ServeMux) {

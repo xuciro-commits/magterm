@@ -65,12 +65,13 @@ type SkillEntry struct {
 	Resources   []SkillResource `json:"resources"`
 }
 type SkillView struct {
-	Revision int64      `json:"revision"`
-	ID       string     `json:"id"`
-	Entry    SkillEntry `json:"entry"`
-	Enabled  bool       `json:"enabled"`
-	Builtin  bool       `json:"builtin"`
-	Agents   []string   `json:"agents"`
+	Revision int64       `json:"revision"`
+	Source   SkillSource `json:"source"`
+	ID       string      `json:"id"`
+	Entry    SkillEntry  `json:"entry"`
+	Enabled  bool        `json:"enabled"`
+	Builtin  bool        `json:"builtin"`
+	Agents   []string    `json:"agents"`
 }
 type SkillFile struct {
 	URI      string `json:"uri"`
@@ -274,7 +275,7 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 			return nil, e
 		}
 	}
-	q := "SELECT id,manifest,enabled,builtin,revision FROM skill_entries"
+	q := "SELECT id,manifest,enabled,builtin,revision,source_meta FROM skill_entries"
 	args := []any{}
 	if !p.Admin {
 		q += " WHERE enabled=1 AND EXISTS(SELECT 1 FROM skill_grants g WHERE g.skill_id=skill_entries.id AND g.actor=?)"
@@ -288,8 +289,8 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 	out := []SkillView{}
 	for rows.Next() {
 		var v SkillView
-		var b string
-		if e = rows.Scan(&v.ID, &b, &v.Enabled, &v.Builtin, &v.Revision); e != nil {
+		var b, source string
+		if e = rows.Scan(&v.ID, &b, &v.Enabled, &v.Builtin, &v.Revision, &source); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -299,6 +300,7 @@ func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 			rows.Close()
 			return nil, e
 		}
+		_ = json.Unmarshal([]byte(source), &v.Source)
 		v.Agents = []string{}
 		out = append(out, v)
 	}
@@ -398,7 +400,11 @@ func (s *Store) ReadSkillFile(p Principal, uri string) (SkillFile, error) {
 	var f SkillFile
 	e := s.DB.QueryRow(q, args...).Scan(&f.URI, &f.MIMEType, &f.Data)
 	if errors.Is(e, sql.ErrNoRows) {
-		return f, ErrNotFound
+		resolved, err := s.resolveSkillSibling(p, uri)
+		if err != nil || resolved == uri {
+			return f, ErrNotFound
+		}
+		return s.ReadSkillFile(p, resolved)
 	}
 	return f, e
 }

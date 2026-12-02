@@ -647,6 +647,18 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				gateway.SyncHostSkills(store, "", nil, &gateway.WallSyncResult{})
+			}
+		}
+	}()
 
 	targetPath, isAppBundle := detectUpgradeTarget()
 	appPath := ""

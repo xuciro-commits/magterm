@@ -379,6 +379,8 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "mcp_servers", "env TEXT NOT NULL DEFAULT '{}'")
 	ensureColumn(db, "mcp_servers", "revision INTEGER NOT NULL DEFAULT 1")
 	ensureColumn(db, "skill_entries", "revision INTEGER NOT NULL DEFAULT 1")
+	ensureColumn(db, "skill_entries", "source_key TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "skill_entries", "source_meta TEXT NOT NULL DEFAULT ''")
 	if _, err = db.Exec("CREATE TRIGGER IF NOT EXISTS mcp_node_deleted AFTER DELETE ON nodes BEGIN DELETE FROM mcp_servers WHERE node=OLD.name; END;"); err != nil {
 		db.Close()
 		return nil, err

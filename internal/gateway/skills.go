@@ -15,7 +15,7 @@ import (
 )
 
 const SkillsExtensionID = "io.modelcontextprotocol/skills"
-const skillsInstructions = "Workflow skills can be listed and read via the MCP Skills extension (skills/list, skills/get, resources/read), or via nodes(action=skills/list|skills/get|skills/read, uri=...) on older clients."
+const skillsInstructions = "Workflow skills can be listed and read via the MCP Skills extension (skills/list, skills/get, resources/read), or via nodes(action=skills/list|skills/get|skills/read, uri=...) on older clients. For a packaged skill, resolve sibling references relative to its skill URI; the gateway checks both skills are assigned."
 
 type SkillParams struct {
 	mcp.ParamsBase
@@ -84,7 +84,11 @@ func skillDispatch(ctx context.Context, s *engine.Store, p engine.Principal, v N
 			list = append(list, x.Entry)
 			size += len(b)
 			last = x.ID
-			summaries = append(summaries, fmt.Sprintf("%s — %s (%s)", x.Entry.Frontmatter["name"], x.Entry.Frontmatter["description"], x.Entry.URI))
+			name := fmt.Sprint(x.Entry.Frontmatter["name"])
+			if x.Source.Package != "" {
+				name += " [" + x.Source.Package + "]"
+			}
+			summaries = append(summaries, fmt.Sprintf("%s — %s (%s)", name, x.Entry.Frontmatter["description"], x.Entry.URI))
 		}
 		text := strings.Join(summaries, "\n")
 		if text == "" {
@@ -199,6 +203,40 @@ func (s Server) registerSkills(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/skills", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		xs, e := s.Store.SkillViews(p)
 		respond(w, xs, e)
+	}))
+	mux.HandleFunc("PUT /api/v1/skills/package", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var in struct {
+			Package string `json:"package"`
+			Enabled bool   `json:"enabled"`
+		}
+		if e := decode(w, r, &in); e != nil {
+			fail(w, e)
+			return
+		}
+		respond(w, map[string]bool{"ok": true}, s.Store.SetSkillPackageEnabled(p, in.Package, in.Enabled))
+	}))
+	mux.HandleFunc("PUT /api/v1/skills/package/grant", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var in struct {
+			Package string `json:"package"`
+			Actor   string `json:"actor"`
+			Enabled bool   `json:"enabled"`
+		}
+		if e := decode(w, r, &in); e != nil {
+			fail(w, e)
+			return
+		}
+		respond(w, map[string]bool{"ok": true}, s.Store.SetSkillPackageGrant(p, in.Package, in.Actor, in.Enabled))
+	}))
+	mux.HandleFunc("POST /api/v1/skills/package/remove-missing", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var in struct {
+			Package string `json:"package"`
+		}
+		if e := decode(w, r, &in); e != nil {
+			fail(w, e)
+			return
+		}
+		n, e := s.Store.RemoveMissingSkillPackage(p, in.Package)
+		respond(w, map[string]int64{"removed": n}, e)
 	}))
 	mux.HandleFunc("POST /api/v1/skills/import", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 24<<20))
