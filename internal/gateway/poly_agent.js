@@ -15,25 +15,39 @@ function dialUpgrade(uStr,path,proto,hdrs){
   });
  });
 }
+function startError(msg){return Object.assign(Error(msg),{effect:"none"});}
+function launchArgs(a,pers){
+ const argv=a.argv??(a.command?[SH,"-lc",a.command]:pers?[SH]:null);
+ if(!Array.isArray(argv)||!argv.length||argv.some(x=>typeof x!=="string"||x.includes("\0"))||!argv[0]||(a.command&&a.argv))throw startError("invalid command or argv");
+ const cwd=(a.cwd||HOME).replace(/^~(?=\/|$)/,HOME);
+ let input=Buffer.from(a.stdin||"","utf8");
+ if(a.stdin_base64){
+  const b=a.stdin_base64;
+  if(typeof b!=="string"||!(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/).test(b))throw startError("invalid stdin_base64");
+  input=Buffer.from(b,"base64");
+ }
+ const env=a.env||{};
+ if(typeof env!=="object"||Array.isArray(env)||Object.entries(env).some(([k,v])=>typeof v!=="string"||k.includes("\0")||v.includes("\0")))throw startError("invalid env");
+ const fingerprint=crypto.createHash("sha256").update(JSON.stringify([pers,argv,cwd,Object.entries(env).sort(),input.toString("base64"),!!a.keep_stdin,!!a.pty,a.timeout_s??null,a.cols??null,a.rows??null])).digest("hex");
+ return {argv,cwd,input,env,fingerprint};
+}
 function startOnce(a,pers){
  const raw=a.request_id||"";
- if(typeof raw!=="string"||Buffer.byteLength(raw)>128||Array.from(raw).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))throw Object.assign(Error("invalid request_id"),{effect:"none"});
- const rid=raw.trim();
- if(!rid)return startJob(a,pers);
- if(REQUESTS.has(rid)){
-  const j=REQUESTS.get(rid);
-  if(!j)throw Object.assign(Error("previous launch result unknown; inspect jobs before retrying"),{effect:"unknown"});
-  return j;
+ if(typeof raw!=="string"||Buffer.byteLength(raw)>128||Array.from(raw).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))throw startError("invalid request_id");
+ const rid=raw.trim();let launch;try{launch=launchArgs(a,pers);}catch(e){throw startError(e.message);}
+ if(rid&&REQUESTS.has(rid)){
+  const old=REQUESTS.get(rid);
+  if(old.fingerprint!==launch.fingerprint)throw startError("request_id reused with different launch intent");
+  return old.job;
  }
- REQUESTS.set(rid,null);
- const j=startJob(a,pers);
- REQUESTS.set(rid,j);
+ const j=startJob(a,pers,launch);
+ if(rid)REQUESTS.set(rid,{fingerprint:launch.fingerprint,job:j});
  return j;
 }
-function startJob(a,pers){
- const id=crypto.randomBytes(12).toString("hex"),cwd=(a.cwd||HOME).replace(/^~(?=\/|$)/,HOME);
- const argv=a.argv||(a.command?[SH,"-lc",a.command]:[SH]);
- const p=cp.spawn(argv[0],argv.slice(1),{cwd,env:{...process.env,...(a.env||{})},detached:true});
+function startJob(a,pers,launch){
+ const id=crypto.randomBytes(12).toString("hex"),{cwd,argv,input,env}=launch;
+ let p;
+ try{p=cp.spawn(argv[0],argv.slice(1),{cwd,env:{...process.env,...env},detached:true});}catch(e){throw startError(e.message);}
  const j={id,persistent:pers,state:"running",buf:Buffer.alloc(0),code:null,proc:p,waiters:[]};
  const notify=()=>{for(const w of j.waiters.splice(0))w();};
  p.stdout.on("data",d=>{j.buf=Buffer.concat([j.buf,d]);notify();});
@@ -41,10 +55,10 @@ function startJob(a,pers){
  p.on("error",e=>{j.error=e.message;j.effect=p.pid?"unknown":"none";j.state="failed";notify();});
  p.stdin.on("error",()=>{});
  p.on("close",c=>{j.code=c;j.state=c===0&&!j.error?"succeeded":"failed";if(j.state==="failed"&&!j.effect)j.effect="unknown";notify();});
- if(a.stdin)p.stdin.write(a.stdin);
- if(a.stdin_base64)p.stdin.write(Buffer.from(a.stdin_base64,"base64"));
+ JOBS.set(id,j);
+ if(input.length)p.stdin.write(input);
  if(!pers&&!a.keep_stdin)p.stdin.end();
- JOBS.set(id,j);return j;
+ return j;
 }
 async function waitJob(j,cur,ms,settle=0){
  if(j.state==="running"&&j.buf.length<=cur)await new Promise(r=>{const t=setTimeout(r,ms);j.waiters.push(()=>{clearTimeout(t);r();});});

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -300,12 +301,30 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, ret
 		return Job{}, false, ErrDenied
 	}
 
+	if spec.Workspace == "" && !p.Admin {
+		spec.Workspace = p.Workspace
+	}
+	// Bind the caller's launch intent, not the response wait/cursor, before
+	// resolving mutable filesystem defaults. Legacy keys cannot prove equality.
+	var fingerprint string
 	if reqID != "" {
-		var existingID string
-		if qErr := s.DB.QueryRow("SELECT job_id FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID); qErr == nil && existingID != "" {
+		raw, e := json.Marshal(spec)
+		if e != nil {
+			return Job{}, false, e
+		}
+		fingerprint = fmt.Sprintf("%x", sha256.Sum256(raw))
+		var existingID, old string
+		qErr := s.DB.QueryRow("SELECT job_id,fingerprint FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID, &old)
+		if qErr == nil {
+			if old != fingerprint {
+				return Job{}, false, errors.New("request_id reused with different or unverifiable launch intent; inspect existing job")
+			}
 			existingJob, jErr := s.Job(p, existingID)
 			effect = EffectUnknown
 			return existingJob, true, jErr
+		}
+		if !errors.Is(qErr, sql.ErrNoRows) {
+			return Job{}, false, qErr
 		}
 	}
 
@@ -385,13 +404,21 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, ret
 	defer tx.Rollback()
 
 	if reqID != "" {
-		var existingID string
-		if qErr := tx.QueryRow("SELECT job_id FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID); qErr == nil && existingID != "" {
+		var existingID, old string
+		qErr := tx.QueryRow("SELECT job_id,fingerprint FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID, &old)
+		if qErr == nil {
 			_ = tx.Rollback()
 			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+			if old != fingerprint {
+				return Job{}, false, errors.New("request_id reused with different or unverifiable launch intent; inspect existing job")
+			}
 			existingJob, jErr := s.Job(p, existingID)
 			effect = EffectUnknown
 			return existingJob, true, jErr
+		}
+		if !errors.Is(qErr, sql.ErrNoRows) {
+			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
+			return Job{}, false, qErr
 		}
 	}
 
@@ -422,7 +449,7 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, ret
 		return Job{}, false, ErrCapacity
 	}
 	if reqID != "" {
-		if _, err = tx.Exec("INSERT INTO idempotency_keys(actor,request_id,job_id,created) VALUES(?,?,?,?)", p.Name, reqID, id, now); err != nil {
+		if _, err = tx.Exec("INSERT INTO idempotency_keys(actor,request_id,job_id,created,fingerprint) VALUES(?,?,?,?,?)", p.Name, reqID, id, now, fingerprint); err != nil {
 			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
 			return Job{}, false, err
 		}

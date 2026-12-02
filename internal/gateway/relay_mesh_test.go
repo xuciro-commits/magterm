@@ -174,6 +174,53 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 				t.Fatalf("%s exec failed: rep=%+v err=%v", tc.name, rep, err)
 			}
 
+			call := func(tool string, v map[string]any) ToolReply {
+				t.Helper()
+				v["node"] = tc.name
+				b, _ := json.Marshal(v)
+				r, e := Local(ctrlStore, engine.Admin)(ctx, tool, b)
+				if e != nil {
+					t.Fatal(e)
+				}
+				return r
+			}
+			first := call("exec", map[string]any{"command": "printf first", "request_id": "collision"})
+			if first.IsError || !strings.Contains(first.Text, "first") {
+				t.Fatal(first.Text)
+			}
+			for _, v := range []struct {
+				tool string
+				args map[string]any
+			}{
+				{"exec", map[string]any{"command": "printf second", "request_id": "collision"}},
+				{"session", map[string]any{"action": "open", "request_id": "collision", "command": "pwd"}},
+			} {
+				r := call(v.tool, v.args)
+				if !r.IsError || r.Effect != engine.EffectNone {
+					t.Fatalf("collision: %+v", r)
+				}
+			}
+			marker := filepath.Join(t.TempDir(), "must-not-exist")
+			bad := call("exec", map[string]any{"command": "touch " + strconvQuote(marker), "stdin_base64": "!bad!", "request_id": "bad-stdin"})
+			if !bad.IsError || bad.Effect != engine.EffectNone {
+				t.Fatalf("invalid stdin: %+v", bad)
+			}
+			if _, e := os.Stat(marker); !os.IsNotExist(e) {
+				t.Fatal("invalid stdin launched process")
+			}
+			bad = call("exec", map[string]any{"argv": []string{}, "request_id": "bad-argv"})
+			if !bad.IsError || bad.Effect != engine.EffectNone {
+				t.Fatalf("invalid argv: %+v", bad)
+			}
+			ok := call("exec", map[string]any{"command": "printf recovered", "request_id": "bad-argv"})
+			if ok.IsError || !strings.Contains(ok.Text, "recovered") {
+				t.Fatalf("prelaunch key poisoned: %+v", ok)
+			}
+			ok = call("exec", map[string]any{"command": "true", "stdin": strings.Repeat("x", 256<<10), "request_id": "early-exit"})
+			if ok.IsError || !strings.Contains(ok.Text, "exit=0") {
+				t.Fatalf("early exit with stdin: %+v", ok)
+			}
+
 			assertSwitchNoReplay(t, ctx, ctrlStore, n)
 			assertPortPreview(t, ctrlStore, n.Name)
 

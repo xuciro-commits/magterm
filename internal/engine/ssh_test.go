@@ -183,10 +183,19 @@ func TestRequestIdempotencyAndDuplicateSuppression(t *testing.T) {
 		Workspace: "idem",
 		RequestID: "req-build-once-001",
 		Mode:      "exec",
-		Command:   "printf 'executed\\n' >> " + shellQuote(markerFile),
+		Command:   "printf 'executed\\n' >> " + shellQuote(markerFile) + " && sleep 0.1",
 	})
 	if err != nil || !afterReused || afterJob.ID != ids[0] {
 		t.Fatalf("post-completion retry failed: reused=%v id=%s err=%v", afterReused, afterJob.ID, err)
+	}
+
+	for _, spec := range []Spec{
+		{Workspace: "idem", RequestID: "req-build-once-001", Mode: "exec", Command: "printf different"},
+		{Workspace: "idem", RequestID: "req-build-once-001", Mode: "pty", Persistent: true, Command: "pwd"},
+	} {
+		if _, _, e := s.StartWithIdempotency(Admin, spec); e == nil || ErrorEffect(e) != EffectNone {
+			t.Fatalf("launch collision accepted: %v", e)
+		}
 	}
 
 	data, err := os.ReadFile(markerFile)

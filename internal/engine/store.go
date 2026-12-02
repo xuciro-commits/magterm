@@ -374,6 +374,7 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "jobs", "node TEXT NOT NULL DEFAULT 'local'")
 	ensureColumn(db, "jobs", "request_id TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "jobs", "effect TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "idempotency_keys", "fingerprint TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_identity TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")

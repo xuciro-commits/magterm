@@ -56,22 +56,35 @@ def set_winsz(fd,rows,cols):
   try: fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,0,0))
   except Exception: pass
 
-def start_job(args,persistent=False):
- jid=os.urandom(12).hex()
+def launch_args(args,persistent):
  cwd=args.get("cwd") or HOME
  if cwd.startswith("~/"): cwd=os.path.join(HOME,cwd[2:])
  elif cwd=="~": cwd=HOME
  use_pty=bool(args.get("pty",persistent))
- j=Job(jid,persistent,use_pty,cwd)
- env=os.environ.copy(); env.update(args.get("env") or {})
+ env=args.get("env") or {}
  cmd=args.get("command") or ""
- argv=args.get("argv") or ([SHELL,"-lc",cmd] if cmd else [SHELL,"-i"])
+ argv=args.get("argv")
+ if argv is None: argv=[SHELL,"-lc",cmd] if cmd else ([SHELL,"-i"] if persistent else None)
+ if not isinstance(argv,list) or not argv or not argv[0] or any(not isinstance(x,str) or "\0" in x for x in argv) or (cmd and args.get("argv") is not None): raise StartError("invalid command or argv","none")
+ if not isinstance(env,dict) or any(not isinstance(k,str) or not isinstance(v,str) or "\0" in k or "\0" in v for k,v in env.items()): raise StartError("invalid env","none")
+ inp=args.get("stdin") or ""
+ if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"],validate=True)
+ else: inp=inp.encode()
+ fp=hashlib.sha256(json.dumps([persistent,use_pty,cwd,argv,env,base64.b64encode(inp).decode(),bool(args.get("keep_stdin")),args.get("timeout_s"),args.get("cols"),args.get("rows")],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+ return cwd,use_pty,env,argv,inp,fp
+
+def start_job(args,persistent,launch):
+ jid=os.urandom(12).hex()
+ cwd,use_pty,env,argv,inp,_=launch
+ j=Job(jid,persistent,use_pty,cwd)
+ env={**os.environ,**env}
  if use_pty:
   m,sl=pty.openpty()
   set_winsz(m,args.get("rows") or 36,args.get("cols") or 120)
   try: p=subprocess.Popen(argv,stdin=sl,stdout=sl,stderr=sl,cwd=cwd,env=env,start_new_session=True)
-  except OSError as e: os.close(sl); os.close(m); raise StartError(str(e),"none")
+  except (OSError,ValueError,TypeError) as e: os.close(sl); os.close(m); raise StartError(str(e),"none")
   os.close(sl); j.master=m; j.proc=p
+  with LOCK: JOBS[jid]=j
   def rdr():
    while True:
     try:
@@ -83,13 +96,9 @@ def start_job(args,persistent=False):
   threading.Thread(target=rdr,daemon=True).start()
  else:
   try: p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,cwd=cwd,env=env,start_new_session=True)
-  except OSError as e: raise StartError(str(e),"none")
+  except (OSError,ValueError,TypeError) as e: raise StartError(str(e),"none")
   j.proc=p
-  inp=args.get("stdin")
-  if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"])
-  elif inp is not None: inp=inp.encode()
-  if inp: p.stdin.write(inp); p.stdin.flush()
-  if not args.get("keep_stdin"): p.stdin.close()
+  with LOCK: JOBS[jid]=j
   def rdr():
    while True:
     d=p.stdout.read(8192)
@@ -97,7 +106,13 @@ def start_job(args,persistent=False):
     j.append(d)
    j.finish(p.wait())
   threading.Thread(target=rdr,daemon=True).start()
- with LOCK: JOBS[jid]=j
+  def feed():
+   try:
+    if inp: p.stdin.write(inp); p.stdin.flush()
+    if not args.get("keep_stdin") and not persistent: p.stdin.close()
+   except (BrokenPipeError,OSError,ValueError): pass
+  if inp or (not args.get("keep_stdin") and not persistent): threading.Thread(target=feed,daemon=True).start()
+
  return j
 
 class StartError(Exception):
@@ -107,18 +122,22 @@ def start_once(args,persistent=False):
  rid=args.get("request_id") or ""
  if not isinstance(rid,str) or len(rid.encode())>128 or any(ord(c)<32 or ord(c)==127 for c in rid): raise StartError("invalid request_id","none")
  rid=rid.strip()
- if not rid: return start_job(args,persistent)
+ try: launch=launch_args(args,persistent)
+ except Exception as e: raise StartError(str(e),"none")
+ fp=launch[-1]
+ if not rid: return start_job(args,persistent,launch)
  with START_LOCK:
   if rid in REQUESTS:
-   j=REQUESTS[rid]
+   old,j=REQUESTS[rid]
+   if old!=fp: raise StartError("request_id reused with different launch intent","none")
    if j is None: raise StartError("previous launch result unknown; inspect jobs before retrying","unknown")
    return j
-  REQUESTS[rid]=None
-  try: j=start_job(args,persistent)
+  REQUESTS[rid]=(fp,None)
+  try: j=start_job(args,persistent,launch)
   except StartError as e:
    if e.effect=="none": del REQUESTS[rid]
    raise
-  REQUESTS[rid]=j
+  REQUESTS[rid]=(fp,j)
   return j
 
 def wait_job(j,cursor,wait_ms,settle=0.0):

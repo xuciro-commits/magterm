@@ -476,7 +476,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if waited, e := s.Wait(ctx, p, j.ID, waitMs); e == nil {
 					j = waited
 				} else {
-					return ToolReply{}, e
+					return ToolReply{Text: fmt.Sprintf("state=%s job=%s wait interrupted: %v", j.State, j.ID, e), Structured: map[string]any{"job": j.ID, "state": j.State}, IsError: true, Effect: engine.EffectUnknown}, nil
 				}
 			}
 			j, sl, err := s.ReadJobStream(p, j.ID, 0, 256<<10, "all")
