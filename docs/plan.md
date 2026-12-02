@@ -1,47 +1,47 @@
 # Magterm 执行计划（Plan）
 
-> **规则：做完一刀，删掉一刀。**
+> **规则：做完一刀，删掉一刀。谁实现垂直链路，谁端到端负责该链路的单测、异常恢复与真实路径验收。**
 
-## 双轨并行开发约定（Gemini × GPT 同时推进）
+## 双轨并行分工约定（按「垂直能力闭环」50 : 50 正交切分）
 
-1. **独立工作树与无冲突合入**：
-   - 两轨分别在独立工作树并行开发（例如 `git worktree add ../magterm-gemini -b wave/gemini main` 与 `git worktree add ../magterm-gpt -b wave/gpt main`），严禁互相覆盖未提交改动。
-   - 严格按各自负责路径分段暂存（`git add <paths>`），每完成一个可独立编译与验收的子项，跑通 `make check` 与对应定点 `go test` 后变基合入 `main`，并从本文件删除该已完成项。
-2. **优势分工与归属路径边界（50% : 50% 对等配平）**：
-   - **GPT 轨（内核状态机不变量、分档授权/密码学契约、OAuth 轮换预算与故障注入测试底座）**：主责 `internal/engine/{execution_outcome,execution,client_lifecycle,store,mcp_jobs,mcp_oauth,budget,action_sig,audit_chain,testmode}*.go` 与 `internal/gateway/mcp_oauth*.go`。
-   - **Gemini 轨（跨网多路径拓扑、原生驱动/Sidecar 跨机透传、桌面/Web/手机人机交互闭环与真机联调）**：主责 `internal/relay/*`、`internal/gateway/{capabilities,human_gate,desktop,relay_mesh,topology_routes,nearby,nodes,sidecar_glass,web_push,port_forward,poly_*}*.go`、`internal/gateway/web/*` 与 `skills/*`。
-3. **P0 先行冻结的咬合契约（Seam Contracts）**：
-   - **三态结果枚举 `OutcomeState`**：统一使用 `completed`、`not_started`（未发生副作用，可安全重试）、`unconfirmed`（已发出但未获确认，须先查 `jobs` 或窗口状态再决策）。
-   - **实时权限与预算复核**：统一通过 `Store.CheckLive(p Principal, scope CapabilityScope, units int) (Principal, error)` 在队列出队、`jobs / io` 续读及输入落地前重验吊销状态、能力档位与剩余预算。
-   - **人类介入挂起状态**：复用 `mcp_jobs` 体系，新增 `waiting_for_human` 状态；超过单次同步等待窗口（15s–20s）未获批复时返回 `state="waiting_for_human"` 与 `job` 标识，客户端通过既有 `jobs / io` 原语续读结果，不新增顶层 MCP 工具。
+为避免“横切前后端导致互相等待接口、共享大文件冲突或底层责任悬空”，全计划按两条互不阻塞的**垂直业务闭环**并行推进，严禁顺手塞入 [roadmap.md](roadmap.md) 已明令排除的过度安全/合规包袱：
 
-## 第一期：短期立即并行（Phase 1 / P0 —— 可靠执行底座 × 全量人机共驾）
+1. **独立工作树与提交规范**：
+   - 两轨各自在独立工作树开发（`git worktree add ../magterm-gpt -b wave/gpt origin/main` 与 `git worktree add ../magterm-gemini -b wave/gemini origin/main`），仅暂存各自修改路径（`git add <paths>`）。
+   - 每完成一个独立子项，必须跑通 `make check`、定点 `go test` 与真实调用路径验证，变基合入 `main` 后从本文件删去已完成项。
+2. **两条垂直轨道与职责边界**：
+   - **GPT 轨（连接与执行管道闭环）**：端到端负责「多路径直连抢跑与中继回退、执行副作用确定性标记（`effect`）与切路防重跑、局域网发现与公钥漫游、`/fwd/{port}/` 端口预览、管道故障注入回归与 OAuth 授权码落盘防重放」。
+   - **Gemini 轨（桌面穿透与人机共驾闭环）**：端到端负责「`cua-driver` 全量解封与远端 Mac 透传（接入异步 `mcp_jobs` 与 `RequestID`）、落盘 `Pause / Stop` 急停与 5 秒键鼠礼让、`waiting_for_human` 跨重启可续接摇人状态机、手机端加密 Web Push、`Glass` 视觉接管 Sidecar 与 `magterm-setup` 内置技能」。
+3. **两条正交基础约定（无交叉依赖，各自直接落地）**：
+   - **生命周期与副作用确定性正交**：保留现有生命周期状态（`running / succeeded / failed / interrupted` 及新增 `waiting_for_human`）不变；错误与中断回执仅正交附带 `effect: "none" | "unknown"`（连接/启动前失败为 `none` 可安全重试；已发出但断连或超时未确认为 `unknown`，提示先查 `jobs` 或窗口状态）。
+   - **`waiting_for_human` 恢复与并发语义**：挂起单持久化于 `mcp_jobs`（带 `expires_at` 过期时间，`RecoverMCPJobs` 启动时不将其误标为 `interrupted`）；人类应答采用单次 CAS 原子写入（桌面与手机同时点击仅首答生效，返回应答文本/确认结果供调用方通过既有 `jobs / io` 领取，不自动隐式重放高危动作）。
 
-### GPT 轨（P0 内核与授权状态机）
-- [ ] **P0-GPT-1 三态执行不确定性建模与幂等对齐**：新增 `internal/engine/execution_outcome.go` 并接入 `execution.go`，将进程启动前拒绝、传输中断、超时转后台等路径精确映射为 `completed / not_started / unconfirmed`，补齐结构化提示与不变量单测。
-- [ ] **P0-GPT-2 `ClientGrants` 四档权限与全周期 `CheckLive`**：在 `client_lifecycle.go` 与 `store.go` 落地 `view-only / gui-bounded / workspace-exec / full-owner` 四档模型（`gui-bounded` 显式禁止裸 Shell 与 PTY），在排队唤醒及 `jobs / io` 读写边界强制执行实时吊销与作用域复核。
-- [ ] **P0-GPT-3 `jobs / io` 持久化 `waiting_for_human` 状态机**：在 `mcp_jobs.go` 实现人类协助/确认挂起单（同发起者同问题自动去重、单客户端最多 3 个未决挂起、应答严格绑定发起者 Principal 防串读、完成后保留 1 小时供续读领取）。
+## 第一期：短期立即并行（Phase 1 / P0 —— 零前置依赖，双轨同时启动）
 
-### Gemini 轨（P0 跨节点桌面穿透与急停交互闭环）
-- [ ] **P0-Gemini-1 解封 `cua-driver` 全量原语与跨节点透传**：重构 `internal/gateway/capabilities.go`，移除 9 操作死白名单与仅限 `local` 节点限制，放通本机及远端 Mac 节点的 `run_steps(observe)` 差分批处理、`agent_display` 虚拟屏幕、`verify_state` 与轨迹录制；在 `gui-bounded` 档落地禁区应用拦截（钥匙串、密码本、系统设置、终端及网关自身）与物理屏 5 秒键鼠礼让（`HUMAN_QUIET`）。
-- [ ] **P0-Gemini-2 落盘级 `Pause / Stop` 急停闸门、防自批锁与协助卡片**：新增 `internal/gateway/human_gate.go` 并联动 `desktop.go` 与 `web/`，原子落盘 `agent-status.json`（进程重启仍保持 `Stopped` 锁死），实现本机 Agent 动作后 10 秒内禁止屏幕自批授权（`AGENT_AT` 锁），并在 macOS 菜单栏与控制台补齐一键暂停/急停及 `waiting_for_human` 原生应答卡片。
+### GPT 轨（P0 连接抢跑与执行管道确定性）
+- [ ] **P0-GPT-1 `Gateway ↔ Equipment` 150ms 直连抢跑 + 盲中继无感兜底**：新增 `internal/relay/multipath.go` 并联动 `internal/gateway/relay_mesh.go`、`poly_agent.py/.js`，端点在 `/v2/agent` 上报私钥签名的局域网 / Tailscale / VPN 候选地址；拨号层并行执行 150ms 直连 TCP 抢跑与 `/v2/bridge` 盲中继回退（全程复用同一套 Ed25519 公钥钉死 `TLS 1.3 E2EE`），并在节点诊断信息中如实暴露当前传输路径、RTT 与回退原因。
+- [ ] **P0-GPT-2 执行管道副作用确定性标记（`effect`）与切路防重跑**：在 `internal/engine/execution.go`、`ssh_exec.go` 与 `internal/gateway/topology_routes.go` 为失败/中断路径精确标注 `effect: "none" | "unknown"`，对齐 `RequestID` 幂等保护，确保多路径切换、SSH 闪断或网关转发中断时绝不自动重复启动已投递命令，并补齐断连/重放确定性测试。
 
-## 第二期：中期并行推进（Phase 2 / P1 —— 多路径直连抢跑 × 凭据预算防护）
+### Gemini 轨（P0 全量桌面穿透与急停礼让闭环）
+- [ ] **P0-Gemini-1 全量打通 `cua-driver`、跨节点透传与异步任务化**：重构 `internal/gateway/capabilities.go`，移除 9 操作死白名单、18s 硬超时与仅限 `local` 限制，兼容 `RequestID` 与长耗时 `mcp_jobs` 异步续读，打通本机及远端 Mac 节点的 `run_steps(observe)` 差分批处理、`agent_display` 虚拟屏幕（含会话结束自动回收）、`verify_state` 与录制；保留密码框防明文读写保护。
+- [ ] **P0-Gemini-2 落盘级 `Pause / Stop` 急停闸门、5 秒键鼠礼让与防自批锁**：新增 `internal/gateway/human_gate.go` 并联动 `desktop.go`、`cmd/magterm/desktop_darwin.go` 与 `internal/gateway/web/*`，原子落盘 `agent-status.json`（重启仍保持 `Stopped` 锁死，急停时即时阻断排队与批处理后续子步），实现物理屏幕人类键鼠活动 5 秒自动礼让（虚拟屏除外）与本机 Agent 动作后 10 秒防屏幕自批锁。
 
-### GPT 轨（P1 凭据防盗用与配额防失控）
-- [ ] **P1-GPT-1 OAuth 2.1 Refresh Token 轮换盗用熔断与数字配对授权**：升级 `internal/gateway/mcp_oauth_provider.go` 与 `internal/engine/mcp_oauth.go`，落地带 30 秒网络重试宽限期的刷新令牌单次轮换（宽限期外旧令牌二次重放立即吊销整个客户端授权），并为异地 OAuth 同意页增加 4 选 1 数字配对校验。
-- [ ] **P1-GPT-2 加权操作预算与超限挂起恢复**：新增 `internal/engine/budget.go`，按真实动作步数计量受限客户端每小时预算（如 `run_steps` 按内部实际执行步数扣减），超限自动转入暂停等待主人一键恢复并重置窗口。
+## 第二期：中期并行推进（Phase 2 / P1 —— 局域网发现预览 × 异步摇人推送）
 
-### Gemini 轨（P1 混合网络抢跑与局域网自发现）
-- [ ] **P1-Gemini-1 `Gateway ↔ Equipment` 150ms 直连抢跑 + 盲中继无感兜底**：新增 `internal/relay/multipath.go` 并接入 `relay_mesh.go` 与 `poly_agent.py/.js`，端点在 `/v2/agent` 上报经私钥签名的局域网 / Tailscale / VPN 候选地址，拨号层执行 150ms 直连 TCP 抢跑与 `/v2/bridge` 盲中继回退，全程复用同一套 Ed25519 公钥钉死 `TLS 1.3 E2EE` 契约。
-- [ ] **P1-Gemini-2 可开关同局域网零配置发现与公钥漫游记忆**：新增 `internal/gateway/nearby.go` 并联动 `nodes.go`，支持同网段设备自动发现（发现不等于放行，首次连接确认后签发滑动设备通行证），并在 DHCP 换 IP 或切入 VPN 时凭设备公钥指纹验明真身自动重连。
+### GPT 轨（P1 局域网零配置发现与远程端口预览）
+- [ ] **P1-GPT-1 可开关同局域网设备发现与公钥指纹漫游记忆**：新增 `internal/gateway/nearby.go` 并联动 `internal/engine/nodes.go`、`store.go`，支持同网段设备自动发现（发现不等于放行，首次连接确认后签发滑动通行证），并在 DHCP 换 IP 或切入 VPN 时凭设备公钥指纹自动重连已记忆节点。
+- [ ] **P1-GPT-2 白名单制 `/fwd/{port}/` 远程开发端口秒级预览**：新增 `internal/gateway/port_forward.go`，仅对主人显式放行的目标端口提供免公网暴露的 HTTP 与 WebSocket 反向代理预览（使用基于令牌派生的安全 HMAC Cookie 鉴权）。
 
-## 第三期：长期深化演进（Phase 3 / P2 —— 零信任指令验签 × 视觉接管与故障底座）
+### Gemini 轨（P1 可续接人类介入状态机与手机锁屏通知）
+- [ ] **P1-Gemini-1 `jobs / io` 内建跨重启 `waiting_for_human` 摇人状态机**：升级 `internal/engine/mcp_jobs.go` 与 `internal/gateway/mcp_job_views.go`，支持 Agent 遇扫码、2FA 验证码或高危确认时转入 `waiting_for_human`（同问题自动去重、单客户端上限 3 单、跨守护进程重启保留至过期、CAS 单次原子应答），并在桌面与 Web 控制台弹出原生应答卡片。
+- [ ] **P1-Gemini-2 宿主直发 RFC 8291 端到端加密手机 Web Push**：新增 `internal/gateway/web_push.go` 与 PWA Service Worker 订阅流，免第三方云账号直接由宿主 VAPID 密钥向主人手机锁屏推送加密通知，支持在外一键批复 `waiting_for_human` 或回传验证码。
 
-### GPT 轨（P2 密码学指令绑定与确定性回归底座）
-- [ ] **P2-GPT-1 Passkey 具体动作载荷签名与 `nonces.json` 故障默认拒绝**：新增 `internal/engine/action_sig.go`，支持高危操作审批绑定 `{node_id, request_id, action_digest, exp, nonce}` 的 WebAuthn P-256 验签；防重放记录损坏且未满最大命令有效期时强制 Fail-Closed 拒绝执行。
-- [ ] **P2-GPT-2 防篡改审计链锚点与 `--test` 确定性故障注入底座**：新增 `internal/engine/audit_chain.go` 与 `testmode.go`，构建不触碰真实屏幕/真机的内存假节点，内置断连、超时、`unconfirmed` 与并发重放故障注入钩子及回归测试集。
+## 第三期：长期深化演进（Phase 3 / P2 —— 故障回归底座 × 视觉接管与自动布防）
 
-### Gemini 轨（P2 视觉接力 Sidecar、手机锁屏推送与极客体验）
-- [ ] **P2-Gemini-1 能力墙收编 `Glass` 外部视觉接管 Sidecar + 端到端加密手机 Web Push**：新增 `internal/gateway/sidecar_glass.go` 与 `web_push.go`，零内核耦合调用已安装的 `glass` 按需签发限时受限浏览器接管链接；宿主直发 VAPID + RFC 8291 端到端加密锁屏通知至手机 PWA，支持离线一键批复 `waiting_for_human` 或递交验证码。
-- [ ] **P2-Gemini-2 白名单制 `/fwd/{port}/` 开发端口预览 + `magterm-setup` 自动布防技能**：新增 `internal/gateway/port_forward.go` 与 `skills/magterm-setup/SKILL.md`，对显式放行端口提供免公网暴露的 HTTP / WebSocket 浏览器秒级预览，并提供标准技能支持本地 AI 经 SSH 一键初始化新机器入网。
+### GPT 轨（P2 管道故障注入底座与凭据防重放补丁）
+- [ ] **P2-GPT-1 内存假节点与网络/执行确定性故障注入底座**：新增 `internal/engine/testmode.go`，提供不触碰真机的假终端节点与丢包、半开断连、中继切直连、`effect: unknown` 注入钩子及端到端回归测试集。
+- [ ] **P2-GPT-2 OAuth 授权码落盘单次消费防重启重放**：在 `internal/engine/mcp_oauth.go` 与 `internal/gateway/mcp_oauth_provider.go` 将短期授权码消费记录落入 SQLite（保持现有无状态签名令牌轻量化架构不变，仅堵住守护进程重启窗口内的授权码重放）。
+
+### Gemini 轨（P2 `Glass` 视觉接管 Sidecar 与一键布防技能）
+- [ ] **P2-Gemini-1 能力墙收编 `Glass` 可选外部视觉接管 Sidecar**：新增 `internal/gateway/sidecar_glass.go`，零内核耦合检测目标主机已安装的 `glass`，在人类需要视觉接管时按需签发单次限时受限的浏览器画面链接并与退出回收联动。
+- [ ] **P2-Gemini-2 内置 `magterm-setup` 跨机自动布防技能**：在 `internal/engine/skills/` 内置标准安装与体检技能，支持本地 AI 通过 SSH 自动完成远端机器安装、自检、入网绑定并精准提示必要的系统权限开关。
