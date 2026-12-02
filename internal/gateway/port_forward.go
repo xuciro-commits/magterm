@@ -565,12 +565,10 @@ func previewChildMatches(ctx context.Context, store *engine.Store, n engine.Node
 	if !ok {
 		return false, engine.ErrDenied
 	}
-	base, tok, e := store.ResolvePinnedNodeEndpoint(n)
+	rem, e := pinnedRemote(store, n, 2*time.Second)
 	if e != nil {
 		return false, e
 	}
-	rem := NewRemote(base, tok)
-	rem.HTTP = store.NodeHTTPClient(n, 2*time.Second)
 
 	raw, e := rem.Request(ctx, http.MethodGet, "/api/v1/preview-child/"+url.PathEscape(child), nil)
 	if e != nil {

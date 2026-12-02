@@ -374,9 +374,6 @@ func TestGeminiFix7_GlassRealCLIScopedRevocationAndCancelCleanup(t *testing.T) {
 	jobID, _ := rep.Structured["job"].(string)
 
 	_ = st.Close()
-	glassMu.Lock()
-	glassLeasesByJob = map[string]GlassTakeoverLease{}
-	glassMu.Unlock()
 
 	st, err = engine.Open(stDir)
 	if err != nil {

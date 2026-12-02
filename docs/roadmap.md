@@ -162,3 +162,12 @@ Go 中集中历史指纹与请求键查询、冲突类型、owner/委托判定�
 Go 与 SSH 共用原有磁盘帧格式及 worker 事件机制，WaitOutput/WaitExecChunk 统一等待循环、保留交互与满块策略，基于已经观察到的总量等待增长，25ms 收尾受剩余预算限制。帧读取直接进入一次分配的有界缓冲，过滤时跳过 payload，混合流精确分配，单流共享只读字节；不完整尾帧不推进，异常超大帧显式拒绝。Node 输出不再反复拼接整个历史缓冲，分块追加与二分窗口读取；等待者超时后释放。Python read1 及时读取短输出，两脚本改为单调等待、显式零 yield、按实际返回窗口报告续读位置。
 
 同机 M3 Pro 对 81ba846 与候选使用同一 BenchmarkFramedRead（2MiB、512帧、300ms×3）：混合流 23.07→4.22 MB/op，576→16 allocs/op，1.869→1.762ms/op；stdout 过滤 12.51→2.10 MB/op，554→5 allocs/op，1.313→1.091ms/op。分配量并非 RSS，耗时波动明显；真实端点 1MiB ASCII 逐片无丢失、零 yield 和进程结束前短输出三轮通过，Go 分流二进制/不完整帧、原生 SSH/可靠 SSH 与 PTY 回归通过。脚本仍有合并文本、内存保留、完整超时和二进制能力边界，RPC/旧控制通道回退与真实制品压力余项见 plan。
+
+
+### O08：Gateway 重复入口与 Glass 权威状态收敛（2026-12-02）
+
+改造前：执行直连、多跳、CUA、急停、拓扑与预览各自构造 Remote；直连和多跳各自设置委托、解析回执及追踪；HTTP Jobs/Sessions 重复启动逻辑；Glass 全局内存与持久记录并存。改造后：入口授权/目标选择 → pinnedRemote（Store 的认证连接）→ Remote.dispatchRoute（直连或多跳、同一回执）→ 已有任务内核；HTTP 统一 startTaskHTTP → 原生 StartWithIdempotency / SessionOpenWithIdempotency；Glass 人工请求 → 持久 lease → 已有 awaitRPCLaunch 与 Human 终态 hook。保留 raw TCP 升级预览专用适配，不将其硬塞入 HTTP 池。包依赖仍是 Gateway→engine/relay/mcp，无新增包或依赖。
+
+删除重复 Remote 构造与名称重查、第二套多跳回执解码/追踪、重复 HTTP 启动分支、Glass 两个全局 map 与每次读写的 DDL。生产代码（不含测试/文档）新增270行、删除323行，净减53行，其中 Gateway 净减66行，既有 Glass 表定义移到 Store 初始化13行。旧快照变更拒绝、二级网关 scoped REST 不提升 owner、两个 Store lease 隔离与删除后不复活均通过。Glass 手动链接现有内部持久键，保留外部空 job_id；已有 job 不再静默替换链接，记录写入失败显式返回不确定。未修改用户实际数据库或升级已安装服务。
+
+验收：make check 28/28、全量 Go、Gateway 专项 race（交叉审计、SSH/E2EE/脚本任务契约、真实两级网关及 SSE）通过；按发布参数构建独立候选制品，scripts/smoke.mjs（真实 MCP/终端、PTY、原始二进制、E2EE 及两脚本端点）和 scripts/routing-smoke.mjs（真实浏览器、设备向导/附近配对、任务终态、草稿、零周期 jobs/workspace GET、零 JS 错误）通过。Glass CLI 回归使用隔离 fixture，并非实际 Glass 桌面接管。剩余生命周期治理与实际跨物理设备、真实侧车/手机验收见 plan。

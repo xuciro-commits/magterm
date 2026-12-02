@@ -77,6 +77,9 @@ v1.2.0 功能扩展与 20 项双向交叉反例已合入（`d39458d`）；v1.2.1
   - 验收：原始字节、stdout/stderr、PTY resize、stdin/EOF、信号、大输出、背压、15s yield、断线续读及半开连接；可靠 SSH 只恢复原任务，不伪造 PTY；基准比较吞吐、首字节、尾延迟与内存，不用丢数据换速度。
 
 - [ ] **O08 Gateway 瘦身：协议适配与能力生命周期解耦**（依赖 O02/O05–O07）
+  - 已落地：统一 pinnedRemote/executionRemote，直连与多跳共享委托、HTTP 回执解码与实际路由追踪；CUA、拓扑、急停、预览子设备校验使用已选设备快照，避免重新按名解析。Jobs/Sessions HTTP 启动及 JSON 转发共用入口；普通客户端二级网关 REST 保留授权 runtime/workspaces 读取，任务/会话操作不再借父网关提升为 owner，继续使用委托五原语。
+  - Glass：移除全局 lease/active-node 双副本，既有 glass_leases 表初始化归 Open，按 Store 持久记录读取；手动无 job 的链接也使用内部唯一记录键（外部返回仍保持空 job_id），不增加采样、日志或新表；重复已有 job 只读原链接，不静默替换，写入错误返回已投递不确定，已知 pass ID 尝试精确补偿；等待改用 awaitRPCLaunch，格式错误的撤销请求不降级到全局撤销。保留 owner 显式全节点撤销的既有语义。
+  - 剩余：预览与虚拟屏仍有独立资源跟踪/回收，需结合 O09 进一步归一；旧 worker/脚本/远端急停兼容路径、Glass 外部副作用与 DB 之间的崩溃窗口/并发创建及真实侧车/手机验收、目标代际长流与全部可选能力按需验证。不能把入口收敛等同于全部生命周期已统一。
   - 位置：`gateway/tools.go/http.go/capabilities.go/human_gate.go/sidecar_glass.go/web_push.go/port_forward.go`。
   - 实施：入口只做解析、可信身份、目标解析、协议转换及调用 Core；将任务与连接生命周期管理交回相应职责模块。CUA/Browser/MCP/Human/Glass/Push/Preview 使用公共取消、状态通知、设备身份及资源回收接口。外部工具仍由原生适配器执行，保持真实 CLI 契约与可选安装。
   - 删除：跨能力重复状态缓存、转发、回收器和手写任务路由；不为搬代码而建立新的巨型 service 层，不随意删除 HTTP 管理入口。设备发现仅提供候选地址、Web Push 消费人工介入事件而不另建状态机、Glass/预览/虚拟屏依赖统一资源回收，布防技能复用现有真实入网接口。未启用的可选能力不启动常驻连接、ticker 或子进程。

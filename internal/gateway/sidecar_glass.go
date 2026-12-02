@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"magterm/internal/engine"
@@ -48,12 +46,6 @@ type GlassTakeoverLease struct {
 	LinkExpires int64    `json:"link_expires,omitempty"`
 }
 
-var (
-	glassMu          sync.Mutex
-	glassLeasesByJob = map[string]GlassTakeoverLease{}
-	glassActiveNodes = map[string]bool{}
-)
-
 func init() {
 	engine.RegisterHumanAskTerminatedHook(func(s *engine.Store, ids []string) {
 		for _, id := range ids {
@@ -62,84 +54,31 @@ func init() {
 	})
 }
 
-func ensureGlassLeasesTable(s *engine.Store) error {
-	if s == nil || s.DB == nil {
-		return nil
-	}
-	_, err := s.DB.Exec(`
-CREATE TABLE IF NOT EXISTS glass_leases(
-	job_id TEXT PRIMARY KEY,
-	node TEXT NOT NULL,
-	pass_id TEXT NOT NULL DEFAULT '',
-	link_hash TEXT NOT NULL DEFAULT '',
-	pre_pass_ids TEXT NOT NULL DEFAULT '[]',
-	url TEXT NOT NULL,
-	summary TEXT NOT NULL DEFAULT '',
-	anywhere INTEGER NOT NULL DEFAULT 1,
-	view_only INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL,
-	link_expires INTEGER NOT NULL DEFAULT 0
-);`)
-	return err
-}
-
-func persistGlassLease(s *engine.Store, l GlassTakeoverLease) {
-	glassMu.Lock()
-	glassActiveNodes[l.Node] = true
-	if l.JobID != "" {
-		glassLeasesByJob[l.JobID] = l
-	}
-	glassMu.Unlock()
+// SQLite is the sole lease authority. No package-global copy of owner
+// links survives a Store close or leaks into another Store.
+func persistGlassLease(s *engine.Store, l GlassTakeoverLease) error {
 	if s == nil || s.DB == nil || l.JobID == "" {
-		return
+		return engine.ErrDenied
 	}
-	_ = ensureGlassLeasesTable(s)
 	rawPre, _ := json.Marshal(l.PrePassIDs)
-	anyInt, voInt := 0, 0
-	if l.Anywhere {
-		anyInt = 1
-	}
-	if l.ViewOnly {
-		voInt = 1
-	}
-	_, _ = s.DB.Exec(`INSERT OR REPLACE INTO glass_leases(job_id,node,pass_id,link_hash,pre_pass_ids,url,summary,anywhere,view_only,created_at,link_expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		l.JobID, l.Node, l.ID, l.LinkHash, string(rawPre), l.URL, l.Summary, anyInt, voInt, l.CreatedAt, l.LinkExpires)
+	_, e := s.DB.Exec(`INSERT INTO glass_leases(job_id,node,pass_id,link_hash,pre_pass_ids,url,summary,anywhere,view_only,created_at,link_expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, l.JobID, l.Node, l.ID, l.LinkHash, string(rawPre), l.URL, l.Summary, l.Anywhere, l.ViewOnly, l.CreatedAt, l.LinkExpires)
+	return e
 }
-
-func loadGlassLease(s *engine.Store, jobID string) (GlassTakeoverLease, bool) {
-	if jobID == "" {
+func GetGlassLeaseForJob(jobID string, s *engine.Store) (GlassTakeoverLease, bool) {
+	if s == nil || s.DB == nil || jobID == "" {
 		return GlassTakeoverLease{}, false
 	}
-	if s != nil && s.DB != nil && ensureGlassLeasesTable(s) == nil {
-		var l GlassTakeoverLease
-		var rawPre string
-		var anyInt, voInt int
-		err := s.DB.QueryRow(`SELECT job_id,node,pass_id,link_hash,pre_pass_ids,url,summary,anywhere,view_only,created_at,link_expires FROM glass_leases WHERE job_id=?`, jobID).
-			Scan(&l.JobID, &l.Node, &l.ID, &l.LinkHash, &rawPre, &l.URL, &l.Summary, &anyInt, &voInt, &l.CreatedAt, &l.LinkExpires)
-		if err == nil {
-			_ = json.Unmarshal([]byte(rawPre), &l.PrePassIDs)
-			l.Anywhere = anyInt != 0
-			l.ViewOnly = voInt != 0
-			return l, true
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return GlassTakeoverLease{}, false
-		}
+	var l GlassTakeoverLease
+	var rawPre string
+	e := s.DB.QueryRow(`SELECT job_id,node,pass_id,link_hash,pre_pass_ids,url,summary,anywhere,view_only,created_at,link_expires FROM glass_leases WHERE job_id=?`, jobID).
+		Scan(&l.JobID, &l.Node, &l.ID, &l.LinkHash, &rawPre, &l.URL, &l.Summary, &l.Anywhere, &l.ViewOnly, &l.CreatedAt, &l.LinkExpires)
+	if e != nil {
+		return GlassTakeoverLease{}, false
 	}
-	glassMu.Lock()
-	defer glassMu.Unlock()
-	l, ok := glassLeasesByJob[jobID]
-	return l, ok
-}
-
-func deleteGlassLeaseRecord(s *engine.Store, jobID string) {
-	glassMu.Lock()
-	delete(glassLeasesByJob, jobID)
-	glassMu.Unlock()
-	if s != nil && s.DB != nil {
-		_ = ensureGlassLeasesTable(s)
-		_, _ = s.DB.Exec(`DELETE FROM glass_leases WHERE job_id=?`, jobID)
+	if e = json.Unmarshal([]byte(rawPre), &l.PrePassIDs); e != nil {
+		return GlassTakeoverLease{}, false
 	}
+	return l, true
 }
 
 // extractGlassLinkHash extracts the secret code from a real Glass link URL
@@ -412,6 +351,22 @@ func CreateGlassTakeoverLink(ctx context.Context, s *engine.Store, node, jobID, 
 	if node == "" {
 		node = "local"
 	}
+	if s == nil || s.DB == nil {
+		return GlassTakeoverLease{}, engine.ErrDenied
+	}
+	manual := jobID == ""
+	if manual {
+		id, e := engine.Random(16)
+		if e != nil {
+			return GlassTakeoverLease{}, e
+		}
+		jobID = "glass-manual-" + id
+	} else if old, ok := GetGlassLeaseForJob(jobID, s); ok {
+		if old.Node != node {
+			return GlassTakeoverLease{}, engine.ErrDenied
+		}
+		return old, nil
+	}
 	prePasses, _ := listGlassPassIDs(ctx, s, node)
 	dur := sanitizeGlassDuration(duration)
 	cliArgs := []string{"link", "--no-files", "--for", dur, "--json"}
@@ -448,19 +403,23 @@ func CreateGlassTakeoverLink(ctx context.Context, s *engine.Store, node, jobID, 
 		CreatedAt:   time.Now().UnixMilli(),
 		LinkExpires: parsed.LinkExpires,
 	}
-	persistGlassLease(s, lease)
+	if e := persistGlassLease(s, lease); e != nil {
+		// Do not pretend a minted link was safely registered. Try the exact
+		// returned ID only; never revoke unrelated passes as compensation.
+		if lease.ID != "" {
+			cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = runGlassCLI(cleanup, s, node, "link", "--revoke", lease.ID, "--json")
+			stop()
+		}
+		return GlassTakeoverLease{}, engine.AfterDispatchError(e)
+	}
+	if manual {
+		lease.JobID = ""
+	}
 	if s != nil {
 		_ = s.Audit("owner", "glass.link_created", node+"/"+jobID)
 	}
 	return lease, nil
-}
-
-func GetGlassLeaseForJob(jobID string, stores ...*engine.Store) (GlassTakeoverLease, bool) {
-	var st *engine.Store
-	if len(stores) > 0 {
-		st = stores[0]
-	}
-	return loadGlassLease(st, jobID)
 }
 
 // RevokeGlassTakeoverForJob revokes ONLY the Glass link/passes belonging to jobID,
@@ -469,7 +428,7 @@ func RevokeGlassTakeoverForJob(s *engine.Store, jobID string) error {
 	if jobID == "" {
 		return nil
 	}
-	lease, ok := loadGlassLease(s, jobID)
+	lease, ok := GetGlassLeaseForJob(jobID, s)
 	if !ok {
 		return nil
 	}
@@ -520,7 +479,9 @@ func RevokeGlassTakeoverForJob(s *engine.Store, jobID string) error {
 		}
 		return firstErr
 	}
-	deleteGlassLeaseRecord(s, jobID)
+	if _, e := s.DB.Exec("DELETE FROM glass_leases WHERE job_id=?", jobID); e != nil {
+		return e
+	}
 	if s != nil && (revokedAny || len(targetIDs) == 0) {
 		_ = s.Audit("owner", "glass.link_revoked", lease.Node+"/"+jobID)
 	}
@@ -528,44 +489,35 @@ func RevokeGlassTakeoverForJob(s *engine.Store, jobID string) error {
 }
 
 func RevokeAllGlassTakeovers(s *engine.Store, node string) error {
+	if s == nil || s.DB == nil {
+		return engine.ErrDenied
+	}
 	nodeSet := map[string]bool{}
-	glassMu.Lock()
+	q := "SELECT DISTINCT node FROM glass_leases"
+	var args []any
 	if node != "" {
+		q += " WHERE node=?"
+		args = append(args, node)
 		nodeSet[node] = true
-		delete(glassActiveNodes, node)
-	} else {
-		for n := range glassActiveNodes {
+	}
+	rows, e := s.DB.Query(q, args...)
+	if e != nil {
+		return e
+	}
+	for rows.Next() {
+		var n string
+		if e = rows.Scan(&n); e != nil {
+			rows.Close()
+			return e
+		}
+		if n != "" {
 			nodeSet[n] = true
 		}
-		glassActiveNodes = map[string]bool{}
 	}
-	for k, v := range glassLeasesByJob {
-		if node == "" || v.Node == node {
-			nodeSet[v.Node] = true
-			delete(glassLeasesByJob, k)
-		}
-	}
-	glassMu.Unlock()
-
-	if s != nil && s.DB != nil && ensureGlassLeasesTable(s) == nil {
-		q := "SELECT DISTINCT node FROM glass_leases"
-		var qArgs []any
-		if node != "" {
-			q += " WHERE node=?"
-			qArgs = append(qArgs, node)
-		}
-		if rows, err := s.DB.Query(q, qArgs...); err == nil {
-			for rows.Next() {
-				var n string
-				if rows.Scan(&n) == nil && n != "" {
-					nodeSet[n] = true
-				}
-			}
-			rows.Close()
-		}
-	}
-	if len(nodeSet) == 0 && node != "" {
-		nodeSet[node] = true
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return e
 	}
 
 	var firstErr error
@@ -583,7 +535,12 @@ func RevokeAllGlassTakeovers(s *engine.Store, node string) error {
 			continue
 		}
 		if s != nil && s.DB != nil {
-			_, _ = s.DB.Exec("DELETE FROM glass_leases WHERE node=?", n)
+			if _, e := s.DB.Exec("DELETE FROM glass_leases WHERE node=?", n); e != nil {
+				if firstErr == nil {
+					firstErr = e
+				}
+				continue
+			}
 			_ = s.Audit("owner", "glass.revoke_all", n)
 		}
 	}
@@ -652,10 +609,7 @@ func invokeGlassCapability(ctx context.Context, s *engine.Store, p engine.Princi
 		if !v.Background {
 			wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
 		}
-		if waited, wErr := s.WaitMCPJob(ctx, p, j.ID, wait); wErr == nil {
-			j = waited
-		}
-		rep, err := mcpJobReply(s, p, j, 0)
+		rep, err := awaitRPCLaunch(ctx, s, p, j, wait)
 		if err != nil {
 			return ToolReply{}, err
 		}
@@ -716,7 +670,10 @@ func (s Server) registerGlassSidecarRoutes(mux *http.ServeMux) {
 			Node  string `json:"node"`
 			JobID string `json:"job_id"`
 		}
-		_ = decode(w, r, &req)
+		if e := decode(w, r, &req); e != nil {
+			fail(w, e)
+			return
+		}
 		var err error
 		if req.JobID != "" {
 			err = RevokeGlassTakeoverForJob(s.Store, req.JobID)

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"magterm/internal/relay"
-	"net/http/httptrace"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -266,7 +264,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		// Observe real calls at the dispatch boundary, independent of the UI plugin.
 		// A route means a selected and authorized target, not proof of process start.
 		// A returned MCP call may still have an active background job.
-		node, _ := stripNodeField(raw)
+		targetNode, cleanedRaw := stripNodeField(raw)
+		node := targetNode
 		if node == "" {
 			node = "local"
 		}
@@ -354,11 +353,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text}, nil
 		}
 		if strings.Contains(node, "/") {
-			_, stripped := stripNodeField(raw)
-			return dispatchDeviceRoute(ctx, s, p, node, name, stripped, traceID)
+			return dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
 		}
 
-		targetNode, cleanedRaw := stripNodeField(raw)
 		if !p.AllowsNode(targetNode) {
 			return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 		}
@@ -404,29 +401,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 			}
 			if !n.IsNativeSSH() {
-				base, tok, rErr := s.ResolvePinnedNodeEndpoint(n)
-				if rErr != nil {
-					return ToolReply{}, engine.WithEffect(rErr, engine.EffectNone)
-				}
-				if traceID != 0 {
-					s.Routes.Route(traceID)
-				}
-				remote := NewRemote(base, tok)
-				actor, e := executionDelegate(s, p)
+				remote, e := executionRemote(s, p, n)
 				if e != nil {
 					return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
 				}
-				remote.ExecutionActor = actor
-				remote.ExecutionPTY = p.CanUsePTY(engine.Workspace{})
-				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
+				ctx = traceRemoteRoute(ctx, s, traceID, "")
 
-				if traceID != 0 {
-					ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
-						if c, ok := i.Conn.(interface{ PathInfo() relay.PathInfo }); ok && c.PathInfo().Transport == "relay" {
-							s.Routes.Route(traceID, "中继")
-						}
-					}})
-				}
 				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {
 					return ToolReply{}, dErr

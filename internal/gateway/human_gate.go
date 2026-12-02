@@ -251,14 +251,12 @@ func stopRemoteNodeJobs(s *engine.Store, n engine.Node) {
 	if n.IsNativeSSH() {
 		return
 	}
-	base, tok, err := s.ResolveNodeEndpoint(n.Name)
+	rem, err := pinnedRemote(s, n, 3500*time.Millisecond)
 	if err != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 	defer cancel()
-	rem := NewRemote(base, tok)
-	rem.HTTP = s.NodeHTTPClient(n, 3500*time.Millisecond)
 
 	// 1. Propagate emergency stop to remote Magterm daemon / sub-gateway if supported
 	_, _ = rem.Request(ctx, http.MethodPost, "/api/v1/human-gate", strings.NewReader(`{"op":"stop"}`))

@@ -35,12 +35,10 @@ type TopologySnapshot struct {
 }
 
 func (s Server) fetchGatewayChildren(ctx context.Context, gw engine.Node) ([]engine.NodeView, error) {
-	base, tok, err := s.Store.ResolvePinnedNodeEndpoint(gw)
+	rem, err := pinnedRemote(s.Store, gw, 3500*time.Millisecond)
 	if err != nil {
 		return nil, err
 	}
-	rem := NewRemote(base, tok)
-	rem.HTTP = s.Store.NodeHTTPClient(gw, 3500*time.Millisecond)
 	cctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
 	raw, err := rem.Request(cctx, http.MethodGet, "/api/v1/nodes", nil)
@@ -225,39 +223,16 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 	if err != nil {
 		return ToolReply{}, err
 	}
-	rem, err := (Server{Store: s}).remoteForNode(engine.Admin, parent)
+	rem, err := executionRemote(s, p, n)
 	if err != nil {
 		return ToolReply{}, err
 	}
-	if traceID != 0 {
-		s.Routes.Route(traceID, parent)
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
-			if c, ok := i.Conn.(interface{ PathInfo() relay.PathInfo }); ok && c.PathInfo().Transport == "relay" {
-				s.Routes.Route(traceID, "中继", parent)
-			}
-		}})
-	}
-	actor, e := executionDelegate(s, p)
-	if e != nil {
-		return ToolReply{}, e
-	}
-	rem.ExecutionActor = actor
-	rem.ExecutionPTY = p.CanUsePTY(engine.Workspace{})
-	path := "/api/v1/routed-tools/"
-	if actor != "" {
-		path = "/api/v1/delegated-routed-tools/"
-	}
-	data, err := rem.Request(ctx, http.MethodPost, path+url.PathEscape(child)+"/"+tool, bytes.NewReader(payload))
+	ctx = traceRemoteRoute(ctx, s, traceID, parent)
+	rep, err := rem.dispatchRoute(ctx, child, tool, payload)
 	if err != nil {
 		return ToolReply{}, err
 	}
 	effect = engine.EffectUnknown
-	var rep ToolReply
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err = dec.Decode(&rep); err != nil {
-		return ToolReply{}, err
-	}
 	rep.Text = attachNodeHeader(strings.Replace(rep.Text, " node="+child, " node="+route, 1), route)
 	return rep, nil
 }
@@ -359,7 +334,7 @@ func (s Server) childGateway(p engine.Principal, name string) (Remote, error) {
 	if !n.IsGateway() {
 		return Remote{}, errors.New("此设备是终端，不是执行网关")
 	}
-	return s.remoteForNode(p, name)
+	return pinnedRemote(s.Store, n, 35*time.Second)
 }
 
 func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
@@ -583,4 +558,22 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/v1/routed-tools/{child}/{tool}", handler)
 	mux.HandleFunc("POST /api/v1/delegated-routed-tools/{child}/{tool}", handler)
+}
+
+// traceRemoteRoute annotates the actual selected transport without altering
+// task ownership or dispatch behavior.
+func traceRemoteRoute(ctx context.Context, s *engine.Store, id uint64, parent string) context.Context {
+	if id == 0 {
+		return ctx
+	}
+	var route []string
+	if parent != "" {
+		route = []string{parent}
+	}
+	s.Routes.Route(id, route...)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		if c, ok := i.Conn.(interface{ PathInfo() relay.PathInfo }); ok && c.PathInfo().Transport == "relay" {
+			s.Routes.Route(id, append([]string{"中继"}, route...)...)
+		}
+	}})
 }

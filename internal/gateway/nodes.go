@@ -45,14 +45,32 @@ func (s Server) remoteForNode(p engine.Principal, node string) (Remote, error) {
 	if err != nil {
 		return Remote{}, err
 	}
-	base, tok, err := s.Store.ResolvePinnedNodeEndpoint(n)
+	return pinnedRemote(s.Store, n, 35*time.Second)
+}
+
+// All daemon clients share identity-pinned endpoint resolution and the
+// Store's connection pool; caller authorization stays at the entry boundary.
+func pinnedRemote(s *engine.Store, n engine.Node, timeout time.Duration) (Remote, error) {
+	base, tok, err := s.ResolvePinnedNodeEndpoint(n)
 	if err != nil {
 		return Remote{}, err
 	}
+	rem := NewRemote(base, tok)
+	rem.HTTP = s.NodeHTTPClient(n, timeout)
+	return rem, nil
+}
 
-	r := NewRemote(base, tok)
-	r.HTTP = s.Store.NodeHTTPClient(n, 35*time.Second)
-	return r, nil
+func executionRemote(s *engine.Store, p engine.Principal, n engine.Node) (Remote, error) {
+	rem, e := pinnedRemote(s, n, 35*time.Second)
+	if e != nil {
+		return Remote{}, e
+	}
+	rem.ExecutionActor, e = executionDelegate(s, p)
+	if e != nil {
+		return Remote{}, e
+	}
+	rem.ExecutionPTY = p.CanUsePTY(engine.Workspace{})
+	return rem, nil
 }
 
 func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.Principal, node, remotePath string) bool {
@@ -60,12 +78,15 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 	if isLocalNode(node) {
 		return false
 	}
-	if parent, child, ok := splitDeviceRoute(node); ok {
-		if !p.IsOwner() && strings.HasPrefix(remotePath, "/api/v1/jobs") {
-			fail(w, engine.ErrDenied)
-			return true
-		}
-		if !p.AllowsNode(node) {
+	// Scope the requested route before selecting its parent transport.
+	if !p.AllowsNode(node) {
+		fail(w, engine.ErrDenied)
+		return true
+	}
+	metadataRead := r.Method == http.MethodGet && (remotePath == "/api/v1/runtime" || remotePath == "/api/v1/workspaces")
+	parent, child, routed := splitDeviceRoute(node)
+	if routed {
+		if !p.IsOwner() && !metadataRead {
 			fail(w, engine.ErrDenied)
 			return true
 		}
@@ -73,26 +94,31 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 		if strings.Contains(remotePath, "?") {
 			sep = "&"
 		}
-		remotePath = remotePath + sep + "node=" + url.QueryEscape(child)
+		remotePath += sep + "node=" + url.QueryEscape(child)
 		node = parent
-		p = engine.Admin
 	}
-	if !p.AllowsNode(node) {
-		fail(w, engine.ErrDenied)
-		return true
-	}
-	if n, err := s.Store.Node(node); err == nil && n.IsNativeSSH() {
-		return false
-	}
-	if !p.Admin && remotePath != "/api/v1/runtime" && remotePath != "/api/v1/workspaces" {
-		fail(w, engine.ErrDenied)
-		return true
-	}
-	rem, err := s.remoteForNode(p, node)
+	n, err := s.Store.Node(node)
 	if err != nil {
 		fail(w, err)
 		return true
 	}
+	if routed && !n.IsGateway() {
+		fail(w, engine.ErrDenied)
+		return true
+	}
+	if n.IsNativeSSH() {
+		return false
+	}
+	if !p.IsOwner() && !metadataRead {
+		fail(w, engine.ErrDenied)
+		return true
+	}
+	rem, err := pinnedRemote(s.Store, n, 35*time.Second)
+	if err != nil {
+		fail(w, err)
+		return true
+	}
+
 	var body io.Reader
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		body = http.MaxBytesReader(w, r.Body, 16<<20)
@@ -102,9 +128,7 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 		fail(w, err)
 		return true
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	_, _ = w.Write(raw)
+	writeRemoteJSON(w, raw)
 	return true
 }
 

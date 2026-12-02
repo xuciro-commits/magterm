@@ -822,15 +822,13 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 	if n, remoteDaemon, err := isRemoteDaemonCuaNode(s, v.Node); err != nil {
 		return ToolReply{}, err
 	} else if remoteDaemon {
-		base, tok, rErr := s.ResolveNodeEndpoint(v.Node)
+		rem, rErr := pinnedRemote(s, n, 20*time.Second)
 		if rErr != nil {
 			return ToolReply{}, rErr
 		}
 		fwd := v
 		fwd.Node = "local"
 		raw, _ := json.Marshal(fwd)
-		rem := NewRemote(base, tok)
-		rem.HTTP = s.NodeHTTPClient(n, 20*time.Second)
 		rep, dErr := rem.Dispatch(ctx, "nodes", raw)
 		if dErr != nil {
 			return ToolReply{}, dErr
@@ -1058,7 +1056,7 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 			if err := authorize(); err != nil {
 				return nil, true, err
 			}
-			base, tok, rErr := s.ResolveNodeEndpoint(node)
+			rem, rErr := pinnedRemote(s, remNode, 35*time.Second)
 			if rErr != nil {
 				return nil, true, rErr
 			}
@@ -1084,8 +1082,6 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 				fwd.RequestID = fmt.Sprintf("cua-%x", sum)
 			}
 			rawFwd, _ := json.Marshal(fwd)
-			rem := NewRemote(base, tok)
-			rem.HTTP = s.NodeHTTPClient(remNode, 35*time.Second)
 
 			rep, dErr := rem.Dispatch(c, "exec", rawFwd)
 			if dErr != nil {

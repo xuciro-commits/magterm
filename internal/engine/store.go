@@ -339,6 +339,19 @@ func Open(dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS capability_grants(actor TEXT NOT NULL REFERENCES clients(name) ON DELETE CASCADE,capability TEXT NOT NULL,node TEXT NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(actor,capability,node));
  CREATE TABLE IF NOT EXISTS mcp_jobs(id TEXT PRIMARY KEY,actor TEXT NOT NULL,node TEXT NOT NULL,capability TEXT NOT NULL,operation TEXT NOT NULL,revision INTEGER NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,result BLOB,error TEXT NOT NULL DEFAULT '');
  CREATE UNIQUE INDEX IF NOT EXISTS mcp_jobs_request ON mcp_jobs(actor,request_id) WHERE request_id<>'';
+ CREATE TABLE IF NOT EXISTS glass_leases(
+	job_id TEXT PRIMARY KEY,
+	node TEXT NOT NULL,
+	pass_id TEXT NOT NULL DEFAULT '',
+	link_hash TEXT NOT NULL DEFAULT '',
+	pre_pass_ids TEXT NOT NULL DEFAULT '[]',
+	url TEXT NOT NULL,
+	summary TEXT NOT NULL DEFAULT '',
+	anywhere INTEGER NOT NULL DEFAULT 1,
+	view_only INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	link_expires INTEGER NOT NULL DEFAULT 0
+);
  CREATE TABLE IF NOT EXISTS mcp_servers(id TEXT PRIMARY KEY,name TEXT NOT NULL,command TEXT NOT NULL,args TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS mcp_oauth(id TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,revision INTEGER NOT NULL,issuer TEXT NOT NULL,authorization_url TEXT NOT NULL,token_url TEXT NOT NULL,client_id TEXT NOT NULL,scope TEXT NOT NULL,resource TEXT NOT NULL,redirect TEXT NOT NULL,state_hash TEXT NOT NULL DEFAULT '',verifier TEXT NOT NULL DEFAULT '',deadline INTEGER NOT NULL DEFAULT 0,access TEXT NOT NULL DEFAULT '',refresh TEXT NOT NULL DEFAULT '',expires INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,require_issuer INTEGER NOT NULL DEFAULT 0);
  CREATE UNIQUE INDEX IF NOT EXISTS mcp_oauth_state ON mcp_oauth(state_hash) WHERE state_hash<>'';

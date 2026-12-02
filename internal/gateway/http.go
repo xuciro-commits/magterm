@@ -498,128 +498,29 @@ func (s Server) Handler() http.Handler {
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/sessions") {
 			return
 		}
-		filter := "local"
-		if !isLocalNode(node) {
-			if _, err := s.nativeSSHNode(p, node); err != nil {
-				fail(w, err)
-				return
-			}
-			filter = strings.TrimSpace(node)
+		filter := strings.TrimSpace(node)
+		if filter == "" {
+			filter = "local"
 		}
 		v, e := s.Store.SessionsByNode(p, filter)
 		respond(w, v, e)
 	}))
-	mux.HandleFunc("POST /api/v1/sessions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		qNode := strings.TrimSpace(r.URL.Query().Get("node"))
-		if s.proxyNodeHTTP(w, r, p, qNode, "/api/v1/sessions") {
-			return
-		}
-		var v engine.Spec
-		if e := decode(w, r, &v); e != nil {
-			fail(w, e)
-			return
-		}
-		if v.Node == "" && !isLocalNode(qNode) {
-			v.Node = qNode
-		}
-		if !isLocalNode(v.Node) {
-			sshNode, err := s.nativeSSHNode(p, v.Node)
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			if sshNode == nil {
-				if !p.Admin {
-					fail(w, engine.ErrDenied)
-					return
-				}
-				rem, rErr := s.remoteForNode(p, v.Node)
-				if rErr != nil {
-					fail(w, rErr)
-					return
-				}
-				v.Node = ""
-				b, _ := json.Marshal(v)
-				raw, rErr := rem.Request(r.Context(), http.MethodPost, "/api/v1/sessions", bytes.NewReader(b))
-				if rErr != nil {
-					fail(w, rErr)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(200)
-				_, _ = w.Write(raw)
-				return
-			}
-		}
-		j, sl, _, e := s.Store.SessionOpenWithIdempotency(r.Context(), p, v)
-		if e != nil {
-			fail(w, e)
-			return
-		}
-		write(w, 200, buildStreamChunk(j, sl, "utf8"))
-	}))
+	mux.HandleFunc("POST /api/v1/sessions", s.auth(s.startTaskHTTP(true)))
 
 	mux.HandleFunc("GET /api/v1/jobs", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/jobs") {
 			return
 		}
-		filter := "local"
-		if !isLocalNode(node) {
-			if _, err := s.nativeSSHNode(p, node); err != nil {
-				fail(w, err)
-				return
-			}
-			filter = strings.TrimSpace(node)
+		filter := strings.TrimSpace(node)
+		if filter == "" {
+			filter = "local"
 		}
 		v, e := s.Store.Tasks(p, engine.TaskQuery{Node: filter, Limit: 200})
 		respond(w, v, e)
 	}))
-	mux.HandleFunc("POST /api/v1/jobs", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		qNode := strings.TrimSpace(r.URL.Query().Get("node"))
-		if s.proxyNodeHTTP(w, r, p, qNode, "/api/v1/jobs") {
-			return
-		}
-		var v engine.Spec
-		if e := decode(w, r, &v); e != nil {
-			fail(w, e)
-			return
-		}
-		if v.Node == "" && !isLocalNode(qNode) {
-			v.Node = qNode
-		}
-		if !isLocalNode(v.Node) {
-			sshNode, err := s.nativeSSHNode(p, v.Node)
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			if sshNode == nil {
-				if !p.Admin {
-					fail(w, engine.ErrDenied)
-					return
-				}
-				rem, rErr := s.remoteForNode(p, v.Node)
-				if rErr != nil {
-					fail(w, rErr)
-					return
-				}
-				v.Node = ""
-				b, _ := json.Marshal(v)
-				raw, rErr := rem.Request(r.Context(), http.MethodPost, "/api/v1/jobs", bytes.NewReader(b))
-				if rErr != nil {
-					fail(w, rErr)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(200)
-				_, _ = w.Write(raw)
-				return
-			}
-		}
-		j, _, e := s.Store.StartWithIdempotency(p, v)
-		respond(w, j, e)
-	}))
+	mux.HandleFunc("POST /api/v1/jobs", s.auth(s.startTaskHTTP(false)))
+
 	mux.HandleFunc("GET /api/v1/jobs/{id}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if s.rpcJobHTTP(w, r, p, "detail") {
 			return
@@ -990,11 +891,18 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 }
 
 func (r Remote) Dispatch(ctx context.Context, name string, raw json.RawMessage) (ToolReply, error) {
-	path := "/api/v1/tools/" + name
+	return r.dispatchRoute(ctx, "", name, raw)
+}
+func (r Remote) dispatchRoute(ctx context.Context, child, name string, raw json.RawMessage) (ToolReply, error) {
+	prefix := "/api/v1/"
 	if r.ExecutionActor != "" {
-		path = "/api/v1/delegated-tools/" + name
+		prefix += "delegated-"
 	}
-	data, e := r.Request(ctx, "POST", path, strings.NewReader(string(raw)))
+	path := prefix + "tools/" + name
+	if child != "" {
+		path = prefix + "routed-tools/" + url.PathEscape(child) + "/" + name
+	}
+	data, e := r.Request(ctx, "POST", path, bytes.NewReader(raw))
 	if e != nil {
 		return ToolReply{}, e
 	}
@@ -1006,4 +914,84 @@ func (r Remote) Dispatch(ctx context.Context, name string, raw json.RawMessage) 
 		e = errors.New("远端不支持任务归属协议，请升级端点")
 	}
 	return v, engine.WithEffect(e, engine.EffectUnknown)
+}
+
+func writeRemoteJSON(w http.ResponseWriter, raw json.RawMessage) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, _ = w.Write(raw)
+}
+
+func (s Server) startTaskHTTP(session bool) func(http.ResponseWriter, *http.Request, engine.Principal) {
+	path := "/api/v1/jobs"
+	if session {
+		path = "/api/v1/sessions"
+	}
+	return func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		qNode := strings.TrimSpace(r.URL.Query().Get("node"))
+		// Preserve query-target forwarding (including older endpoint request
+		// bodies). Body-target forwarding uses the same checked node.
+		if s.proxyNodeHTTP(w, r, p, qNode, path) {
+			return
+		}
+		var v engine.Spec
+		if e := decode(w, r, &v); e != nil {
+			fail(w, e)
+			return
+		}
+		if v.Node == "" && !isLocalNode(qNode) {
+			v.Node = qNode
+		}
+		if !isLocalNode(qNode) && v.Node != qNode {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		if !isLocalNode(v.Node) {
+			if !p.AllowsNode(v.Node) {
+				fail(w, engine.ErrDenied)
+				return
+			}
+			n, e := s.Store.Node(v.Node)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			if !n.IsNativeSSH() {
+				if !p.IsOwner() {
+					fail(w, engine.ErrDenied)
+					return
+				}
+				rem, e := pinnedRemote(s.Store, n, 35*time.Second)
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				v.Node = ""
+				b, e := json.Marshal(v)
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				raw, e := rem.Request(r.Context(), http.MethodPost, path, bytes.NewReader(b))
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				writeRemoteJSON(w, raw)
+				return
+			}
+		}
+
+		if session {
+			j, sl, _, e := s.Store.SessionOpenWithIdempotency(r.Context(), p, v)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, 200, buildStreamChunk(j, sl, "utf8"))
+			return
+		}
+		j, _, e := s.Store.StartWithIdempotency(p, v)
+		respond(w, j, e)
+	}
 }
