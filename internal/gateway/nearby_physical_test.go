@@ -117,7 +117,7 @@ func TestNearbyPhysical(t *testing.T) {
 		}
 	}()
 	enc := json.NewEncoder(input)
-	if e = enc.Encode(map[string]string{"code": code, "relay": "https://" + ln.Addr().String() + "#" + managed.Pin()}); e != nil {
+	if e = enc.Encode(map[string]string{"code": code, "relay": "https://" + ln.Addr().String() + "#" + managed.Pin(), "vpn": os.Getenv("MAGTERM_TEST_VPN")}); e != nil {
 		t.Fatal(e)
 	}
 	sc := bufio.NewScanner(output)
@@ -230,6 +230,39 @@ func TestNearbyPhysicalControllerHelper(t *testing.T) {
 	first := waitPath("direct")
 	command("reverse-direct-ok")
 	t.Logf("physical mDNS first pairing, direct: %s (%dms)", first.Path.Address, first.Path.ConnectMs)
+	if vpn := cfg["vpn"]; vpn != "" {
+		_, port, e := net.SplitHostPort(first.Path.Address)
+		if e != nil {
+			t.Fatal(e)
+		}
+		base, token, e := s.ResolveNodeEndpoint(n.Name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		key, e := s.FabricKey()
+		if e != nil {
+			t.Fatal(e)
+		}
+		id, e := s.ControllerTLS()
+		if e != nil {
+			t.Fatal(e)
+		}
+		remote := NewRemote(base, token)
+		remote.HTTP.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			raw, e := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(vpn, port))
+			if e != nil {
+				return nil, e
+			}
+			c, _, e := relay.DialAgentE2EEWithIdentity(ctx, n.URL, key, id, n.SSHConfig, n.SSHIdentity, raw)
+			return c, e
+		}}
+		rep, e := remote.Dispatch(ctx, "exec", json.RawMessage(`{"workspace":"remote","command":"printf physical-vpn-ok"}`))
+		if e != nil || rep.IsError || !strings.Contains(rep.Text, "physical-vpn-ok") {
+			t.Fatalf("same identity on alternate VPN address: %+v %v", rep, e)
+		}
+		t.Logf("same pinned identity over actual VPN address %s", net.JoinHostPort(vpn, port))
+	}
+
 	if e = s.SetNearbyEnabled(false); e != nil {
 		t.Fatal(e)
 	}

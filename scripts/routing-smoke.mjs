@@ -76,6 +76,22 @@ try {
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
   await page.locator("#cancel-node-edit").click();
 
+  // Nearby owner confirmation is opt-in, never a discovery-side grant.
+  await page.locator('#nearby-toggle[aria-pressed="false"]').waitFor();
+  await page.locator("#nearby-toggle").click();
+  await page.locator('#nearby-toggle[aria-pressed="true"]').waitFor();
+  await page.locator("#nearby-pair-open").click();
+  await page.locator("#nearby-offer-create").click();
+  await page.locator("#nearby-offer-code:not([hidden])").waitFor();
+  assert.match(await page.locator("#nearby-code-value").inputValue(), /^mtpair1_/);
+  await page.locator("#nearby-offer-stop").click();
+  await page.locator("#nearby-offer-code").waitFor({state:"hidden"});
+  assert.equal(await page.locator("#nearby-code-value").inputValue(), "");
+  await page.locator("#nearby-pair-close").click();
+  await page.locator("#nearby-toggle").click();
+  await page.locator('#nearby-toggle[aria-pressed="false"]').waitFor();
+
+
   // 3. Northbound Agent <-> Gateway Bridge: 1-click Remote MCP over Relay & Embedded HTTPS
   await fetch(`${base}/api/v1/workspaces`, {
     method: "POST",
@@ -96,7 +112,7 @@ try {
   await page.locator('.nav[data-panel="gateway"]').click();
   assert.match(await page.locator("#embedded-url-preview").textContent(), /#pk_/);
   assert.deepEqual(errors, [], "unexpected browser JS errors: " + errors.join("; "));
-  console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, 0 JS errors)");
+  console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, nearby pairing controls, 0 JS errors)");
 } finally {
   if (browser) await browser.close().catch(() => {});
   try { srv.kill("SIGTERM"); } catch {}
