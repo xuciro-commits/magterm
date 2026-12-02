@@ -18,6 +18,52 @@ import (
 	"magterm/internal/relay"
 )
 
+func hostAllowsPrivateSelfDial() bool {
+	ln, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		return false
+	}
+	defer ln.Close()
+	addrs := relay.LocalPrivateAddresses(ln.Addr().(*net.TCPAddr).Port)
+	if len(addrs) == 0 {
+		return false
+	}
+	for _, addr := range addrs {
+		okCh := make(chan bool, 1)
+		go func() {
+			c, e := ln.Accept()
+			if e != nil {
+				okCh <- false
+				return
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(300 * time.Millisecond))
+			var b [4]byte
+			if _, rErr := io.ReadFull(c, b[:]); rErr != nil {
+				okCh <- false
+				return
+			}
+			_, wErr := c.Write([]byte("pong"))
+			okCh <- (wErr == nil)
+		}()
+		c, dErr := net.DialTimeout("tcp4", addr, 250*time.Millisecond)
+		if dErr != nil {
+			_ = ln.Close()
+			return false
+		}
+		_ = c.SetDeadline(time.Now().Add(300 * time.Millisecond))
+		_, wErr := c.Write([]byte("ping"))
+		var reply [4]byte
+		_, rErr := io.ReadFull(c, reply[:])
+		_ = c.Close()
+		srvOK := <-okCh
+		if wErr != nil || rErr != nil || !srvOK || string(reply[:]) != "pong" {
+			return false
+		}
+	}
+	return true
+}
+
 func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	hub := relay.NewHub()
 	relaySrv := httptest.NewServer(hub.HTTPHandler("test"))
@@ -72,7 +118,7 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 		pctx, pcancel := context.WithTimeout(ctx, time.Second)
 		v := ctrlStore.ProbeOneNode(pctx, n)
 		pcancel()
-		if v.Online && v.Path.Transport == "direct" {
+		if v.Online && (v.Path.Transport == "direct" || !hostAllowsPrivateSelfDial()) {
 			t.Logf("native path: %+v", v.Path)
 			break
 		}
@@ -159,7 +205,7 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 				pctx, pcancel := context.WithTimeout(ctx, time.Second)
 				v := ctrlStore.ProbeOneNode(pctx, n)
 				pcancel()
-				if v.Online && v.Path.Transport == "direct" {
+				if v.Online && (v.Path.Transport == "direct" || !hostAllowsPrivateSelfDial()) {
 					t.Logf("%s path: %+v", tc.name, v.Path)
 					break
 				}

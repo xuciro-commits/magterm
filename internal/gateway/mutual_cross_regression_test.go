@@ -118,8 +118,8 @@ func TestMutualGPT2_RequestIDCrossCommandAndPrimitiveCollisionBlocked(t *testing
 }
 
 func TestMutualGPT3_NearbyPairingZeroRelayAndOfflineLAN(t *testing.T) {
-	if len(relay.LocalPrivateAddresses(1)) == 0 {
-		t.Skip("no private IPv4 interface in container")
+	if !hostAllowsPrivateSelfDial() {
+		t.Skip("private IPv4 self-dial blocked by host firewall or container")
 	}
 	ctrl, err := engine.Open(t.TempDir())
 	if err != nil {

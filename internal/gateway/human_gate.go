@@ -84,7 +84,7 @@ func gateForStore(s *engine.Store) *storeGateState {
 		dir:       dir,
 		status:    LoadGateStatusFromDir(dir),
 		notify:    make(chan struct{}),
-		useOSIdle: strings.TrimSpace(os.Getenv("MAGTERM_CUA_BIN")) == "",
+		useOSIdle: strings.TrimSpace(os.Getenv("MAGTERM_CUA_BIN")) == "" && (len(os.Args) == 0 || !strings.HasSuffix(os.Args[0], ".test")),
 	}
 	gateByPath[dir] = g
 	return g

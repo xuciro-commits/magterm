@@ -309,6 +309,9 @@ func TestAntiSelfApprovalLockBlocksRecentAgentOAuthConsent(t *testing.T) {
 }
 
 func TestDarwinHardwareHIDIdleProbe(t *testing.T) {
+	if runtime.GOOS == "darwin" && !consoleOwnedByCurrentUser() {
+		t.Skip("headless macOS session without active Aqua console")
+	}
 	if runtime.GOOS != "darwin" {
 		t.Skip("darwin CoreGraphics HID probe test")
 	}

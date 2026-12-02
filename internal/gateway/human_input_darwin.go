@@ -4,7 +4,9 @@ package gateway
 
 import (
 	"math"
+	"os"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ebitengine/purego"
@@ -15,6 +17,21 @@ var (
 	cgAvailable             bool
 	cgSecondsSinceLastEvent func(stateID uint32, eventType uint32) float64
 )
+
+// consoleOwnedByCurrentUser verifies the current process belongs to the active
+// macOS Aqua console user. Calling CoreGraphics WindowServer IPC from a headless
+// background/SSH/CI daemon user (e.g. _ci_*) can block indefinitely in mach_msg.
+func consoleOwnedByCurrentUser() bool {
+	st, err := os.Stat("/dev/console")
+	if err != nil {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || sys == nil {
+		return false
+	}
+	return int(sys.Uid) == os.Getuid()
+}
 
 func initCoreGraphicsIdle() {
 	cgOnce.Do(func() {
@@ -36,6 +53,9 @@ func initCoreGraphicsIdle() {
 // osPhysicalHumanIdle queries macOS hardware HID state (stateID=1) across
 // intentional clicks, key presses, and scroll events (ignoring pointer hover).
 func osPhysicalHumanIdle() (time.Duration, bool) {
+	if !consoleOwnedByCurrentUser() {
+		return 24 * time.Hour, false
+	}
 	initCoreGraphicsIdle()
 	if !cgAvailable {
 		return 24 * time.Hour, false

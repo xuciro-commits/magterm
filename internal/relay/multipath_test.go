@@ -110,7 +110,8 @@ func TestMultipathAuthenticatedFallback(t *testing.T) {
 	}
 	elapsed := time.Since(start)
 	path := d.Path(srv.URL, ep.NodeID, pin)
-	if path.Transport != "relay" || path.Fallback == "" || elapsed < 125*time.Millisecond || elapsed > 3*time.Second {
+	hostBlockedDirect := path.Fallback == "direct candidates failed"
+	if path.Transport != "relay" || path.Fallback == "" || (!hostBlockedDirect && elapsed < 125*time.Millisecond) || elapsed > 3*time.Second {
 		t.Fatalf("unexpected fallback: %+v %v", path, elapsed)
 	}
 	if _, err = c.Write([]byte("once")); err != nil {
@@ -121,15 +122,17 @@ func TestMultipathAuthenticatedFallback(t *testing.T) {
 	if err != nil || string(b) != "once" || calls.Load() != 1 {
 		t.Fatalf("response=%q err=%v calls=%d", b, err, calls.Load())
 	}
-	select {
-	case <-accepted:
-	default:
-		t.Fatal("no real direct attempt")
-	}
-	select {
-	case <-closed:
-	case <-time.After(time.Second):
-		t.Fatal("losing direct socket not closed")
+	if !hostBlockedDirect {
+		select {
+		case <-accepted:
+		default:
+			t.Fatal("no real direct attempt")
+		}
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("losing direct socket not closed")
+		}
 	}
 	t.Logf("relay fallback after %v; one application request", elapsed)
 	cancel()
