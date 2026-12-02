@@ -34,6 +34,22 @@ func (s *Store) SyncSkillSource(p Principal, id string, in SkillImport, source S
 	if e != nil {
 		return false, e
 	}
+	var preOld, preMeta string
+	if e = s.DB.QueryRow("SELECT manifest,source_meta FROM skill_entries WHERE id=? AND builtin=0", id).Scan(&preOld, &preMeta); e != nil {
+		return false, e
+	}
+	if preOld == string(raw) && preMeta == string(meta) {
+		return false, nil
+	}
+	if preMeta == "" && preOld != string(raw) {
+		return false, nil
+	}
+	if preMeta != "" {
+		var previous SkillSource
+		if json.Unmarshal([]byte(preMeta), &previous) != nil || previous.Path != source.Path || (previous.Package != "" && previous.Package != source.Package) {
+			return false, nil
+		}
+	}
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return false, e
@@ -44,7 +60,6 @@ func (s *Store) SyncSkillSource(p Principal, id string, in SkillImport, source S
 		return false, e
 	}
 	changed := old != string(raw)
-	// An untracked manually imported skill must not be silently replaced by a same-name local skill.
 	if oldMeta == "" && changed {
 		return false, nil
 	}

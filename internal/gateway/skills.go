@@ -55,6 +55,7 @@ func skillDispatch(ctx context.Context, s *engine.Store, p engine.Principal, v N
 		}
 		return rep, nil
 	case "skills/list", "skills/get":
+		MaybeSyncHostSkills(s)
 		views, e := s.SkillViews(p)
 		if e != nil {
 			return ToolReply{}, e
@@ -201,6 +202,7 @@ func (s Server) registerSkills(mux *http.ServeMux) {
 		})
 	}
 	mux.HandleFunc("GET /api/v1/skills", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		MaybeSyncHostSkills(s.Store)
 		xs, e := s.Store.SkillViews(p)
 		respond(w, xs, e)
 	}))

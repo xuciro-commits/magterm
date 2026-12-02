@@ -3198,7 +3198,7 @@ $("cap-test").onclick = async () => {
   } finally { b.disabled = false; }
 };
 
-const skillPackageExpanded = new Set();
+const skillPackageExpanded = new Set(["@builtin"]);
 function renderSkillsLibrary() {
   const box = $("skill-list"); box.replaceChildren();
   const q = $("skill-search").value.trim().toLowerCase();
@@ -3299,7 +3299,6 @@ function renderSkillRow(box,s) {
     box.append(group);
 }
 $("skill-search").oninput = renderSkillsLibrary;
-setInterval(() => { if (currentPanel === "capabilities" && currentView === "skills" && !document.hidden) refreshCapabilities().catch(() => {}); }, 30000);
 $("skill-add").onclick = () => { $("skill-folder").value = ""; $("skill-folder").click(); };
 $("skill-folder").onchange = () => {
   const fs = [...$("skill-folder").files]; if (!fs.length) return;

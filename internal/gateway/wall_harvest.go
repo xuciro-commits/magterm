@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"magterm/internal/engine"
 )
@@ -421,8 +422,28 @@ func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 	return res
 }
 
-// Serialize periodic and user-triggered skill discovery.
-var skillSyncMu sync.Mutex
+// Serialize on-demand and user-triggered skill discovery without background idle polling.
+var (
+	skillSyncMu   sync.Mutex
+	skillSyncLast = map[string]time.Time{}
+)
+
+// MaybeSyncHostSkills refreshes installed host skills on demand (at most once per 60s)
+// only when operating on the user's primary Magterm directory.
+func MaybeSyncHostSkills(s *engine.Store) {
+	if s == nil || s.DB == nil || os.Getenv("MAGTERM_HOME") != "" || s.Dir != engine.DefaultDir() {
+		return
+	}
+	skillSyncMu.Lock()
+	last := skillSyncLast[s.Dir]
+	if time.Since(last) < time.Minute {
+		skillSyncMu.Unlock()
+		return
+	}
+	skillSyncLast[s.Dir] = time.Now()
+	skillSyncMu.Unlock()
+	SyncHostSkills(s, "", nil, &WallSyncResult{})
+}
 
 type skillLockEntry struct {
 	Source    string `json:"source"`
