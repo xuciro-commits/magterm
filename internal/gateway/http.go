@@ -52,6 +52,7 @@ type Server struct {
 	EmbeddedRelay      *EmbeddedRelay
 	MCPIngress         *MCPIngressManager
 	Updater            *UpdateManager
+	Previews           *PortPreviews
 }
 
 func write(w http.ResponseWriter, code int, value any) {
@@ -175,6 +176,7 @@ func buildStreamChunk(j engine.Job, sl engine.StreamSlice, encoding string) engi
 func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRelayMesh(mux)
+	s.registerPortForward(mux)
 	s.registerTopologyRoutes(mux)
 	s.registerMCPIngressRoutes(mux)
 	s.registerWallRoutes(mux)

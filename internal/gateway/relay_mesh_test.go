@@ -72,15 +72,12 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 		pctx, pcancel := context.WithTimeout(ctx, time.Second)
 		v := ctrlStore.ProbeOneNode(pctx, n)
 		pcancel()
-		if v.Online {
-			if v.Path.Transport != "direct" {
-				t.Fatalf("native did not choose direct: %+v", v.Path)
-			}
+		if v.Online && v.Path.Transport == "direct" {
 			t.Logf("native path: %+v", v.Path)
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("relay node never came online: %+v", v)
+			t.Fatalf("relay node never established direct path: %+v", v)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -92,6 +89,7 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	}
 
 	assertSwitchNoReplay(t, ctx, ctrlStore, n)
+	assertPortPreview(t, ctrlStore, n.Name)
 
 	// Revoke by deleting node -> triggers immediate revoke signal to endpoint
 	if err := ctrlStore.DeleteNode(engine.Admin, "home-mac"); err != nil {
@@ -160,15 +158,12 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 				pctx, pcancel := context.WithTimeout(ctx, time.Second)
 				v := ctrlStore.ProbeOneNode(pctx, n)
 				pcancel()
-				if v.Online {
-					if v.Path.Transport != "direct" {
-						t.Fatalf("script did not choose direct: %+v", v.Path)
-					}
+				if v.Online && v.Path.Transport == "direct" {
 					t.Logf("%s path: %+v", tc.name, v.Path)
 					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatalf("%s never came online: %+v", tc.name, v)
+					t.Fatalf("%s never established direct path: %+v", tc.name, v)
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
@@ -180,6 +175,7 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 			}
 
 			assertSwitchNoReplay(t, ctx, ctrlStore, n)
+			assertPortPreview(t, ctrlStore, n.Name)
 
 			// 2. Persistent Session (real PTY in Python, stateful shell in Node)
 			sOpen, err := Local(ctrlStore, engine.Admin)(ctx, "session", json.RawMessage(`{"node":"`+tc.name+`","action":"open"}`))

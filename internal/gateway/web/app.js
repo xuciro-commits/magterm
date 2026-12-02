@@ -952,6 +952,11 @@ function renderNodesMatrix() {
     dirs.type = "button";
     dirs.onclick = async () => { await switchActiveNode(n.name); panel("workspaces", "directories"); };
     acts.append(dirs);
+    if (me?.admin && n.online) {
+      const previewBtn = node("button", "端口预览", "ag-link");
+      previewBtn.type = "button"; previewBtn.onclick = () => openPortPreview(n);
+      acts.append(previewBtn);
+    }
     if (!n.is_local && me?.admin) {
       if (["ssh", "reliable_ssh", "direct"].includes(n.mode)) {
         const editBtn = node("button", "编辑", "ag-link");
@@ -992,6 +997,43 @@ function renderNodesMatrix() {
     }
   }
 }
+
+let previewNode = "local";
+async function refreshPortPreviews() {
+  const list = $("port-preview-list"); list.replaceChildren();
+  const rows = (await api("/port-previews")).filter(v => v.node === previewNode);
+  for (const v of rows) {
+    const row = node("div", undefined, "cap-controls");
+    row.append(node("span", "端口 " + v.port + " · 已授权"));
+    const stop = node("button", "关闭预览", "quiet");
+    stop.type = "button";
+    stop.onclick = async () => { try { await api("/port-previews/" + encodeURIComponent(v.id), "DELETE"); await refreshPortPreviews(); } catch (e) { showError(e); } };
+    row.append(stop); list.append(row);
+  }
+}
+async function openPortPreview(n) {
+  previewNode = n.name;
+  $("port-preview-node").textContent = n.label || n.name;
+  $("port-preview-result").replaceChildren();
+  $("port-preview-dialog").showModal();
+  try { await refreshPortPreviews(); } catch (e) { showError(e); }
+}
+$("port-preview-close")?.addEventListener("click", () => $("port-preview-dialog").close());
+$("port-preview-form")?.addEventListener("submit", async e => {
+  e.preventDefault();
+  const result = $("port-preview-result"), btn = e.currentTarget.querySelector("button");
+  btn.disabled = true; result.textContent = "正在建立连接…";
+  try {
+    const v = await api("/port-previews", "POST", {node:previewNode,port:Number($("port-preview-port").value),open_in_browser:document.documentElement.classList.contains("native-desktop")});
+    result.replaceChildren();
+    if (v.opened) result.textContent = "已请求在本机浏览器打开。";
+    else {
+      const a = node("a", "打开预览", "ag-link"); a.href = v.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      result.append(a);
+    }
+    await refreshPortPreviews();
+  } catch (err) { result.textContent = err.message; } finally { btn.disabled = false; }
+});
 
 function renderSSHHostCandidates() {
   const wrap = $("ssh-hosts-wrap"), box = $("ssh-hosts-list");

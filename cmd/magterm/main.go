@@ -668,7 +668,10 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	mcpIngress := gateway.NewMCPIngressManager(store, baseURL, scopedPort, embeddedRelay)
 	mcpIngress.Start(ctx)
 	defer mcpIngress.Close()
+	previews := gateway.NewPortPreviews(store)
+	defer previews.Close()
 	handler := gateway.Server{
+		Previews:      previews,
 		Store:         store,
 		AdminToken:    token,
 		Tunnels:       integrations,

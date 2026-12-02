@@ -104,6 +104,22 @@ function serveHTTP(ss){
    if(b.length<i+4+cl)return;
    handled=true;
    const body=b.subarray(i+4,i+4+cl).toString(),p=pPath.split("?")[0];
+   if(p.startsWith("/api/v1/preview-stream/")){
+    const part=p.split("/").pop(),port=Number(part);
+    if(!/^\d+$/.test(part)||port<1||port>65535||!/^upgrade:\s*magterm-port\s*$/im.test(hd)){ss.destroy();return;}
+    let connected=false;
+    const target=net.connect({host:"127.0.0.1",port});
+    target.setTimeout(5000,()=>target.destroy());
+    target.once("connect",()=>{
+     connected=true;target.setTimeout(0);
+     ss.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: magterm-port\r\n\r\n");
+     const extra=b.subarray(i+4+cl);if(extra.length)target.write(extra);
+     ss.pipe(target);target.pipe(ss);
+    });
+    target.on("error",()=>{if(!connected)ss.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");else ss.destroy();});
+    target.on("close",()=>{if(!ss.destroyed)ss.end();});ss.on("close",()=>target.destroy());
+    return;
+   }
    let out={status:"ok"};
    if(p==="/api/v1/runtime")out={hostname:os.hostname(),os:process.platform,arch:process.arch,cpus:os.cpus().length,shell:SH,version:"node-agent",max_active:32};
    else if(p==="/api/v1/workspaces")out=[{name:"remote",root:HOME}];

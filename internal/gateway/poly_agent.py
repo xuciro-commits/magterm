@@ -236,6 +236,40 @@ def serve_http(ss):
    if not d: return
    body+=d
   path=path.split("?",1)[0]
+  if path.startswith("/api/v1/preview-stream/"):
+   part=path.rsplit("/",1)[1]
+   if not part.isdecimal() or not 1<=int(part)<=65535 or not any(x.lower().strip()=="upgrade: magterm-port" for x in lines[1:]): return
+   try: target=socket.create_connection(("127.0.0.1",int(part)),timeout=5)
+   except OSError:
+    ss.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    return
+   try:
+    ss.settimeout(None);target.settimeout(None)
+    ss.sendall(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: magterm-port\r\n\r\n")
+    if body[clen:]: target.sendall(body[clen:])
+    def pump_target():
+     try:
+      while True:
+       d=target.recv(32768)
+       if not d: break
+       ss.sendall(d)
+     except OSError: pass
+     finally:
+      try: ss.shutdown(socket.SHUT_RDWR)
+      except OSError: pass
+    thread=threading.Thread(target=pump_target,daemon=True);thread.start()
+    try:
+     while True:
+      d=ss.recv(32768)
+      if not d: break
+      target.sendall(d)
+    except OSError: pass
+    finally:
+     try: target.shutdown(socket.SHUT_RDWR)
+     except OSError: pass
+     target.close();thread.join(timeout=1)
+   finally: target.close()
+   return
   if path=="/api/v1/runtime":
    out={"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"cpus":os.cpu_count() or 1,"shell":SHELL,"version":"py-agent","max_active":32}
   elif path=="/api/v1/workspaces":

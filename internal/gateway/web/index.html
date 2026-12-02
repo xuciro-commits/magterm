@@ -275,6 +275,16 @@
             </div>
           </div>
 
+          <dialog id="port-preview-dialog" class="device-wizard" aria-labelledby="port-preview-title">
+            <header class="wizard-head"><div><h3 id="port-preview-title">端口预览</h3><p id="port-preview-node"></p></div><button type="button" class="quiet wizard-close" id="port-preview-close">×</button></header>
+            <div class="wizard-body">
+              <p class="ag-ver">仅在网关本机浏览器打开，目标端口无需对公网开放。授权 30 分钟，可随时关闭。</p>
+              <form id="port-preview-form"><label for="port-preview-port">开发服务端口</label><input id="port-preview-port" type="number" min="1" max="65535" value="3000" required><button type="submit" class="primary">授权并打开</button></form>
+              <p id="port-preview-result" role="status"></p>
+              <div id="port-preview-list"></div>
+            </div>
+          </dialog>
+
           <dialog id="node-editor-card" class="device-wizard" aria-labelledby="node-editor-title">
             <header class="wizard-head">
               <div><h3 id="node-editor-title">添加设备</h3><p id="node-editor-hint"></p></div>
