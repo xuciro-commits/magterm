@@ -150,6 +150,29 @@ func TestSkillsExtension(t *testing.T) {
 	if e != nil || len(body.Contents) != 1 || !strings.Contains(body.Contents[0].Text, "agent-browser skills get core") {
 		t.Fatal(body, e)
 	}
+	if e = s.SetSkillGrant(engine.Admin, "builtin-magterm-setup", "skill-agent", true); e != nil {
+		t.Fatal(e)
+	}
+	withSetup, e := mcp.CallCustomMethod[*SkillParams, *SkillListResult](ctx, cs, "skills/list", &SkillParams{})
+	if e != nil || len(withSetup.Skills) != 3 {
+		t.Fatalf("expected 3 granted skills including magterm-setup, got %+v %v", withSetup, e)
+	}
+	var setupEntry engine.SkillEntry
+	for _, item := range withSetup.Skills {
+		if item.Frontmatter["name"] == "magterm-setup" {
+			setupEntry = item
+		}
+	}
+	if setupEntry.URI == "" {
+		t.Fatal("missing built-in magterm-setup skill")
+	}
+	setupBody, e := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: setupEntry.URI})
+	if e != nil || len(setupBody.Contents) != 1 || !strings.Contains(setupBody.Contents[0].Text, "reliable_ssh") {
+		t.Fatalf("unexpected magterm-setup content: %v %+v", e, setupBody)
+	}
+	if e = s.SetSkillGrant(engine.Admin, "builtin-magterm-setup", "skill-agent", false); e != nil {
+		t.Fatal(e)
+	}
 	if e = s.SetSkillGrant(engine.Admin, "builtin-agent-browser", "skill-agent", false); e != nil {
 		t.Fatal(e)
 	}

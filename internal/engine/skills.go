@@ -23,6 +23,9 @@ var computerUseSkill []byte
 //go:embed skills/agent-browser/SKILL.md
 var browserUseSkill []byte
 
+//go:embed skills/magterm-setup/SKILL.md
+var magtermSetupSkill []byte
+
 const skillMaxFiles = 512
 const skillMaxBytes = 16 << 20
 
@@ -203,7 +206,7 @@ func (s *Store) ensureBuiltinSkill() error {
 		name string
 		data []byte
 	}{
-		{"computer-use", computerUseSkill}, {"agent-browser", browserUseSkill},
+		{"computer-use", computerUseSkill}, {"agent-browser", browserUseSkill}, {"magterm-setup", magtermSetupSkill},
 	} {
 		if e := s.ensureBuiltinSkillEntry("builtin-"+x.name, SkillImport{Folder: x.name, Files: map[string][]byte{"SKILL.md": x.data}}); e != nil {
 			return e

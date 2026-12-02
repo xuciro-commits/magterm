@@ -1,14 +1,12 @@
 ---
 name: computer-use
-description: Operate desktop windows in the background using Cua Driver, inspect accessibility trees and capture window images without taking over the mouse.
+description: Operate local and remote macOS desktop apps using Cua Driver batching (run_steps with structural diff), off-screen virtual displays (agent_display), resumable human handoffs, and optional Glass visual takeover.
 ---
 # Computer Use
 
-Call `nodes(action="discover")` first. When `cua-driver` is listed on the target node, call `nodes(action="describe", capability="cua-driver", node="local", operation="get_window_state")` to inspect parameters.
+Call `nodes(action="discover")` first, or inspect full schemas with `nodes(action="describe", capability="cua-driver", node=NODE)` (pass `operation=NAME` for a single tool's input schema).
 
-Use the native MCP proxy `exec(capability="cua-driver", operation="list_windows", arguments={})` when `proxy_allowed` is true; otherwise invoke `exec(argv=["cua-driver", "list-tools"])` and the CLI subcommands directly.
-
-1. Clarify the target application or window only when the task itself is ambiguous.
-2. Call `list_windows` to locate `pid` and `window_id`, then read a fresh accessibility tree via `get_window_state` (`include_screenshot=false` first; request screenshots only when visual layout matters).
-3. Pass fresh AX `element_token` values with `delivery_mode="background"` so the user's cursor and active focus remain undisturbed.
-4. Re-check window state after mutating actions, and claim visual inspection only when an actual `ImageContent` block is returned.
+1. **Prefer Batched Actions & Structural Diffs (`run_steps`)**: Once you know the next sequence of clicks/fills/checks, execute them in a single `exec(node=NODE, capability="cua-driver", operation="run_steps", arguments={"steps":[...], "observe":{}})` call instead of step-by-step round-trips and sleeps. Use `wait_for` and `expect` predicates inside steps rather than fixed delays.
+2. **Use Virtual Displays for Zero-Disturbance Work (`agent_display`)**: For multi-step background work, create an isolated virtual screen via `exec(node=NODE, capability="cua-driver", operation="agent_display", arguments={"action":"create"})` and move target windows onto its coordinates with `set_window_frame` so the owner's physical monitor, cursor, and 5-second keyboard/mouse courtesy window are never disturbed.
+3. **Respect Password & Human Handoff Boundaries**: Password fields (`AXSecureTextField`) are redacted and blocked from plaintext writes. Whenever you hit a login password, SMS/authenticator 2FA code, CAPTCHA, or irreversible action, call `exec(node=NODE, capability="human", operation="ask"|"confirm", arguments={"prompt":"..."})` (or `capability="glass", operation="request_takeover"` when visual browser takeover helps) and collect the owner's reply via `io(id="mcpjob-...")`.
+4. **Honest Visual Claims**: Request `include_screenshot=false` first when AX text suffices, and claim visual inspection only when an actual `ImageContent` payload is returned.
