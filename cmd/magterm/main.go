@@ -662,6 +662,9 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		_ = embeddedRelay.RestoreIfEnabled()
 	}
 	defer embeddedRelay.Close()
+	mcpIngress := gateway.NewMCPIngressManager(store, baseURL, scopedPort, embeddedRelay)
+	mcpIngress.Start(ctx)
+	defer mcpIngress.Close()
 	handler := gateway.Server{
 		Store:         store,
 		AdminToken:    token,
@@ -671,6 +674,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		ScopedMCPPort: scopedPort,
 		Browser:       browser,
 		EmbeddedRelay: embeddedRelay,
+		MCPIngress:    mcpIngress,
 		Updater:       updater,
 	}.Handler()
 	browser.Bind(handler)

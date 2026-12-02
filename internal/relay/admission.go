@@ -35,7 +35,7 @@ func (w *trackedUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 func (h *Hub) limitUpgrades(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v2/agent", "/v2/bridge":
+		case "/v2/agent", "/v2/bridge", "/v2/mcp-ingress", "/v2/mcp-stream":
 		default:
 			next.ServeHTTP(w, r)
 			return

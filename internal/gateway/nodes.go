@@ -260,14 +260,31 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 	}))
 }
 
+func extractScopedMCPToken(r *http.Request) string {
+	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && strings.TrimSpace(tok) != "" {
+		return strings.TrimSpace(tok)
+	}
+	if tok := strings.TrimSpace(r.PathValue("token")); tok != "" {
+		return tok
+	}
+	return ""
+}
+
+func writeScopedMCPHeaders(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version")
+	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
+}
+
 func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status": "ok", "mode": "scoped-mcp", "version": engine.Version})
 	})
 	mcpHTTP := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok {
+		tok := extractScopedMCPToken(r)
+		if tok == "" {
 			return nil
 		}
 		p, err := store.Auth(tok, "")
@@ -277,10 +294,15 @@ func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 		return StoreMCP(store, p, LocalWithBase(store, p, baseURL))
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 4 << 20})
 
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok {
-			write(w, 401, map[string]string{"error": "需要 Bearer 客户端令牌"})
+	serveMCP := func(w http.ResponseWriter, r *http.Request) {
+		writeScopedMCPHeaders(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		tok := extractScopedMCPToken(r)
+		if tok == "" {
+			write(w, 401, map[string]string{"error": "需要 Bearer 客户端令牌或专属能力 URL"})
 			return
 		}
 		p, err := store.Auth(tok, "")
@@ -288,7 +310,14 @@ func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 			write(w, 403, map[string]string{"error": "拒绝未授权或未开启远程入口权限的令牌"})
 			return
 		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST, OPTIONS")
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		mcpHTTP.ServeHTTP(w, r)
-	})
+	}
+	mux.HandleFunc("/mcp", serveMCP)
+	mux.HandleFunc("/mcp/{token}", serveMCP)
 	return mux
 }

@@ -142,7 +142,7 @@
             </div>
             <div class="grant-box">
               <label class="check"><input type="checkbox" id="edit-grant-pty"> <span>允许交互式终端</span></label>
-              <label class="check"><input type="checkbox" id="edit-grant-ingress"> <span>允许通过远程受限入口 (<code>:18781/mcp</code>) 调用</span></label>
+              <label class="check"><input type="checkbox" id="edit-grant-ingress"> <span>允许标准远程 MCP 接入（公网中继桥 / 内置 HTTPS 口 / <code>:18781</code>）</span></label>
               <div class="ag-ver">允许访问的终端：</div><div id="edit-grant-nodes" class="chip-row"></div>
             </div>
             <div class="client-actions"><button class="primary" type="submit">保存权限修改</button></div>
@@ -156,7 +156,7 @@
           </form>
         </div>
         <div id="client-editor" class="editor-card" hidden>
-          <div class="card-head"><div><h2>自定义接入 / 隧道配置</h2><p>配置 OpenAI 隧道、本地实例或签发远程 Bearer 令牌。</p></div><button type="button" class="quiet" id="cancel-client">关闭</button></div>
+          <div class="card-head"><div><h2>自定义接入智能体</h2><p>选择 Agent 到达网关的连接方式：标准远程 MCP（经公网中继或直连）、本机进程直连或平台专有隧道。</p></div><button type="button" class="quiet" id="cancel-client">关闭</button></div>
           <div class="provider-grid">
             <button type="button" class="provider selected" data-provider="chatgpt"><strong>ChatGPT</strong><small>OpenAI 安全隧道</small></button>
             <button type="button" class="provider" data-provider="gemini"><strong>Gemini</strong><small>Mac App 直连</small></button>
@@ -164,7 +164,7 @@
             <button type="button" class="provider" data-provider="codex"><strong>Codex</strong><small>CLI · TOML</small></button>
             <button type="button" class="provider" data-provider="cursor"><strong>Cursor</strong><small>本地 stdio</small></button>
             <button type="button" class="provider" data-provider="vscode"><strong>VS Code</strong><small>本地 stdio</small></button>
-            <button type="button" class="provider" data-provider="generic"><strong>远程网关</strong><small>:18781 令牌</small></button>
+            <button type="button" class="provider" data-provider="generic"><strong>标准远程 MCP</strong><small>公网中继 / HTTP</small></button>
           </div>
           <form id="client-form">
             <div class="form-row two-col">
@@ -173,12 +173,12 @@
             </div>
             <div class="grant-box">
               <label class="check"><input type="checkbox" id="new-grant-pty" checked> <span>允许交互式 PTY 伪终端与持久化会话</span></label>
-              <label class="check"><input type="checkbox" id="new-grant-ingress"> <span>允许通过远程受限入口 (<code>:18781/mcp</code>) 接入</span></label>
+              <label class="check"><input type="checkbox" id="new-grant-ingress"> <span>启用标准远程 MCP 入口（自动挂载公网中继与受限 HTTP 口）</span></label>
               <div class="ag-ver">跨节点执行范围：</div><div id="new-grant-nodes" class="chip-row"></div>
             </div>
             <div id="local-fields" hidden class="grant-box">
               <p id="local-guide" class="ag-ver"></p>
-              <label class="check"><input id="local-consent" type="checkbox"> <span>确认启用本地连接</span></label>
+              <input id="local-consent" type="checkbox" checked hidden>
             </div>
             <div id="chatgpt-fields" class="grant-box">
               <div class="form-row two-col">
@@ -186,7 +186,7 @@
                 <div><label for="runtime-key">运行时 API Key</label><input id="runtime-key" type="password" placeholder="sk-..." autocomplete="off"></div>
               </div>
               <p id="tunnel-availability" class="ag-ver">正在检测官方 tunnel-client…</p>
-              <label class="check"><input id="tunnel-consent" type="checkbox"> <span>确认启用 ChatGPT 隧道接入</span></label>
+              <input id="tunnel-consent" type="checkbox" checked hidden>
             </div>
             <button id="client-submit" class="primary" type="submit">创建连接</button>
           </form>

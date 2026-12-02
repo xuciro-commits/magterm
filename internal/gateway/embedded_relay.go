@@ -41,13 +41,34 @@ type EmbeddedRelayStatus struct {
 // EmbeddedRelay hosts a zero-DB TLS 1.3 #pk_-pinned blind relay directly inside
 // magterm serve (Scenario 3: local machine has public IP / port-forwarding, remote has no public IP or SSH).
 type EmbeddedRelay struct {
-	mu       sync.Mutex
-	dir      string
-	hub      *relay.Hub
-	tlsMgr   *relay.ManagedTLS
-	cfg      EmbeddedRelayConfig
-	listener net.Listener
-	server   *http.Server
+	mu        sync.Mutex
+	dir       string
+	hub       *relay.Hub
+	tlsMgr    *relay.ManagedTLS
+	cfg       EmbeddedRelayConfig
+	listener  net.Listener
+	server    *http.Server
+	scopedMCP http.Handler
+}
+
+func (er *EmbeddedRelay) BindScopedMCP(h http.Handler) {
+	er.mu.Lock()
+	er.scopedMCP = h
+	er.mu.Unlock()
+}
+
+func (er *EmbeddedRelay) combinedHandler() http.Handler {
+	relayHandler := er.hub.HTTPHandler(engine.Version)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		er.mu.Lock()
+		scoped := er.scopedMCP
+		er.mu.Unlock()
+		if scoped != nil && (r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/mt_")) {
+			scoped.ServeHTTP(w, r)
+			return
+		}
+		relayHandler.ServeHTTP(w, r)
+	})
 }
 
 func NewEmbeddedRelay(stateDir string) *EmbeddedRelay {
@@ -170,7 +191,7 @@ func (er *EmbeddedRelay) Configure(enabled bool, port int, publicHost string) (E
 			actualPort := rawLn.Addr().(*net.TCPAddr).Port
 			tlsLn := tls.NewListener(rawLn, m.Config())
 			srv := &http.Server{
-				Handler:           er.hub.HTTPHandler(engine.Version),
+				Handler:           er.combinedHandler(),
 				ReadHeaderTimeout: 5 * time.Second,
 				MaxHeaderBytes:    32 << 10,
 			}

@@ -34,6 +34,8 @@ type Hub struct {
 	waiting        map[string]*pendingPeer
 	agents         map[string]map[string]*liveAgent
 	revoked        map[string]map[string]int64
+	mcpIngresses   map[string][]*liveMCPIngress
+	mcpStreams     map[string]chan net.Conn
 	v2Rev          uint64
 	v2Notify       chan struct{}
 	activeSessions atomic.Int64
@@ -50,12 +52,14 @@ func NewHubWithCapacity(limit int) *Hub {
 		limit = DefaultConnectionLimit
 	}
 	return &Hub{
-		connections: make(chan struct{}, limit),
-		waiting:     make(map[string]*pendingPeer),
-		agents:      make(map[string]map[string]*liveAgent),
-		revoked:     make(map[string]map[string]int64),
-		v2Rev:       1,
-		v2Notify:    make(chan struct{}),
+		connections:  make(chan struct{}, limit),
+		waiting:      make(map[string]*pendingPeer),
+		agents:       make(map[string]map[string]*liveAgent),
+		revoked:      make(map[string]map[string]int64),
+		mcpIngresses: make(map[string][]*liveMCPIngress),
+		mcpStreams:   make(map[string]chan net.Conn),
+		v2Rev:        1,
+		v2Notify:     make(chan struct{}),
 	}
 }
 
@@ -173,6 +177,7 @@ func (h *Hub) HTTPHandlerWithStatic(version, dlDir string) http.Handler {
 			"version":          version,
 			"active_sessions":  h.ActiveSessions(),
 			"online_agents":    h.TotalOnlineAgents(),
+			"mcp_ingresses":    h.OnlineMCPIngresses(),
 			"connections":      h.ConnectionCount(),
 			"connection_limit": cap(h.connections),
 		})
@@ -224,6 +229,7 @@ func (h *Hub) HTTPHandlerWithStatic(version, dlDir string) http.Handler {
 		mux.Handle("GET /dl/", http.StripPrefix("/dl/", http.FileServer(http.Dir(dlDir))))
 	}
 	h.mountV2Routes(mux)
+	h.mountMCPIngressRoutes(mux)
 	return h.limitUpgrades(mux)
 }
 

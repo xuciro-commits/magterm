@@ -76,7 +76,21 @@ try {
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
   await page.locator("#cancel-node-edit").click();
 
-  // 3. Navigate Capabilities, Activity, Settings (verify #pk_ embedded URL shown & 0 JS errors)
+  // 3. Northbound Agent <-> Gateway Bridge: 1-click Remote MCP over Relay & Embedded HTTPS
+  await fetch(`${base}/api/v1/workspaces`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${admin}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "main", root: ws }),
+  });
+  await page.locator('.nav[data-panel="clients"]').click();
+  await page.locator("#refresh").click();
+  await page.locator("#agent-fold-btn").click();
+  const remoteRow = page.locator('#agents-unwired .row', { hasText: "标准远程 MCP" });
+  await remoteRow.locator('button[role="switch"]').click();
+  await page.locator('#agents-wired .ag-exp', { hasText: "远程 MCP 入口桥" }).waitFor();
+  assert.match(await page.locator('#agents-wired .ag-exp').textContent(), /\/mcp\/in_[a-f0-9]+\/mt_/);
+
+  // 4. Navigate Capabilities, Activity, Settings (verify #pk_ embedded URL shown & 0 JS errors)
   await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
   await page.locator("#activity-nav").click();
   await page.locator('.nav[data-panel="gateway"]').click();

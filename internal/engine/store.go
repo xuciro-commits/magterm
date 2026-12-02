@@ -691,7 +691,13 @@ func (s *Store) NewClientWithGrants(p Principal, name, workspace string, grants 
 	if _, err = tx.Exec("INSERT INTO audit(at,actor,action,target) VALUES(?,?,?,?)", now, p.Name, "client.create", name); err != nil {
 		return "", err
 	}
-	return token, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	if grants.AllowRemoteIngress {
+		_ = s.SaveRemoteIngressToken(name, token)
+	}
+	return token, nil
 }
 
 func (s *Store) Clients(p Principal) ([]Client, error) {
@@ -756,6 +762,7 @@ func (s *Store) Revoke(p Principal, name string) error {
 		return err
 	}
 	s.CancelMCPJobsFor(name, "")
+	_ = s.RemoveRemoteIngressToken(name)
 	return s.RemoveLocalToken(name)
 }
 
@@ -998,10 +1005,17 @@ func (s *Store) FabricKey() (relay.FabricKey, error) {
 
 func (s *Store) RelayAddress() string {
 	b, err := os.ReadFile(filepath.Join(s.Dir, "relay.url"))
-	if err != nil {
-		return ""
+	if err == nil {
+		if v := strings.TrimSpace(string(b)); v != "" {
+			return v
+		}
 	}
-	return strings.TrimSpace(string(b))
+	if legacy, err2 := os.ReadFile(filepath.Join(s.Dir, "device-relay")); err2 == nil {
+		if norm, err3 := relay.ValidateAddress(strings.TrimSpace(string(legacy))); err3 == nil {
+			return norm
+		}
+	}
+	return ""
 }
 
 func (s *Store) SetRelayAddress(addr string) error {
@@ -1015,7 +1029,7 @@ func (s *Store) SetRelayAddress(addr string) error {
 	if err != nil {
 		return err
 	}
-	return privateFile(p, []byte(norm+"\n"))
+	return writePrivateAtomic(p, []byte(norm+"\n"))
 }
 
 func (s *Store) ControllerTLS() (relay.Identity, error) {

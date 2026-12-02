@@ -48,6 +48,7 @@ type Server struct {
 	ScopedMCPPort      int
 	Browser            *BrowserConsole
 	EmbeddedRelay      *EmbeddedRelay
+	MCPIngress         *MCPIngressManager
 	Updater            *UpdateManager
 }
 
@@ -169,6 +170,7 @@ func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRelayMesh(mux)
 	s.registerTopologyRoutes(mux)
+	s.registerMCPIngressRoutes(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)
@@ -358,6 +360,9 @@ func (s Server) Handler() http.Handler {
 			grants = *v.Grants
 		}
 		t, e := s.Store.NewClientWithGrants(p, v.Name, v.Workspace, grants)
+		if e == nil && s.MCPIngress != nil {
+			s.MCPIngress.Reconcile()
+		}
 		respond(w, map[string]string{"token": t}, e)
 	}))
 	mux.HandleFunc("POST /api/v1/clients/{name}/revoke", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -380,6 +385,9 @@ func (s Server) Handler() http.Handler {
 		var outcomes []wiringOutcome
 		if e == nil && prevLocal != nil {
 			outcomes = s.unwireLocalAgent(*prevLocal)
+		}
+		if e == nil && s.MCPIngress != nil {
+			s.MCPIngress.Reconcile()
 		}
 		respond(w, map[string]any{"revoked": e == nil, "wiring_outcomes": outcomes}, e)
 	}))
@@ -411,6 +419,9 @@ func (s Server) Handler() http.Handler {
 		}
 		var outcomes []wiringOutcome
 		_ = prevLocal
+		if e == nil && s.MCPIngress != nil {
+			s.MCPIngress.Reconcile()
+		}
 		respond(w, map[string]any{"updated": e == nil, "wiring_outcomes": outcomes}, e)
 	}))
 	mux.HandleFunc("DELETE /api/v1/clients/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -446,6 +457,9 @@ func (s Server) Handler() http.Handler {
 			if e == nil {
 				e = s.Store.ArchiveClient(p, name)
 			}
+		}
+		if e == nil && s.MCPIngress != nil {
+			s.MCPIngress.Reconcile()
 		}
 		respond(w, map[string]any{"deleted": e == nil, "wiring_outcomes": outcomes}, e)
 	}))

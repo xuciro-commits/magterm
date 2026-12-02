@@ -348,6 +348,9 @@ func (s Server) registerRelayMesh(mux *http.ServeMux) {
 			return
 		}
 		err := s.Store.SetRelayAddress(req.Address)
+		if err == nil && s.MCPIngress != nil {
+			s.MCPIngress.Reconcile()
+		}
 		respond(w, map[string]any{"address": s.Store.RelayAddress()}, err)
 	}))
 	mux.HandleFunc("POST /api/v1/relay/join", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -387,6 +390,9 @@ func (s Server) registerRelayMesh(mux *http.ServeMux) {
 			if err := s.Store.SetRelayAddress(h.Address); err != nil {
 				fail(w, err)
 				return
+			}
+			if s.MCPIngress != nil {
+				s.MCPIngress.Reconcile()
 			}
 		}
 		write(w, 200, h)

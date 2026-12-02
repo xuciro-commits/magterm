@@ -417,6 +417,9 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 		}
 		if st.Enabled && st.URL != "" && (req.SetDefault || s.Store.RelayAddress() == "") {
 			_ = s.Store.SetRelayAddress(st.URL)
+			if s.MCPIngress != nil {
+				s.MCPIngress.Reconcile()
+			}
 		}
 		write(w, 200, st)
 	}))

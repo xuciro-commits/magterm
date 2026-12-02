@@ -7,7 +7,7 @@ let token = "", me = null, activeNode = "local";
 let workspaces = [], jobs = [], runtimeInfo = null, fleetNodes = [], sshHosts = [], desktopInfo = null;
 const sudoRequests = new Set();
 let sudoTarget = null;
-let clientsCache = [], tunnels = [], locals = [];
+let clientsCache = [], tunnels = [], locals = [], mcpIngressState = { ingress_id: "", bridges: [], tokens: {} };
 let connectionAbort = null, connectionSeen = 0, lastRelaySeq = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
 let selected = "", offset = 0, loading = false, autoScroll = true, sseAbort = null;
 let jobFilterState = "all", activeStreamFilter = "all", lastMetaFetch = 0, nodeFormMode = "reliable_ssh";
@@ -38,7 +38,7 @@ const agentPresets = [
   { key: "opencode", provider: "claude", defaultId: "opencode", title: "OpenCode", ver: "CLI · 本地 stdio", icon: "/icons/opencode.svg", mono: true, hint: "未接入 · 打开右侧开关生成本地 stdio 命令" },
   { key: "zed", provider: "claude", defaultId: "zed", title: "Zed", ver: "Editor · 本地 stdio", icon: "/icons/zed.svg", mono: true, hint: "未接入 · 打开右侧开关生成 Zed Context Server 配置" },
   { key: "chatgpt", provider: "chatgpt", defaultId: "chatgpt", title: "ChatGPT", ver: "Web / App · OpenAI 安全隧道", icon: "/icons/openai.svg", mono: true, hint: "未接入 · 需填写 OpenAI 官方隧道 ID 与运行时密钥" },
-  { key: "aperture", provider: "generic", defaultId: "aperture-gateway", title: "Tailscale Aperture / 远程网关", ver: ":18781/mcp · Bearer Token", icon: "", hint: "未接入 · 签发允许通过 :18781 受限远程口调用的独立令牌" }
+  { key: "remote-mcp", provider: "generic", defaultId: "remote-mcp", title: "标准远程 MCP（公网中继入口）", ver: "Streamable HTTP · 公网中继 / 直连", icon: "", hint: "未接入 · 打开右侧开关一键开通跨网公网 MCP 与受限 HTTP 入口" }
 ];
 
 /* ==================== THEME, SIDEBAR & TOASTS ==================== */
@@ -2267,6 +2267,71 @@ function buildAgentInlineExpansion(c, t, local) {
     });
   }
 
+  if (!c.revoked && ((c.grants && c.grants.allow_remote_ingress) || (!t && !local))) {
+    addKV("远程 MCP 入口桥", v => {
+      const savedTok = mcpIngressState?.tokens?.[c.name] || "";
+      const bridges = mcpIngressState?.bridges || [];
+      const hasRelay = bridges.some(b => b.kind === "relay");
+      if (!c.grants?.allow_remote_ingress) {
+        v.append(node("div", "当前未开启远程入口权限。在下方「管理 → 重命名 / 高级编辑」勾选启用即可生成公网与直连 MCP 地址。", "ag-ver"));
+        return;
+      }
+      for (const b of bridges) {
+        const box = node("div", undefined, "grant-box");
+        box.style.marginBottom = "8px";
+        const headLine = node("div", undefined, "ag-vl");
+        headLine.append(
+          node("strong", b.label),
+          node("span", b.online ? "在线" : "待连接", "ag-acc"),
+          node("span", b.message || "", "ag-ver")
+        );
+        box.append(headLine);
+        const capURL = savedTok ? (b.base_url + "/" + savedTok) : (b.base_url + "/<客户端令牌>");
+        const urlLine = node("div", undefined, "ag-vl");
+        urlLine.append(node("code", capURL, "ag-code"));
+        if (savedTok) {
+          urlLine.append(copyControl(capURL, "复制免 Header 单 URL"));
+          const jsonSnippet = JSON.stringify({
+            mcpServers: {
+              ["magterm-" + c.name]: {
+                url: b.base_url,
+                headers: { Authorization: "Bearer " + savedTok }
+              }
+            }
+          }, null, 2);
+          urlLine.append(copyControl(jsonSnippet, "复制 JSON 配置"));
+        }
+        box.append(urlLine);
+        v.append(box);
+      }
+      if (!hasRelay) {
+        const tipLine = node("div", undefined, "ag-vl");
+        tipLine.append(node("span", "尚未配置公网中继，当前仅本机/内网可达。", "ag-ver"));
+        const goRelay = node("button", "去配置公网中继", "secondary");
+        goRelay.type = "button";
+        goRelay.onclick = () => panel("workspaces");
+        tipLine.append(goRelay);
+        v.append(tipLine);
+      }
+      const actLine = node("div", undefined, "ag-vl");
+      if (!savedTok) {
+        actLine.append(node("span", "旧令牌仅存哈希摘要；点击右侧轮换即可生成可随时复制的新专属 URL：", "ag-ver"));
+      }
+      const rotTokBtn = node("button", savedTok ? "轮换入口令牌" : "生成新入口令牌", "secondary");
+      rotTokBtn.type = "button";
+      rotTokBtn.onclick = async () => {
+        if (savedTok && !confirm("轮换后旧的远程 MCP URL 将立即失效，确定轮换吗？")) return;
+        try {
+          await api("/clients/" + encodeURIComponent(c.name) + "/rotate-token", "POST");
+          toast("已生成新的远程 MCP 入口令牌");
+          await refreshClients(true);
+        } catch (e) { showError(e); }
+      };
+      actLine.append(rotTokBtn);
+      v.append(actLine);
+    });
+  }
+
   if (t) {
     addKV("连接证据", v => {
       const e=t.evidence||{}, stamp=x=>x?new Date(x).toLocaleTimeString():"未观测";
@@ -2398,6 +2463,8 @@ function renderClients(clients) {
       for (const pr of agentPresets) {
         if (c.name === pr.defaultId || c.name.startsWith(pr.key)) activePresetKeys.add(pr.key);
       }
+    } else if (c.name === "remote-mcp" || g.allow_remote_ingress) {
+      activePresetKeys.add("remote-mcp");
     }
 
     const row = node("div", undefined, "row agent conn");
@@ -2406,25 +2473,26 @@ function renderClients(clients) {
 
     const who = node("div", undefined, "who");
     const tLine = node("div", undefined, "title-line");
-    const kindText = t ? "OpenAI 安全隧道" : local ? (localGuides[local.provider]?.[0] + " · 本地 stdio") : "Bearer 令牌";
+    const relayBridgeOnline = Boolean(g.allow_remote_ingress && mcpIngressState?.bridges?.some(b => b.kind === "relay" && b.online));
+    const kindText = t ? "OpenAI 安全隧道" : local ? (localGuides[local.provider]?.[0] + " · 本地 stdio") : g.allow_remote_ingress ? (relayBridgeOnline ? "标准远程 MCP · 公网中继在线" : "标准远程 MCP") : "受限客户端令牌";
     tLine.append(node("span", c.label || c.name, "name"), node("span", c.name + " · " + kindText, "ag-ver"));
 
     const stale = t ? tunnelStale : local ? localStale : Date.now()-connectionSeen>15000;
     const recent = observations[c.name]?.last_call_at || 0;
-    const isOnline = !c.revoked && !stale && ((t && t.state === "ready") || (local && ["connected", "running"].includes(local.state)) || (!t && !local && recent>0 && Date.now()-recent<60000));
+    const isOnline = !c.revoked && !stale && ((t && t.state === "ready") || (local && ["connected", "running"].includes(local.state)) || (!t && !local && (relayBridgeOnline || (recent>0 && Date.now()-recent<60000))));
     const isWiringErr = Boolean(local && local.wire_status === "conflict");
     const isLocalErr = Boolean(local && !local.restart_needed && local.state === "error");
     const isErr = c.revoked || (!stale && ((t && ["error", "discovery_failed"].includes(t.state)) || isWiringErr || isLocalErr));
     const st = node("div", undefined, "ag-st " + (isErr ? "bad" : isOnline ? "on" : "wait"));
     st.append(node("i", undefined, "ag-dot"));
-    const statusStr = c.revoked ? "已撤销" : t && !t.enabled ? "已暂停" : stale && (t || local) ? "状态待确认 · 同步中" : isWiringErr ? (local.effect_hint || "接入配置未完成 · 查看冲突或失败详情") : local?.restart_needed ? (local.effect_hint || "配置已更新 · 点右侧「重启」生效") : t ? tunnelState(t.state) : local ? (isOnline || isLocalErr ? localState(local) : (local.effect_hint || localState(local))) : isOnline ? "最近 MCP 调用成功" : "已签发令牌 · 未验证在线";
+    const statusStr = c.revoked ? "已撤销" : t && !t.enabled ? "已暂停" : stale && (t || local) ? "状态待确认 · 同步中" : isWiringErr ? (local.effect_hint || "接入配置未完成 · 查看冲突或失败详情") : local?.restart_needed ? (local.effect_hint || "配置已更新 · 点右侧「重启」生效") : t ? tunnelState(t.state) : local ? (isOnline || isLocalErr ? localState(local) : (local.effect_hint || localState(local))) : relayBridgeOnline ? "公网与内网 MCP 入口已就绪" : g.allow_remote_ingress ? "远程 MCP 入口已就绪 · 展开复制地址" : isOnline ? "最近 MCP 调用成功" : "已签发令牌 · 待调用";
     st.title = [local?.status_message, local?.effect_hint, t?.message].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
     const nodeSummary = (g.allowed_nodes || []).includes("*") ? "全部终端" : ("节点: " + (g.allowed_nodes || ["local"]).join(","));
     st.append(
       node("span", statusStr, "ag-st-t"),
       node("span", g.allow_pty ? "PTY ✓" : "无 PTY", "ag-acc"),
       node("span", nodeSummary, "ag-acc"),
-      node("span", g.allow_remote_ingress ? ":18781 已开" : "仅本机口", "ag-acc")
+      node("span", g.allow_remote_ingress ? (relayBridgeOnline ? "公网中继 + :18781" : "远程 MCP 已开") : "仅本机进程", "ag-acc")
     );
     who.append(tLine, st);
     row.append(who);
@@ -2493,7 +2561,20 @@ function renderClients(clients) {
 
     const sw = makeSwitch(false, "接入 " + pr.title, async () => {
       const chosenWs = wsSel?.value || workspaces[0]?.name || "";
-      if (pr.provider === "chatgpt" || pr.provider === "generic") {
+      if (pr.provider === "generic") {
+        try {
+          await api("/clients", "POST", {
+            name: pr.defaultId,
+            workspace: chosenWs,
+            grants: { allow_pty: true, allow_remote_ingress: true, allowed_nodes: ["*"] }
+          });
+          expandedAgents.add(pr.defaultId);
+          toast("已开启标准远程 MCP 入口 · 复制下方地址即可接入云端或跨网智能体");
+          await refreshClients(true);
+        } catch (e) { showError(e); }
+        return;
+      }
+      if (pr.provider === "chatgpt") {
         $("client-editor").hidden = false;
         $("client-form").reset();
         $("new-grant-pty").checked = true;
@@ -2565,12 +2646,12 @@ function selectProvider(value) {
   for (const b of document.querySelectorAll("[data-provider]")) b.classList.toggle("selected", b.dataset.provider === value);
   const chat = value === "chatgpt", local = isLocal(value);
   $("local-fields").hidden = !local;
-  $("local-consent").required = local;
+  $("local-consent").required = false;
   $("local-guide").textContent = local ? localGuides[value][1] : "";
   $("chatgpt-fields").hidden = !chat;
   $("tunnel-id").required = chat;
   $("runtime-key").required = chat;
-  $("tunnel-consent").required = chat;
+  $("tunnel-consent").required = false;
   if (value === "generic") $("new-grant-ingress").checked = true;
   else if (local) $("new-grant-ingress").checked = false;
   $("client-submit").textContent = chat ? "创建并启动隧道" : local ? "生成接入配置" : "签发客户端令牌";
@@ -2582,9 +2663,9 @@ $("add-client").onclick = () => {
   $("client-editor").hidden = false;
   $("client-form").reset();
   $("new-grant-pty").checked = true;
-  $("new-grant-ingress").checked = false;
-  renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
-  selectProvider("chatgpt");
+  $("new-grant-ingress").checked = true;
+  renderGrantNodeCheckboxes($("new-grant-nodes"), ["*"]);
+  selectProvider("generic");
   $("client-name").focus();
 };
 $("cancel-client").onclick = () => {
@@ -2661,11 +2742,13 @@ $("client-form").onsubmit = async e => {
       expandedAgents.add(v.name);
       await refreshClients();
     } else {
+      const createdName = payload.name;
       const v = await api("/clients", "POST", payload);
       $("issued-token").value = v.token;
       $("issued").hidden = false;
+      expandedAgents.add(createdName);
       $("client-name").value = "";
-      await refreshClients();
+      await refreshClients(true);
     }
   } catch (err) { showError(err); } finally {
     clientSubmitting = false;
@@ -2691,10 +2774,11 @@ function paintConnections() {
 async function refreshClients(force=true) {
   const epoch=connectionSeen, sessionToken=token;
   const fresh=!force && Date.now()-connectionSeen<10000;
-  const [cr,tr,lr] = await Promise.allSettled([api("/clients"),fresh?Promise.resolve(null):api("/integrations/chatgpt"),fresh?Promise.resolve(null):api("/integrations/local")]);
+  const [cr,tr,lr,mr] = await Promise.allSettled([api("/clients"),fresh?Promise.resolve(null):api("/integrations/chatgpt"),fresh?Promise.resolve(null):api("/integrations/local"),api("/mcp-ingress")]);
   if(sessionToken!==token||!me?.admin)return;
   if(cr.status!=="fulfilled")throw cr.reason;
   clientsCache=cr.value;
+  if(mr.status==="fulfilled"&&mr.value)mcpIngressState=mr.value;
   if(!fresh&&connectionSeen===epoch){
     localStale=lr.status!=="fulfilled";
     tunnelStale=tr.status!=="fulfilled";
