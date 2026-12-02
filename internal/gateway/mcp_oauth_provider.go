@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"magterm/internal/engine"
@@ -24,16 +23,12 @@ import (
 type statelessOAuthProvider struct {
 	store       *engine.Store
 	onReconcile func()
-
-	mu        sync.Mutex
-	usedCodes map[string]int64
 }
 
 func newStatelessOAuthProvider(store *engine.Store, onReconcile func()) *statelessOAuthProvider {
 	return &statelessOAuthProvider{
 		store:       store,
 		onReconcile: onReconcile,
-		usedCodes:   make(map[string]int64),
 	}
 }
 
@@ -108,24 +103,6 @@ type oauthTokenClaims struct {
 	Resource      string `json:"res,omitempty"`
 	Scope         string `json:"scp,omitempty"`
 	Exp           int64  `json:"exp"`
-}
-
-func (op *statelessOAuthProvider) consumeNonceOnce(nonce string, now int64) bool {
-	if nonce == "" {
-		return false
-	}
-	op.mu.Lock()
-	defer op.mu.Unlock()
-	for k, exp := range op.usedCodes {
-		if exp < now {
-			delete(op.usedCodes, k)
-		}
-	}
-	if _, exists := op.usedCodes[nonce]; exists {
-		return false
-	}
-	op.usedCodes[nonce] = now + 180
-	return true
 }
 
 func (op *statelessOAuthProvider) AuthenticateAccessToken(rawTok string) (engine.Principal, error) {
@@ -623,10 +600,7 @@ func (op *statelessOAuthProvider) ServeToken(w http.ResponseWriter, r *http.Requ
 			writeOAuthJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "authorization code expired or invalid"})
 			return
 		}
-		if !op.consumeNonceOnce(cc.Nonce, now) {
-			writeOAuthJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "authorization code already used"})
-			return
-		}
+
 		if clientID != "" && cc.OAuthClientID != "" && clientID != cc.OAuthClientID {
 			writeOAuthJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "client_id mismatch"})
 			return
@@ -646,6 +620,19 @@ func (op *statelessOAuthProvider) ServeToken(w http.ResponseWriter, r *http.Requ
 			writeOAuthJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "client revoked"})
 			return
 		}
+		// Consume only after verifying PKCE, client, redirect and current grant.
+		// Commit before issuing tokens, so a lost reply or restart cannot
+		// resurrect an already used code.
+		consumed, err := op.store.ConsumeIngressOAuthCode(cc.Nonce, cc.Exp, time.Now().Unix())
+		if err != nil {
+			writeOAuthJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			return
+		}
+		if !consumed {
+			writeOAuthJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "authorization code already used or expired"})
+			return
+		}
+
 		res := get("resource")
 		if res == "" {
 			res = cc.Resource

@@ -145,3 +145,31 @@ func (v MCPOAuth) Status(now int64) string {
 	}
 	return "reauthorize"
 }
+
+// ConsumeIngressOAuthCode atomically records a verified authorization code's
+// nonce until its signed expiry. No bearer or refresh credentials are stored.
+func (s *Store) ConsumeIngressOAuthCode(nonce string, expires, now int64) (bool, error) {
+	if nonce == "" || expires < now {
+		return false, nil
+	}
+	tx, e := s.DB.Begin()
+	if e != nil {
+		return false, e
+	}
+	defer tx.Rollback()
+	if _, e = tx.Exec("DELETE FROM mcp_oauth_consumed WHERE expires<?", now); e != nil {
+		return false, e
+	}
+	r, e := tx.Exec("INSERT OR IGNORE INTO mcp_oauth_consumed(nonce_hash,expires) VALUES(?,?)", digest(nonce), expires)
+	if e != nil {
+		return false, e
+	}
+	n, e := r.RowsAffected()
+	if e != nil {
+		return false, e
+	}
+	if e = tx.Commit(); e != nil {
+		return false, e
+	}
+	return n == 1, nil
+}
