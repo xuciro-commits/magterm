@@ -260,39 +260,101 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 	}))
 }
 
-func extractScopedMCPToken(r *http.Request) string {
+func extractScopedMCPToken(r *http.Request) (token string, fromBearer bool) {
 	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && strings.TrimSpace(tok) != "" {
-		return strings.TrimSpace(tok)
+		return strings.TrimSpace(tok), true
 	}
 	if tok := strings.TrimSpace(r.PathValue("token")); tok != "" {
-		return tok
+		return tok, false
 	}
-	return ""
+	return "", false
 }
 
 func writeScopedMCPHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version")
-	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
+	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, WWW-Authenticate")
 }
 
 func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
+	return NewScopedMCPHandlerWithHook(store, baseURL, nil)
+}
+
+func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcile func()) http.Handler {
 	mux := http.NewServeMux()
+	oauth := newStatelessOAuthProvider(store, onReconcile)
+
+	authPrincipal := func(tok string) (engine.Principal, bool, error) {
+		if strings.HasPrefix(tok, "mtoat_") {
+			p, err := oauth.AuthenticateAccessToken(tok)
+			return p, true, err
+		}
+		p, err := store.Auth(tok, "")
+		if err != nil {
+			return engine.Principal{}, false, err
+		}
+		if p.Admin || !p.Grants.AllowRemoteIngress {
+			return engine.Principal{}, false, engine.ErrDenied
+		}
+		return p, false, nil
+	}
+
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status": "ok", "mode": "scoped-mcp", "version": engine.Version})
 	})
+
+	// OAuth 2.1 & OIDC Discovery (RFC 9728 + RFC 8414 + Gemini subpath rules)
+	for _, pat := range []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/{rest...}",
+		"/mcp/.well-known/oauth-protected-resource",
+	} {
+		mux.HandleFunc(pat, oauth.ServeProtectedResourceMeta)
+	}
+	for _, pat := range []string{
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/{rest...}",
+		"/.well-known/openid-configuration",
+		"/.well-known/openid-configuration/{rest...}",
+		"/mcp/.well-known/oauth-authorization-server",
+		"/mcp/.well-known/openid-configuration",
+	} {
+		mux.HandleFunc(pat, oauth.ServeAuthServerMeta)
+	}
+	for _, prefix := range []string{"", "/mcp"} {
+		mux.HandleFunc(prefix+"/oauth/register", oauth.ServeRegister)
+		mux.HandleFunc(prefix+"/oauth/authorize", oauth.ServeAuthorize)
+		mux.HandleFunc(prefix+"/oauth/token", oauth.ServeToken)
+		mux.HandleFunc(prefix+"/oauth/jwks", oauth.ServeJWKS)
+	}
+
 	mcpHTTP := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		tok := extractScopedMCPToken(r)
+		tok, _ := extractScopedMCPToken(r)
 		if tok == "" {
 			return nil
 		}
-		p, err := store.Auth(tok, "")
-		if err != nil || p.Admin || !p.Grants.AllowRemoteIngress {
+		p, _, err := authPrincipal(tok)
+		if err != nil {
 			return nil
 		}
 		return StoreMCP(store, p, LocalWithBase(store, p, baseURL))
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 4 << 20})
+
+	writeUnauthorizedChallenge := func(w http.ResponseWriter, r *http.Request, invalidToken bool) {
+		origin, prefix := resolvePublicOriginAndPrefix(r)
+		resPath := prefix
+		if resPath == "" {
+			resPath = "/mcp"
+		}
+		metaURL := origin + "/.well-known/oauth-protected-resource" + resPath
+		hdr := `Bearer realm="magterm", resource_metadata="` + metaURL + `"`
+		if invalidToken {
+			hdr = `Bearer realm="magterm", error="invalid_token", resource_metadata="` + metaURL + `"`
+		}
+		w.Header().Set("WWW-Authenticate", hdr)
+		write(w, http.StatusUnauthorized, map[string]string{"error": "需要 OAuth 2.1 授权或有效客户端令牌"})
+	}
 
 	serveMCP := func(w http.ResponseWriter, r *http.Request) {
 		writeScopedMCPHeaders(w)
@@ -300,14 +362,18 @@ func NewScopedMCPHandler(store *engine.Store, baseURL string) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		tok := extractScopedMCPToken(r)
+		tok, _ := extractScopedMCPToken(r)
 		if tok == "" {
-			write(w, 401, map[string]string{"error": "需要 Bearer 客户端令牌或专属能力 URL"})
+			writeUnauthorizedChallenge(w, r, false)
 			return
 		}
-		p, err := store.Auth(tok, "")
-		if err != nil || p.Admin || !p.Grants.AllowRemoteIngress {
-			write(w, 403, map[string]string{"error": "拒绝未授权或未开启远程入口权限的令牌"})
+		_, isOAuthTok, err := authPrincipal(tok)
+		if err != nil {
+			if isOAuthTok {
+				writeUnauthorizedChallenge(w, r, true)
+				return
+			}
+			write(w, http.StatusForbidden, map[string]string{"error": "拒绝未授权或未开启远程入口权限的令牌"})
 			return
 		}
 		if r.Method != http.MethodPost {

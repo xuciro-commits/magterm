@@ -2286,9 +2286,16 @@ function buildAgentInlineExpansion(c, t, local) {
           node("span", b.message || "", "ag-ver")
         );
         box.append(headLine);
+        const oauthLine = node("div", undefined, "ag-vl");
+        oauthLine.append(
+          node("span", "OAuth 2.1 授权地址：", "ag-ver"),
+          node("code", b.base_url, "ag-code"),
+          copyControl(b.base_url, "复制 OAuth 地址（Gemini / Claude 网页推荐）")
+        );
+        box.append(oauthLine);
         const capURL = savedTok ? (b.base_url + "/" + savedTok) : (b.base_url + "/<客户端令牌>");
         const urlLine = node("div", undefined, "ag-vl");
-        urlLine.append(node("code", capURL, "ag-code"));
+        urlLine.append(node("span", "免登录直连地址：", "ag-ver"), node("code", capURL, "ag-code"));
         if (savedTok) {
           urlLine.append(copyControl(capURL, "复制免 Header 单 URL"));
           const jsonSnippet = JSON.stringify({

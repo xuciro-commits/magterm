@@ -47,21 +47,21 @@ func NewMCPIngressManager(store *engine.Store, baseURL string, scopedPort int, e
 	if scopedPort <= 0 {
 		scopedPort = engine.DefaultScopedMCPPort
 	}
-	h := NewScopedMCPHandler(store, baseURL)
-	if embedded != nil {
-		embedded.BindScopedMCP(h)
-	}
 	var id string
 	if fk, err := store.FabricKey(); err == nil {
 		id = relay.MCPIngressID(fk.PubHex)
 	}
-	return &MCPIngressManager{
+	m := &MCPIngressManager{
 		store:      store,
-		handler:    h,
 		scopedPort: scopedPort,
 		embedded:   embedded,
 		ingressID:  id,
 	}
+	m.handler = NewScopedMCPHandlerWithHook(store, baseURL, m.Reconcile)
+	if embedded != nil {
+		embedded.BindScopedMCP(m.handler)
+	}
+	return m
 }
 
 func (m *MCPIngressManager) Start(ctx context.Context) {

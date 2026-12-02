@@ -53,10 +53,14 @@ type mcpControlMsg struct {
 }
 
 type mcpForwardReq struct {
-	Method  string            `json:"method"`
-	Token   string            `json:"token,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Body    []byte            `json:"body,omitempty"`
+	Method        string            `json:"method"`
+	TargetPath    string            `json:"target_path,omitempty"`
+	Token         string            `json:"token,omitempty"` // legacy v1.1.2 compat
+	RawQuery      string            `json:"raw_query,omitempty"`
+	PublicOrigin  string            `json:"public_origin,omitempty"`
+	IngressPrefix string            `json:"ingress_prefix,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	Body          []byte            `json:"body,omitempty"`
 }
 
 type mcpForwardResp struct {
@@ -128,7 +132,191 @@ func writeRelayMCPHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version")
-	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
+	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, WWW-Authenticate")
+}
+
+func detectExternalOrigin(r *http.Request) string {
+	scheme := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	if scheme != "https" && scheme != "http" {
+		if r.TLS != nil {
+			scheme = "https"
+		} else {
+			scheme = "http"
+		}
+	}
+	host := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])
+	if host == "" {
+		host = r.Host
+	}
+	return scheme + "://" + host
+}
+
+func extractIngressFromResource(raw string) string {
+	idx := strings.Index(raw, "/mcp/in_")
+	if idx < 0 {
+		return ""
+	}
+	rest := raw[idx+len("/mcp/"):]
+	id, _, _ := strings.Cut(rest, "/")
+	id, _, _ = strings.Cut(id, "?")
+	if strings.HasPrefix(id, "in_") && len(id) <= 64 {
+		return id
+	}
+	return ""
+}
+
+func (h *Hub) resolveSingleOrResourceIngress(r *http.Request) (ingressID, prefix string) {
+	if id := extractIngressFromResource(r.URL.Query().Get("resource")); id != "" {
+		return id, "/mcp/" + id
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.mcpIngresses) == 1 {
+		for k, list := range h.mcpIngresses {
+			if len(list) > 0 {
+				return k, ""
+			}
+		}
+	}
+	return "", ""
+}
+
+func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID, targetPath, ingressPrefix string) {
+	writeRelayMCPHeaders(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !strings.HasPrefix(ingressID, "in_") || len(ingressID) > 64 {
+		http.Error(w, "invalid mcp ingress id", http.StatusNotFound)
+		return
+	}
+
+	var body []byte
+	if r.Body != nil {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, mcpMaxReqBytes+1))
+		if err != nil {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		if int64(len(body)) > mcpMaxReqBytes {
+			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
+
+	h.mu.Lock()
+	h.ensureMCP()
+	candidates := append([]*liveMCPIngress(nil), h.mcpIngresses[ingressID]...)
+	h.mu.Unlock()
+	if len(candidates) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "目标 Magterm 主控入口当前未在线"})
+		return
+	}
+
+	rh, _ := randHex(12)
+	sid := "mcps_" + rh
+	waitCh := make(chan net.Conn, 1)
+	h.mu.Lock()
+	h.mcpStreams[sid] = waitCh
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.mcpStreams, sid)
+		h.mu.Unlock()
+	}()
+
+	dispatched := false
+	for i := len(candidates) - 1; i >= 0; i-- {
+		if err := candidates[i].send(mcpControlMsg{Type: "open_mcp", StreamID: sid}); err == nil {
+			dispatched = true
+			break
+		}
+	}
+	if !dispatched {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "无法唤醒目标 Magterm 主控入口"})
+		return
+	}
+
+	var streamConn net.Conn
+	timer := time.NewTimer(6 * time.Second)
+	select {
+	case streamConn = <-waitCh:
+		timer.Stop()
+	case <-timer.C:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "等待 Magterm 主控回连超时"})
+		return
+	case <-r.Context().Done():
+		timer.Stop()
+		return
+	}
+	defer streamConn.Close()
+
+	h.activeSessions.Add(1)
+	defer h.activeSessions.Add(-1)
+
+	reqDone := make(chan struct{})
+	defer close(reqDone)
+	go func() {
+		select {
+		case <-r.Context().Done():
+			_ = streamConn.Close()
+		case <-reqDone:
+		}
+	}()
+
+	hdrs := map[string]string{}
+	for _, k := range []string{"Authorization", "Content-Type", "Accept", "Mcp-Session-Id", "MCP-Protocol-Version"} {
+		if v := strings.TrimSpace(r.Header.Get(k)); v != "" {
+			hdrs[k] = v
+		}
+	}
+	var legacyTok string
+	if after, ok := strings.CutPrefix(targetPath, "/mcp/mt_"); ok && !strings.Contains(after, "/") {
+		legacyTok = "mt_" + after
+	}
+	fwd := mcpForwardReq{
+		Method:        r.Method,
+		TargetPath:    targetPath,
+		Token:         legacyTok,
+		RawQuery:      r.URL.RawQuery,
+		PublicOrigin:  detectExternalOrigin(r),
+		IngressPrefix: ingressPrefix,
+		Headers:       hdrs,
+		Body:          body,
+	}
+	_ = streamConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := json.NewEncoder(streamConn).Encode(fwd); err != nil {
+		http.Error(w, "upstream write failed", http.StatusBadGateway)
+		return
+	}
+	_ = streamConn.SetWriteDeadline(time.Time{})
+	_ = streamConn.SetReadDeadline(time.Now().Add(55 * time.Second))
+
+	var reply mcpForwardResp
+	if err := json.NewDecoder(io.LimitReader(streamConn, mcpMaxRespBytes+65536)).Decode(&reply); err != nil {
+		http.Error(w, "upstream read failed", http.StatusBadGateway)
+		return
+	}
+	for k, v := range reply.Headers {
+		w.Header().Set(k, v)
+	}
+	writeRelayMCPHeaders(w)
+	status := reply.Status
+	if status < 100 || status > 599 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	if len(reply.Body) > 0 {
+		_, _ = w.Write(reply.Body)
+	}
 }
 
 func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
@@ -225,146 +413,62 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		}
 	})
 
-	servePublicMCP := func(w http.ResponseWriter, r *http.Request) {
-		writeRelayMCPHeaders(w)
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		ingressID := strings.TrimSpace(r.PathValue("ingress"))
-		if !strings.HasPrefix(ingressID, "in_") || len(ingressID) > 64 {
-			http.Error(w, "invalid mcp ingress id", http.StatusNotFound)
-			return
-		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST, OPTIONS")
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
+	// 1. Primary path-scoped MCP & OAuth endpoints: /mcp/{ingress} and /mcp/{ingress}/{rest...}
+	mux.HandleFunc("/mcp/{ingress}", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.PathValue("ingress"))
+		h.forwardToIngress(w, r, id, "/mcp", "/mcp/"+id)
+	})
+	mux.HandleFunc("/mcp/{ingress}/{rest...}", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.PathValue("ingress"))
+		rest := strings.TrimLeft(r.PathValue("rest"), "/")
+		h.forwardToIngress(w, r, id, "/mcp/"+rest, "/mcp/"+id)
+	})
 
-		body, err := io.ReadAll(io.LimitReader(r.Body, mcpMaxReqBytes+1))
-		if err != nil {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		if int64(len(body)) > mcpMaxReqBytes {
-			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
-			return
-		}
-
-		h.mu.Lock()
-		h.ensureMCP()
-		candidates := append([]*liveMCPIngress(nil), h.mcpIngresses[ingressID]...)
-		h.mu.Unlock()
-		if len(candidates) == 0 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "目标 Magterm 主控入口当前未在线"})
-			return
-		}
-
-		rh, _ := randHex(12)
-		sid := "mcps_" + rh
-		waitCh := make(chan net.Conn, 1)
-		h.mu.Lock()
-		h.mcpStreams[sid] = waitCh
-		h.mu.Unlock()
-		defer func() {
-			h.mu.Lock()
-			delete(h.mcpStreams, sid)
-			h.mu.Unlock()
-		}()
-
-		// Route to the freshest healthy controller (supports active-standby failover).
-		dispatched := false
-		for i := len(candidates) - 1; i >= 0; i-- {
-			if err := candidates[i].send(mcpControlMsg{Type: "open_mcp", StreamID: sid}); err == nil {
-				dispatched = true
-				break
+	// 2. RFC 9728 & RFC 8414 well-known discovery (both /mcp/{ingress}-scoped and single-gateway root fallback)
+	for _, wk := range []string{"oauth-protected-resource", "oauth-authorization-server", "openid-configuration"} {
+		wkName := wk
+		mux.HandleFunc("/.well-known/"+wkName+"/mcp/{ingress}", func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimSpace(r.PathValue("ingress"))
+			h.forwardToIngress(w, r, id, "/.well-known/"+wkName, "/mcp/"+id)
+		})
+		mux.HandleFunc("/.well-known/"+wkName+"/mcp/{ingress}/{extra...}", func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimSpace(r.PathValue("ingress"))
+			h.forwardToIngress(w, r, id, "/.well-known/"+wkName, "/mcp/"+id)
+		})
+		mux.HandleFunc("/.well-known/"+wkName, func(w http.ResponseWriter, r *http.Request) {
+			id, pfx := h.resolveSingleOrResourceIngress(r)
+			if id == "" {
+				http.NotFound(w, r)
+				return
 			}
-		}
-		if !dispatched {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "无法唤醒目标 Magterm 主控入口"})
-			return
-		}
-
-		var streamConn net.Conn
-		timer := time.NewTimer(6 * time.Second)
-		select {
-		case streamConn = <-waitCh:
-			timer.Stop()
-		case <-timer.C:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusGatewayTimeout)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "等待 Magterm 主控回连超时"})
-			return
-		case <-r.Context().Done():
-			timer.Stop()
-			return
-		}
-		defer streamConn.Close()
-
-		h.activeSessions.Add(1)
-		defer h.activeSessions.Add(-1)
-
-		// Cancel stream immediately if HTTP caller disconnects.
-		reqDone := make(chan struct{})
-		defer close(reqDone)
-		go func() {
-			select {
-			case <-r.Context().Done():
-				_ = streamConn.Close()
-			case <-reqDone:
-			}
-		}()
-
-		hdrs := map[string]string{}
-		for _, k := range []string{"Authorization", "Content-Type", "Accept", "Mcp-Session-Id", "MCP-Protocol-Version"} {
-			if v := strings.TrimSpace(r.Header.Get(k)); v != "" {
-				hdrs[k] = v
-			}
-		}
-		fwd := mcpForwardReq{
-			Method:  r.Method,
-			Token:   strings.TrimSpace(r.PathValue("token")),
-			Headers: hdrs,
-			Body:    body,
-		}
-		_ = streamConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if err := json.NewEncoder(streamConn).Encode(fwd); err != nil {
-			http.Error(w, "upstream write failed", http.StatusBadGateway)
-			return
-		}
-		_ = streamConn.SetWriteDeadline(time.Time{})
-		_ = streamConn.SetReadDeadline(time.Now().Add(55 * time.Second))
-
-		var reply mcpForwardResp
-		if err := json.NewDecoder(io.LimitReader(streamConn, mcpMaxRespBytes+65536)).Decode(&reply); err != nil {
-			http.Error(w, "upstream read failed", http.StatusBadGateway)
-			return
-		}
-		for k, v := range reply.Headers {
-			w.Header().Set(k, v)
-		}
-		writeRelayMCPHeaders(w)
-		status := reply.Status
-		if status < 100 || status > 599 {
-			status = http.StatusOK
-		}
-		w.WriteHeader(status)
-		if len(reply.Body) > 0 {
-			_, _ = w.Write(reply.Body)
-		}
+			h.forwardToIngress(w, r, id, "/.well-known/"+wkName, pfx)
+		})
 	}
 
-	mux.HandleFunc("/mcp/{ingress}", servePublicMCP)
-	mux.HandleFunc("/mcp/{ingress}/{token}", servePublicMCP)
+	// 3. Single-gateway root /mcp and /oauth/* convenience fallback on personal relays
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		id, pfx := h.resolveSingleOrResourceIngress(r)
+		if id == "" {
+			http.NotFound(w, r)
+			return
+		}
+		h.forwardToIngress(w, r, id, "/mcp", pfx)
+	})
+	for _, act := range []string{"register", "authorize", "token", "jwks"} {
+		actName := act
+		mux.HandleFunc("/oauth/"+actName, func(w http.ResponseWriter, r *http.Request) {
+			id, pfx := h.resolveSingleOrResourceIngress(r)
+			if id == "" {
+				http.NotFound(w, r)
+				return
+			}
+			h.forwardToIngress(w, r, id, "/oauth/"+actName, pfx)
+		})
+	}
 }
 
 // RunMCPIngressClient maintains a persistent outbound MCP reverse-ingress session
-// from a Magterm Controller to a public Relay, serving incoming MCP requests via handler.
+// from a Magterm Controller to a public Relay, serving incoming MCP and OAuth 2.1 requests via handler.
 func RunMCPIngressClient(ctx context.Context, relayAddr string, ctrlKey FabricKey, handler http.Handler, onState func(online bool, ingressID string, err error)) error {
 	backoff := time.Second
 	expectedID := MCPIngressID(ctrlKey.PubHex)
@@ -497,19 +601,33 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 	}
 	_ = streamConn.SetReadDeadline(time.Time{})
 
-	targetPath := "/mcp"
-	if fwd.Token != "" {
-		targetPath = "/mcp/" + fwd.Token
+	targetPath := fwd.TargetPath
+	if targetPath == "" {
+		targetPath = "/mcp"
+		if fwd.Token != "" {
+			targetPath = "/mcp/" + fwd.Token
+		}
 	}
+	targetURL := "http://127.0.0.1:18781" + targetPath
+	if fwd.RawQuery != "" {
+		targetURL += "?" + fwd.RawQuery
+	}
+
 	reqCtx, reqCancel := context.WithCancel(ctx)
 	defer reqCancel()
 
-	httpReq, err := http.NewRequestWithContext(reqCtx, fwd.Method, "http://127.0.0.1:18781"+targetPath, bytes.NewReader(fwd.Body))
+	httpReq, err := http.NewRequestWithContext(reqCtx, fwd.Method, targetURL, bytes.NewReader(fwd.Body))
 	if err != nil {
 		return
 	}
 	for k, v := range fwd.Headers {
 		httpReq.Header.Set(k, v)
+	}
+	if fwd.PublicOrigin != "" {
+		httpReq.Header.Set("X-Magterm-Public-Origin", fwd.PublicOrigin)
+	}
+	if fwd.IngressPrefix != "" {
+		httpReq.Header.Set("X-Magterm-Ingress-Prefix", fwd.IngressPrefix)
 	}
 
 	rec := httptest.NewRecorder()
@@ -519,7 +637,17 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 	respBody, _ := io.ReadAll(io.LimitReader(res.Body, mcpMaxRespBytes))
 
 	outHdrs := map[string]string{}
-	for _, k := range []string{"Content-Type", "Mcp-Session-Id", "Allow"} {
+	for _, k := range []string{
+		"Content-Type",
+		"Mcp-Session-Id",
+		"Allow",
+		"Location",
+		"WWW-Authenticate",
+		"Cache-Control",
+		"Pragma",
+		"X-Frame-Options",
+		"Content-Security-Policy",
+	} {
 		if v := res.Header.Get(k); v != "" {
 			outHdrs[k] = v
 		}
