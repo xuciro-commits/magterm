@@ -15,27 +15,31 @@ import (
 )
 
 type NodeTelemetry struct {
-	Node               string   `json:"node"`
-	SampledAt          int64    `json:"sampled_at"`
-	CPUModel           string   `json:"cpu_model,omitempty"`
-	CPUCores           int      `json:"cpu_cores,omitempty"`
-	OSVersion          string   `json:"os_version,omitempty"`
-	CPUPercent         *float64 `json:"cpu_percent,omitempty"`
-	LoadAvg            string   `json:"load_avg,omitempty"`
-	MemUsedMB          int64    `json:"mem_used_mb"`
-	MemoryPressureFree *float64 `json:"memory_pressure_free,omitempty"`
-	MemTotalMB         int64    `json:"mem_total_mb"`
-	MemPercent         *float64 `json:"mem_percent,omitempty"`
-	GPUModel           string   `json:"gpu_model,omitempty"`
-	VRAMUsedMB         *int64   `json:"vram_used_mb,omitempty"`
-	VRAMTotalMB        int64    `json:"vram_total_mb,omitempty"`
-	VRAMUnified        bool     `json:"vram_unified,omitempty"`
-	DiskUsedGB         float64  `json:"disk_used_gb"`
-	DiskTotalGB        float64  `json:"disk_total_gb"`
-	DiskPercent        *float64 `json:"disk_percent,omitempty"`
-	NetRxBps           *int64   `json:"net_rx_bps,omitempty"`
-	NetTxBps           *int64   `json:"net_tx_bps,omitempty"`
-	Error              string   `json:"error,omitempty"`
+	Node               string            `json:"node"`
+	SampledAt          int64             `json:"sampled_at"`
+	CPUModel           string            `json:"cpu_model,omitempty"`
+	CPUCores           int               `json:"cpu_cores,omitempty"`
+	OSVersion          string            `json:"os_version,omitempty"`
+	CPUPercent         *float64          `json:"cpu_percent,omitempty"`
+	LoadAvg            string            `json:"load_avg,omitempty"`
+	MemUsedMB          int64             `json:"mem_used_mb"`
+	MemoryPressureFree *float64          `json:"memory_pressure_free,omitempty"`
+	MemTotalMB         int64             `json:"mem_total_mb"`
+	MemPercent         *float64          `json:"mem_percent,omitempty"`
+	GPUPercent         *float64          `json:"gpu_percent,omitempty"`
+	GPUCores           int               `json:"gpu_cores,omitempty"`
+	NPUCores           int               `json:"npu_cores,omitempty"`
+	Process            *ProcessTelemetry `json:"process,omitempty"`
+	GPUModel           string            `json:"gpu_model,omitempty"`
+	VRAMUsedMB         *int64            `json:"vram_used_mb,omitempty"`
+	VRAMTotalMB        int64             `json:"vram_total_mb,omitempty"`
+	VRAMUnified        bool              `json:"vram_unified,omitempty"`
+	DiskUsedGB         float64           `json:"disk_used_gb"`
+	DiskTotalGB        float64           `json:"disk_total_gb"`
+	DiskPercent        *float64          `json:"disk_percent,omitempty"`
+	NetRxBps           *int64            `json:"net_rx_bps,omitempty"`
+	NetTxBps           *int64            `json:"net_tx_bps,omitempty"`
+	Error              string            `json:"error,omitempty"`
 }
 
 var telemetryProbeScript = `
@@ -56,6 +60,12 @@ if [ "$OS" = "Darwin" ]; then
   echo "MEM_FREE_PCT=$(memory_pressure -Q 2>/dev/null | awk '/free percentage/ {gsub(/%/,"",$NF); print $NF}')"
   echo "UNIFIED=$(uname -m)"
   echo "VRAM_LIMIT_MB=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+  # Select numeric properties only. Raw registry data never leaves this pipeline.
+  ioreg -r -c IOAccelerator -d 1 -l -w 0 2>/dev/null | awk '
+    /"PerformanceStatistics"/ { if (match($0, /"Device Utilization %"=[0-9]+/)) { v=substr($0,RSTART,RLENGTH);sub(/.*=/,"",v);print "GPU_PCT=" v; exit } }'
+  ioreg -r -c IOAccelerator -d 1 -l -w 0 2>/dev/null | awk '/"gpu-core-count" = [0-9]+/ {print "GPU_CORES=" $NF;exit}'
+  ioreg -r -c H11ANEIn -d 1 -l -w 0 2>/dev/null | awk '/"DeviceProperties"/ {if (match($0, /"ANEDevicePropertyNumANECores"=[0-9]+/)) {v=substr($0,RSTART,RLENGTH);sub(/.*=/,"",v);print "NPU_CORES=" v;exit}}'
+
   df -k / 2>/dev/null | awk 'NR==2 {print "DISK_KB=" $2 " " $3 " " $5}'
 else
   OSV=$(awk -F= '/^PRETTY_NAME=/ {gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null)
@@ -75,6 +85,7 @@ else
   fi
   awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2; ha=1} /^MemFree:/ {f=$2} /^Buffers:/ {b=$2} /^Cached:/ {c=$2} END {if (!ha) a=f+b+c; u=t-a; if (u<0) u=0; printf "MEM_KB=%d %d\n", t, u}' /proc/meminfo 2>/dev/null
   if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1 | awk '/^[0-9]+$/ {print "GPU_PCT=" $1}'
     nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | awk -F',' '{gsub(/^[ \t]+|[ \t]+$/,"",$1); gsub(/^[ \t]+|[ \t]+$/,"",$2); gsub(/^[ \t]+|[ \t]+$/,"",$3); print "GPU=" $1 "|" $2 "|" $3}'
   fi
   df -k / 2>/dev/null | awk 'NR==2 {print "DISK_KB=" $2 " " $3 " " $5}'
@@ -99,6 +110,15 @@ func parseTelemetryOutput(node, out string) NodeTelemetry {
 		t.CPUCores = runtime.NumCPU()
 	}
 	t.LoadAvg = kv["LOAD"]
+	if p, e := strconv.ParseFloat(kv["GPU_PCT"], 64); e == nil && p >= 0 && p <= 100 {
+		t.GPUPercent = &p
+	}
+	if n, e := strconv.Atoi(kv["GPU_CORES"]); e == nil && n > 0 && n <= 1024 {
+		t.GPUCores = n
+	}
+	if n, e := strconv.Atoi(kv["NPU_CORES"]); e == nil && n > 0 && n <= 1024 {
+		t.NPUCores = n
+	}
 	// Only report a measured interval, never derive utilization from load.
 	if pct, e := strconv.ParseFloat(kv["CPU_PCT"], 64); e == nil && pct >= 0 && pct <= 100 {
 		t.CPUPercent = &pct
@@ -187,6 +207,10 @@ func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTeleme
 
 	var out []byte
 	var err error
+	var before processSnapshot
+	if node == "local" {
+		before = sampleProcess(pctx)
+	}
 	if node == "local" {
 		cmd := exec.CommandContext(pctx, "/bin/sh", "-c", telemetryProbeScript)
 		out, err = cmd.Output()
@@ -215,7 +239,11 @@ func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTeleme
 			Error:     fmt.Sprintf("遥测采样失败: %v", err),
 		}
 	}
-	return parseTelemetryOutput(node, string(out))
+	t := parseTelemetryOutput(node, string(out))
+	if node == "local" {
+		t.Process = processDelta(before, sampleProcess(pctx))
+	}
+	return t
 }
 
 func (s *Store) SampleAllTelemetry(ctx context.Context, p Principal) map[string]NodeTelemetry {

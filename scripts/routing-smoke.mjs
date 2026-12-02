@@ -49,6 +49,11 @@ try {
   // 1. Navigate Devices -> 5-Step Wizard: Gateway -> Public Relay -> Embedded #pk_ Relay
   await page.locator('.nav[data-panel="workspaces"]').click();
   assert.equal(await page.locator("#terminal-nodes").isVisible(), true);
+  // Resource telemetry must distinguish the gateway process from host load.
+  await page.locator(".telemetry-scope").filter({ hasText: "Magterm 内核 · 本进程" }).waitFor();
+  assert.match(await page.locator(".node-metrics-box").innerText(), /NPU 占用/);
+  assert.match(await page.locator(".node-metrics-box").innerText(), /常驻内存/);
+
   await page.locator("#open-add-node").click();
   await page.locator('[data-device-role="gateway"]').click();
   await page.locator('[data-gateway-kind="relay"]').click();

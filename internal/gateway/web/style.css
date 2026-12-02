@@ -351,6 +351,7 @@ label.check{display: flex; align-items: flex-start; gap: 7px; font-size: 12px; c
 @keyframes mt-spin {to{transform: rotate(360deg);} }
 .node-metrics-box{display: flex; flex-direction: column; gap: 6px; padding: 6px 9px; border-radius: 8px; background: var(--bg); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);}
 .node-metrics-row{display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;}
+.telemetry-scope{font-size: 10.5px; font-weight: 600; color: var(--muted); padding-top: 3px;}
 .node-metrics-row.sub{padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); align-items: center;}
 .node-m{display: flex; align-items: flex-end; gap: 6px; min-width: 0;}
 .node-m-lbl{font-size: 10.5px; font-weight: 500; color: var(--muted); line-height: 1; flex: none; padding-bottom: 1px;}

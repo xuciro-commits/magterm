@@ -73,3 +73,14 @@ func TestTelemetryMissingIsUnknown(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestTelemetryAcceleratorsUnknownVsZero(t *testing.T) {
+	v := parseTelemetryOutput("fixture", "OS=Darwin\nGPU_PCT=0\nGPU_CORES=18\nNPU_CORES=16")
+	if v.GPUPercent == nil || *v.GPUPercent != 0 || v.GPUCores != 18 || v.NPUCores != 16 || v.Process != nil {
+		t.Fatal(v)
+	}
+	missing := parseTelemetryOutput("fixture", "OS=Darwin\nGPU_PCT=NaN\nGPU_CORES=-1\nNPU_CORES=wrong")
+	if missing.GPUPercent != nil || missing.GPUCores != 0 || missing.NPUCores != 0 || missing.Process != nil {
+		t.Fatal(missing)
+	}
+}

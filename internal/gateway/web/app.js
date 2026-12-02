@@ -554,7 +554,7 @@ function makeInlineMetric(label, subText, pctText, pct, barCls, muted = false) {
 }
 
 async function refreshNodeTelemetry(singleNode = "") {
-  if (!singleNode || singleNode.startsWith("__") || singleNode.includes("/")) return;
+  if (!singleNode || singleNode.startsWith("__") || singleNode.includes("/") || nodeTelemetryLoading.has(singleNode)) return;
   nodeTelemetryLoading.add(singleNode);
   renderNodesMatrix();
   try {
@@ -908,6 +908,9 @@ function renderNodesMatrix() {
     const mBox = node("div", undefined, "node-metrics-box");
     const mRow1 = node("div", undefined, "node-metrics-row");
     const mRow2 = node("div", undefined, "node-metrics-row sub");
+    const processorRow = node("div", undefined, "node-metrics-row sub");
+    const ownRow = node("div", undefined, "node-metrics-row sub");
+    const percent = v => Number.isFinite(v) ? v.toFixed(1) + "%" : "不可测";
     if (tel && !tel.error) {
       const cpuPct = Number.isFinite(tel.cpu_percent) ? Math.round(tel.cpu_percent) : null;
       const memPct = Number.isFinite(tel.mem_percent) ? Math.round(tel.mem_percent) : null;
@@ -918,7 +921,7 @@ function renderNodesMatrix() {
         makeInlineMetric("硬盘", tel.disk_total_gb > 0 ? fmtCompactDisk(tel.disk_total_gb) : "", diskPct != null ? (diskPct + "%") : "—", diskPct, "bar-disk", diskPct == null)
       );
       mRow2.append(
-        makeInlineStat("显卡", tel.gpu_model || "—", "muted"),
+        makeInlineStat("显卡", tel.gpu_model || (tel.gpu_cores ? tel.gpu_cores + " 核 GPU" : "—"), "muted"),
         makeInlineStat("下载", Number.isFinite(tel.net_rx_bps) ? ("↓ " + fmtNetRate(tel.net_rx_bps)) : "—", "stat-rx"),
         makeInlineStat("上传", Number.isFinite(tel.net_tx_bps) ? ("↑ " + fmtNetRate(tel.net_tx_bps)) : "—", "stat-tx")
       );
@@ -927,10 +930,29 @@ function renderNodesMatrix() {
       mRow1.append(makeInlineMetric("CPU", "", msg, null, "bar-cpu", true), makeInlineMetric("内存", "", msg, null, "bar-mem", true), makeInlineMetric("硬盘", "", msg, null, "bar-disk", true));
       mRow2.append(makeInlineStat("显卡", msg, "muted"), makeInlineStat("下载", msg, "muted"), makeInlineStat("上传", msg, "muted"));
     }
-    mBox.append(mRow1);
+    const sample = tel && !tel.error ? tel : null;
+    processorRow.append(
+      makeInlineStat("设备 GPU", percent(sample?.gpu_percent), "stat-gpu"),
+      makeInlineStat("NPU / ANE", sample?.npu_cores ? sample.npu_cores + " 核" : "未报告", "muted"),
+      makeInlineStat("NPU 占用", "不可测", "muted")
+    );
+    const own = sample?.process;
+    const ownTitle = node("div", "Magterm 内核 · 本进程", "telemetry-scope");
+    ownTitle.title = "仅统计被采样的 Magterm 内核进程，不计独立 WebView、执行任务与其他程序。CPU 100% 表示占满一个核心。";
+    const ownCPU = makeInlineStat("CPU", percent(own?.cpu_percent), "stat-gpu");
+    ownCPU.title = "进程 CPU 时间 / 采样间隔；100% = 一个核心";
+    const ownGPU = makeInlineStat("GPU", percent(own?.gpu_percent), "stat-gpu");
+    ownGPU.title = "仅为当前进程可读的 GPU 时间计数器估算；不包含独立渲染进程";
+    const ownNPU = makeInlineStat("NPU 占用", "不可测", "muted");
+    ownNPU.title = own?.npu_connected === true ? "观察到当前进程的 ANE 客户端连接，但无法确定占用率" : own?.npu_connected === false ? "未观察到直接 ANE 连接；不能据此断定 NPU 占用为零" : "系统未提供可归因的 NPU 利用率";
+    ownRow.append(ownCPU, ownGPU, ownNPU);
+    const ownExtra = node("div", undefined, "node-metrics-row");
+    ownExtra.append(makeInlineStat("常驻内存", Number.isFinite(own?.rss_mb) ? fmtCompactSize(Math.round(own.rss_mb)) : "不可测"),
+      makeInlineStat("ANE 连接", own?.npu_connected === true ? "已观察到" : own?.npu_connected === false ? "未观察到" : "不可测", "muted"));
+    mBox.append(mRow1, ownTitle, ownRow, ownExtra);
     const detail = node("details", undefined, "device-metrics-details");
     detail.open = deviceMetricsExpanded.has(n.name);
-    detail.append(node("summary", "显卡与网络"), mRow2);
+    detail.append(node("summary", "整机加速器与网络"), processorRow, mRow2);
     detail.ontoggle = () => { if (detail.open) deviceMetricsExpanded.add(n.name); else deviceMetricsExpanded.delete(n.name); };
     mBox.append(detail);
     card.append(mBox);
