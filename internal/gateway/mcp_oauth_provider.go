@@ -413,6 +413,11 @@ func (op *statelessOAuthProvider) ServeAuthorize(w http.ResponseWriter, r *http.
 		redirectWithErr("access_denied", "user denied authorization")
 		return
 	}
+	if LocalAgentActedRecently(op.store, SelfApprovalGuardDelay) {
+		_ = op.store.Audit("oauth", "oauth.self_approve_blocked", clientID)
+		op.renderAuthorizePage(w, appLabel, ru.Host, clientID, redirectURI, state, challenge, resource, scope, "安全拦截：本机智能体在过去 10 秒内刚刚执行过操作，严禁操作期间代点或自批授权；请先暂停智能体或静置 10 秒后由本人点击授权", http.StatusForbidden)
+		return
+	}
 
 	cred := strings.TrimSpace(r.PostFormValue("credential"))
 	var targetClient, digestPrefix string

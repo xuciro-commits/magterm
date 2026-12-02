@@ -278,6 +278,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if traceID != 0 {
 			defer func() { s.Routes.End(traceID, retErr != nil || reply.IsError) }()
 		}
+		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
+			return ToolReply{}, err
+		}
 		if name == "nodes" {
 			var v NodesArgs
 			if len(raw) > 0 {

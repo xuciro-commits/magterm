@@ -50,6 +50,7 @@ func str(s string) objc.ID  { return cls("NSString").Send(sel("stringWithUTF8Str
 
 type desktopHost struct {
 	app, target, item, button, menu, panel, label, window, web objc.ID
+	gateLabel, pauseBtn, stopBtn, pauseMenuItem                objc.ID
 	dragViewClass                                              objc.Class
 	dragViews                                                  []objc.ID
 	container                                                  objc.ID
@@ -82,6 +83,43 @@ func localDashboardURL() string {
 	}
 	return u
 }
+func controlLocalHumanGate(op string) {
+	home := engine.DefaultDir()
+	b, err := os.ReadFile(filepath.Join(home, "admin.token"))
+	if err == nil {
+		tok := strings.TrimSpace(string(b))
+		if tok != "" {
+			req, rErr := http.NewRequest(http.MethodPost, desktopBase()+"/api/v1/human-gate", strings.NewReader(`{"op":"`+op+`"}`))
+			if rErr == nil {
+				req.Header.Set("Authorization", "Bearer "+tok)
+				req.Header.Set("Content-Type", "application/json")
+				c := http.Client{Timeout: 1500 * time.Millisecond}
+				if resp, dErr := c.Do(req); dErr == nil {
+					resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						return
+					}
+				}
+			}
+		}
+	}
+	cur := gateway.LoadGateStatusFromDir(home)
+	switch op {
+	case "pause":
+		if !cur.Stopped {
+			_ = gateway.SaveGateStatusToDir(home, gateway.HumanGateStatus{Paused: true})
+		}
+	case "resume":
+		if !cur.Stopped {
+			_ = gateway.SaveGateStatusToDir(home, gateway.HumanGateStatus{})
+		}
+	case "stop":
+		_ = gateway.SaveGateStatusToDir(home, gateway.HumanGateStatus{Stopped: true})
+	case "allow":
+		_ = gateway.SaveGateStatusToDir(home, gateway.HumanGateStatus{})
+	}
+}
+
 func daemonReady() bool {
 	c := http.Client{Timeout: 450 * time.Millisecond}
 	r, e := c.Get(desktopBase() + "/healthz")
@@ -215,6 +253,21 @@ func desktopLaunch(args []string) error {
 		{Cmd: sel("openBrowser:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
 			h.openBrowser()
 		}},
+		{Cmd: sel("togglePauseAgents:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+			st := gateway.LoadGateStatusFromDir(engine.DefaultDir())
+			op := "pause"
+			if st.Stopped {
+				op = "allow"
+			} else if st.Paused {
+				op = "resume"
+			}
+			controlLocalHumanGate(op)
+			h.refresh()
+		}},
+		{Cmd: sel("stopAgents:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+			controlLocalHumanGate("stop")
+			h.refresh()
+		}},
 		{Cmd: sel("refreshStatus:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.refresh() }},
 		{Cmd: sel("quitDesktop:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { h.app.Send(sel("terminate:"), objc.ID(0)) }},
 	}
@@ -246,6 +299,11 @@ func desktopLaunch(args []string) error {
 	h.menu = cls("NSMenu").Send(sel("new"))
 	h.addMenu("打开 Magterm", "openDashboard:")
 	h.addMenu("在浏览器中打开", "openBrowser:")
+	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
+	h.pauseMenuItem = cls("NSMenuItem").Send(sel("alloc")).Send(sel("initWithTitle:action:keyEquivalent:"), str("暂停智能体执行"), sel("togglePauseAgents:"), str(""))
+	h.pauseMenuItem.Send(sel("setTarget:"), h.target)
+	h.menu.Send(sel("addItem:"), h.pauseMenuItem)
+	h.addMenu("紧急熔断全部智能体 (Stop)", "stopAgents:")
 	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
 	h.addMenu("刷新连接状态", "refreshStatus:")
 	h.menu.Send(sel("addItem:"), cls("NSMenuItem").Send(sel("separatorItem")))
@@ -330,6 +388,7 @@ func (h *desktopHost) trayClicked() {
 		if h.panel != 0 {
 			h.panel.Send(sel("performClose:"), objc.ID(0))
 		}
+		h.refresh()
 		h.item.Send(sel("setMenu:"), h.menu)
 		h.button.Send(sel("performClick:"), objc.ID(0))
 		h.item.Send(sel("setMenu:"), objc.ID(0))
@@ -349,6 +408,28 @@ func (h *desktopHost) trayClicked() {
 func (h *desktopHost) refresh() {
 	pool := cls("NSAutoreleasePool").Send(sel("new"))
 	defer pool.Send(sel("drain"))
+	st := gateway.LoadGateStatusFromDir(engine.DefaultDir())
+	pauseTitle := "暂停智能体执行"
+	btnTitle := "暂停执行"
+	gateText := "✓  智能体通道开启（物理屏 5s 键鼠礼让）"
+	if st.Stopped {
+		pauseTitle = "解除熔断并恢复执行"
+		btnTitle = "解除熔断"
+		gateText = "⛔  已紧急熔断（重启保持锁定）"
+	} else if st.Paused {
+		pauseTitle = "恢复智能体执行"
+		btnTitle = "恢复执行"
+		gateText = "⏸  已暂停智能体执行"
+	}
+	if h.pauseMenuItem != 0 {
+		h.pauseMenuItem.Send(sel("setTitle:"), str(pauseTitle))
+	}
+	if h.pauseBtn != 0 {
+		h.pauseBtn.Send(sel("setTitle:"), str(btnTitle))
+	}
+	if h.gateLabel != 0 {
+		h.gateLabel.Send(sel("setStringValue:"), str(gateText))
+	}
 	if h.label == 0 {
 		return
 	}
@@ -361,24 +442,30 @@ func (h *desktopHost) refresh() {
 func (h *desktopHost) createPanel() {
 	h.panel = cls("NSPopover").Send(sel("new"))
 	h.panel.Send(sel("setBehavior:"), uint64(1)) // transient
-	h.panel.Send(sel("setContentSize:"), nativeSize{W: 340, H: 188})
+	h.panel.Send(sel("setContentSize:"), nativeSize{W: 340, H: 232})
 	vc := cls("NSViewController").Send(sel("new"))
-	view := cls("NSView").Send(sel("alloc")).Send(sel("initWithFrame:"), rect(0, 0, 340, 188))
+	view := cls("NSView").Send(sel("alloc")).Send(sel("initWithFrame:"), rect(0, 0, 340, 232))
 	title := cls("NSTextField").Send(sel("labelWithString:"), str("Magterm · Execution Gateway"))
-	title.Send(sel("setFrame:"), rect(20, 145, 300, 25))
+	title.Send(sel("setFrame:"), rect(20, 188, 300, 24))
 	title.Send(sel("setFont:"), cls("NSFont").Send(sel("boldSystemFontOfSize:"), float64(16)))
 	view.Send(sel("addSubview:"), title)
 	h.label = cls("NSTextField").Send(sel("labelWithString:"), str("正在检查…"))
-	h.label.Send(sel("setFrame:"), rect(20, 112, 300, 25))
+	h.label.Send(sel("setFrame:"), rect(20, 156, 300, 22))
 	view.Send(sel("addSubview:"), h.label)
-	note := cls("NSTextField").Send(sel("labelWithString:"), str("Agent  →  Gateway  →  Terminals"))
-	note.Send(sel("setFrame:"), rect(20, 79, 300, 22))
-	view.Send(sel("addSubview:"), note)
+	h.gateLabel = cls("NSTextField").Send(sel("labelWithString:"), str("✓  智能体通道开启"))
+	h.gateLabel.Send(sel("setFrame:"), rect(20, 128, 300, 22))
+	view.Send(sel("addSubview:"), h.gateLabel)
+	h.pauseBtn = cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("暂停执行"), h.target, sel("togglePauseAgents:"))
+	h.pauseBtn.Send(sel("setFrame:"), rect(17, 74, 153, 32))
+	view.Send(sel("addSubview:"), h.pauseBtn)
+	h.stopBtn = cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("紧急熔断"), h.target, sel("stopAgents:"))
+	h.stopBtn.Send(sel("setFrame:"), rect(180, 74, 143, 32))
+	view.Send(sel("addSubview:"), h.stopBtn)
 	open := cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("打开控制台"), h.target, sel("openDashboard:"))
-	open.Send(sel("setFrame:"), rect(17, 25, 153, 34))
+	open.Send(sel("setFrame:"), rect(17, 24, 153, 34))
 	view.Send(sel("addSubview:"), open)
 	refresh := cls("NSButton").Send(sel("buttonWithTitle:target:action:"), str("刷新状态"), h.target, sel("refreshStatus:"))
-	refresh.Send(sel("setFrame:"), rect(180, 25, 143, 34))
+	refresh.Send(sel("setFrame:"), rect(180, 24, 143, 34))
 	view.Send(sel("addSubview:"), refresh)
 	vc.Send(sel("setView:"), view)
 	h.panel.Send(sel("setContentViewController:"), vc)

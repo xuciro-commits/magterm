@@ -737,26 +737,30 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 		node = "local"
 	}
 	if v.Capability != "cua-driver" || strings.TrimSpace(v.Operation) == "" {
-		return ToolReply{}, engine.ErrDenied
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
 	if slices.Contains(cuaDeprecatedOps, v.Operation) {
-		return ToolReply{}, fmt.Errorf("cua-driver operation %q is deprecated and disabled (effect=none)", v.Operation)
+		return ToolReply{}, engine.WithEffect(fmt.Errorf("cua-driver operation %q is deprecated and disabled (effect=none)", v.Operation), engine.EffectNone)
 	}
 	if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Encoding != "" || v.Cwd != "" || len(v.Env) > 0 || v.Stdin != "" || v.StdinBase64 != "" || v.Cols != 0 || v.Rows != 0 {
-		return ToolReply{}, errors.New("capability call cannot be combined with raw shell, encoding or process stdin options (effect=none)")
+		return ToolReply{}, engine.WithEffect(errors.New("capability call cannot be combined with raw shell, encoding or process stdin options (effect=none)"), engine.EffectNone)
 	}
 	if v.Workspace != "" && !p.Allows(v.Workspace) {
-		return ToolReply{}, engine.ErrDenied
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
 	if err := cuaNodeAccess(s, p, node); err != nil {
-		return ToolReply{}, err
+		return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
 	}
 
+	started := time.Now()
 	args := map[string]any{}
 	for k, x := range v.Arguments {
 		args[k] = x
 	}
 	if err := checkCuaPasswordGuard(node, v.Operation, args); err != nil {
+		return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+	}
+	if err := WaitCuaHumanGate(ctx, s, p, node, v, args, started); err != nil {
 		return ToolReply{}, err
 	}
 	if v.Operation == "agent_display" {
@@ -813,11 +817,13 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 	}
 
 	authorize := func() error {
+		if IsHumanGateStopped(s) {
+			return errors.New("stopped by owner")
+		}
 		return cuaNodeAccess(s, p, node)
 	}
 	cfg := engine.MCPServer{ID: "cua-driver", Node: node, Revision: 1}
 	fingerprint := resourceHash([]any{"cua-driver", node, v.Operation, args, timeout})
-	started := time.Now()
 	j, _, e := s.StartMCPJob(p, cfg, v.Operation, v.RequestID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
 		var raw []byte
 		var failed bool

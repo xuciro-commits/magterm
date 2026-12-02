@@ -97,6 +97,11 @@
           <i class="node-dot online" id="active-node-dot" aria-hidden="true"></i>
           <select id="active-node-select" aria-label="当前计算节点"><option value="local">本机 (local)</option></select>
         </div>
+        <div class="gate-bar admin-only" id="human-gate-bar" hidden>
+          <span class="gate-pill" id="gate-state-pill" hidden>已暂停</span>
+          <button type="button" class="chip-btn" id="gate-toggle-btn" title="一键暂停或恢复全部智能体操作">暂停</button>
+          <button type="button" class="chip-btn gate-stop-btn" id="gate-stop-btn" title="紧急熔断全部智能体任务并落盘锁定">急停</button>
+        </div>
         <button type="button" class="quiet admin-only" id="check-update-btn" hidden>检查更新</button>
         <button type="button" class="update-pill" id="update-btn" hidden><i class="update-dot" aria-hidden="true"></i><span id="update-btn-label">更新</span></button>
         <button type="button" class="icon" id="refresh" title="刷新状态" aria-label="刷新状态">

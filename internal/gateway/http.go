@@ -487,6 +487,7 @@ func (s Server) Handler() http.Handler {
 	s.registerUpdateRoutes(mux)
 	s.registerNodes(mux)
 	s.registerDesktop(mux)
+	s.registerHumanGate(mux)
 
 	mux.HandleFunc("GET /api/v1/sessions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")

@@ -16,11 +16,6 @@
    - **生命周期与副作用确定性正交**：保留现有生命周期状态（`running / succeeded / failed / interrupted` 及新增 `waiting_for_human`）不变；错误与中断回执仅正交附带 `effect: "none" | "unknown"`（连接/启动前失败为 `none` 可安全重试；已发出但断连或超时未确认为 `unknown`，提示先查 `jobs` 或窗口状态）。
    - **`waiting_for_human` 恢复与并发语义**：挂起单持久化于 `mcp_jobs`（带 `expires_at` 过期时间，`RecoverMCPJobs` 启动时不将其误标为 `interrupted`）；人类应答采用单次 CAS 原子写入（桌面与手机同时点击仅首答生效，返回应答文本/确认结果供调用方通过既有 `jobs / io` 领取，不自动隐式重放高危动作）。
 
-## 第一期：短期立即并行（Phase 1 / P0 —— 零前置依赖，双轨同时启动）
-
-### Gemini 轨（P0 全量桌面穿透与急停礼让闭环）
-- [ ] **P0-Gemini-2 落盘级 `Pause / Stop` 急停闸门、5 秒键鼠礼让与防自批锁**：新增 `internal/gateway/human_gate.go` 并联动 `desktop.go`、`cmd/magterm/desktop_darwin.go` 与 `internal/gateway/web/*`，原子落盘 `agent-status.json`（重启仍保持 `Stopped` 锁死，急停时即时阻断排队与批处理后续子步），实现物理屏幕人类键鼠活动 5 秒自动礼让（虚拟屏除外）与本机 Agent 动作后 10 秒防屏幕自批锁。
-
 ## 第二期：中期并行推进（Phase 2 / P1 —— 局域网发现预览 × 异步摇人推送）
 
 ### GPT 轨（P1 局域网零配置发现与远程端口预览）

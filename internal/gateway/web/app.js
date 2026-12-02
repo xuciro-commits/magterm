@@ -382,7 +382,7 @@ async function loginWith(value, restoring = false) {
   }
   try {
     await refresh(true);
-    if (me?.admin) refreshDesktop().catch(() => {});
+    if (me?.admin) { refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); }
   } catch (err) { showError(err); }
 }
 
@@ -393,7 +393,7 @@ $("login-form").onsubmit = e => {
 };
 $("refresh").onclick = async () => {
   try {
-    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve()]);
+    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve(), me?.admin ? refreshHumanGate() : Promise.resolve()]);
     if (!me?.admin) toast("状态已刷新");
   } catch (e) { showError(e); }
 };
@@ -3054,17 +3054,18 @@ function renderCapabilityBindings() {
 }
 $("cap-search").oninput = () => { renderCapabilityBindings(); renderSharedMCP(); };
 $("cap-enabled-only").onchange = () => { renderCapabilityBindings(); renderSharedMCP(); };
-$("cap-node").onchange = renderCapabilityBindings;
+$("cap-node").onchange = () => { renderCapabilityBindings(); renderCapabilityGrants(); };
 $("cap-refresh").onclick = () => refreshCapabilities().catch(showError);
 
 function renderCapabilityGrants() {
   const box = $("cap-grants"); box.replaceChildren();
-  const bound = capData.bindings.some(x => x.id === "cua-driver" && x.node === "local" && x.enabled);
+  const target = $("cap-node")?.value || "local";
+  const bound = capData.bindings.some(x => x.id === "cua-driver" && x.node === target && x.enabled);
   for (const c of capData.clients.filter(x => !x.revoked)) {
     const row = node("div", undefined, "cap-row"), who = node("div", undefined, "cap-who");
-    who.append(node("strong", c.label || c.name), node("div", "默认目录 " + c.workspace, "cap-muted"));
-    const on = !!capData.grants[c.name];
-    const sw = skillSwitch(c.name + " Cua 授权", on, () => api("/capabilities/grant", "PUT", { actor: c.name, enabled: !on }));
+    who.append(node("strong", c.label || c.name), node("div", "节点 " + target + " · 默认目录 " + c.workspace, "cap-muted"));
+    const on = target === "local" ? !!capData.grants[c.name] : !!(capData.grants_by_node?.[c.name]?.[target]);
+    const sw = skillSwitch(c.name + " Cua 授权", on, () => api("/capabilities/grant", "PUT", { actor: c.name, node: target, enabled: !on }));
     sw.disabled = !bound;
     const preset = agentPresets.find(a => a.defaultId === c.name);
     row.append(brandIcon(preset?.icon || "", { mono: !!preset?.mono, tile: !!preset?.tile }), who, sw);
@@ -3599,5 +3600,56 @@ if ($("wall-sync-btn")) {
       toast(m || s ? `已新收编 ${m} 个 MCP 与 ${s} 个技能上墙` : `本机墙面已是最新（共 ${res.total_mcps || 0} 个 MCP · ${res.total_skills || 0} 个技能）`);
       window.magterm?.load(api, panel).catch(() => {});
     } catch (e) { showError(e); } finally { btn.disabled = false; }
+  };
+}
+
+
+/* ==================== HUMAN GATE (PAUSE / STOP) ==================== */
+let humanGateState = { paused: false, stopped: false };
+
+function renderHumanGate() {
+  const bar = $("human-gate-bar"), pill = $("gate-state-pill"), tbtn = $("gate-toggle-btn"), sbtn = $("gate-stop-btn");
+  if (!bar || !tbtn || !sbtn) return;
+  if (!me?.admin) { bar.hidden = true; return; }
+  bar.hidden = false;
+  if (humanGateState.stopped) {
+    if (pill) { pill.hidden = false; pill.textContent = "已熔断锁定"; pill.classList.add("stopped"); }
+    tbtn.textContent = "解除熔断";
+    sbtn.disabled = true;
+  } else if (humanGateState.paused) {
+    if (pill) { pill.hidden = false; pill.textContent = "已暂停"; pill.classList.remove("stopped"); }
+    tbtn.textContent = "恢复运行";
+    sbtn.disabled = false;
+  } else {
+    if (pill) { pill.hidden = true; pill.classList.remove("stopped"); }
+    tbtn.textContent = "暂停";
+    sbtn.disabled = false;
+  }
+}
+
+async function refreshHumanGate() {
+  if (!me?.admin) return;
+  humanGateState = await api("/human-gate");
+  renderHumanGate();
+}
+
+if ($("gate-toggle-btn")) {
+  $("gate-toggle-btn").onclick = async () => {
+    const op = humanGateState.stopped ? "allow" : (humanGateState.paused ? "resume" : "pause");
+    try {
+      humanGateState = await api("/human-gate", "POST", { op });
+      renderHumanGate();
+      toast(op === "pause" ? "已暂停全部智能体操作" : "已恢复智能体运行");
+    } catch (e) { showError(e); }
+  };
+}
+
+if ($("gate-stop-btn")) {
+  $("gate-stop-btn").onclick = async () => {
+    try {
+      humanGateState = await api("/human-gate", "POST", { op: "stop" });
+      renderHumanGate();
+      toast("已紧急熔断全部智能体任务并落盘锁定");
+    } catch (e) { showError(e); }
   };
 }
