@@ -382,7 +382,7 @@ async function loginWith(value, restoring = false) {
   }
   try {
     await refresh(true);
-    if (me?.admin) { refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); }
+    if (me?.admin) { refreshDesktop().catch(() => {}); refreshHumanGate().catch(() => {}); refreshHumanAsks().catch(() => {}); startHumanAsksPoll(); }
   } catch (err) { showError(err); }
 }
 
@@ -393,7 +393,7 @@ $("login-form").onsubmit = e => {
 };
 $("refresh").onclick = async () => {
   try {
-    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve(), me?.admin ? refreshHumanGate() : Promise.resolve()]);
+    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve(), me?.admin ? refreshHumanGate() : Promise.resolve(), me?.admin ? refreshHumanAsks() : Promise.resolve()]);
     if (!me?.admin) toast("状态已刷新");
   } catch (e) { showError(e); }
 };
@@ -3694,4 +3694,76 @@ if ($("gate-stop-btn")) {
       toast("已紧急熔断全部智能体任务并落盘锁定");
     } catch (e) { showError(e); }
   };
+}
+
+
+/* ==================== WAITING_FOR_HUMAN CARDS ==================== */
+let pendingHumanAsks = [], humanAsksTimer = null;
+
+function startHumanAsksPoll() {
+  if (humanAsksTimer) clearInterval(humanAsksTimer);
+  humanAsksTimer = setInterval(() => {
+    if (me?.admin && !document.hidden) refreshHumanAsks().catch(() => {});
+  }, 3500);
+}
+
+async function submitHumanAskAnswer(jobId, approved, reply) {
+  try {
+    const res = await api("/human-asks/" + encodeURIComponent(jobId) + "/answer", "POST", { approved: !!approved, reply: reply || "" });
+    toast(res.won_cas ? (approved ? "已发送批复，智能体将自动续跑" : "已拒绝该请求") : "该请求已在其他设备处理");
+    await refreshHumanAsks();
+  } catch (e) { showError(e); }
+}
+
+function renderHumanAsks() {
+  const box = $("human-asks-banner");
+  if (!box) return;
+  if (!me?.admin || !pendingHumanAsks.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren();
+  for (const a of pendingHumanAsks) {
+    const card = node("div", undefined, "ask-card");
+    const head = node("div", undefined, "ask-head");
+    const kindLabel = a.kind === "confirm" ? "高危确认" : (a.kind === "handoff" ? "人工接管" : "请求协助");
+    head.append(node("span", "智能体「" + a.actor + "」· " + kindLabel + " (" + a.node + ")", "ask-actor"));
+    card.append(head, node("div", a.prompt, "ask-prompt"));
+
+    const controls = node("div", undefined, "ask-controls");
+    let inp = null;
+    if (a.allow_input) {
+      inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "ask-input";
+      inp.placeholder = "可选：输入验证码或补充说明后点允许";
+      controls.append(inp);
+    }
+    if (Array.isArray(a.choices) && a.choices.length) {
+      for (const ch of a.choices) {
+        const cb = node("button", ch, "chip-btn");
+        cb.type = "button";
+        cb.onclick = () => submitHumanAskAnswer(a.job_id, true, ch);
+        controls.append(cb);
+      }
+    }
+    const okBtn = node("button", a.allow_input ? "允许并发送" : "允许继续", "primary");
+    okBtn.type = "button";
+    okBtn.onclick = () => submitHumanAskAnswer(a.job_id, true, inp ? inp.value.trim() : "");
+    const denyBtn = node("button", "拒绝", "chip-btn gate-stop-btn");
+    denyBtn.type = "button";
+    denyBtn.onclick = () => submitHumanAskAnswer(a.job_id, false, inp ? inp.value.trim() : "");
+    controls.append(okBtn, denyBtn);
+    card.append(controls);
+    box.append(card);
+  }
+}
+
+async function refreshHumanAsks() {
+  if (!me?.admin) return;
+  const res = await api("/human-asks");
+  pendingHumanAsks = res?.asks || [];
+  renderHumanAsks();
 }

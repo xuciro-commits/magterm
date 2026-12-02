@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -118,6 +119,38 @@ func controlLocalHumanGate(op string) {
 	case "allow":
 		_ = gateway.SaveGateStatusToDir(home, gateway.HumanGateStatus{})
 	}
+}
+
+func pendingHumanAsksCount() int {
+	b, err := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token"))
+	if err != nil {
+		return 0
+	}
+	tok := strings.TrimSpace(string(b))
+	if tok == "" {
+		return 0
+	}
+	req, err := http.NewRequest(http.MethodGet, desktopBase()+"/api/v1/human-asks", nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	c := http.Client{Timeout: 600 * time.Millisecond}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	var payload struct {
+		Asks []any `json:"asks"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
+		return 0
+	}
+	return len(payload.Asks)
 }
 
 func daemonReady() bool {
@@ -436,6 +469,9 @@ func (h *desktopHost) refresh() {
 	text := "●  网关未连接"
 	if daemonReady() {
 		text = "●  本机网关在线"
+		if n := pendingHumanAsksCount(); n > 0 {
+			text = fmt.Sprintf("🔔  %d 项协助待批复（点打开控制台）", n)
+		}
 	}
 	h.label.Send(sel("setStringValue:"), str(text))
 }

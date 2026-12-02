@@ -22,7 +22,6 @@
 - [ ] **P1-GPT-1 可开关同局域网设备发现与公钥指纹漫游记忆**：新增 `internal/gateway/nearby.go` 并联动 `internal/engine/nodes.go`、`store.go`，支持同网段设备自动发现（发现不等于放行，首次连接确认后签发滑动通行证），并在 DHCP 换 IP 或切入 VPN 时凭设备公钥指纹自动重连已记忆节点。
 
 ### Gemini 轨（P1 可续接人类介入状态机与手机锁屏通知）
-- [ ] **P1-Gemini-1 `jobs / io` 内建跨重启 `waiting_for_human` 摇人状态机**：升级 `internal/engine/mcp_jobs.go` 与 `internal/gateway/mcp_job_views.go`，支持 Agent 遇扫码、2FA 验证码或高危确认时转入 `waiting_for_human`（同问题自动去重、单客户端上限 3 单、跨守护进程重启保留至过期、CAS 单次原子应答），并在桌面与 Web 控制台弹出原生应答卡片。
 - [ ] **P1-Gemini-2 宿主直发 RFC 8291 端到端加密手机 Web Push**：新增 `internal/gateway/web_push.go` 与 PWA Service Worker 订阅流，免第三方云账号直接由宿主 VAPID 密钥向主人手机锁屏推送加密通知，支持在外一键批复 `waiting_for_human` 或回传验证码。
 
 ## 第三期：长期深化演进（Phase 3 / P2 —— 故障回归底座 × 视觉接管与自动布防）

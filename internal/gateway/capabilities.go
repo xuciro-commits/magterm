@@ -37,9 +37,12 @@ type CapabilityDescriptor struct {
 
 const browserGuide = "Browser Use: on the approved node use exec argv=[agent-browser,skills,get,core] to load the installed CLI guide. Use a dedicated session and authorized browser identity; exec argv=[agent-browser,--session,NAME,snapshot,-i]."
 
+const humanGuide = `Resumable Human Handoff (no extra MCP tools needed): exec(node=NODE, capability="human", operation="ask"|"confirm"|"handoff", arguments={"prompt":"...","choices":[...],"allow_input":true,"ttl_s":1800}, request_id=..., yield_ms=15000). If unanswered within yield_ms, returns state=waiting_for_human + job=mcpjob-...; resume via io(id="mcpjob-...") or check jobs().`
+
 var capabilityCatalog = []CapabilityDescriptor{
 	{"agent-browser", "Agent Browser", "cli", "浏览器操作、网页快照与登录会话", "agent-browser", browserGuide},
 	{"cua-driver", "Cua Driver", "mcp", "全量桌面操控、run_steps 差分批处理与 agent_display 虚拟屏幕", "cua-driver", cuaGuide},
+	{"human", "Human Handoff", "builtin", "扫码登录、2FA 验证码与高危动作可续接人工介入状态机", "", humanGuide},
 }
 
 var cuaDeprecatedOps = []string{
@@ -429,6 +432,19 @@ func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, err
 			}
 		}
 	}
+	if d, ok := descriptor("human"); ok && (p.Admin || shell) && p.AllowsNode("local") {
+		out = append(out, capabilityView{
+			Descriptor: d,
+			CapabilityBinding: engine.CapabilityBinding{
+				ID:      "human",
+				Node:    "local",
+				Enabled: true,
+				State:   "ready",
+			},
+			ShellAllowed: shell,
+			ProxyAllowed: true,
+		})
+	}
 	return out, nil
 }
 
@@ -633,6 +649,22 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 	x := filtered[0]
 	out := map[string]any{"capability": x, "guide": x.Descriptor.Guide}
 	text := x.Descriptor.Guide
+	if x.ID == "human" {
+		schema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"prompt":      map[string]any{"type": "string", "description": "Question, 2FA prompt, or risky action summary shown to the owner"},
+				"choices":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional quick-reply buttons"},
+				"allow_input": map[string]any{"type": "boolean", "description": "Allow free-text / verification code input"},
+				"ttl_s":       map[string]any{"type": "integer", "description": "Expiration seconds (default 1800)"},
+			},
+			"required": []string{"prompt"},
+		}
+		out["operations"] = []string{"ask", "confirm", "handoff"}
+		out["input_schema"] = schema
+		out["broker_schema"] = schema
+		return ToolReply{Text: text, Structured: out}, nil
+	}
 	if x.ID != "cua-driver" {
 		return ToolReply{Text: text, Structured: out}, nil
 	}
@@ -732,9 +764,74 @@ func cuaExecutableIdentity(bin string) (string, error) {
 	return fmt.Sprintf("%s/%d/%d", resolved, st.Size(), st.ModTime().UnixNano()), nil
 }
 
+func invokeHumanCapability(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs) (ToolReply, error) {
+	if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Encoding != "" || v.Cwd != "" || len(v.Env) > 0 || v.Stdin != "" || v.StdinBase64 != "" {
+		return ToolReply{}, engine.WithEffect(errors.New("human capability cannot be combined with shell or stdin options"), engine.EffectNone)
+	}
+	if IsHumanGateStopped(s) {
+		return ToolReply{}, engine.WithEffect(errors.New("智能体已被主人紧急熔断停止"), engine.EffectNone)
+	}
+	if !p.Admin && !capabilityShell(s, p) {
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
+	}
+	args := v.Arguments
+	prompt, _ := args["prompt"].(string)
+	if prompt == "" {
+		prompt, _ = args["text"].(string)
+	}
+	allowInput := v.Operation != "confirm"
+	if b, ok := args["allow_input"].(bool); ok {
+		allowInput = b
+	}
+	var choices []string
+	if rawC, ok := args["choices"].([]any); ok {
+		for _, item := range rawC {
+			if str, ok := item.(string); ok {
+				choices = append(choices, str)
+			}
+		}
+	}
+	ttlS := toInt(args["ttl_s"])
+	started := time.Now()
+	j, rec, reused, err := s.StartHumanAsk(p, engine.HumanAskSpec{
+		Node:       node,
+		Kind:       v.Operation,
+		Prompt:     prompt,
+		Choices:    choices,
+		AllowInput: allowInput,
+		TTLS:       ttlS,
+		RequestID:  v.RequestID,
+	})
+	if err != nil {
+		return ToolReply{}, err
+	}
+	if !reused {
+		notifyHumanAskCreated(s, rec)
+	}
+	wait := 0
+	if !v.Background {
+		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
+	}
+	j, err = s.WaitMCPJob(ctx, p, j.ID, wait)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	rep, err := mcpJobReply(s, p, j, 0)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	if node != "local" {
+		rep.Text = attachNodeHeader(rep.Text, node)
+	}
+	return rep, nil
+}
+
 func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs) (ToolReply, error) {
 	if node == "" {
 		node = "local"
+	}
+	if v.Capability == "human" {
+		return invokeHumanCapability(ctx, s, p, node, v)
 	}
 	if v.Capability != "cua-driver" || strings.TrimSpace(v.Operation) == "" {
 		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)

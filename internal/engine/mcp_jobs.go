@@ -24,7 +24,7 @@ type MCPJob struct {
 	Error            string
 }
 
-func (j MCPJob) Active() bool { return j.State == "running" }
+func (j MCPJob) Active() bool { return j.State == "running" || j.State == StateWaitingForHuman }
 
 type MCPJobRuntime struct {
 	mu      sync.Mutex
@@ -50,6 +50,7 @@ func scanMCPJob(row interface{ Scan(...any) error }, payload bool) (MCPJob, erro
 
 // Only the daemon holding the data-dir lock calls this on startup.
 func (s *Store) RecoverMCPJobs() error {
+	_ = s.ExpireStaleHumanAsks()
 	_, e := s.DB.Exec("UPDATE mcp_jobs SET state='interrupted',error='gateway restarted; remote outcome unknown',updated=? WHERE state='running'", time.Now().UnixMilli())
 	return e
 }
@@ -82,10 +83,11 @@ func (s *Store) MCPJobs(p Principal, node string, active bool, limit int) ([]MCP
 		q += " AND node=?"
 		args = append(args, node)
 	}
+	_ = s.ExpireStaleHumanAsks()
 	if active {
-		q += " AND state='running'"
+		q += " AND state IN ('running','waiting_for_human')"
 	}
-	q += " ORDER BY (state='running') DESC,created DESC LIMIT ?"
+	q += " ORDER BY (state IN ('running','waiting_for_human')) DESC,created DESC LIMIT ?"
 	args = append(args, limit)
 	rows, e := s.DB.Query(q, args...)
 	if e != nil {
@@ -136,7 +138,7 @@ func (s *Store) StartMCPJob(p Principal, cfg MCPServer, operation, requestID, fi
 	}
 	// Bound retained result bytes while keeping request identities as tombstones.
 	// Never replay a completed RPC just because its payload has expired.
-	if _, e := s.DB.Exec("UPDATE mcp_jobs SET result=NULL,error=CASE WHEN result IS NOT NULL THEN 'retained job metadata; result expired' ELSE error END WHERE state<>'running' AND result IS NOT NULL AND id NOT IN (SELECT id FROM mcp_jobs WHERE state<>'running' ORDER BY updated DESC LIMIT 63)"); e != nil {
+	if _, e := s.DB.Exec("UPDATE mcp_jobs SET result=NULL,error=CASE WHEN result IS NOT NULL THEN 'retained job metadata; result expired' ELSE error END WHERE state NOT IN ('running','waiting_for_human') AND result IS NOT NULL AND id NOT IN (SELECT id FROM mcp_jobs WHERE state NOT IN ('running','waiting_for_human') ORDER BY updated DESC LIMIT 63)"); e != nil {
 		return MCPJob{}, false, e
 	}
 	id, e := Random(16)
@@ -231,6 +233,11 @@ func (s *Store) CancelMCPJob(p Principal, id string) error {
 	if !j.Active() {
 		return nil
 	}
+	if j.State == StateWaitingForHuman {
+		_, err := s.DB.Exec("UPDATE mcp_jobs SET state='cancelled',error='cancelled before human response',updated=? WHERE id=? AND state=?", time.Now().UnixMilli(), id, StateWaitingForHuman)
+		broadcastHumanAskChange()
+		return err
+	}
 	rt := &s.MCPJobRuntime
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -250,12 +257,20 @@ func (s *Store) WaitMCPJob(ctx context.Context, p Principal, id string, waitMs i
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		askSig := humanAskSignal()
 		select {
 		case <-ctx.Done():
 			return j, ctx.Err()
 		case <-timer.C:
+			_ = s.ExpireStaleHumanAsks()
 			return s.MCPJob(p, id)
+		case <-askSig:
+			j, e = s.MCPJob(p, id)
+			if e != nil || !j.Active() {
+				return j, e
+			}
 		case <-ticker.C:
+			_ = s.ExpireStaleHumanAsks()
 			j, e = s.MCPJob(p, id)
 			if e != nil || !j.Active() {
 				return j, e
@@ -277,6 +292,21 @@ func (r *MCPJobRuntime) Close() {
 // periodic live authorization check covers workspace and node policy changes.
 func (s *Store) CancelMCPJobsFor(actor, capability string) {
 	s.CapabilityRuntime.Invalidate(actor, capability)
+	wq := "UPDATE mcp_jobs SET state='cancelled',error='cancelled by owner or grant change',updated=? WHERE state=?"
+	wArgs := []any{time.Now().UnixMilli(), StateWaitingForHuman}
+	if actor != "" {
+		wq += " AND actor=?"
+		wArgs = append(wArgs, actor)
+	}
+	if capability != "" {
+		wq += " AND capability=?"
+		wArgs = append(wArgs, capability)
+	}
+	if res, err := s.DB.Exec(wq, wArgs...); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			broadcastHumanAskChange()
+		}
+	}
 	q := "SELECT id FROM mcp_jobs WHERE state='running'"
 	var args []any
 	if actor != "" {

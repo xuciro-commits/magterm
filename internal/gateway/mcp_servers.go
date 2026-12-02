@@ -278,6 +278,10 @@ func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, 
 	return mcpJobReply(s, p, j, 0)
 }
 func rpcJobAuthorized(s *engine.Store, p engine.Principal, j engine.MCPJob) bool {
+	if j.Capability == "human" {
+		fresh, e := s.CurrentCapabilityPrincipal(p)
+		return e == nil && fresh.AllowsNode(j.Node) && ((fresh.Admin && !fresh.Delegated) || j.Actor == fresh.Name)
+	}
 	if j.Capability == "cua-driver" {
 		return cuaNodeAccess(s, p, j.Node) == nil
 	}
@@ -289,9 +293,20 @@ func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor in
 	if !rpcJobAuthorized(s, p, j) {
 		return ToolReply{}, engine.ErrDenied
 	}
-	meta := map[string]any{"id": j.ID, "job": j.ID, "state": j.State, "next_cursor": 0}
-	header := fmt.Sprintf("state=%s kind=mcp node=%s job=%s next_cursor=0", j.State, j.Node, j.ID)
+	kind := "mcp"
+	if j.Capability == "human" {
+		kind = "human"
+	}
+	meta := map[string]any{"id": j.ID, "job": j.ID, "state": j.State, "kind": kind, "next_cursor": 0}
+	header := fmt.Sprintf("state=%s kind=%s node=%s job=%s next_cursor=0", j.State, kind, j.Node, j.ID)
 	if j.Active() {
+		if j.State == engine.StateWaitingForHuman {
+			if ask, aErr := s.GetHumanAsk(j.ID); aErr == nil {
+				meta["prompt"] = ask.Prompt
+				meta["expires_at"] = ask.ExpiresAt
+				header += fmt.Sprintf(" prompt=%q resume=%q", ask.Prompt, "io(id=\""+j.ID+"\")")
+			}
+		}
 		return ToolReply{Text: header, Structured: meta}, nil
 	}
 	meta["next_cursor"] = 1

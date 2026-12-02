@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 const (
@@ -367,6 +368,13 @@ func waitWhilePausedOrStopped(ctx context.Context, s *engine.Store, mutating boo
 func isMutatingToolCall(name string, raw json.RawMessage) bool {
 	switch name {
 	case "exec":
+		var v struct {
+			Capability string `json:"capability"`
+		}
+		_ = json.Unmarshal(raw, &v)
+		if v.Capability == "human" {
+			return false
+		}
 		return true
 	case "session":
 		var v SessionArgs
@@ -492,9 +500,79 @@ func WaitCuaHumanGate(ctx context.Context, s *engine.Store, p engine.Principal, 
 	return nil
 }
 
+var humanAskHook func(*engine.Store, engine.HumanAskRecord)
+
+func notifyHumanAskCreated(s *engine.Store, rec engine.HumanAskRecord) {
+	if fn := humanAskHook; fn != nil {
+		go fn(s, rec)
+	}
+}
+
+func ResolveHumanAsk(s *engine.Store, jobID string, approved bool, replyText, source string) (engine.HumanAskRecord, bool, error) {
+	replyText = strings.TrimSpace(replyText)
+	summary := "owner approved"
+	if !approved {
+		summary = "owner denied"
+	}
+	if replyText != "" {
+		summary += ": " + replyText
+	}
+	structured := map[string]any{
+		"job":         jobID,
+		"approved":    approved,
+		"reply":       replyText,
+		"answered_by": source,
+	}
+	mcpRes := mcp.CallToolResult{
+		Content:           []mcp.Content{&mcp.TextContent{Text: summary}},
+		StructuredContent: structured,
+	}
+	rawBytes, err := json.Marshal(&mcpRes)
+	if err != nil {
+		return engine.HumanAskRecord{}, false, err
+	}
+	return s.AnswerHumanAsk(jobID, approved, replyText, source, rawBytes)
+}
+
 func (s Server) registerHumanGate(mux *http.ServeMux) {
+	s.registerWebPushRoutes(mux)
 	mux.HandleFunc("GET /api/v1/human-gate", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		write(w, 200, InspectHumanGate(s.Store))
+	}))
+	mux.HandleFunc("GET /api/v1/human-asks", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
+			return
+		}
+		asks, err := s.Store.PendingHumanAsks(r.URL.Query().Get("node"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if asks == nil {
+			asks = []engine.HumanAskRecord{}
+		}
+		write(w, 200, map[string]any{"asks": asks})
+	}))
+	mux.HandleFunc("POST /api/v1/human-asks/{id}/answer", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
+			return
+		}
+		var req struct {
+			Approved bool   `json:"approved"`
+			Reply    string `json:"reply"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, engine.WithEffect(err, engine.EffectNone))
+			return
+		}
+		rec, won, err := ResolveHumanAsk(s.Store, r.PathValue("id"), req.Approved, req.Reply, "console")
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, 200, map[string]any{"ok": true, "won_cas": won, "ask": rec})
 	}))
 	mux.HandleFunc("POST /api/v1/human-gate", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {

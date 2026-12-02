@@ -502,3 +502,12 @@ to{opacity: 1;}
 .gate-pill { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--amber, #d97706) 16%, transparent); color: var(--amber, #d97706); }
 .gate-pill.stopped { background: color-mix(in srgb, var(--red, #dc2626) 16%, transparent); color: var(--red, #dc2626); }
 .gate-stop-btn { color: var(--red, #dc2626); border-color: color-mix(in srgb, var(--red, #dc2626) 35%, var(--line)); }
+
+.human-asks-banner { display: flex; flex-direction: column; gap: 10px; margin: 12px 24px 0; }
+.human-asks-banner[hidden] { display: none !important; }
+.ask-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--amber, #d97706) 45%, var(--line)); background: color-mix(in srgb, var(--amber, #d97706) 8%, var(--surface, transparent)); }
+.ask-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.ask-actor { font-weight: 600; }
+.ask-prompt { font-size: 13.5px; line-height: 1.45; word-break: break-word; }
+.ask-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ask-input { flex: 1 1 200px; min-width: 160px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: inherit; font-size: 13px; }
