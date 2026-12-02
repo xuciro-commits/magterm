@@ -223,6 +223,7 @@ func (j Job) Active() bool { return j.State == "starting" || j.State == "running
 type Store struct {
 	Routes            RouteTrace
 	Paths             relay.PathDialer
+	relayConnections  relayConnections
 	MCP               MCPObservations
 	CapabilityRuntime capability.Runtime
 	MCPJobRuntime     MCPJobRuntime
@@ -441,6 +442,7 @@ func OpenWorker(dir string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.relayConnections.close()
 	s.MCPJobRuntime.Close()
 	s.CapabilityRuntime.Close()
 	if s.Mux != nil && s.ownsMux {

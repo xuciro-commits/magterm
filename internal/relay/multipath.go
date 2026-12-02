@@ -209,14 +209,68 @@ type pathConn struct {
 func (c *pathConn) PathInfo() PathInfo { return c.path }
 
 type PathDialer struct {
-	mu    sync.Mutex
-	hints map[string]candidateCache
-	paths map[string]PathInfo
+	mu          sync.Mutex
+	hints       map[string]candidateCache
+	paths       map[string]PathInfo
+	discoveries map[string]*candidateFlight
 }
 type candidateCache struct {
 	addresses []string
 	until     time.Time
 	nearby    bool
+}
+
+// Share discovery only, never the authenticated connection or application
+// request. A caller cancelling cannot cancel the other callers' discovery.
+type candidateFlight struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	result  candidateCache
+}
+
+func (d *PathDialer) sharedDiscovery(ctx context.Context, key string, source func(context.Context) candidateCache) candidateCache {
+	if ctx.Err() != nil {
+		return candidateCache{}
+	}
+	d.mu.Lock()
+	f := d.discoveries[key]
+	if f == nil {
+		if d.discoveries == nil {
+			d.discoveries = map[string]*candidateFlight{}
+		}
+		c, cancel := context.WithTimeout(context.Background(), time.Second)
+		f = &candidateFlight{done: make(chan struct{}), cancel: cancel}
+		d.discoveries[key] = f
+		go func(f *candidateFlight) {
+			result := source(c)
+			cancel()
+			d.mu.Lock()
+			f.result = result
+			if d.discoveries[key] == f {
+				delete(d.discoveries, key)
+			}
+			close(f.done)
+			d.mu.Unlock()
+		}(f)
+	}
+	f.waiters++
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		f.waiters--
+		if f.waiters == 0 && d.discoveries[key] == f {
+			delete(d.discoveries, key)
+			f.cancel()
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return candidateCache{}
+	case <-f.done:
+		return f.result
+	}
 }
 
 func (d *PathDialer) Last(key string) PathInfo { d.mu.Lock(); defer d.mu.Unlock(); return d.paths[key] }
@@ -271,7 +325,15 @@ func (d *PathDialer) DialWithNearby(ctx context.Context, gateway string, key Fab
 			return candidateCache{addresses: a, until: time.Now().Add(15 * time.Second)}
 		}
 	}
-	return d.race(ctx, gateway+"\n"+node+"\n"+pin, sources)
+	cacheKey := gateway + "\n" + node + "\n" + pin
+	authKey := cacheKey + "\n" + key.PubHex + "\n" + id.Fingerprint
+	discover := sources.discover
+	sources.discover = func(ctx context.Context) candidateCache { return d.sharedDiscovery(ctx, authKey+"\nrelay", discover) }
+	if nearby {
+		source := sources.nearby
+		sources.nearby = func(ctx context.Context) candidateCache { return d.sharedDiscovery(ctx, authKey+"\nnearby", source) }
+	}
+	return d.race(ctx, cacheKey, sources)
 }
 
 // pathSources is deliberately private: tests exercise the production race using

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -328,6 +327,7 @@ func (s *Store) UpdateNode(p Principal, name string, v NodeCreate) (Node, error)
 	if tok != "" {
 		_ = privateFile(s.nodeTokenPath(name), []byte(tok+"\n"))
 	}
+	s.relayConnections.invalidate(name)
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
 	}
@@ -347,7 +347,6 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		hc := s.NodeHTTPClient(existing, 5*time.Second)
-		defer hc.CloseIdleConnections()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://magterm-relay.local/api/v1/nearby/revoke", nil)
 		req.Header.Set("Authorization", "Bearer e2ee")
 		resp, e := hc.Do(req)
@@ -377,6 +376,7 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if affected, _ := res.RowsAffected(); affected == 0 {
 		return ErrNotFound
 	}
+	s.relayConnections.invalidate(name)
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
 	}
@@ -478,23 +478,7 @@ func (s *Store) ResolvePinnedNodeEndpoint(n Node) (string, string, error) {
 func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 	c := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if n.IsRelay() {
-		c.Transport = &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				ctrlKey, err := s.FabricKey()
-				if err != nil {
-					return nil, err
-				}
-				var ctrlTLS relay.Identity
-				if strings.HasPrefix(n.SSHIdentity, "fp_") {
-					ctrlTLS, err = s.ControllerTLS()
-					if err != nil {
-						return nil, err
-					}
-				}
-				return s.Paths.DialWithNearby(ctx, n.URL, ctrlKey, ctrlTLS, n.SSHConfig, n.SSHIdentity, s.NearbyEnabled())
-			},
-		}
+		c.Transport = pinnedRelayTransport{store: s, node: n}
 	}
 	return c
 }
@@ -526,13 +510,12 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 	}
 
 	t0 := time.Now()
-	base, tok, err := s.ResolveNodeEndpoint(n.Name)
+	base, tok, err := s.ResolvePinnedNodeEndpoint(n)
 	if err != nil {
 		view.Message = err.Error()
 		return view
 	}
 	client := s.NodeHTTPClient(n, 2500*time.Millisecond)
-	defer client.CloseIdleConnections()
 	var pathMu sync.Mutex
 	var runtimePath relay.PathInfo
 	doGet := func(path string, target any) (int, error) {

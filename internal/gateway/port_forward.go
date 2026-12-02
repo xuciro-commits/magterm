@@ -277,8 +277,7 @@ func openPinnedDevicePort(ctx context.Context, store *engine.Store, node string,
 	}
 	var conn net.Conn
 	if n.IsRelay() {
-		client := store.NodeHTTPClient(n, 5*time.Second)
-		conn, e = client.Transport.(*http.Transport).DialContext(ctx, "tcp", u.Host)
+		conn, e = store.DialPinnedRelay(ctx, n)
 	} else {
 		addr := u.Host
 		if u.Port() == "" {
@@ -572,7 +571,7 @@ func previewChildMatches(ctx context.Context, store *engine.Store, n engine.Node
 	}
 	rem := NewRemote(base, tok)
 	rem.HTTP = store.NodeHTTPClient(n, 2*time.Second)
-	defer rem.HTTP.CloseIdleConnections()
+
 	raw, e := rem.Request(ctx, http.MethodGet, "/api/v1/preview-child/"+url.PathEscape(child), nil)
 	if e != nil {
 		return false, e

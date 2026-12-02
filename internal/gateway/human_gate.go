@@ -259,7 +259,6 @@ func stopRemoteNodeJobs(s *engine.Store, n engine.Node) {
 	defer cancel()
 	rem := NewRemote(base, tok)
 	rem.HTTP = s.NodeHTTPClient(n, 3500*time.Millisecond)
-	defer rem.HTTP.CloseIdleConnections()
 
 	// 1. Propagate emergency stop to remote Magterm daemon / sub-gateway if supported
 	_, _ = rem.Request(ctx, http.MethodPost, "/api/v1/human-gate", strings.NewReader(`{"op":"stop"}`))

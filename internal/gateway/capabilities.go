@@ -1089,7 +1089,6 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 			rawFwd, _ := json.Marshal(fwd)
 			rem := NewRemote(base, tok)
 			rem.HTTP = s.NodeHTTPClient(remNode, 35*time.Second)
-			defer rem.HTTP.CloseIdleConnections()
 
 			rep, dErr := rem.Dispatch(c, "exec", rawFwd)
 			if dErr != nil {

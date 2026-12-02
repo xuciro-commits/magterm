@@ -41,14 +41,15 @@ func (s Server) remoteForNode(p engine.Principal, node string) (Remote, error) {
 	if !p.AllowsNode(node) {
 		return Remote{}, engine.ErrDenied
 	}
-	base, tok, err := s.Store.ResolveNodeEndpoint(node)
+	n, err := s.Store.Node(node)
 	if err != nil {
 		return Remote{}, err
 	}
-	n, e := s.Store.Node(node)
-	if e != nil {
-		return Remote{}, e
+	base, tok, err := s.Store.ResolvePinnedNodeEndpoint(n)
+	if err != nil {
+		return Remote{}, err
 	}
+
 	r := NewRemote(base, tok)
 	r.HTTP = s.Store.NodeHTTPClient(n, 35*time.Second)
 	return r, nil

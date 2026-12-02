@@ -174,6 +174,8 @@ func ensureRemoteWorkspace(store *engine.Store) {
 }
 
 func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, onRevoke func()) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	_, epTLS, _, err := DecodeJoinBundle(EncodeJoinBundle(jb))
 	if err != nil {
 		return err
@@ -211,7 +213,7 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 	}
 	return relay.RunUniversalAgent(ctx, jb.NodeID, jb.EPPub, proofOrTok, epTLS, jb.CtrlFP, jb.Ticket, jb.Name, host, runtime.GOOS, runtime.GOARCH, func(sctx context.Context, conn net.Conn) error {
 		ln := &singleConnListener{conn: conn, done: make(chan struct{})}
-		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 20 * time.Second}
 		go func() {
 			select {
 			case <-sctx.Done():

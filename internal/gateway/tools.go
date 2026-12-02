@@ -402,7 +402,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 			}
 			if !n.IsNativeSSH() {
-				base, tok, rErr := s.ResolveNodeEndpoint(targetNode)
+				base, tok, rErr := s.ResolvePinnedNodeEndpoint(n)
 				if rErr != nil {
 					return ToolReply{}, engine.WithEffect(rErr, engine.EffectNone)
 				}
@@ -417,7 +417,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				remote.ExecutionActor = actor
 				remote.ExecutionPTY = p.CanUsePTY(engine.Workspace{})
 				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
-				defer remote.HTTP.CloseIdleConnections()
+
 				if traceID != 0 {
 					ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
 						if c, ok := i.Conn.(interface{ PathInfo() relay.PathInfo }); ok && c.PathInfo().Transport == "relay" {

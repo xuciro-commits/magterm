@@ -12,6 +12,7 @@ func (s *Store) NearbyEnabled() bool {
 	return e == nil && string(b) == "1\n"
 }
 func (s *Store) SetNearbyEnabled(enabled bool) error {
+	defer s.relayConnections.invalidate("")
 	path := filepath.Join(s.Dir, "nearby.enabled")
 	if enabled {
 		return writePrivateAtomic(path, []byte("1\n"))

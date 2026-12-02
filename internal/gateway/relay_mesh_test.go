@@ -7,10 +7,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,6 +129,8 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+
+	assertNativeConnectionReuse(t, ctx, ctrlStore, n)
 
 	// Execute real command across double-NAT E2EE Relay
 	rep, err := Local(ctrlStore, engine.Admin)(ctx, "exec", json.RawMessage(`{"node":"home-mac","command":"printf hello-e2ee-home"}`))
@@ -360,4 +364,35 @@ func assertSwitchNoReplay(t *testing.T, ctx context.Context, s *engine.Store, n 
 		t.Fatalf("side effect replayed %q %v", b, e)
 	}
 	t.Logf("%s: lost reply (%s), retry on relay, exactly one write", n.Name, path.Transport)
+}
+
+func assertNativeConnectionReuse(t *testing.T, ctx context.Context, store *engine.Store, n engine.Node) {
+	t.Helper()
+	// Count actual connections acquired by independent clients from the
+	// shared store. Runtime reads have no execution side effect.
+	var fresh, reused atomic.Int32
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		if i.Reused {
+			reused.Add(1)
+		} else {
+			fresh.Add(1)
+		}
+	}})
+	base, tok, e := store.ResolvePinnedNodeEndpoint(n)
+	if e != nil {
+		t.Fatal(e)
+	}
+	start := time.Now()
+	for i := 0; i < 100; i++ {
+		remote := NewRemote(base, tok)
+		remote.HTTP = store.NodeHTTPClient(n, 5*time.Second)
+		if _, e = remote.Request(traced, http.MethodGet, "/api/v1/runtime", nil); e != nil {
+			t.Fatal(e)
+		}
+	}
+	t.Logf("100 authenticated runtime calls: new=%d reused=%d elapsed=%s", fresh.Load(), reused.Load(), time.Since(start))
+	if fresh.Load() > 2 || reused.Load() < 98 {
+		t.Fatal("shared pool failed to reuse connection")
+	}
+
 }

@@ -298,6 +298,7 @@ func TestRelayOnlyPortPreview(t *testing.T) {
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+	assertNativeConnectionReuse(t, ctx, ctrl, n)
 	assertPortPreview(t, ctrl, n.Name)
 }
 
