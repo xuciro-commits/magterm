@@ -154,6 +154,19 @@ func TestDownloadVerifyAndSwapRollback(t *testing.T) {
 		t.Fatalf("DownloadAndVerify failed: %v", err)
 	}
 
+	// A failed retry may not erase a previously verified candidate.
+	currentSum = badSum
+	if _, e := DownloadAndVerify(context.Background(), cfg, rel, true, nil); e == nil {
+		t.Fatal("bad retry accepted")
+	}
+	if _, e := os.Stat(staged); e != nil {
+		t.Fatal("failed retry erased verified candidate", e)
+	}
+	dirs, e := os.ReadDir(filepath.Join(workDir, "updates", rel.Version))
+	if e != nil || len(dirs) != 1 {
+		t.Fatalf("failed attempt leaked: %v %v", dirs, e)
+	}
+
 	// Atomic swap + rollback verification.
 	appDir := filepath.Join(t.TempDir(), "Magterm.app")
 	if err := os.MkdirAll(filepath.Join(appDir, "Contents", "MacOS"), 0755); err != nil {

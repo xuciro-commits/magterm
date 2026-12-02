@@ -323,7 +323,7 @@ func ParseSHA256Sums(r io.Reader) map[string]string {
 	return out
 }
 
-func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundle bool, onProgress func(Progress)) (string, error) {
+func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundle bool, onProgress func(Progress)) (_ string, retErr error) {
 	cfg = cfg.normalized()
 	asset, ok := SelectAsset(rel, runtime.GOOS, runtime.GOARCH, isAppBundle)
 	if !ok {
@@ -332,13 +332,37 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 	if cfg.WorkDir == "" {
 		return "", errors.New("缺少升级工作目录")
 	}
-	stageRoot := filepath.Join(cfg.WorkDir, "updates", rel.Version)
-	if err := os.RemoveAll(stageRoot); err != nil {
+	if !stageVersion.MatchString(rel.Version) {
+		return "", errors.New("invalid release version path")
+	}
+	cache := filepath.Join(cfg.WorkDir, "updates")
+	if err := os.MkdirAll(cache, 0700); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(stageRoot, 0700); err != nil {
+	if st, err := os.Lstat(cache); err != nil || !st.IsDir() {
+		return "", errors.New("updates is not a real directory")
+	}
+	versionRoot := filepath.Join(cache, rel.Version)
+	if err := os.MkdirAll(versionRoot, 0700); err != nil {
 		return "", err
 	}
+	if st, err := os.Lstat(versionRoot); err != nil || !st.IsDir() {
+		return "", errors.New("version cache is not a real directory")
+	}
+	stageRoot, err := os.MkdirTemp(versionRoot, "attempt-")
+	if err != nil {
+		return "", err
+	}
+	verified := false
+	defer func() {
+		if !verified {
+			if e := os.RemoveAll(stageRoot); e != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("staging cleanup: %w", e))
+			}
+			_ = os.Remove(versionRoot) // only if empty; never delete another attempt
+		}
+	}()
+
 	archivePath := filepath.Join(stageRoot, asset.Name)
 	dlClient := *cfg.Client
 	if dlClient.Timeout < 10*time.Minute {
@@ -468,6 +492,7 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 		}
 	}
 
+	verified = true
 	return stagedTarget, nil
 }
 

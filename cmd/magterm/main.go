@@ -90,6 +90,7 @@ func usage() {
 
   magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web] [--relay-addr :18444]
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
+  magterm storage [--offline | --prune-updates]
   magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR] [--dl-dir DIR]
@@ -339,6 +340,15 @@ func run(args []string) error {
 			return fmt.Errorf("status %d", resp.StatusCode)
 		}
 		return e
+	case "storage":
+		if len(args) == 2 && args[1] == "--offline" {
+			report, e := update.InspectStorage(engine.DefaultDir(), engine.Version, "", false, time.Now())
+			if e != nil {
+				return e
+			}
+			return printJSON(report)
+		}
+
 	case "mcp":
 		debug.SetGCPercent(30)
 		debug.SetMemoryLimit(8 << 20)
@@ -399,6 +409,15 @@ func run(args []string) error {
 	}
 
 	switch args[0] {
+	case "storage":
+		if len(args) == 1 {
+			return request("GET", "/api/v1/storage", nil)
+		}
+		if len(args) == 2 && args[1] == "--prune-updates" {
+			return request("POST", "/api/v1/storage/prune-updates", map[string]bool{"apply": true})
+		}
+		return errors.New("storage [--offline | --prune-updates]")
+
 	case "workspace":
 		if len(args) == 2 && args[1] == "list" {
 			return request("GET", "/api/v1/workspaces", nil)
@@ -775,15 +794,16 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 	defer ticker.Stop()
 	for {
 		if healthzOK(ctx, *base, *expect) {
-			if *backup != "" {
-				_ = os.RemoveAll(*backup)
-			}
+			// Keep the previous installed version for manual rollback. The next
+			// swap replaces this single sibling; the cache pruner never touches it.
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			if *backup != "" && *target != "" {
-				_ = update.Rollback(*backup, *target)
+				if e := update.Rollback(*backup, *target); e != nil {
+					return fmt.Errorf("新版本未就绪且回滚失败: %w", e)
+				}
 			}
 			hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = ensureLocalDaemon(hctx, *base)

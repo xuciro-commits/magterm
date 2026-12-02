@@ -60,7 +60,7 @@ func TestIsLocalUnavailable(t *testing.T) {
 }
 
 func TestUpgradeWatchdogSuccessAndRollback(t *testing.T) {
-	// Success: cleans up backup when expected version responds healthy.
+	// Success: retains one rollback sibling when expected version responds healthy.
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": "0.8.9"})
 	}))
@@ -75,8 +75,8 @@ func TestUpgradeWatchdogSuccessAndRollback(t *testing.T) {
 	if err := runUpgradeWatchdogWithTimeout([]string{"--url", okSrv.URL, "--target", target, "--backup", backup, "--expect", "0.8.9"}, time.Second); err != nil {
 		t.Fatalf("expected watchdog success, got %v", err)
 	}
-	if _, err := os.Stat(backup); !os.IsNotExist(err) {
-		t.Fatalf("expected backup to be removed after healthy upgrade, err=%v", err)
+	if raw, err := os.ReadFile(backup); err != nil || string(raw) != "old" {
+		t.Fatalf("expected rollback backup retained: %q %v", raw, err)
 	}
 
 	// Failure: wrong version times out and rolls back backup to target.

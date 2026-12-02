@@ -409,7 +409,72 @@ func (m *UpdateManager) swapAndRestart(staged string) {
 	}
 }
 
+// Storage shares the updater's ownership lock. An explicit cleanup cannot
+// race a download, idle-waiting switch or restart in this daemon.
+func (m *UpdateManager) Storage(apply bool) (update.StorageReport, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if apply {
+		switch m.state {
+		case "downloading", "verifying", "waiting", "restarting":
+			return update.StorageReport{}, errors.New("更新进行中，暂不能清理安装包")
+		}
+		if !update.CanPrune(m.cfg.WorkDir, m.targetPath) {
+			return update.StorageReport{}, errors.New("安装目标位于更新缓存内，拒绝清理")
+		}
+	}
+	report, e := update.InspectStorage(m.cfg.WorkDir, m.cfg.CurrentVersion, m.stagedVer, apply, time.Now())
+	if apply && m.store != nil {
+		action := "storage.prune_updates"
+		if e != nil {
+			action += ".failed"
+		}
+		if aErr := m.store.Audit("admin", action, strings.Join(report.Removed, ",")); aErr != nil {
+			e = errors.Join(e, aErr)
+		}
+	}
+	return report, e
+}
+
 func (s Server) registerUpdateRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/storage", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.IsOwner() {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var report update.StorageReport
+		var e error
+		if s.Updater != nil {
+			report, e = s.Updater.Storage(false)
+		} else {
+			report, e = update.InspectStorage(s.Store.Dir, engine.Version, "", false, time.Now())
+		}
+		respond(w, report, e)
+	}))
+	mux.HandleFunc("POST /api/v1/storage/prune-updates", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.IsOwner() {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var req struct {
+			Apply bool `json:"apply"`
+		}
+		if e := decode(w, r, &req); e != nil {
+			fail(w, e)
+			return
+		}
+		if s.Updater == nil {
+			fail(w, errors.New("当前实例没有更新管理器"))
+			return
+		}
+		report, e := s.Updater.Storage(req.Apply)
+		if e != nil {
+			write(w, 409, map[string]any{"error": e.Error(), "report": report})
+			return
+		}
+		write(w, 200, report)
+	}))
+
 	mux.HandleFunc("GET /api/v1/update", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
 			fail(w, engine.ErrDenied)
