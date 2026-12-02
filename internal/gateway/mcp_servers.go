@@ -283,6 +283,10 @@ func rpcJobAuthorized(s *engine.Store, p engine.Principal, j engine.MCPJob) bool
 		return e == nil && fresh.AllowsNode(j.Node) && ((fresh.Admin && !fresh.Delegated) || j.Actor == fresh.Name)
 	}
 	if j.Capability == "cua-driver" {
+		fresh, e := s.CurrentCapabilityPrincipal(p)
+		if e != nil || ((!fresh.Admin || fresh.Delegated) && j.Actor != fresh.Name) {
+			return false
+		}
 		return cuaNodeAccess(s, p, j.Node) == nil
 	}
 	cfg, e := mcpServerAccess(s, p, j.Capability)
@@ -291,13 +295,13 @@ func rpcJobAuthorized(s *engine.Store, p engine.Principal, j engine.MCPJob) bool
 
 func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor int64) (ToolReply, error) {
 	if !rpcJobAuthorized(s, p, j) {
-		return ToolReply{}, engine.ErrDenied
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
 	kind := "mcp"
 	if j.Capability == "human" {
 		kind = "human"
 	}
-	meta := map[string]any{"id": j.ID, "job": j.ID, "state": j.State, "kind": kind, "next_cursor": 0}
+	meta := map[string]any{"id": j.ID, "job": j.ID, "state": j.State, "node": j.Node, "kind": kind, "next_cursor": 0}
 	header := fmt.Sprintf("state=%s kind=%s node=%s job=%s next_cursor=0", j.State, kind, j.Node, j.ID)
 	if j.Active() {
 		if j.State == engine.StateWaitingForHuman {
@@ -306,15 +310,60 @@ func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor in
 				meta["expires_at"] = ask.ExpiresAt
 				header += fmt.Sprintf(" prompt=%q resume=%q", ask.Prompt, "io(id=\""+j.ID+"\")")
 			}
+		} else if j.Capability == "cua-driver" {
+			meta["effect"] = string(engine.EffectUnknown)
 		}
-		return ToolReply{Text: header, Structured: meta}, nil
+		rep := ToolReply{Text: header, Structured: meta}
+		if j.State == "running" && j.Capability == "cua-driver" {
+			rep.Effect = engine.EffectUnknown
+		}
+		return rep, nil
 	}
 	meta["next_cursor"] = 1
+	isUncertainFailure := j.State == "timed_out" || j.State == "cancelled" || j.State == "interrupted" || j.State == "failed"
+	if j.Capability == "human" && j.State != "succeeded" {
+		isUncertainFailure = false
+	}
+	var eff engine.Effect
+	if isUncertainFailure {
+		eff = engine.EffectUnknown
+		meta["effect"] = string(engine.EffectUnknown)
+	}
 	if cursor >= 1 {
-		return ToolReply{Text: strings.Replace(header, "next_cursor=0", "next_cursor=1", 1), Structured: meta, IsError: j.State != "succeeded"}, nil
+		return ToolReply{
+			Text:       strings.Replace(header, "next_cursor=0", "next_cursor=1", 1),
+			Structured: meta,
+			IsError:    j.State != "succeeded",
+			Effect:     eff,
+		}, nil
+	}
+	if len(j.Result) == 0 && j.Capability == "human" && j.State == "succeeded" {
+		if ask, aErr := s.GetHumanAsk(j.ID); aErr == nil {
+			summary := "owner approved"
+			if !ask.Approved {
+				summary = "owner denied"
+			}
+			if ask.ReplyText != "" {
+				summary += ": " + ask.ReplyText
+			}
+			recRes := mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: summary}},
+				StructuredContent: map[string]any{
+					"job":         j.ID,
+					"approved":    ask.Approved,
+					"reply":       ask.ReplyText,
+					"answered_by": ask.AnsweredBy,
+				},
+			}
+			j.Result, _ = json.Marshal(&recRes)
+		}
 	}
 	if len(j.Result) == 0 {
-		return ToolReply{Text: strings.Replace(header, "next_cursor=0", "next_cursor=1", 1) + " error=" + j.Error, Structured: meta, IsError: true}, nil
+		txt := strings.Replace(header, "next_cursor=0", "next_cursor=1", 1) + " error=" + j.Error
+		if eff != "" {
+			txt += " effect=" + string(eff)
+		}
+		return ToolReply{Text: txt, Structured: meta, IsError: true, Effect: eff}, nil
 	}
 	var result mcp.CallToolResult
 	if e := json.Unmarshal(j.Result, &result); e != nil {
@@ -326,23 +375,30 @@ func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor in
 			texts = append(texts, t.Text)
 		}
 	}
-	// Preserve the downstream result, including content order and structured fields.
 	if result.Meta == nil {
 		result.Meta = mcp.Meta{}
 	}
 	result.Meta["io.magterm/job"] = meta
-	return ToolReply{Native: &result, Text: strings.Join(texts, "\n"), IsError: result.IsError, Structured: meta}, nil
+	if result.IsError && eff == "" && j.Capability != "human" {
+		eff = engine.EffectUnknown
+		meta["effect"] = string(engine.EffectUnknown)
+	}
+	return ToolReply{Native: &result, Text: strings.Join(texts, "\n"), IsError: result.IsError, Effect: eff, Structured: meta}, nil
 }
-func mcpJobIO(ctx context.Context, s *engine.Store, p engine.Principal, node string, v IOArgs, started time.Time) (ToolReply, error) {
+
+func mcpJobIO(ctx context.Context, s *engine.Store, p engine.Principal, requestedNode string, v IOArgs, started time.Time) (ToolReply, error) {
 	if v.Stdin != "" || v.StdinBase64 != "" || v.EOF || v.Encoding != "" || v.Stream != "" && v.Stream != "all" {
-		return ToolReply{}, errors.New("MCP jobs support result read and cancellation, not process stdin")
+		return ToolReply{}, engine.WithEffect(errors.New("MCP jobs support result read and cancellation, not process stdin"), engine.EffectNone)
 	}
 	j, e := s.MCPJob(p, v.ID)
 	if e != nil {
-		return ToolReply{}, e
+		return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
 	}
-	if node != j.Node {
-		return ToolReply{}, engine.ErrDenied
+	if !rpcJobAuthorized(s, p, j) {
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
+	}
+	if requestedNode != "" && requestedNode != j.Node {
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
 	if v.Signal != "" {
 		switch strings.ToUpper(v.Signal) {
@@ -351,19 +407,36 @@ func mcpJobIO(ctx context.Context, s *engine.Store, p engine.Principal, node str
 				return ToolReply{}, e
 			}
 		default:
-			return ToolReply{}, errors.New("unsupported MCP job signal")
+			return ToolReply{}, engine.WithEffect(errors.New("unsupported MCP job signal"), engine.EffectNone)
 		}
 	}
 	wait := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
-	j, e = s.WaitMCPJob(ctx, p, j.ID, wait)
-	if e != nil {
-		return ToolReply{}, e
+	waited, wErr := s.WaitMCPJob(ctx, p, j.ID, wait)
+	if wErr != nil {
+		if cur, gErr := s.MCPJob(p, j.ID); gErr == nil {
+			rep, rErr := mcpJobReply(s, p, cur, 0)
+			if rErr == nil {
+				if cur.Capability != "human" {
+					rep.Effect = engine.EffectUnknown
+					if rep.Structured != nil {
+						rep.Structured["effect"] = string(engine.EffectUnknown)
+					}
+				}
+				return rep, nil
+			}
+		}
+		return ToolReply{}, engine.WithEffect(wErr, engine.EffectUnknown)
 	}
+	j = waited
 	cursor := int64(0)
 	if v.Cursor != nil {
 		cursor = *v.Cursor
 	}
-	return mcpJobReply(s, p, j, cursor)
+	rep, err := mcpJobReply(s, p, j, cursor)
+	if err == nil && j.Node != "" && j.Node != "local" {
+		rep.Text = attachNodeHeader(rep.Text, j.Node)
+	}
+	return rep, err
 }
 func (s Server) registerMCPServers(mux *http.ServeMux) {
 	admin := func(fn func(http.ResponseWriter, *http.Request, engine.Principal)) http.HandlerFunc {

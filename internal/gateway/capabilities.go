@@ -115,6 +115,73 @@ func lineLooksSecureField(line string) bool {
 		strings.Contains(lower, `type="password"`)
 }
 
+var reJSONFieldVal = regexp.MustCompile(`(?i)("(?:value|axvalue|raw_value|password|secret_value)"\s*:\s*)"([^"]*)"`)
+
+func mapRepresentsPasswordField(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	for _, k := range []string{"role", "subrole", "ax_role", "ax_subrole", "type", "input_type", "field_type", "control_type"} {
+		if s, ok := m[k].(string); ok && (isPasswordRole(s) || strings.EqualFold(strings.TrimSpace(s), "password") || lineLooksSecureField(s)) {
+			return true
+		}
+	}
+	for _, k := range []string{"secure", "is_password", "password_field", "protected"} {
+		if b, ok := m[k].(bool); ok && b {
+			return true
+		}
+	}
+	return false
+}
+
+func scrubStructuredCuaNode(node string, snapID *string, v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range []string{"snapshot_id", "capture_id", "snap_id"} {
+			if s, ok := x[k].(string); ok {
+				if m := reSnapID.FindString(s); m != "" {
+					*snapID = m
+				}
+			}
+		}
+		isSecure := mapRepresentsPasswordField(x)
+		if isSecure {
+			for _, tk := range []string{"element_token", "token", "ref", "id"} {
+				if s, ok := x[tk].(string); ok && strings.TrimSpace(s) != "" {
+					recordSecureToken(node, strings.TrimSpace(s))
+				}
+			}
+			if *snapID != "" {
+				for _, ik := range []string{"index", "row", "element_index"} {
+					if idx := toInt(x[ik]); idx > 0 || x[ik] == 0 || x[ik] == float64(0) {
+						recordSecureToken(node, fmt.Sprintf("%s:%d", *snapID, idx))
+					}
+				}
+			}
+		}
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if isSecure && (lk == "value" || lk == "axvalue" || lk == "raw_value" || lk == "text" || lk == "current_value" || lk == "typed_value") {
+				if s, ok := val.(string); ok && s != "" {
+					out[k] = "[REDACTED]"
+					continue
+				}
+			}
+			out[k] = scrubStructuredCuaNode(node, snapID, val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = scrubStructuredCuaNode(node, snapID, item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 func sanitizeCuaResult(node string, res *mcp.CallToolResult) {
 	if res == nil {
 		return
@@ -128,6 +195,10 @@ func sanitizeCuaResult(node string, res *mcp.CallToolResult) {
 	if res.StructuredContent != nil {
 		if b, err := json.Marshal(res.StructuredContent); err == nil {
 			findSnap(string(b))
+			var generic any
+			if json.Unmarshal(b, &generic) == nil {
+				res.StructuredContent = scrubStructuredCuaNode(node, &snapID, generic)
+			}
 		}
 	}
 	for _, c := range res.Content {
@@ -136,6 +207,17 @@ func sanitizeCuaResult(node string, res *mcp.CallToolResult) {
 			continue
 		}
 		findSnap(tc.Text)
+		trimmed := strings.TrimSpace(tc.Text)
+		if (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) || (strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
+			var generic any
+			if json.Unmarshal([]byte(trimmed), &generic) == nil {
+				scrubbed := scrubStructuredCuaNode(node, &snapID, generic)
+				if b, mErr := json.Marshal(scrubbed); mErr == nil {
+					tc.Text = string(b)
+					continue
+				}
+			}
+		}
 		lines := strings.Split(tc.Text, "\n")
 		changed := false
 		for i, line := range lines {
@@ -154,6 +236,7 @@ func sanitizeCuaResult(node string, res *mcp.CallToolResult) {
 				}
 			}
 			redacted := reQuotedValue.ReplaceAllString(line, `$1"[REDACTED]"`)
+			redacted = reJSONFieldVal.ReplaceAllString(redacted, `$1"[REDACTED]"`)
 			if redacted != line {
 				lines[i] = redacted
 				changed = true
@@ -163,6 +246,27 @@ func sanitizeCuaResult(node string, res *mcp.CallToolResult) {
 			tc.Text = strings.Join(lines, "\n")
 		}
 	}
+}
+
+func mergeCapabilityRequestID(topReqID string, args map[string]any) (string, error) {
+	top := strings.TrimSpace(topReqID)
+	var sub string
+	if args != nil {
+		if raw, ok := args["request_id"]; ok && raw != nil {
+			s, okStr := raw.(string)
+			if !okStr {
+				return "", engine.WithEffect(errors.New("invalid arguments.request_id"), engine.EffectNone)
+			}
+			sub = strings.TrimSpace(s)
+		}
+	}
+	if top != "" && sub != "" && top != sub {
+		return "", engine.WithEffect(errors.New("conflicting top-level request_id and arguments.request_id"), engine.EffectNone)
+	}
+	if top != "" {
+		return top, nil
+	}
+	return sub, nil
 }
 
 func checkStepPasswordGuard(node, op string, args map[string]any) error {
@@ -832,6 +936,10 @@ func invokeHumanCapability(ctx context.Context, s *engine.Store, p engine.Princi
 			}
 		}
 	}
+	reqID, rErr := mergeCapabilityRequestID(v.RequestID, args)
+	if rErr != nil {
+		return ToolReply{}, rErr
+	}
 	ttlS := toInt(args["ttl_s"])
 	started := time.Now()
 	j, rec, reused, err := s.StartHumanAsk(p, engine.HumanAskSpec{
@@ -841,7 +949,7 @@ func invokeHumanCapability(ctx context.Context, s *engine.Store, p engine.Princi
 		Choices:    choices,
 		AllowInput: allowInput,
 		TTLS:       ttlS,
-		RequestID:  v.RequestID,
+		RequestID:  reqID,
 	})
 	if err != nil {
 		return ToolReply{}, err
@@ -853,9 +961,8 @@ func invokeHumanCapability(ctx context.Context, s *engine.Store, p engine.Princi
 	if !v.Background {
 		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
 	}
-	j, err = s.WaitMCPJob(ctx, p, j.ID, wait)
-	if err != nil {
-		return ToolReply{}, err
+	if waited, wErr := s.WaitMCPJob(ctx, p, j.ID, wait); wErr == nil {
+		j = waited
 	}
 	rep, err := mcpJobReply(s, p, j, 0)
 	if err != nil {
@@ -912,38 +1019,16 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 		}
 	}
 
-	if n, remoteDaemon, err := isRemoteDaemonCuaNode(s, node); err != nil {
-		return ToolReply{}, err
-	} else if remoteDaemon {
-		base, tok, rErr := s.ResolveNodeEndpoint(node)
-		if rErr != nil {
-			return ToolReply{}, rErr
-		}
-		fwd := v
-		fwd.Node = ""
-		fwd.Arguments = args
-		if fwd.RequestID != "" {
-			sum := sha256.Sum256([]byte(p.Name + "\x00" + node + "\x00" + fwd.RequestID))
-			fwd.RequestID = fmt.Sprintf("cua-%x", sum)
-		}
-		rawFwd, _ := json.Marshal(fwd)
-		rem := NewRemote(base, tok)
-		rem.HTTP = s.NodeHTTPClient(n, 35*time.Second)
-		rep, dErr := rem.Dispatch(ctx, "exec", rawFwd)
-		if dErr != nil {
-			return ToolReply{}, dErr
-		}
-		if rep.Structured != nil {
-			rep.Structured["node"] = node
-		}
-		if !strings.Contains(rep.Text, "node="+node) {
-			rep.Text = "node=" + node + "\n" + rep.Text
-		}
-		return rep, nil
+	reqID, rErr := mergeCapabilityRequestID(v.RequestID, args)
+	if rErr != nil {
+		return ToolReply{}, rErr
 	}
-
-	if node == "local" && resolveCuaBinary() == "" {
-		return ToolReply{}, engine.ErrNotFound
+	remNode, remoteDaemon, err := isRemoteDaemonCuaNode(s, node)
+	if err != nil {
+		return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+	}
+	if !remoteDaemon && node == "local" && resolveCuaBinary() == "" {
+		return ToolReply{}, engine.WithEffect(engine.ErrNotFound, engine.EffectNone)
 	}
 
 	timeout := 120 * time.Second
@@ -952,7 +1037,7 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 	}
 	if v.TimeoutS != nil {
 		if *v.TimeoutS < 0 || *v.TimeoutS > 86400 {
-			return ToolReply{}, errors.New("invalid timeout (effect=none)")
+			return ToolReply{}, engine.WithEffect(errors.New("invalid timeout (effect=none)"), engine.EffectNone)
 		}
 		timeout = time.Duration(*v.TimeoutS) * time.Second
 	}
@@ -964,8 +1049,103 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 		return cuaNodeAccess(s, p, node)
 	}
 	cfg := engine.MCPServer{ID: "cua-driver", Node: node, Revision: 1}
-	fingerprint := resourceHash([]any{"cua-driver", node, v.Operation, args, timeout})
-	j, _, e := s.StartMCPJob(p, cfg, v.Operation, v.RequestID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
+	cleanArgs := map[string]any{}
+	for k, val := range args {
+		if k != "request_id" {
+			cleanArgs[k] = val
+		}
+	}
+	fingerprint := resourceHash([]any{"cua-driver", node, v.Operation, cleanArgs, timeout})
+	j, _, e := s.StartMCPJob(p, cfg, v.Operation, reqID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
+		if remoteDaemon {
+			if err := authorize(); err != nil {
+				return nil, true, err
+			}
+			base, tok, rErr := s.ResolveNodeEndpoint(node)
+			if rErr != nil {
+				return nil, true, rErr
+			}
+			if err := s.Audit(p.Name, "capability.invoke", node+"/cua-driver/"+v.Operation); err != nil {
+				return nil, true, err
+			}
+			fwdWait := 15000
+			fwd := ExecArgs{
+				Capability: "cua-driver",
+				Operation:  v.Operation,
+				Arguments:  cleanArgs,
+				WaitMs:     &fwdWait,
+			}
+			if timeout > 0 {
+				ts := int(timeout.Seconds())
+				if ts <= 0 {
+					ts = 1
+				}
+				fwd.TimeoutS = &ts
+			}
+			if reqID != "" {
+				sum := sha256.Sum256([]byte(p.Name + "\x00" + node + "\x00" + reqID))
+				fwd.RequestID = fmt.Sprintf("cua-%x", sum)
+			}
+			rawFwd, _ := json.Marshal(fwd)
+			rem := NewRemote(base, tok)
+			rem.HTTP = s.NodeHTTPClient(remNode, 35*time.Second)
+			defer rem.HTTP.CloseIdleConnections()
+
+			rep, dErr := rem.Dispatch(c, "exec", rawFwd)
+			if dErr != nil {
+				return nil, true, dErr
+			}
+			remJobID, _ := rep.Structured["job"].(string)
+			remState, _ := rep.Structured["state"].(string)
+			for remJobID != "" && (remState == "running" || strings.HasPrefix(rep.Text, "state=running ")) {
+				if err := authorize(); err != nil {
+					killCtx, kCancel := context.WithTimeout(context.Background(), 2*time.Second)
+					rawKill, _ := json.Marshal(map[string]any{"id": remJobID, "signal": "SIGTERM"})
+					_, _ = rem.Dispatch(killCtx, "io", rawKill)
+					kCancel()
+					return nil, true, err
+				}
+				rawPoll, _ := json.Marshal(map[string]any{"id": remJobID, "yield_ms": 1500})
+				nextRep, pErr := rem.Dispatch(c, "io", rawPoll)
+				if pErr != nil {
+					if c.Err() != nil {
+						killCtx, kCancel := context.WithTimeout(context.Background(), 2*time.Second)
+						rawKill, _ := json.Marshal(map[string]any{"id": remJobID, "signal": "SIGTERM"})
+						_, _ = rem.Dispatch(killCtx, "io", rawKill)
+						kCancel()
+					}
+					return nil, true, pErr
+				}
+				rep = nextRep
+				remState, _ = rep.Structured["state"].(string)
+				if remState == "" && !strings.HasPrefix(rep.Text, "state=running ") {
+					break
+				}
+			}
+			if remState == "timed_out" || remState == "cancelled" || remState == "interrupted" {
+				return nil, true, fmt.Errorf("remote cua job %s: %s", remState, rep.Text)
+			}
+			var result mcp.CallToolResult
+			if rep.Native != nil {
+				result = *rep.Native
+			} else {
+				result = mcp.CallToolResult{
+					Content:           []mcp.Content{&mcp.TextContent{Text: rep.Text}},
+					StructuredContent: rep.Structured,
+					IsError:           rep.IsError,
+				}
+			}
+			sanitizeCuaResult(node, &result)
+			if v.Operation == "agent_display" {
+				recordAgentDisplayOp(p.Name, node, cleanArgs, &result)
+			}
+			raw, mErr := json.Marshal(&result)
+			if mErr != nil {
+				return nil, true, mErr
+			}
+			return raw, result.IsError, nil
+		}
+
 		var raw []byte
 		var failed bool
 		err := withCuaSession(c, s, p, node, func(c context.Context, cs *mcp.ClientSession) error {
@@ -975,7 +1155,7 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 			if err := s.Audit(p.Name, "capability.invoke", node+"/cua-driver/"+v.Operation); err != nil {
 				return err
 			}
-			result, err := cs.CallTool(c, &mcp.CallToolParams{Name: v.Operation, Arguments: args})
+			result, err := cs.CallTool(c, &mcp.CallToolParams{Name: v.Operation, Arguments: cleanArgs})
 			if err != nil {
 				return err
 			}
@@ -984,7 +1164,7 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 			}
 			sanitizeCuaResult(node, result)
 			if v.Operation == "agent_display" {
-				recordAgentDisplayOp(p.Name, node, args, result)
+				recordAgentDisplayOp(p.Name, node, cleanArgs, result)
 			}
 			var types []string
 			for _, x := range result.Content {
@@ -1016,26 +1196,41 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 		return raw, failed, err
 	})
 	if e != nil {
+		if strings.Contains(e.Error(), "request id reused") || errors.Is(e, engine.ErrDenied) || errors.Is(e, engine.ErrCapacity) {
+			return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
+		}
 		return ToolReply{}, e
 	}
 	wait := 0
 	if !v.Background {
 		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
 	}
-	j, e = s.WaitMCPJob(ctx, p, j.ID, wait)
-	if e != nil {
-		return ToolReply{}, e
+	waited, wErr := s.WaitMCPJob(ctx, p, j.ID, wait)
+	if wErr != nil {
+		if cur, gErr := s.MCPJob(p, j.ID); gErr == nil {
+			if rep, rErr := mcpJobReply(s, p, cur, 0); rErr == nil {
+				rep.Effect = engine.EffectUnknown
+				if rep.Structured != nil {
+					rep.Structured["effect"] = string(engine.EffectUnknown)
+				}
+				if node != "local" {
+					rep.Text = attachNodeHeader(rep.Text, node)
+				}
+				return rep, nil
+			}
+		}
+		return ToolReply{}, engine.WithEffect(fmt.Errorf("%w (job=%s)", wErr, j.ID), engine.EffectUnknown)
 	}
+	j = waited
 	rep, e := mcpJobReply(s, p, j, 0)
 	if e != nil {
-		return ToolReply{}, e
+		return ToolReply{}, engine.WithEffect(e, engine.EffectUnknown)
 	}
 	if node != "local" {
 		rep.Text = attachNodeHeader(rep.Text, node)
 	}
 	return rep, nil
 }
-
 func (s Server) registerCapabilities(mux *http.ServeMux) {
 	admin := func(fn func(http.ResponseWriter, *http.Request, engine.Principal)) http.HandlerFunc {
 		return s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

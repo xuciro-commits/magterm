@@ -281,6 +281,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 			return ToolReply{}, err
 		}
+		var finishInFlight func()
+		ctx, finishInFlight = RegisterInFlightDispatch(ctx, s)
+		defer finishInFlight()
 		if name == "nodes" {
 			var v NodesArgs
 			if len(raw) > 0 {
@@ -357,6 +360,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if !p.AllowsNode(targetNode) {
 			return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 		}
+		if name == "io" {
+			var ioCheck IOArgs
+			if json.Unmarshal(raw, &ioCheck) == nil && strings.HasPrefix(strings.TrimSpace(ioCheck.ID), "mcpjob-") {
+				if traceID != 0 {
+					s.Routes.Route(traceID)
+				}
+				return mcpJobIO(ctx, s, p, strings.TrimSpace(targetNode), ioCheck, dispatchStart)
+			}
+		}
 		if name == "exec" {
 			var v ExecArgs
 			if e := json.Unmarshal(raw, &v); e != nil {
@@ -416,6 +428,35 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {
 					return ToolReply{}, dErr
+				}
+				if name == "jobs" {
+					var jv JobsArgs
+					_ = json.Unmarshal(cleanedRaw, &jv)
+					lim := jv.Limit
+					if lim <= 0 || lim > 100 {
+						lim = 30
+					}
+					if localRPC, lErr := s.MCPJobs(p, targetNode, jv.State == "active", lim); lErr == nil && len(localRPC) > 0 {
+						nowMs := time.Now().UnixMilli()
+						var prefix []string
+						for _, mj := range localRPC {
+							k := "mcp"
+							if mj.Capability == "human" {
+								k = "human"
+							}
+							endMs := mj.Updated
+							if mj.Active() {
+								endMs = nowMs
+							}
+							prefix = append(prefix, fmt.Sprintf("id=%s kind=%s state=%s node=%s operation=%q elapsed=%s", mj.ID, k, mj.State, mj.Node, mj.Operation, formatElapsed(endMs-mj.Created)))
+						}
+						if strings.TrimSpace(rep.Text) == "" || strings.TrimSpace(rep.Text) == "no jobs" {
+							rep.Text = strings.Join(prefix, "\n")
+						} else {
+							rep.Text = strings.Join(prefix, "\n") + "\n" + attachNodeHeader(rep.Text, targetNode)
+							return rep, nil
+						}
+					}
 				}
 				rep.Text = attachNodeHeader(rep.Text, targetNode)
 				return rep, nil

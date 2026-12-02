@@ -40,7 +40,9 @@ const (
 )
 
 func init() {
-	humanAskHook = DispatchHumanAskWebPush
+	humanAskHook = func(s *engine.Store, ask engine.HumanAskRecord) {
+		_, _ = DispatchHumanAskWebPush(s, ask)
+	}
 }
 
 type vapidKeyFile struct {
@@ -376,26 +378,100 @@ func DeleteWebPushSubscription(dir, id string) error {
 	return saveSubscriptionsLocked(dir, next)
 }
 
-func sendEncryptedPush(ctx context.Context, dir string, sub WebPushSubscription, payload map[string]any) (int, error) {
+type WebPushDeliveryStatus struct {
+	Attempted int    `json:"attempted"`
+	Delivered int    `json:"delivered"`
+	Truncated bool   `json:"truncated,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+var (
+	webPushStatusMu    sync.Mutex
+	webPushStatusByJob = map[string]WebPushDeliveryStatus{}
+)
+
+func GetWebPushDeliveryStatus(jobID string) (WebPushDeliveryStatus, bool) {
+	webPushStatusMu.Lock()
+	defer webPushStatusMu.Unlock()
+	st, ok := webPushStatusByJob[jobID]
+	return st, ok
+}
+
+// fitWebPushPayload guarantees json.Marshal(payload) fits strictly within maxBytes
+// (<= 3200 bytes for RFC 8291 single-record aes128gcm) by cleanly trimming UTF-8
+// runes on body/choices rather than failing encryption and dropping the push.
+func fitWebPushPayload(payload map[string]any, maxBytes int) ([]byte, bool, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil || len(raw) <= maxBytes {
+		return raw, false, err
+	}
+	suffix := "…（完整内容见控制台）"
+	if choices, ok := payload["choices"].([]string); ok && len(choices) > 0 {
+		trimmedChoices := make([]string, 0, min(len(choices), 3))
+		for _, c := range choices {
+			if len(trimmedChoices) >= 3 {
+				break
+			}
+			r := []rune(c)
+			if len(r) > 24 {
+				c = string(r[:24]) + "…"
+			}
+			trimmedChoices = append(trimmedChoices, c)
+		}
+		payload["choices"] = trimmedChoices
+	}
+	bodyStr, _ := payload["body"].(string)
+	runes := []rune(bodyStr)
+	lo, hi := 0, len(runes)
+	best := suffix
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		cand := string(runes[:mid]) + suffix
+		payload["body"] = cand
+		payload["truncated"] = true
+		b, mErr := json.Marshal(payload)
+		if mErr == nil && len(b) <= maxBytes {
+			best = cand
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	payload["body"] = best
+	payload["truncated"] = true
+	raw, err = json.Marshal(payload)
+	if err == nil && len(raw) > maxBytes {
+		delete(payload, "choices")
+		raw, err = json.Marshal(payload)
+	}
+	return raw, true, err
+}
+
+func sendEncryptedPush(ctx context.Context, dir string, sub WebPushSubscription, payload map[string]any) (int, bool, error) {
 	priv, pubB64, err := loadOrCreateVAPID(dir)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	rawJSON, err := json.Marshal(payload)
+	cp := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		cp[k] = v
+	}
+	rawJSON, truncated, err := fitWebPushPayload(cp, 3200)
 	if err != nil {
-		return 0, err
+		return 0, truncated, err
 	}
 	body, err := EncryptRFC8291WebPush(sub.Keys.P256dh, sub.Keys.Auth, rawJSON)
 	if err != nil {
-		return 0, err
+		return 0, truncated, err
 	}
 	authHdr, err := buildVAPIDAuthHeader(sub.Endpoint, priv, pubB64)
 	if err != nil {
-		return 0, err
+		return 0, truncated, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, truncated, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Content-Encoding", "aes128gcm")
@@ -405,31 +481,43 @@ func sendEncryptedPush(ctx context.Context, dir string, sub WebPushSubscription,
 
 	resp, err := webPushHTTPClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, truncated, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		_ = DeleteWebPushSubscription(dir, sub.ID)
 	}
-	return resp.StatusCode, nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.StatusCode, truncated, fmt.Errorf("push gateway HTTP %d", resp.StatusCode)
+	}
+	return resp.StatusCode, truncated, nil
 }
 
-// DispatchHumanAskWebPush encrypts and dispatches a waiting_for_human ask to all subscribed devices.
-func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) {
+// DispatchHumanAskWebPush encrypts and dispatches a waiting_for_human ask to all
+// subscribed devices, recording delivery status and auditing failures explicitly.
+func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) (WebPushDeliveryStatus, error) {
 	if s == nil || strings.TrimSpace(s.Dir) == "" {
-		return
+		return WebPushDeliveryStatus{}, nil
 	}
 	webPushMu.Lock()
 	subs := append([]WebPushSubscription(nil), loadSubscriptionsLocked(s.Dir)...)
 	webPushMu.Unlock()
 	if len(subs) == 0 {
-		return
+		return WebPushDeliveryStatus{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	var st WebPushDeliveryStatus
+	st.Attempted = len(subs)
+	var firstErr error
 	for _, sub := range subs {
 		actTok, err := computePushActionToken(sub.ActionSecret, ask.JobID)
 		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			st.LastError = err.Error()
 			continue
 		}
 		payload := map[string]any{
@@ -445,11 +533,31 @@ func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) {
 			"subscription_id": sub.ID,
 			"action_token":    actTok,
 		}
-		if lease, ok := GetGlassLeaseForJob(ask.JobID); ok && lease.URL != "" {
+		if lease, ok := GetGlassLeaseForJob(ask.JobID, s); ok && lease.URL != "" {
 			payload["takeover_url"] = lease.URL
 		}
-		_, _ = sendEncryptedPush(ctx, s.Dir, sub, payload)
+		code, trunc, sendErr := sendEncryptedPush(ctx, s.Dir, sub, payload)
+		if trunc {
+			st.Truncated = true
+		}
+		if sendErr != nil {
+			if firstErr == nil {
+				firstErr = sendErr
+			}
+			st.LastError = sendErr.Error()
+			_ = s.Audit("webpush", "webpush.delivery_failed", fmt.Sprintf("%s/%s: %v (code=%d)", ask.JobID, sub.ID, sendErr, code))
+			continue
+		}
+		st.Delivered++
 	}
+	st.UpdatedAt = time.Now().UnixMilli()
+	webPushStatusMu.Lock()
+	webPushStatusByJob[ask.JobID] = st
+	webPushStatusMu.Unlock()
+	if st.Delivered == 0 && firstErr != nil {
+		return st, firstErr
+	}
+	return st, nil
 }
 
 func (s Server) registerWebPushRoutes(mux *http.ServeMux) {
@@ -537,7 +645,7 @@ func (s Server) registerWebPushRoutes(mux *http.ServeMux) {
 		}
 		delivered := 0
 		for _, sub := range subs {
-			code, err := sendEncryptedPush(r.Context(), s.Store.Dir, sub, map[string]any{
+			code, _, err := sendEncryptedPush(r.Context(), s.Store.Dir, sub, map[string]any{
 				"kind":  "test",
 				"title": "Magterm · 端到端加密通知已就绪",
 				"body":  "当智能体遇到验证码或高危确认时，你将在此收到加密锁屏通知。",

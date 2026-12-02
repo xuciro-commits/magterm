@@ -138,7 +138,7 @@ func (s *Store) StartMCPJob(p Principal, cfg MCPServer, operation, requestID, fi
 	}
 	// Bound retained result bytes while keeping request identities as tombstones.
 	// Never replay a completed RPC just because its payload has expired.
-	if _, e := s.DB.Exec("UPDATE mcp_jobs SET result=NULL,error=CASE WHEN result IS NOT NULL THEN 'retained job metadata; result expired' ELSE error END WHERE state NOT IN ('running','waiting_for_human') AND result IS NOT NULL AND id NOT IN (SELECT id FROM mcp_jobs WHERE state NOT IN ('running','waiting_for_human') ORDER BY updated DESC LIMIT 63)"); e != nil {
+	if _, e := s.DB.Exec("UPDATE mcp_jobs SET result=NULL,error=CASE WHEN result IS NOT NULL THEN 'retained job metadata; result expired' ELSE error END WHERE capability<>'human' AND state NOT IN ('running','waiting_for_human') AND result IS NOT NULL AND id NOT IN (SELECT id FROM mcp_jobs WHERE capability<>'human' AND state NOT IN ('running','waiting_for_human') ORDER BY updated DESC LIMIT 63)"); e != nil {
 		return MCPJob{}, false, e
 	}
 	id, e := Random(16)
@@ -234,8 +234,13 @@ func (s *Store) CancelMCPJob(p Principal, id string) error {
 		return nil
 	}
 	if j.State == StateWaitingForHuman {
-		_, err := s.DB.Exec("UPDATE mcp_jobs SET state='cancelled',error='cancelled before human response',updated=? WHERE id=? AND state=?", time.Now().UnixMilli(), id, StateWaitingForHuman)
-		broadcastHumanAskChange()
+		res, err := s.DB.Exec("UPDATE mcp_jobs SET state='cancelled',error='cancelled before human response',updated=? WHERE id=? AND state=?", time.Now().UnixMilli(), id, StateWaitingForHuman)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				broadcastHumanAskChange()
+				notifyHumanAsksTerminated(s, []string{id})
+			}
+		}
 		return err
 	}
 	rt := &s.MCPJobRuntime
@@ -292,20 +297,38 @@ func (r *MCPJobRuntime) Close() {
 // periodic live authorization check covers workspace and node policy changes.
 func (s *Store) CancelMCPJobsFor(actor, capability string) {
 	s.CapabilityRuntime.Invalidate(actor, capability)
-	wq := "UPDATE mcp_jobs SET state='cancelled',error='cancelled by owner or grant change',updated=? WHERE state=?"
-	wArgs := []any{time.Now().UnixMilli(), StateWaitingForHuman}
+	selQ := "SELECT id FROM mcp_jobs WHERE state=?"
+	selArgs := []any{StateWaitingForHuman}
 	if actor != "" {
-		wq += " AND actor=?"
-		wArgs = append(wArgs, actor)
+		selQ += " AND actor=?"
+		selArgs = append(selArgs, actor)
 	}
 	if capability != "" {
-		wq += " AND capability=?"
-		wArgs = append(wArgs, capability)
+		selQ += " AND capability=?"
+		selArgs = append(selArgs, capability)
 	}
-	if res, err := s.DB.Exec(wq, wArgs...); err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
-			broadcastHumanAskChange()
+	var waitingIDs []string
+	if wRows, wErr := s.DB.Query(selQ, selArgs...); wErr == nil {
+		for wRows.Next() {
+			var wid string
+			if wRows.Scan(&wid) == nil {
+				waitingIDs = append(waitingIDs, wid)
+			}
 		}
+		wRows.Close()
+	}
+	var cancelledWaiting []string
+	nowMs := time.Now().UnixMilli()
+	for _, wid := range waitingIDs {
+		if res, err := s.DB.Exec("UPDATE mcp_jobs SET state='cancelled',error='cancelled by owner or grant change',updated=? WHERE id=? AND state=?", nowMs, wid, StateWaitingForHuman); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				cancelledWaiting = append(cancelledWaiting, wid)
+			}
+		}
+	}
+	if len(cancelledWaiting) > 0 {
+		broadcastHumanAskChange()
+		notifyHumanAsksTerminated(s, cancelledWaiting)
 	}
 	q := "SELECT id FROM mcp_jobs WHERE state='running'"
 	var args []any

@@ -3798,12 +3798,46 @@ function renderHumanAsks() {
     return;
   }
   box.hidden = false;
-  box.replaceChildren();
+  const existingByJob = new Map();
+  for (const child of Array.from(box.children)) {
+    const jid = child.dataset?.jobId;
+    if (jid) existingByJob.set(jid, child);
+  }
+  const activeIDs = new Set(pendingHumanAsks.map(a => a.job_id));
+  for (const [jid, el] of existingByJob) {
+    if (!activeIDs.has(jid)) el.remove();
+  }
   for (const a of pendingHumanAsks) {
-    const card = node("div", undefined, "ask-card");
-    const head = node("div", undefined, "ask-head");
+    let card = existingByJob.get(a.job_id);
     const kindLabel = a.kind === "confirm" ? "高危确认" : (a.kind === "handoff" ? "人工接管" : "请求协助");
-    head.append(node("span", "智能体「" + a.actor + "」· " + kindLabel + " (" + a.node + ")", "ask-actor"));
+    const actorTitle = "智能体「" + a.actor + "」· " + kindLabel + " (" + a.node + ")";
+    if (card) {
+      const actorEl = card.querySelector(".ask-actor");
+      if (actorEl && actorEl.textContent !== actorTitle) actorEl.textContent = actorTitle;
+      const promptEl = card.querySelector(".ask-prompt");
+      if (promptEl && promptEl.textContent !== a.prompt) promptEl.textContent = a.prompt;
+      const controls = card.querySelector(".ask-controls");
+      let link = card.querySelector(".ask-glass-link");
+      if (a.takeover_url) {
+        if (!link && controls) {
+          link = document.createElement("a");
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.className = "chip-btn ask-glass-link";
+          link.textContent = "打开 Glass 视觉接管 ↗";
+          controls.prepend(link);
+        }
+        if (link && link.href !== a.takeover_url) link.href = a.takeover_url;
+      } else if (link) {
+        link.remove();
+      }
+      continue;
+    }
+
+    card = node("div", undefined, "ask-card");
+    card.dataset.jobId = a.job_id;
+    const head = node("div", undefined, "ask-head");
+    head.append(node("span", actorTitle, "ask-actor"));
     card.append(head, node("div", a.prompt, "ask-prompt"));
 
     const controls = node("div", undefined, "ask-controls");
@@ -3812,7 +3846,7 @@ function renderHumanAsks() {
       link.href = a.takeover_url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.className = "chip-btn";
+      link.className = "chip-btn ask-glass-link";
       link.textContent = "打开 Glass 视觉接管 ↗";
       controls.append(link);
     }
@@ -3822,6 +3856,12 @@ function renderHumanAsks() {
       inp.type = "text";
       inp.className = "ask-input";
       inp.placeholder = "可选：输入验证码或补充说明后点允许";
+      inp.addEventListener("keydown", ev => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submitHumanAskAnswer(a.job_id, true, inp.value.trim());
+        }
+      });
       controls.append(inp);
     }
     if (Array.isArray(a.choices) && a.choices.length) {

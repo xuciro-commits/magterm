@@ -1,15 +1,19 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"magterm/internal/engine"
@@ -95,7 +99,7 @@ func ResetGateCacheForDir(dir string) {
 }
 
 // LoadGateStatusFromDir reads agent-status.json. Missing file means allowed;
-// any unreadable or corrupted file fails closed (Stopped: true) until allowed.
+// any unreadable, incomplete, or type-corrupted file strictly fails closed (Stopped: true).
 func LoadGateStatusFromDir(dir string) HumanGateStatus {
 	if dir == "" {
 		return HumanGateStatus{}
@@ -107,20 +111,30 @@ func LoadGateStatusFromDir(dir string) HumanGateStatus {
 		}
 		return HumanGateStatus{Stopped: true}
 	}
-	var raw map[string]any
-	if err := json.Unmarshal(b, &raw); err != nil || raw == nil {
+	var strict struct {
+		Paused    *bool  `json:"paused"`
+		Stopped   *bool  `json:"stopped"`
+		UpdatedAt *int64 `json:"updated_at"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&strict); err != nil {
 		return HumanGateStatus{Stopped: true}
 	}
-	stop, _ := raw["stopped"].(bool)
-	paused, _ := raw["paused"].(bool)
-	var updated int64
-	if u, ok := raw["updated_at"].(float64); ok {
-		updated = int64(u)
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return HumanGateStatus{Stopped: true}
+	}
+	if strict.Paused == nil || strict.Stopped == nil || strict.UpdatedAt == nil || *strict.UpdatedAt <= 0 {
+		return HumanGateStatus{Stopped: true}
+	}
+	if *strict.Paused && *strict.Stopped {
+		return HumanGateStatus{Stopped: true, UpdatedAt: *strict.UpdatedAt}
 	}
 	return HumanGateStatus{
-		Paused:    !stop && paused,
-		Stopped:   stop,
-		UpdatedAt: updated,
+		Paused:    !*strict.Stopped && *strict.Paused,
+		Stopped:   *strict.Stopped,
+		UpdatedAt: *strict.UpdatedAt,
 	}
 }
 
@@ -179,20 +193,132 @@ func nextGateStatus(cur HumanGateStatus, op string) (HumanGateStatus, bool) {
 	}
 }
 
+var (
+	inFlightGateMu  sync.Mutex
+	inFlightSeq     atomic.Uint64
+	inFlightByStore = map[string]map[uint64]context.CancelFunc{}
+	reRemoteJobLine = regexp.MustCompile(`\bid=([a-zA-Z0-9_-]+)\b`)
+	reRemoteSesLine = regexp.MustCompile(`\bsession=([a-zA-Z0-9_-]+)\b`)
+)
+
+// RegisterInFlightDispatch wraps ctx so ControlHumanGate("stop") immediately
+// aborts any in-flight local or remote-forwarded tool call on s.
+func RegisterInFlightDispatch(ctx context.Context, s *engine.Store) (context.Context, func()) {
+	if s == nil || s.Dir == "" {
+		return ctx, func() {}
+	}
+	key := filepath.Clean(s.Dir)
+	dctx, cancel := context.WithCancel(ctx)
+	id := inFlightSeq.Add(1)
+	inFlightGateMu.Lock()
+	m := inFlightByStore[key]
+	if m == nil {
+		m = map[uint64]context.CancelFunc{}
+		inFlightByStore[key] = m
+	}
+	m[id] = cancel
+	inFlightGateMu.Unlock()
+	return dctx, func() {
+		inFlightGateMu.Lock()
+		if cur := inFlightByStore[key]; cur != nil {
+			delete(cur, id)
+		}
+		inFlightGateMu.Unlock()
+		cancel()
+	}
+}
+
+func cancelInFlightDispatches(s *engine.Store) int {
+	if s == nil || s.Dir == "" {
+		return 0
+	}
+	key := filepath.Clean(s.Dir)
+	inFlightGateMu.Lock()
+	cur := inFlightByStore[key]
+	var cancels []context.CancelFunc
+	for k, fn := range cur {
+		cancels = append(cancels, fn)
+		delete(cur, k)
+	}
+	inFlightGateMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	return len(cancels)
+}
+
+func stopRemoteNodeJobs(s *engine.Store, n engine.Node) {
+	if n.IsNativeSSH() {
+		return
+	}
+	base, tok, err := s.ResolveNodeEndpoint(n.Name)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+	defer cancel()
+	rem := NewRemote(base, tok)
+	rem.HTTP = s.NodeHTTPClient(n, 3500*time.Millisecond)
+	defer rem.HTTP.CloseIdleConnections()
+
+	// 1. Propagate emergency stop to remote Magterm daemon / sub-gateway if supported
+	_, _ = rem.Request(ctx, http.MethodPost, "/api/v1/human-gate", strings.NewReader(`{"op":"stop"}`))
+
+	// 2. Explicitly kill any active shell jobs and persistent sessions (covers both Magterm daemons and Python/Node PolyAgents)
+	if jobsRep, jErr := rem.Dispatch(ctx, "jobs", json.RawMessage(`{"state":"active"}`)); jErr == nil {
+		for _, line := range strings.Split(jobsRep.Text, "\n") {
+			if strings.Contains(line, "state=succeeded") || strings.Contains(line, "state=failed") || strings.Contains(line, "state=cancelled") {
+				continue
+			}
+			if m := reRemoteJobLine.FindStringSubmatch(line); len(m) == 2 {
+				rawKill, _ := json.Marshal(map[string]any{"id": m[1], "signal": "SIGKILL", "yield_ms": 150})
+				_, _ = rem.Dispatch(ctx, "io", rawKill)
+			}
+		}
+	}
+	if sesRep, sErr := rem.Dispatch(ctx, "session", json.RawMessage(`{"action":"list"}`)); sErr == nil {
+		for _, line := range strings.Split(sesRep.Text, "\n") {
+			if m := reRemoteSesLine.FindStringSubmatch(line); len(m) == 2 {
+				rawClose, _ := json.Marshal(map[string]any{"action": "close", "id": m[1]})
+				_, _ = rem.Dispatch(ctx, "session", rawClose)
+			}
+		}
+	}
+}
+
 func cancelActiveAgentJobs(s *engine.Store) {
 	if s == nil {
 		return
 	}
+	abortedInFlight := cancelInFlightDispatches(s)
+	if abortedInFlight > 0 {
+		// Allow any just-dispatched remote HTTP request 40ms to materialize its remote PID before sweeping remote nodes.
+		time.Sleep(40 * time.Millisecond)
+	}
 	s.CancelMCPJobsFor("", "")
 	if jobs, err := s.JobsByNode(engine.Admin, ""); err == nil {
 		for _, j := range jobs {
-			if j.Active() && j.Actor != "" && j.Actor != "admin" {
+			if j.Active() {
 				_, _ = s.Cancel(engine.Admin, j.ID)
 			}
 		}
 	}
+	if nodes, nErr := s.Nodes(); nErr == nil && len(nodes) > 0 {
+		var wg sync.WaitGroup
+		for _, n := range nodes {
+			if n.IsNativeSSH() {
+				continue
+			}
+			wg.Add(1)
+			go func(node engine.Node) {
+				defer wg.Done()
+				stopRemoteNodeJobs(s, node)
+			}(n)
+		}
+		wg.Wait()
+	}
 	cleanupCuaResources(s, "", "")
-	RevokeAllGlassTakeovers(s, "")
+	_ = RevokeAllGlassTakeovers(s, "")
 }
 
 func ControlHumanGate(s *engine.Store, op string) (HumanGateView, error) {
@@ -505,7 +631,15 @@ var humanAskHook func(*engine.Store, engine.HumanAskRecord)
 
 func notifyHumanAskCreated(s *engine.Store, rec engine.HumanAskRecord) {
 	if fn := humanAskHook; fn != nil {
-		go fn(s, rec)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			fn(s, rec)
+		}()
+		select {
+		case <-done:
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 }
 
@@ -534,7 +668,7 @@ func ResolveHumanAsk(s *engine.Store, jobID string, approved bool, replyText, so
 	}
 	rec, won, ansErr := s.AnswerHumanAsk(jobID, approved, replyText, source, rawBytes)
 	if ansErr == nil && won {
-		go RevokeGlassTakeoverForJob(s, jobID)
+		go func() { _ = RevokeGlassTakeoverForJob(s, jobID) }()
 	}
 	return rec, won, ansErr
 }
@@ -569,7 +703,7 @@ func (s Server) registerHumanGate(mux *http.ServeMux) {
 				"expires_at":  a.ExpiresAt,
 				"state":       a.State,
 			}
-			if lease, ok := GetGlassLeaseForJob(a.JobID); ok && lease.URL != "" {
+			if lease, ok := GetGlassLeaseForJob(a.JobID, s.Store); ok && lease.URL != "" {
 				item["takeover_url"] = lease.URL
 			}
 			views = append(views, item)

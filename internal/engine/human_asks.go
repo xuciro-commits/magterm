@@ -45,9 +45,34 @@ type HumanAskRecord struct {
 }
 
 var (
-	humanAskNotifyMu sync.Mutex
-	humanAskNotifyCh = make(chan struct{})
+	humanAskNotifyMu      sync.Mutex
+	humanAskNotifyCh      = make(chan struct{})
+	humanAskTerminatedFns []func(*Store, []string)
 )
+
+// RegisterHumanAskTerminatedHook registers a callback invoked whenever one or
+// more waiting_for_human jobs are cancelled or expire without human approval.
+func RegisterHumanAskTerminatedHook(fn func(*Store, []string)) {
+	if fn == nil {
+		return
+	}
+	humanAskNotifyMu.Lock()
+	humanAskTerminatedFns = append(humanAskTerminatedFns, fn)
+	humanAskNotifyMu.Unlock()
+}
+
+func notifyHumanAsksTerminated(s *Store, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	humanAskNotifyMu.Lock()
+	fns := make([]func(*Store, []string), len(humanAskTerminatedFns))
+	copy(fns, humanAskTerminatedFns)
+	humanAskNotifyMu.Unlock()
+	for _, fn := range fns {
+		fn(s, ids)
+	}
+}
 
 func broadcastHumanAskChange() {
 	humanAskNotifyMu.Lock()
@@ -90,16 +115,37 @@ func (s *Store) ExpireStaleHumanAsks() error {
 		return err
 	}
 	now := time.Now().UnixMilli()
-	res, err := s.DB.Exec(`
-UPDATE mcp_jobs
-SET state='timed_out', error='human response window expired', updated=?
-WHERE state=? AND id IN (SELECT job_id FROM human_asks WHERE expires_at <= ?)`,
-		now, StateWaitingForHuman, now)
-	if err != nil {
-		return err
+	rows, qErr := s.DB.Query(`
+SELECT j.id FROM mcp_jobs j
+JOIN human_asks a ON a.job_id = j.id
+WHERE j.state = ? AND a.expires_at <= ?`, StateWaitingForHuman, now)
+	var expiredIDs []string
+	if qErr == nil {
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				expiredIDs = append(expiredIDs, id)
+			}
+		}
+		rows.Close()
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
+	if len(expiredIDs) == 0 {
+		return nil
+	}
+	var notified []string
+	for _, id := range expiredIDs {
+		res, err := s.DB.Exec(`UPDATE mcp_jobs SET state='timed_out', error='human response window expired', updated=? WHERE id=? AND state=?`,
+			now, id, StateWaitingForHuman)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			notified = append(notified, id)
+		}
+	}
+	if len(notified) > 0 {
 		broadcastHumanAskChange()
+		notifyHumanAsksTerminated(s, notified)
 	}
 	return nil
 }
@@ -151,8 +197,13 @@ func normalizeHumanAskSpec(spec HumanAskSpec) (HumanAskSpec, string, error) {
 	if spec.TTLS > 86400 {
 		spec.TTLS = 86400
 	}
+	reqID, rErr := normalizeRequestID(spec.RequestID)
+	if rErr != nil {
+		return spec, "", WithEffect(rErr, EffectNone)
+	}
+	spec.RequestID = reqID
 	rawChoices, _ := json.Marshal(spec.Choices)
-	fp := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(spec.Node+"\x00"+spec.Kind+"\x00"+spec.Prompt+"\x00"+string(rawChoices))))
+	fp := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%s", spec.Node, spec.Kind, spec.Prompt, spec.AllowInput, string(rawChoices)))))
 	return spec, fp, nil
 }
 
@@ -183,14 +234,17 @@ func (s *Store) StartHumanAsk(p Principal, spec HumanAskSpec) (MCPJob, HumanAskR
 	}
 
 	actor := fresh.Name
-	if actor == "" && fresh.Admin {
+	if fresh.Admin && !fresh.Delegated {
 		actor = "admin"
 	}
 
-	// 1. Exact RequestID idempotency check
+	// 1. Exact RequestID idempotency check (covers waiting_for_human, succeeded, cancelled, timed_out)
 	if spec.RequestID != "" {
 		var existingID, oldFP string
 		qErr := s.DB.QueryRow("SELECT id,fingerprint FROM mcp_jobs WHERE actor=? AND request_id=?", actor, spec.RequestID).Scan(&existingID, &oldFP)
+		if errors.Is(qErr, sql.ErrNoRows) && fresh.Name != "" && fresh.Name != actor {
+			qErr = s.DB.QueryRow("SELECT id,fingerprint FROM mcp_jobs WHERE actor=? AND request_id=?", fresh.Name, spec.RequestID).Scan(&existingID, &oldFP)
+		}
 		if qErr == nil {
 			if oldFP != fp {
 				return MCPJob{}, HumanAskRecord{}, false, WithEffect(errors.New("request id reused with different human ask payload"), EffectNone)
