@@ -23,7 +23,6 @@
 - [ ] **P0-GPT-2 执行管道副作用确定性标记（`effect`）与切路防重跑**：在 `internal/engine/execution.go`、`ssh_exec.go` 与 `internal/gateway/topology_routes.go` 为失败/中断路径精确标注 `effect: "none" | "unknown"`，对齐 `RequestID` 幂等保护，确保多路径切换、SSH 闪断或网关转发中断时绝不自动重复启动已投递命令，并补齐断连/重放确定性测试。
 
 ### Gemini 轨（P0 全量桌面穿透与急停礼让闭环）
-- [ ] **P0-Gemini-1 全量打通 `cua-driver`、跨节点透传与异步任务化**：重构 `internal/gateway/capabilities.go`，移除 9 操作死白名单、18s 硬超时与仅限 `local` 限制，兼容 `RequestID` 与长耗时 `mcp_jobs` 异步续读，打通本机及远端 Mac 节点的 `run_steps(observe)` 差分批处理、`agent_display` 虚拟屏幕（含会话结束自动回收）、`verify_state` 与录制；保留密码框防明文读写保护。
 - [ ] **P0-Gemini-2 落盘级 `Pause / Stop` 急停闸门、5 秒键鼠礼让与防自批锁**：新增 `internal/gateway/human_gate.go` 并联动 `desktop.go`、`cmd/magterm/desktop_darwin.go` 与 `internal/gateway/web/*`，原子落盘 `agent-status.json`（重启仍保持 `Stopped` 锁死，急停时即时阻断排队与批处理后续子步），实现物理屏幕人类键鼠活动 5 秒自动礼让（虚拟屏除外）与本机 Agent 动作后 10 秒防屏幕自批锁。
 
 ## 第二期：中期并行推进（Phase 2 / P1 —— 局域网发现预览 × 异步摇人推送）

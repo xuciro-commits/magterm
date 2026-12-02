@@ -15,14 +15,15 @@ import (
 )
 
 type cuaDriverStatus struct {
-	Installed       bool   `json:"installed"`
-	Binary          string `json:"binary,omitempty"`
-	AppBundle       string `json:"app_bundle,omitempty"`
-	Version         string `json:"version,omitempty"`
-	Accessibility   bool   `json:"accessibility"`
-	ScreenRecording bool   `json:"screen_recording"`
-	MCPCommand      string `json:"mcp_command,omitempty"`
-	CLIExample      string `json:"cli_example,omitempty"`
+	Installed       bool                    `json:"installed"`
+	Binary          string                  `json:"binary,omitempty"`
+	AppBundle       string                  `json:"app_bundle,omitempty"`
+	Version         string                  `json:"version,omitempty"`
+	Accessibility   bool                    `json:"accessibility"`
+	ScreenRecording bool                    `json:"screen_recording"`
+	MCPCommand      string                  `json:"mcp_command,omitempty"`
+	CLIExample      string                  `json:"cli_example,omitempty"`
+	VirtualDisplays []TrackedVirtualDisplay `json:"virtual_displays,omitempty"`
 }
 
 type desktopStatusResponse struct {
@@ -63,6 +64,12 @@ func probeBrowser(ctx context.Context) browserStatus {
 	return st
 }
 func resolveCuaBinary() string {
+	if env := strings.TrimSpace(os.Getenv("MAGTERM_CUA_BIN")); env != "" {
+		if st, err := os.Stat(env); err == nil && !st.IsDir() {
+			return env
+		}
+		return ""
+	}
 	for _, p := range []string{
 		"/opt/homebrew/bin/cua-driver",
 		"/usr/local/bin/cua-driver",
@@ -112,6 +119,7 @@ func probeCuaDriver(ctx context.Context) cuaDriverStatus {
 			st.ScreenRecording = granted || strings.Contains(line, "✅")
 		}
 	}
+	st.VirtualDisplays = ActiveVirtualDisplays()
 	return st
 }
 

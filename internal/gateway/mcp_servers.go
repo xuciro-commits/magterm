@@ -277,9 +277,16 @@ func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, 
 	}
 	return mcpJobReply(s, p, j, 0)
 }
-func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor int64) (ToolReply, error) {
+func rpcJobAuthorized(s *engine.Store, p engine.Principal, j engine.MCPJob) bool {
+	if j.Capability == "cua-driver" {
+		return cuaNodeAccess(s, p, j.Node) == nil
+	}
 	cfg, e := mcpServerAccess(s, p, j.Capability)
-	if e != nil || cfg.Revision != j.Revision || cfg.Node != j.Node {
+	return e == nil && cfg.Revision == j.Revision && cfg.Node == j.Node
+}
+
+func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor int64) (ToolReply, error) {
+	if !rpcJobAuthorized(s, p, j) {
 		return ToolReply{}, engine.ErrDenied
 	}
 	meta := map[string]any{"id": j.ID, "job": j.ID, "state": j.State, "next_cursor": 0}
@@ -295,7 +302,7 @@ func mcpJobReply(s *engine.Store, p engine.Principal, j engine.MCPJob, cursor in
 		return ToolReply{Text: strings.Replace(header, "next_cursor=0", "next_cursor=1", 1) + " error=" + j.Error, Structured: meta, IsError: true}, nil
 	}
 	var result mcp.CallToolResult
-	if e = json.Unmarshal(j.Result, &result); e != nil {
+	if e := json.Unmarshal(j.Result, &result); e != nil {
 		return ToolReply{}, e
 	}
 	var texts []string

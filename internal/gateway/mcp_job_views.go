@@ -90,8 +90,7 @@ func (s Server) rpcJobHTTP(w http.ResponseWriter, r *http.Request, p engine.Prin
 	case "result":
 		// Admin may inspect metadata and cancel even a revoked/deleted resource,
 		// but result payload remains subject to the same live authorization as io.
-		cfg, e := mcpServerAccess(s.Store, p, j.Capability)
-		if e != nil || cfg.Revision != j.Revision || cfg.Node != j.Node {
+		if !rpcJobAuthorized(s.Store, p, j) {
 			write(w, 200, map[string]any{"job": rpcJobView(j), "result_unavailable": true, "message": "资源授权或版本已变化，结果不可读取"})
 			return true
 		}

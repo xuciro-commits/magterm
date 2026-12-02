@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,15 +11,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
 )
 
-const capabilityInstructions = "Use nodes(action=discover|describe) for desktop/browser/MCP/skills discovery. Cua Driver prefers AX/background delivery. " + browserGuide
+const cuaGuide = "Native proxy: exec(node=NODE, capability=\"cua-driver\", operation=OP, arguments={...}, request_id=..., yield_ms=...). Prefer run_steps with observe:{} to batch actions + waits + structural AX diff in one round-trip, and agent_display(action=\"create\") for off-screen background work without touching the physical monitor. Password fields are protected from plaintext read/write. Discover full tool catalog via nodes(action=\"describe\", node=NODE, capability=\"cua-driver\") and single-tool schema via operation=NAME."
+
+const capabilityInstructions = "Use nodes(action=discover|describe) for desktop/browser/MCP/skills discovery. Cua Driver prefers run_steps(observe:{}) and AX/agent_display background delivery. " + browserGuide
 
 type CapabilityDescriptor struct {
 	ID          string `json:"id"`
@@ -33,20 +39,323 @@ const browserGuide = "Browser Use: on the approved node use exec argv=[agent-bro
 
 var capabilityCatalog = []CapabilityDescriptor{
 	{"agent-browser", "Agent Browser", "cli", "浏览器操作、网页快照与登录会话", "agent-browser", browserGuide},
-	{"cua-driver", "Cua Driver", "mcp", "后台桌面操控、AX 控件树与单窗口截图", "cua-driver", "Native proxy: exec capability=cua-driver, operation=list_windows|get_window_state|click|type_text|press_key|set_value|invoke_menu|check_permissions|get_guide, arguments=JSON object. CLI fallback: exec argv=[\"cua-driver\",\"list-tools\"]; exec argv=[\"cua-driver\",\"describe\",\"get_window_state\"]; list_windows '{}' finds pid/window_id. get_window_state with include_screenshot=false returns AX tree; include_screenshot=true with screenshot_out_file writes a PNG readable via exec cat encoding=image. Use fresh element_token and delivery_mode=background."},
+	{"cua-driver", "Cua Driver", "mcp", "全量桌面操控、run_steps 差分批处理与 agent_display 虚拟屏幕", "cua-driver", cuaGuide},
 }
-var cuaOperations = []string{"list_windows", "get_window_state", "click", "type_text", "press_key", "set_value", "invoke_menu", "check_permissions", "get_guide"}
 
-var cuaAllowedArgs = map[string][]string{
-	"list_windows":      {"pid", "on_screen_only"},
-	"get_window_state":  {"pid", "window_id", "include_screenshot", "include_accessibility_tree", "tree_format", "max_elements", "max_depth", "query", "since", "max_dimension", "timeout_ms"},
-	"click":             {"pid", "window_id", "element_token", "action", "delivery_mode"},
-	"type_text":         {"pid", "window_id", "element_token", "text", "delivery_mode"},
-	"press_key":         {"pid", "window_id", "element_token", "key", "delivery_mode"},
-	"set_value":         {"pid", "window_id", "element_token", "value", "delivery_mode"},
-	"invoke_menu":       {"pid", "window_id", "path", "delivery_mode"},
-	"check_permissions": {},
-	"get_guide":         {"topic"},
+var cuaDeprecatedOps = []string{
+	"get_accessibility_tree",
+	"install_ffmpeg",
+	"replay_trajectory",
+}
+
+const remoteCuaShellCmd = `for b in /opt/homebrew/bin/cua-driver /usr/local/bin/cua-driver "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" "$(command -v cua-driver 2>/dev/null)"; do if [ -n "$b" ] && [ -x "$b" ]; then exec "$b" mcp; fi; done; echo "cua-driver not found" >&2; exit 127`
+
+type TrackedVirtualDisplay struct {
+	Actor     string `json:"actor"`
+	Node      string `json:"node"`
+	DisplayID int    `json:"display_id"`
+	Name      string `json:"name,omitempty"`
+	Session   string `json:"session,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+var (
+	cuaStateMu            sync.Mutex
+	secureTokensByNode    = map[string][]string{}
+	trackedDisplaysByNode = map[string][]TrackedVirtualDisplay{}
+
+	reSnapID       = regexp.MustCompile(`\bs[0-9a-f]{8}\b`)
+	reExplicitTok  = regexp.MustCompile(`\b(s[0-9a-f]{8}:[0-9]+)\b`)
+	reBracketedRow = regexp.MustCompile(`\[(\d+)\]`)
+	reQuotedValue  = regexp.MustCompile(`(?i)(\bvalue\s*[:=]\s*)"([^"]*)"`)
+)
+
+func recordSecureToken(node, tok string) {
+	if tok == "" {
+		return
+	}
+	cuaStateMu.Lock()
+	defer cuaStateMu.Unlock()
+	list := secureTokensByNode[node]
+	if slices.Contains(list, tok) {
+		return
+	}
+	if len(list) >= 512 {
+		list = list[len(list)-511:]
+	}
+	secureTokensByNode[node] = append(list, tok)
+}
+
+func isSecureToken(node, tok string) bool {
+	if tok == "" {
+		return false
+	}
+	cuaStateMu.Lock()
+	defer cuaStateMu.Unlock()
+	return slices.Contains(secureTokensByNode[node], tok)
+}
+
+func isPasswordRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	r = strings.ReplaceAll(r, "_", "")
+	r = strings.ReplaceAll(r, "-", "")
+	return strings.Contains(r, "securetextfield") || r == "password" || r == "axpasswordfield"
+}
+
+func lineLooksSecureField(line string) bool {
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "securetextfield") ||
+		strings.Contains(lower, "secure_text_field") ||
+		strings.Contains(lower, `role="password"`) ||
+		strings.Contains(lower, `"role":"password"`) ||
+		strings.Contains(lower, `type="password"`)
+}
+
+func sanitizeCuaResult(node string, res *mcp.CallToolResult) {
+	if res == nil {
+		return
+	}
+	snapID := ""
+	findSnap := func(s string) {
+		if m := reSnapID.FindString(s); m != "" {
+			snapID = m
+		}
+	}
+	if res.StructuredContent != nil {
+		if b, err := json.Marshal(res.StructuredContent); err == nil {
+			findSnap(string(b))
+		}
+	}
+	for _, c := range res.Content {
+		tc, ok := c.(*mcp.TextContent)
+		if !ok || tc.Text == "" {
+			continue
+		}
+		findSnap(tc.Text)
+		lines := strings.Split(tc.Text, "\n")
+		changed := false
+		for i, line := range lines {
+			if m := reSnapID.FindString(line); m != "" {
+				snapID = m
+			}
+			if !lineLooksSecureField(line) {
+				continue
+			}
+			for _, m := range reExplicitTok.FindAllStringSubmatch(line, -1) {
+				recordSecureToken(node, m[1])
+			}
+			if snapID != "" {
+				if m := reBracketedRow.FindStringSubmatch(line); len(m) == 2 {
+					recordSecureToken(node, snapID+":"+m[1])
+				}
+			}
+			redacted := reQuotedValue.ReplaceAllString(line, `$1"[REDACTED]"`)
+			if redacted != line {
+				lines[i] = redacted
+				changed = true
+			}
+		}
+		if changed {
+			tc.Text = strings.Join(lines, "\n")
+		}
+	}
+}
+
+func checkStepPasswordGuard(node, op string, args map[string]any) error {
+	switch op {
+	case "set_value", "type_text", "browser_type":
+		if role, _ := args["role"].(string); isPasswordRole(role) {
+			return errors.New("refused plaintext write to password field (effect=none); ask the user to enter credentials")
+		}
+		if tok, _ := args["element_token"].(string); isSecureToken(node, tok) {
+			return errors.New("refused plaintext write to password element_token (effect=none); ask the user to enter credentials")
+		}
+	}
+	return nil
+}
+
+func checkCuaPasswordGuard(node, op string, args map[string]any) error {
+	if err := checkStepPasswordGuard(node, op, args); err != nil {
+		return err
+	}
+	if op != "run_steps" || args == nil {
+		return nil
+	}
+	rawSteps, ok := args["steps"].([]any)
+	if !ok {
+		return nil
+	}
+	for _, item := range rawSteps {
+		stepMap, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if toolName, ok := stepMap["tool"].(string); ok {
+			stepArgs, _ := stepMap["args"].(map[string]any)
+			if err := checkStepPasswordGuard(node, toolName, stepArgs); err != nil {
+				return err
+			}
+			continue
+		}
+		for k, v := range stepMap {
+			if k == "wait_for" || k == "expect" || k == "timeout_ms" {
+				continue
+			}
+			if stepArgs, ok := v.(map[string]any); ok {
+				if err := checkStepPasswordGuard(node, k, stepArgs); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func ActiveVirtualDisplays() []TrackedVirtualDisplay {
+	cuaStateMu.Lock()
+	defer cuaStateMu.Unlock()
+	var out []TrackedVirtualDisplay
+	for _, list := range trackedDisplaysByNode {
+		out = append(out, list...)
+	}
+	return out
+}
+
+func recordAgentDisplayOp(actor, node string, args map[string]any, res *mcp.CallToolResult) {
+	if res == nil || res.IsError {
+		return
+	}
+	action, _ := args["action"].(string)
+	switch action {
+	case "create":
+		id := extractDisplayID(res)
+		if id <= 0 {
+			return
+		}
+		name, _ := args["name"].(string)
+		session, _ := args["session"].(string)
+		cuaStateMu.Lock()
+		list := trackedDisplaysByNode[node]
+		list = slices.DeleteFunc(list, func(d TrackedVirtualDisplay) bool { return d.DisplayID == id })
+		list = append(list, TrackedVirtualDisplay{
+			Actor:     actor,
+			Node:      node,
+			DisplayID: id,
+			Name:      name,
+			Session:   session,
+			CreatedAt: time.Now().UnixMilli(),
+		})
+		trackedDisplaysByNode[node] = list
+		cuaStateMu.Unlock()
+	case "remove":
+		id := toInt(args["display_id"])
+		if id <= 0 {
+			return
+		}
+		cuaStateMu.Lock()
+		trackedDisplaysByNode[node] = slices.DeleteFunc(trackedDisplaysByNode[node], func(d TrackedVirtualDisplay) bool {
+			return d.DisplayID == id
+		})
+		cuaStateMu.Unlock()
+	}
+}
+
+func toInt(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return int(n)
+	}
+	return 0
+}
+
+func extractDisplayID(res *mcp.CallToolResult) int {
+	parseMap := func(m map[string]any) int {
+		if id := toInt(m["display_id"]); id > 0 {
+			return id
+		}
+		if id := toInt(m["id"]); id > 0 {
+			return id
+		}
+		if d, ok := m["display"].(map[string]any); ok {
+			if id := toInt(d["display_id"]); id > 0 {
+				return id
+			}
+			if id := toInt(d["id"]); id > 0 {
+				return id
+			}
+		}
+		return 0
+	}
+	if m, ok := res.StructuredContent.(map[string]any); ok {
+		if id := parseMap(m); id > 0 {
+			return id
+		}
+	}
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			var m map[string]any
+			if json.Unmarshal([]byte(tc.Text), &m) == nil {
+				if id := parseMap(m); id > 0 {
+					return id
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func takeDisplaysForCleanup(actor, node string) []TrackedVirtualDisplay {
+	cuaStateMu.Lock()
+	defer cuaStateMu.Unlock()
+	var victims []TrackedVirtualDisplay
+	for n, list := range trackedDisplaysByNode {
+		if node != "" && n != node {
+			continue
+		}
+		var keep []TrackedVirtualDisplay
+		for _, d := range list {
+			if actor == "" || d.Actor == actor {
+				victims = append(victims, d)
+			} else {
+				keep = append(keep, d)
+			}
+		}
+		if len(keep) == 0 {
+			delete(trackedDisplaysByNode, n)
+		} else {
+			trackedDisplaysByNode[n] = keep
+		}
+	}
+	return victims
+}
+
+func cleanupCuaResources(s *engine.Store, actor, node string) {
+	victims := takeDisplaysForCleanup(actor, node)
+	for _, d := range victims {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if d.Node == "local" {
+			if bin := resolveCuaBinary(); bin != "" {
+				raw, _ := json.Marshal(map[string]any{"action": "remove", "display_id": d.DisplayID})
+				_ = exec.CommandContext(ctx, bin, "agent_display", string(raw)).Run()
+			}
+		} else if n, err := s.Node(d.Node); err == nil && n.IsNativeSSH() {
+			raw, _ := json.Marshal(map[string]any{"action": "remove", "display_id": d.DisplayID})
+			if cmd, cErr := s.MCPCommandConfig(n, "cua-driver", []string{"agent_display", string(raw)}, "", nil); cErr == nil {
+				_ = cmd.Run()
+			}
+		}
+		cancel()
+	}
+	if s != nil {
+		s.CapabilityRuntime.Invalidate(actor, "cua-driver")
+	}
 }
 
 func descriptor(id string) (CapabilityDescriptor, bool) {
@@ -72,14 +381,19 @@ func capabilityShell(s *engine.Store, p engine.Principal) bool {
 	_, e := s.Workspace(p, p.Workspace)
 	return e == nil
 }
+
 func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, error) {
 	bindings, e := s.CapabilityBindings()
 	if e != nil {
 		return nil, e
 	}
 	shell := capabilityShell(s, p)
+	seenCuaNode := map[string]bool{}
 	out := []capabilityView{}
 	for _, b := range bindings {
+		if b.ID == "cua-driver" {
+			seenCuaNode[b.Node] = true
+		}
 		d, ok := descriptor(b.ID)
 		if !ok || !p.AllowsNode(b.Node) || (!p.Admin && (!b.Enabled || !shell)) {
 			continue
@@ -90,9 +404,144 @@ func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, err
 		if b.Node == "local" && ((b.ID == "cua-driver" && resolveCuaBinary() == "") || (b.ID == "agent-browser" && resolveBrowserBinary() == "")) {
 			b.State = "missing"
 		}
-		out = append(out, capabilityView{Descriptor: d, CapabilityBinding: b, ShellAllowed: shell, ProxyAllowed: b.Enabled && b.Node == "local" && b.ID == "cua-driver" && (p.Admin || s.CapabilityGrant(p.Name, b.ID, b.Node))})
+		proxyOK := b.Enabled && b.ID == "cua-driver" && (p.Admin || s.CapabilityGrant(p.Name, b.ID, b.Node))
+		out = append(out, capabilityView{Descriptor: d, CapabilityBinding: b, ShellAllowed: shell, ProxyAllowed: proxyOK})
+	}
+	if p.Admin {
+		if d, ok := descriptor("cua-driver"); ok {
+			if ns, err := s.Nodes(); err == nil {
+				for _, n := range ns {
+					if seenCuaNode[n.Name] || !p.AllowsNode(n.Name) {
+						continue
+					}
+					out = append(out, capabilityView{
+						Descriptor: d,
+						CapabilityBinding: engine.CapabilityBinding{
+							ID:      "cua-driver",
+							Node:    n.Name,
+							Enabled: true,
+							State:   "unknown",
+						},
+						ShellAllowed: true,
+						ProxyAllowed: true,
+					})
+				}
+			}
+		}
 	}
 	return out, nil
+}
+
+func cuaNodeAccess(s *engine.Store, p engine.Principal, node string) error {
+	if node == "" {
+		node = "local"
+	}
+	fresh, e := s.CurrentCapabilityPrincipal(p)
+	if e != nil {
+		return e
+	}
+	if !fresh.AllowsNode(node) || !capabilityShell(s, fresh) {
+		return engine.ErrDenied
+	}
+	if node != "local" {
+		if _, err := s.Node(node); err != nil {
+			return err
+		}
+	}
+	bindings, e := s.CapabilityBindings()
+	if e != nil {
+		return e
+	}
+	found := false
+	enabled := false
+	for _, b := range bindings {
+		if b.ID == "cua-driver" && b.Node == node {
+			found = true
+			enabled = b.Enabled
+			break
+		}
+	}
+	if found && !enabled {
+		return engine.ErrDenied
+	}
+	if !found && !fresh.Admin {
+		return engine.ErrDenied
+	}
+	if !fresh.Admin && !s.CapabilityGrant(fresh.Name, "cua-driver", node) {
+		return engine.ErrDenied
+	}
+	return nil
+}
+
+func withCuaSession(ctx context.Context, s *engine.Store, p engine.Principal, node string, fn func(context.Context, *mcp.ClientSession) error) error {
+	if e := cuaNodeAccess(s, p, node); e != nil {
+		return e
+	}
+	if node == "local" {
+		bin := resolveCuaBinary()
+		if bin == "" {
+			return engine.ErrNotFound
+		}
+		identity, e := cuaExecutableIdentity(bin)
+		if e != nil {
+			return e
+		}
+		authorize := func() error {
+			if err := cuaNodeAccess(s, p, "local"); err != nil {
+				return err
+			}
+			cur, err := cuaExecutableIdentity(resolveCuaBinary())
+			if err != nil || cur != identity {
+				return engine.ErrDenied
+			}
+			return nil
+		}
+		key := capability.Identity{Actor: p.Name, Resource: "cua-driver", Node: "local", Transport: "stdio", Revision: "builtin", Generation: identity}
+		return s.CapabilityRuntime.WithTransport(ctx, key, func() (mcp.Transport, error) {
+			cmd := exec.Command(bin, "mcp")
+			cmd.Env = engine.LoginEnv()
+			return &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}, nil
+		}, authorize, fn)
+	}
+
+	target, e := s.Node(node)
+	if e != nil {
+		return e
+	}
+	if !target.IsNativeSSH() {
+		return errors.New("non-SSH remote CUA session must dispatch via remote endpoint")
+	}
+	rawTarget, _ := json.Marshal(target)
+	gen := fmt.Sprintf("%x", sha256.Sum256(rawTarget))
+	authorize := func() error {
+		if err := cuaNodeAccess(s, p, node); err != nil {
+			return err
+		}
+		cur, err := s.Node(node)
+		if err != nil || !reflect.DeepEqual(cur, target) {
+			return engine.ErrDenied
+		}
+		return nil
+	}
+	key := capability.Identity{Actor: p.Name, Resource: "cua-driver", Node: node, Transport: "ssh", Revision: "builtin", Generation: gen}
+	return s.CapabilityRuntime.WithTransport(ctx, key, func() (mcp.Transport, error) {
+		cmd, err := s.MCPCommandConfig(target, "/bin/sh", []string{"-lc", remoteCuaShellCmd}, "", nil)
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}, nil
+	}, authorize, fn)
+}
+
+func isRemoteDaemonCuaNode(s *engine.Store, node string) (engine.Node, bool, error) {
+	if node == "" || node == "local" {
+		return engine.Node{}, false, nil
+	}
+	n, err := s.Node(node)
+	if err != nil {
+		return engine.Node{}, false, err
+	}
+	return n, !n.IsNativeSSH(), nil
 }
 
 // A compact, authorized first-page directory for hosts that expose only nodes().
@@ -116,7 +565,7 @@ func resourceDiscoverySummary(ctx context.Context, s *engine.Store, p engine.Pri
 			case "agent-browser":
 				lines = append(lines, fmt.Sprintf("browser node=%s state=%s: %s", c.Node, c.State, browserGuide))
 			case "cua-driver":
-				lines = append(lines, fmt.Sprintf("desktop node=%s state=%s: exec argv=[cua-driver,list-tools]; read fresh AX tree and prefer background delivery.", c.Node, c.State))
+				lines = append(lines, fmt.Sprintf("desktop node=%s state=%s: prefer exec(node=%q,capability=\"cua-driver\",operation=\"run_steps\",arguments={...}) and agent_display virtual screens.", c.Node, c.State, c.Node))
 			}
 			if len(lines) >= maxEntries {
 				break
@@ -184,65 +633,81 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 	x := filtered[0]
 	out := map[string]any{"capability": x, "guide": x.Descriptor.Guide}
 	text := x.Descriptor.Guide
-	if x.ID == "cua-driver" {
-		out["operations"] = cuaOperations
-		if v.Operation != "" {
-			if !slices.Contains(cuaOperations, v.Operation) {
-				return ToolReply{}, engine.ErrDenied
-			}
-			if x.Node != "local" {
-				return ToolReply{}, errors.New("remote schema: use exec argv=[cua-driver,describe,operation] on the approved node")
-			}
-			bin := resolveCuaBinary()
-			if bin == "" {
-				return ToolReply{}, engine.ErrNotFound
-			}
-			c, cancel := context.WithTimeout(ctx, 3*time.Second)
-			defer cancel()
-			b, e := exec.CommandContext(c, bin, "describe", v.Operation).Output()
-			if e != nil {
-				return ToolReply{}, e
-			}
-			if len(b) > 256<<10 {
-				return ToolReply{}, errors.New("schema too large")
-			}
-			text += "\n" + string(b)
-			if _, raw, ok := strings.Cut(string(b), "input_schema:\n"); ok {
-				var schema map[string]any
-				if json.Unmarshal([]byte(raw), &schema) == nil {
-					out["input_schema"] = schema
-					// The CLI schema remains complete; the broker has a strictly narrower contract.
-					props, _ := schema["properties"].(map[string]any)
-					brokerProps := map[string]any{}
-					for _, key := range cuaAllowedArgs[v.Operation] {
-						if v, ok := props[key]; ok {
-							brokerProps[key] = v
-						}
-					}
-					required := []string{}
-					if v.Operation != "check_permissions" && v.Operation != "get_guide" && v.Operation != "list_windows" {
-						required = append(required, "pid", "window_id")
-					}
-					if v.Operation == "click" || v.Operation == "type_text" || v.Operation == "set_value" {
-						required = append(required, "element_token")
-					}
-					if old, ok := schema["required"].([]any); ok {
-						for _, k := range old {
-							if key, ok := k.(string); ok && slices.Contains(cuaAllowedArgs[v.Operation], key) && !slices.Contains(required, key) {
-								required = append(required, key)
-							}
-						}
-					}
-					if _, ok := brokerProps["delivery_mode"]; ok {
-						brokerProps["delivery_mode"] = map[string]any{"type": "string", "enum": []string{"background"}}
-					}
-					broker := map[string]any{"type": "object", "properties": brokerProps, "required": required, "additionalProperties": false}
-					out["broker_schema"] = broker
-					schemaBytes, _ := json.MarshalIndent(broker, "", "  ")
-					text += "\n\nMagterm approved local broker schema (narrower than CLI):\n" + string(schemaBytes)
+	if x.ID != "cua-driver" {
+		return ToolReply{Text: text, Structured: out}, nil
+	}
+	if v.Operation != "" && slices.Contains(cuaDeprecatedOps, v.Operation) {
+		return ToolReply{}, fmt.Errorf("operation %q is deprecated and disabled (effect=none)", v.Operation)
+	}
+	if !x.ProxyAllowed {
+		return ToolReply{}, engine.ErrDenied
+	}
+	if n, remoteDaemon, err := isRemoteDaemonCuaNode(s, v.Node); err != nil {
+		return ToolReply{}, err
+	} else if remoteDaemon {
+		base, tok, rErr := s.ResolveNodeEndpoint(v.Node)
+		if rErr != nil {
+			return ToolReply{}, rErr
+		}
+		fwd := v
+		fwd.Node = "local"
+		raw, _ := json.Marshal(fwd)
+		rem := NewRemote(base, tok)
+		rem.HTTP = s.NodeHTTPClient(n, 20*time.Second)
+		rep, dErr := rem.Dispatch(ctx, "nodes", raw)
+		if dErr != nil {
+			return ToolReply{}, dErr
+		}
+		if capMap, ok := rep.Structured["capability"].(map[string]any); ok {
+			capMap["node"] = v.Node
+		}
+		rep.Text = "node=" + v.Node + "\n" + rep.Text
+		return rep, nil
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	e = withCuaSession(cctx, s, p, v.Node, func(c context.Context, cs *mcp.ClientSession) error {
+		if v.Operation == "" {
+			var names []string
+			var toolsSummary []map[string]string
+			for t, err := range cs.Tools(c, nil) {
+				if err != nil {
+					return err
 				}
+				if slices.Contains(cuaDeprecatedOps, t.Name) {
+					continue
+				}
+				names = append(names, t.Name)
+				desc := []rune(t.Description)
+				if len(desc) > 220 {
+					desc = desc[:220]
+				}
+				toolsSummary = append(toolsSummary, map[string]string{"name": t.Name, "description": string(desc)})
+			}
+			out["operations"] = names
+			out["tools"] = toolsSummary
+			rawTools, _ := json.Marshal(names)
+			text += "\noperations=" + string(rawTools)
+			return nil
+		}
+		for t, err := range cs.Tools(c, nil) {
+			if err != nil {
+				return err
+			}
+			if t.Name == v.Operation {
+				out["tool"] = t
+				out["input_schema"] = t.InputSchema
+				out["broker_schema"] = t.InputSchema
+				schemaBytes, _ := json.MarshalIndent(t.InputSchema, "", "  ")
+				text += "\n\n" + t.Name + ": " + t.Description + "\ninput_schema:\n" + string(schemaBytes)
+				return nil
 			}
 		}
+		return engine.ErrNotFound
+	})
+	if e != nil {
+		return ToolReply{}, e
 	}
 	return ToolReply{Text: text, Structured: out}, nil
 }
@@ -268,138 +733,162 @@ func cuaExecutableIdentity(bin string) (string, error) {
 }
 
 func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs) (ToolReply, error) {
-	if node != "local" || v.Capability != "cua-driver" || !p.AllowsNode(node) || !capabilityShell(s, p) || !slices.Contains(cuaOperations, v.Operation) {
+	if node == "" {
+		node = "local"
+	}
+	if v.Capability != "cua-driver" || strings.TrimSpace(v.Operation) == "" {
 		return ToolReply{}, engine.ErrDenied
 	}
-	if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Background || v.Encoding != "" || v.Cwd != "" || len(v.Env) > 0 || v.Stdin != "" || v.StdinBase64 != "" || v.RequestID != "" {
-		return ToolReply{}, errors.New("capability call cannot be combined with raw shell, encoding, streaming or idempotency options")
+	if slices.Contains(cuaDeprecatedOps, v.Operation) {
+		return ToolReply{}, fmt.Errorf("cua-driver operation %q is deprecated and disabled (effect=none)", v.Operation)
+	}
+	if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Encoding != "" || v.Cwd != "" || len(v.Env) > 0 || v.Stdin != "" || v.StdinBase64 != "" || v.Cols != 0 || v.Rows != 0 {
+		return ToolReply{}, errors.New("capability call cannot be combined with raw shell, encoding or process stdin options (effect=none)")
 	}
 	if v.Workspace != "" && !p.Allows(v.Workspace) {
 		return ToolReply{}, engine.ErrDenied
 	}
-	views, e := capabilityViews(s, p)
-	if e != nil {
-		return ToolReply{}, e
+	if err := cuaNodeAccess(s, p, node); err != nil {
+		return ToolReply{}, err
 	}
-	allowed := false
-	for _, x := range views {
-		if x.Node == node && x.ID == v.Capability && x.ProxyAllowed {
-			allowed = true
-		}
-	}
-	if !allowed {
-		return ToolReply{}, engine.ErrDenied
-	}
+
 	args := map[string]any{}
 	for k, x := range v.Arguments {
 		args[k] = x
 	}
-	// Deliberately restrict the local CUA adapter to known background operations.
-	// This does not constrain a separately authorized unrestricted shell.
-
-	for k := range args {
-		if !slices.Contains(cuaAllowedArgs[v.Operation], k) {
-			return ToolReply{}, fmt.Errorf("unsupported broker argument: %s", k)
-		}
+	if err := checkCuaPasswordGuard(node, v.Operation, args); err != nil {
+		return ToolReply{}, err
 	}
-	if mode, ok := args["delivery_mode"]; ok && mode != "background" {
-		return ToolReply{}, errors.New("foreground delivery not supported by broker")
-	}
-	switch v.Operation {
-	case "click", "type_text", "press_key", "set_value", "invoke_menu":
-		args["delivery_mode"] = "background"
-	}
-	if v.Operation != "check_permissions" && v.Operation != "get_guide" && v.Operation != "list_windows" {
-		if args["pid"] == nil || args["window_id"] == nil {
-			return ToolReply{}, errors.New("explicit pid and window_id required")
-		}
-	}
-	if v.Operation == "click" || v.Operation == "type_text" || v.Operation == "set_value" {
-		if token, ok := args["element_token"].(string); !ok || token == "" {
-			return ToolReply{}, errors.New("fresh AX element_token required")
-		}
-	}
-	// CUA uses the same typed runtime lease and authorization lifecycle as
-	// library MCP. Keep the stricter background broker contract above.
-	bin := resolveCuaBinary()
-	if bin == "" {
-		return ToolReply{}, engine.ErrNotFound
-	}
-	identity, e := cuaExecutableIdentity(bin)
-	if e != nil {
-		return ToolReply{}, e
-	}
-	c, cancel := context.WithTimeout(ctx, 18*time.Second)
-	defer cancel()
-	authorize := func() error {
-		fresh, e := s.CurrentCapabilityPrincipal(p)
-		if e != nil {
-			return e
-		}
-		now, e := capabilityViews(s, fresh)
-		if e != nil {
-			return e
-		}
-		for _, x := range now {
-			if x.ID == v.Capability && x.Node == node && x.ProxyAllowed {
-				current, e := cuaExecutableIdentity(resolveCuaBinary())
-				if e != nil || current != identity {
-					return engine.ErrDenied
-				}
-				return nil
+	if v.Operation == "agent_display" {
+		if act, _ := args["action"].(string); act == "create" {
+			if sess, _ := args["session"].(string); strings.TrimSpace(sess) == "" {
+				args["session"] = "magterm-" + p.Name
 			}
 		}
-		return engine.ErrDenied
 	}
-	var result *mcp.CallToolResult
-	e = s.CapabilityRuntime.WithTransport(c, capability.Identity{Actor: p.Name, Resource: v.Capability, Node: node, Transport: "stdio", Revision: "builtin", Generation: identity}, func() (mcp.Transport, error) {
-		return &mcp.CommandTransport{Command: exec.Command(bin, "mcp"), TerminateDuration: time.Second}, nil
-	}, authorize, func(c context.Context, cs *mcp.ClientSession) error {
-		if e := s.Audit(p.Name, "capability.invoke", node+"/"+v.Capability+"/"+v.Operation); e != nil {
-			return e
+
+	if n, remoteDaemon, err := isRemoteDaemonCuaNode(s, node); err != nil {
+		return ToolReply{}, err
+	} else if remoteDaemon {
+		base, tok, rErr := s.ResolveNodeEndpoint(node)
+		if rErr != nil {
+			return ToolReply{}, rErr
 		}
-		var er error
-		result, er = cs.CallTool(c, &mcp.CallToolParams{Name: v.Operation, Arguments: args})
-		return er
+		fwd := v
+		fwd.Node = ""
+		fwd.Arguments = args
+		if fwd.RequestID != "" {
+			sum := sha256.Sum256([]byte(p.Name + "\x00" + node + "\x00" + fwd.RequestID))
+			fwd.RequestID = fmt.Sprintf("cua-%x", sum)
+		}
+		rawFwd, _ := json.Marshal(fwd)
+		rem := NewRemote(base, tok)
+		rem.HTTP = s.NodeHTTPClient(n, 35*time.Second)
+		rep, dErr := rem.Dispatch(ctx, "exec", rawFwd)
+		if dErr != nil {
+			return ToolReply{}, dErr
+		}
+		if rep.Structured != nil {
+			rep.Structured["node"] = node
+		}
+		if !strings.Contains(rep.Text, "node="+node) {
+			rep.Text = "node=" + node + "\n" + rep.Text
+		}
+		return rep, nil
+	}
+
+	if node == "local" && resolveCuaBinary() == "" {
+		return ToolReply{}, engine.ErrNotFound
+	}
+
+	timeout := 120 * time.Second
+	if v.Background {
+		timeout = 0
+	}
+	if v.TimeoutS != nil {
+		if *v.TimeoutS < 0 || *v.TimeoutS > 86400 {
+			return ToolReply{}, errors.New("invalid timeout (effect=none)")
+		}
+		timeout = time.Duration(*v.TimeoutS) * time.Second
+	}
+
+	authorize := func() error {
+		return cuaNodeAccess(s, p, node)
+	}
+	cfg := engine.MCPServer{ID: "cua-driver", Node: node, Revision: 1}
+	fingerprint := resourceHash([]any{"cua-driver", node, v.Operation, args, timeout})
+	started := time.Now()
+	j, _, e := s.StartMCPJob(p, cfg, v.Operation, v.RequestID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
+		var raw []byte
+		var failed bool
+		err := withCuaSession(c, s, p, node, func(c context.Context, cs *mcp.ClientSession) error {
+			if err := authorize(); err != nil {
+				return err
+			}
+			if err := s.Audit(p.Name, "capability.invoke", node+"/cua-driver/"+v.Operation); err != nil {
+				return err
+			}
+			result, err := cs.CallTool(c, &mcp.CallToolParams{Name: v.Operation, Arguments: args})
+			if err != nil {
+				return err
+			}
+			if result == nil {
+				return errors.New("empty capability result")
+			}
+			sanitizeCuaResult(node, result)
+			if v.Operation == "agent_display" {
+				recordAgentDisplayOp(p.Name, node, args, result)
+			}
+			var types []string
+			for _, x := range result.Content {
+				switch x.(type) {
+				case *mcp.ImageContent:
+					types = append(types, "image")
+				case *mcp.AudioContent:
+					types = append(types, "audio")
+				case *mcp.EmbeddedResource:
+					types = append(types, "resource")
+				case *mcp.ResourceLink:
+					types = append(types, "resource_link")
+				}
+			}
+			if len(types) > 0 {
+				note := "Native MCP payload: " + strings.Join(types, ", ") + "; model receipt is unknown. If only this text is visible, report that limitation; use AX text when available."
+				result.Content = append(result.Content, &mcp.TextContent{Text: note})
+			}
+			raw, err = json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			if len(raw) > 4<<20 {
+				return errors.New("capability response exceeds 4 MiB transport limit; request a narrower window snapshot")
+			}
+			failed = result.IsError
+			return nil
+		})
+		return raw, failed, err
 	})
 	if e != nil {
 		return ToolReply{}, e
 	}
-	if result == nil {
-		return ToolReply{}, errors.New("empty capability result")
+	wait := 0
+	if !v.Background {
+		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
 	}
-	// Preserve the actual MCP content array and structured result, not a flattened
-	// representation. Add honest fallback text for text-only hosts.
-	var texts []string
-	var types []string
-	for _, x := range result.Content {
-		switch z := x.(type) {
-		case *mcp.TextContent:
-			texts = append(texts, z.Text)
-		case *mcp.ImageContent:
-			types = append(types, "image")
-		case *mcp.AudioContent:
-			types = append(types, "audio")
-		case *mcp.EmbeddedResource:
-			types = append(types, "resource")
-		case *mcp.ResourceLink:
-			types = append(types, "resource_link")
-		}
-	}
-	if len(types) > 0 {
-		note := "Native MCP payload: " + strings.Join(types, ", ") + "; model receipt is unknown. If only this text is visible, report that limitation; use AX text when available."
-		result.Content = append(result.Content, &mcp.TextContent{Text: note})
-		texts = append(texts, note)
-	}
-	b, e := json.Marshal(result)
+	j, e = s.WaitMCPJob(ctx, p, j.ID, wait)
 	if e != nil {
 		return ToolReply{}, e
 	}
-	if len(b)+len(strings.Join(texts, "\n")) > 6<<20 {
-		return ToolReply{}, errors.New("capability response exceeds 6 MiB; request a narrower window snapshot")
+	rep, e := mcpJobReply(s, p, j, 0)
+	if e != nil {
+		return ToolReply{}, e
 	}
-	return ToolReply{Text: strings.Join(texts, "\n"), Native: result, IsError: result.IsError}, nil
+	if node != "local" {
+		rep.Text = attachNodeHeader(rep.Text, node)
+	}
+	return rep, nil
 }
+
 func (s Server) registerCapabilities(mux *http.ServeMux) {
 	admin := func(fn func(http.ResponseWriter, *http.Request, engine.Principal)) http.HandlerFunc {
 		return s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -435,11 +924,18 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 			return
 		}
 		grants := map[string]bool{}
+		grantsByNode := map[string]map[string]bool{}
 		eligible := map[string]bool{}
 		eligibleNodes := map[string][]string{}
 		for _, c := range cs {
 			if !c.Revoked {
 				grants[c.Name] = s.Store.CapabilityGrant(c.Name, "cua-driver", "local")
+				grantsByNode[c.Name] = map[string]bool{}
+				for _, n := range names {
+					if s.Store.CapabilityGrant(c.Name, "cua-driver", n) {
+						grantsByNode[c.Name][n] = true
+					}
+				}
 				cp := engine.Principal{Name: c.Name, Workspace: c.Workspace, Grants: c.Grants}
 				eligible[c.Name] = cp.AllowsNode("local") && capabilityShell(s.Store, cp)
 				if capabilityShell(s.Store, cp) {
@@ -451,7 +947,20 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 				}
 			}
 		}
-		write(w, 200, map[string]any{"catalog": capabilityCatalog, "bindings": v, "nodes": names, "clients": cs, "grants": grants, "eligible": eligible, "eligible_nodes": eligibleNodes, "ssh_nodes": sshNames, "instructions": capabilityInstructions, "runtime": s.Store.CapabilityRuntime.Snapshot()})
+		write(w, 200, map[string]any{
+			"catalog":         capabilityCatalog,
+			"bindings":        v,
+			"nodes":           names,
+			"clients":         cs,
+			"grants":          grants,
+			"grants_by_node":  grantsByNode,
+			"eligible":        eligible,
+			"eligible_nodes":  eligibleNodes,
+			"ssh_nodes":       sshNames,
+			"virtual_screens": ActiveVirtualDisplays(),
+			"instructions":    capabilityInstructions,
+			"runtime":         s.Store.CapabilityRuntime.Snapshot(),
+		})
 	}))
 	mux.HandleFunc("PUT /api/v1/capabilities/binding", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var x engine.CapabilityBinding
@@ -464,6 +973,9 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 			return
 		}
 		e := s.Store.SetCapabilityBinding(p, x.ID, x.Node, x.Enabled)
+		if e == nil && !x.Enabled && x.ID == "cua-driver" {
+			cleanupCuaResources(s.Store, "", x.Node)
+		}
 		respond(w, map[string]bool{"ok": true}, e)
 	}))
 	mux.HandleFunc("POST /api/v1/capabilities/probe", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -523,13 +1035,8 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 				}
 			}
 		} else {
-			n, er := s.Store.Node(x.Node)
-			if er != nil {
+			if _, er := s.Store.Node(x.Node); er != nil {
 				fail(w, er)
-				return
-			}
-			if !n.IsNativeSSH() {
-				fail(w, errors.New("remote probe currently supports native SSH nodes only"))
 				return
 			}
 			flag := "--version"
@@ -544,8 +1051,12 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 				state = "unavailable"
 			} else {
 				state = "ready"
-				_, version, _ = strings.Cut(rep.Text, "\n")
-				version = strings.TrimSpace(version)
+				lines := strings.Split(strings.TrimSpace(rep.Text), "\n")
+				if len(lines) > 1 {
+					version = strings.TrimSpace(strings.Join(lines[1:], "\n"))
+				} else if len(lines) == 1 {
+					version = strings.TrimSpace(lines[0])
+				}
 				if len(version) > 512 {
 					version = version[:512]
 				}
@@ -557,13 +1068,21 @@ func (s Server) registerCapabilities(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/capabilities/grant", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var x struct {
 			Actor   string `json:"actor"`
+			Node    string `json:"node"`
 			Enabled bool   `json:"enabled"`
 		}
 		if e := decode(w, r, &x); e != nil {
 			fail(w, e)
 			return
 		}
-		e := s.Store.SetCapabilityGrant(p, x.Actor, "cua-driver", "local", x.Enabled)
+		targetNode := strings.TrimSpace(x.Node)
+		if targetNode == "" {
+			targetNode = "local"
+		}
+		e := s.Store.SetCapabilityGrant(p, x.Actor, "cua-driver", targetNode, x.Enabled)
+		if e == nil && !x.Enabled {
+			cleanupCuaResources(s.Store, x.Actor, targetNode)
+		}
 		respond(w, map[string]bool{"ok": true}, e)
 	}))
 }
