@@ -1,28 +1,69 @@
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import {readFileSync,readdirSync} from "node:fs";
 import test from "node:test";
-import vm from "node:vm";
+import {createAPI} from "../internal/gateway/web/modules/api.js";
+import {createPaintGate,deviceProjection,createViewEpoch} from "../internal/gateway/web/modules/projection.js";
+import {eventFrames} from "../internal/gateway/web/modules/events.js";
 
-const source=readFileSync(new URL("../internal/gateway/web/app.js",import.meta.url),"utf8");
-const start=source.indexOf("async function api(");
-const end=source.indexOf("\n/* ==================== NAVIGATION",start);
-assert.ok(start>=0&&end>start,"API helper source");
+const web=new URL("../internal/gateway/web/",import.meta.url);
+const source=[readFileSync(new URL("app.js",web),"utf8"),...readdirSync(new URL("modules/",web)).map(f=>readFileSync(new URL("modules/"+f,web),"utf8"))].join("\n");
 
 test("API helper serializes method and body; malformed call is not a daemon failure",async()=>{
   const requests=[];
-  const c=vm.createContext({token:"fixture",me:{admin:true},fetch:async(path,opts)=>{
+  const api=createAPI({getToken:()=>"fixture",fetcher:async(path,opts)=>{
     const req=new Request("http://localhost"+path,opts);
     requests.push({method:req.method,body:await req.json()});
     return {ok:true,json:async()=>({enabled:true})};
   }});
-  vm.runInContext(source.slice(start,end),c);
-  await assert.rejects(c.api("/nodes/fixture/sudo",{method:"PUT",body:"{}"}),/API 调用格式错误/);
+  await assert.rejects(api("/nodes/fixture/sudo",{method:"PUT",body:"{}"}),/API 调用格式错误/);
   assert.equal(requests.length,0);
-  await c.api("/nodes/fixture/sudo","PUT",{enabled:true});
+  await api("/nodes/fixture/sudo","PUT",{enabled:true});
   assert.deepEqual(requests,[{method:"PUT",body:{enabled:true}}]);
 });
-
 test("console API call sites use positional method arguments",()=>{
-  // Detect the accidental fetch-style object argument at its source.
   assert.doesNotMatch(source,/\bapi\(\s*[^,\n]+,\s*\{\s*method\s*:/);
+});
+test("overlapping observation reads share only within a session and mutation generation",async()=>{
+  const calls=[];
+  let token="fixture",unauthorized=0;
+  const api=createAPI({getToken:()=>token,onUnauthorized:()=>unauthorized++,fetcher:(path,opts)=>new Promise(resolve=>calls.push({path,opts,resolve}))});
+  const ok=value=>({ok:true,json:async()=>value});
+  const a=api("/topology"),b=api("/topology");
+  assert.equal(calls.length,1);
+  const mutation=api("/nodes/x","DELETE");
+  assert.equal(calls.length,2);
+  const during=api("/topology");
+  assert.equal(calls.length,3);
+  calls[1].resolve(ok({}));await mutation;
+  const after=api("/topology");
+  assert.equal(calls.length,4);
+  calls[0].resolve(ok({v:1}));calls[2].resolve(ok({v:2}));calls[3].resolve(ok({v:3}));
+  assert.deepEqual(await Promise.all([a,b,during,after]),[{v:1},{v:1},{v:2},{v:3}]);
+  const stale=api("/topology");api.reset();token="new";
+  const fresh=api("/topology");
+  assert.equal(calls.length,6);
+  calls[4].resolve({ok:false,status:401,json:async()=>({error:"expired"})});
+  calls[5].resolve(ok({v:4}));
+  await assert.rejects(stale,/expired/);assert.deepEqual(await fresh,{v:4});assert.equal(unauthorized,0);
+});
+test("view projection ignores observation timestamp but not identity or actual status",()=>{
+  const gate=createPaintGate();
+  const node={name:"local",identity:"a",online:true,observed_at:1};
+  assert.equal(gate.changed("nodes",deviceProjection([node])),true);
+  assert.equal(gate.changed("nodes",deviceProjection([{...node,observed_at:2}])),false);
+  assert.equal(gate.changed("nodes",deviceProjection([{...node,online:false}])),true);
+  assert.equal(gate.changed("nodes",deviceProjection([{...node,identity:"b"}])),true);
+  gate.clear();assert.equal(gate.changed("nodes",deviceProjection([node])),true);
+  const epoch=createViewEpoch(),old=epoch.current();epoch.advance();assert.equal(epoch.valid(old),false);
+});
+test("event decoder preserves chunk boundaries and releases reader; rejects oversized complete frames",async()=>{
+  const encoder=new TextEncoder();
+  const raw=encoder.encode('event: console\ndata: {"文字":"好"}\n\ndata: {"x":1}\n\n');
+  const stream=new ReadableStream({start(c){for(let i=0;i<raw.length;i+=3)c.enqueue(raw.slice(i,i+3));c.close();}});
+  const out=[];for await(const frame of eventFrames(stream))out.push(frame);
+  assert.deepEqual(out,[{event:"console",data:'{"文字":"好"}'},{event:"message",data:'{"x":1}'}]);
+  assert.equal(stream.locked,false);
+  const large=new ReadableStream({start(c){c.enqueue(encoder.encode("data: 123456789\n\n"));c.close();}});
+  await assert.rejects(async()=>{for await(const _ of eventFrames(large,undefined,10)){}},/oversized/);
+  assert.equal(large.locked,false);
 });

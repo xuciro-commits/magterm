@@ -36,9 +36,10 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
-  await page.route("**/api/v1/update*", r => r.fulfill({
+  const health=await (await fetch(base+"/healthz")).json();
+  await page.route("**/api/v1/update**", r => r.fulfill({
     status: 200, contentType: "application/json",
-    body: JSON.stringify({ current: "1.1.1", latest: "1.1.1", state: "idle", can_apply: false }),
+    body: JSON.stringify({ current: health.version, latest: health.version, state: "idle", can_apply: false }),
   }));
 
   await page.goto(base);
@@ -143,9 +144,11 @@ try {
   await card.waitFor();
   const input=card.locator("input");
   await input.fill("preserved draft");
+  const originalInput=await input.elementHandle();
   await call("/workspaces",{name:"eventfixture2",root:ws});
   await page.waitForTimeout(4500);
   assert.equal(await input.inputValue(),"preserved draft");
+  assert.equal(await originalInput.evaluate(el=>el.isConnected),true,"human input element replaced");
   await card.getByRole("button",{name:"同意并发送"}).click();
   await card.waitFor({state:"hidden"});
   // The explicit answer can perform one GET of asks; there must be no
@@ -154,6 +157,53 @@ try {
   assert.equal(requestCounts.get("/api/v1/workspaces")||0,0,"workspace polling survived");
   assert.ok((requestCounts.get("/api/v1/human-asks")||0)<=1,"human ask polling survived");
   console.log("✔ O04 actual browser: real worker terminal state, human draft preserved, zero periodic jobs/workspace GETs");
+  // O11: freeze the real topology result except for observation timestamps.
+  // Repeated equivalent snapshots must preserve the actual device DOM.
+  const topology=await (await fetch(base+"/api/v1/topology",{headers:{Authorization:"Bearer "+admin}})).json();
+  const local=topology.devices.find(n=>n.name==="local");
+  assert.ok(local);
+  local.label="O11 device fixture";
+  let ticks=0;
+  await page.route("**/api/v1/topology",r=>{
+    const snap=structuredClone(topology);
+    for(const n of snap.devices)n.observed_at=Date.now()+ ++ticks;
+    return r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(snap)});
+  });
+  await page.locator('.nav[data-panel="workspaces"]').click();
+  await page.locator('[data-device="local"]').click();
+  const deviceCard=page.locator(".node-card").filter({hasText:"O11 device fixture"});
+  await deviceCard.waitFor();
+  await deviceCard.locator(".node-tel-btn:not([disabled])").waitFor();
+  const originalCard=await deviceCard.elementHandle();
+  for(let i=0;i<3;i++){
+    const response=page.waitForResponse(r=>r.url().endsWith("/api/v1/topology"));
+    await page.locator("#refresh-nodes-btn").click();await response;
+    await page.waitForTimeout(200);
+    assert.equal(await originalCard.evaluate(el=>el.isConnected),true,"unchanged topology replaced device DOM");
+  }
+  local.label="O11 changed device";
+  await page.locator("#refresh-nodes-btn").click();
+  await page.locator(".node-card-name",{hasText:"O11 changed device"}).waitFor();
+  assert.equal(await originalCard.evaluate(el=>el.isConnected),false,"actual topology change not rendered");
+  await page.unroute("**/api/v1/topology");
+  console.log("✔ O11 real browser: 3 equivalent topology refreshes preserve device DOM; changed label updates");
+  // Stream must resume from the last displayed byte after changing views.
+  await page.locator("#activity-nav").click();
+  if(await page.locator('#activity-tabs [data-panel=jobs]').isVisible())await page.locator('#activity-tabs [data-panel=jobs]').click();
+  await call("/tools/exec",{workspace:"eventfixture",command:"printf O11_STREAM_START; sleep 3; printf O11_STREAM_END",yield_ms:10,timeout_s:10});
+  const live=page.locator("#job-list .row",{hasText:"O11_STREAM_START"});
+  await live.waitFor();
+  const streamRequest=page.waitForRequest(r=>/\/jobs\/[^/]+\/events\?/.test(r.url()));
+  await live.click();
+  await streamRequest;
+  await page.waitForFunction(()=>document.querySelector("#output").textContent.includes("O11_STREAM_START"));
+  await page.locator('.nav[data-panel="clients"]').click();
+  await page.waitForTimeout(3500);
+  await page.locator("#activity-nav").click();
+  if(await page.locator('#activity-tabs [data-panel=jobs]').isVisible())await page.locator('#activity-tabs [data-panel=jobs]').click();
+  await page.waitForFunction(()=>document.querySelector("#output").textContent.includes("O11_STREAM_END"));
+  assert.equal(await page.locator("#output").textContent(),"O11_STREAM_STARTO11_STREAM_END","view resume lost or duplicated bytes");
+  console.log("✔ O11 real browser: terminal view leave/resume preserves exact bytes");
   assert.deepEqual(errors, [], "unexpected browser JS errors: " + errors.join("; "));
   console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, nearby pairing controls, 0 JS errors)");
 } finally {

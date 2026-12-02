@@ -188,6 +188,7 @@ func (s Server) Handler() http.Handler {
 	mux.Handle("GET /style.css", static)
 	mux.Handle("GET /app.js", static)
 	mux.Handle("GET /kernel.js", static)
+	mux.Handle("GET /modules/", static)
 	mux.Handle("GET /favicon.svg", static)
 	mux.Handle("GET /icons/", static)
 	pluginrt.Mount(mux, s.Store, func(next http.HandlerFunc) http.HandlerFunc {

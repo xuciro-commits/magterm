@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -108,5 +109,5 @@ func (b *BrowserConsole) SetEnabled(enabled bool) (BrowserConsoleStatus, error) 
 }
 
 func browserAsset(path string) bool {
-	return path == "/" || path == "/index.html" || path == "/style.css" || path == "/app.js" || path == "/kernel.js" || path == "/favicon.svg" || len(path) >= 7 && path[:7] == "/icons/" || len(path) >= 9 && path[:9] == "/plugins/"
+	return path == "/" || path == "/index.html" || path == "/style.css" || path == "/app.js" || path == "/kernel.js" || strings.HasPrefix(path, "/modules/") || path == "/favicon.svg" || len(path) >= 7 && path[:7] == "/icons/" || len(path) >= 9 && path[:9] == "/plugins/"
 }
