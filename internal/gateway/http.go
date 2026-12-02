@@ -171,6 +171,7 @@ func (s Server) Handler() http.Handler {
 	s.registerRelayMesh(mux)
 	s.registerTopologyRoutes(mux)
 	s.registerMCPIngressRoutes(mux)
+	s.registerWallRoutes(mux)
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServer(http.FS(web))
 	mux.Handle("GET /{$}", static)
@@ -234,6 +235,7 @@ func (s Server) Handler() http.Handler {
 			"shell":           engine.UserShell(),
 			"allow_remote":    s.AllowRemote,
 			"scoped_mcp_port": scopedPort,
+			"wall_signboard":  BuildWallSignboard(s.Store, p),
 		})
 	}))
 
@@ -350,6 +352,7 @@ func (s Server) Handler() http.Handler {
 			Name      string               `json:"name"`
 			Workspace string               `json:"workspace"`
 			Grants    *engine.ClientGrants `json:"grants,omitempty"`
+			AutoGrant bool                 `json:"auto_grant,omitempty"`
 		}
 		if e := decode(w, r, &v); e != nil {
 			fail(w, e)
@@ -360,6 +363,9 @@ func (s Server) Handler() http.Handler {
 			grants = *v.Grants
 		}
 		t, e := s.Store.NewClientWithGrants(p, v.Name, v.Workspace, grants)
+		if e == nil && v.AutoGrant {
+			autoGrantDefaultCapabilities(s.Store, v.Name)
+		}
 		if e == nil && s.MCPIngress != nil {
 			s.MCPIngress.Reconcile()
 		}

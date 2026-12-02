@@ -23,9 +23,26 @@ type ProtocolStatus struct {
 	ToolsListedAt       int64  `json:"tools_listed_at,omitempty"`
 }
 
+func expectedCatalogHashForActor(s *engine.Store, actor string) string {
+	if s != nil && actor != "" && actor != "local-admin" {
+		if clients, err := s.Clients(engine.Admin); err == nil {
+			for _, c := range clients {
+				if c.Name == actor && !c.Revoked {
+					wall := BuildWallSignboard(s, engine.Principal{Name: c.Name, Workspace: c.Workspace, Grants: c.Grants})
+					if wall != "" {
+						return mcp.ToolCatalogHash(NewMCPWithWall(nil, nil, wall).Tools())
+					}
+					break
+				}
+			}
+		}
+	}
+	return ProtocolCatalogHash()
+}
+
 func protocolStatus(s *engine.Store, actor string) ProtocolStatus {
 	o := s.MCP.Get(actor)
-	v := ProtocolStatus{ProductVersion: engine.Version, ProtocolVersion: ProtocolVersion, ExpectedCatalogHash: ProtocolCatalogHash(), ObservedCatalogHash: o.CatalogHash, ToolsListedAt: o.ToolsListedAt, CatalogState: "unobserved"}
+	v := ProtocolStatus{ProductVersion: engine.Version, ProtocolVersion: ProtocolVersion, ExpectedCatalogHash: expectedCatalogHashForActor(s, actor), ObservedCatalogHash: o.CatalogHash, ToolsListedAt: o.ToolsListedAt, CatalogState: "unobserved"}
 	if o.CatalogHash != "" {
 		v.CatalogState = "bridge_mismatch"
 		if o.CatalogHash == v.ExpectedCatalogHash {

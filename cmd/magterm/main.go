@@ -592,7 +592,10 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		return e
 	}
 
-	go func() { _ = engine.LoginEnv() }()
+	go func() {
+		_ = engine.LoginEnv()
+		gateway.SyncHostWall(store, "")
+	}()
 
 	baseListenHost := listener.Addr().String()
 	if strings.HasPrefix(baseListenHost, "0.0.0.0:") || strings.HasPrefix(baseListenHost, "[::]:") {

@@ -867,11 +867,20 @@ func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, rea
 func NewMCP(d Dispatch) *mcp.Server { return NewMCPWithOptions(d, nil) }
 
 func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
+	return NewMCPWithWall(d, opts, "")
+}
+
+func NewMCPWithWall(d Dispatch, opts *mcp.ServerOptions, wallSignboard string) *mcp.Server {
 	if opts == nil {
 		opts = &mcp.ServerOptions{}
 	}
 	copyOpts := *opts
-	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + capabilityInstructions + "\n" + skillsInstructions + "\n" + mcpLibraryInstructions)
+	wallSignboard = strings.TrimSpace(wallSignboard)
+	extraInst := ""
+	if wallSignboard != "" {
+		extraInst = "\n" + wallSignboard
+	}
+	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + capabilityInstructions + "\n" + skillsInstructions + "\n" + mcpLibraryInstructions + extraInst)
 	if copyOpts.Capabilities == nil {
 		copyOpts.Capabilities = &mcp.ServerCapabilities{}
 	} else {
@@ -891,7 +900,11 @@ func NewMCPWithOptions(d Dispatch, opts *mcp.ServerOptions) *mcp.Server {
 	addPrimitive[SessionArgs](s, d, "session", "管理本机或远端节点的持久化交互式 PTY 会话(open / exec / resize / list / close)，默认 15s 自动让出。", false, false)
 	addPrimitive[IOArgs](s, d, "io", "按 cursor 续读任务或会话输出、写入 stdin/EOF，以及发送 SIGINT/SIGTERM/SIGKILL 等信号。", false, false)
 	addPrimitive[JobsArgs](s, d, "jobs", "列出活跃或近期的任务与持久会话状态。", true, false)
-	addPrimitive[NodesArgs](s, d, "nodes", "列出计算节点，或按需发现能力、MCP 与技能(action=discover | describe | mcp/list | mcp/tools | mcp/describe | skills/list | skills/get | skills/read)。", true, false)
+	nodesDesc := "列出计算节点，或按需发现能力、MCP 与技能(action=discover | describe | mcp/list | mcp/tools | mcp/describe | skills/list | skills/get | skills/read)。"
+	if wallSignboard != "" {
+		nodesDesc += " " + wallSignboard
+	}
+	addPrimitive[NodesArgs](s, d, "nodes", nodesDesc, true, false)
 	addSkillsExtension(s, d)
 	return s
 }

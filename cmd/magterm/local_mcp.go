@@ -55,9 +55,10 @@ func namedMCP(args []string) error {
 		return e
 	}
 	var me struct {
-		Name   string              `json:"name"`
-		Admin  bool                `json:"admin"`
-		Grants engine.ClientGrants `json:"grants"`
+		Name          string              `json:"name"`
+		Admin         bool                `json:"admin"`
+		Grants        engine.ClientGrants `json:"grants"`
+		WallSignboard string              `json:"wall_signboard"`
 	}
 	if e = json.Unmarshal(raw, &me); e != nil || me.Admin || me.Name != *name {
 		return errors.New("本地客户端授权不匹配")
@@ -107,7 +108,7 @@ func namedMCP(args []string) error {
 		default:
 		}
 	}()
-	srv := gateway.NewMCPWithOptions(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
+	srv := gateway.NewMCPWithWall(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
 		v, e := remote.Dispatch(ctx, name, raw)
 		if e != nil && isLocalUnavailable(u, e) {
 			hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
@@ -121,7 +122,7 @@ func namedMCP(args []string) error {
 			activate()
 		}
 		return v, e
-	}, gateway.ObservedMCPOptions(&mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }}, remote.ObserveMCP))
+	}, gateway.ObservedMCPOptions(&mcp.ServerOptions{InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) { activate() }}, remote.ObserveMCP), me.WallSignboard)
 	return gateway.ObserveMCP(srv, func(ctx context.Context, method string, failed bool) {
 		activate()
 		remote.ObserveMCP(ctx, method, failed)

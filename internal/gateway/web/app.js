@@ -2573,6 +2573,7 @@ function renderClients(clients) {
           await api("/clients", "POST", {
             name: pr.defaultId,
             workspace: chosenWs,
+            auto_grant: true,
             grants: { allow_pty: true, allow_remote_ingress: true, allowed_nodes: ["*"] }
           });
           expandedAgents.add(pr.defaultId);
@@ -2728,7 +2729,7 @@ $("client-form").onsubmit = async e => {
       allow_remote_ingress: $("new-grant-ingress").checked,
       allowed_nodes: collectCheckedNodes($("new-grant-nodes"))
     };
-    const payload = { name: $("client-name").value.trim(), workspace: $("client-workspace").value, grants };
+    const payload = { name: $("client-name").value.trim(), workspace: $("client-workspace").value, auto_grant: true, grants };
     if (provider === "chatgpt") {
       payload.tunnel_id = $("tunnel-id").value.trim();
       payload.runtime_key = $("runtime-key").value.trim();
@@ -3587,3 +3588,16 @@ window.addEventListener("keydown", e => {
     location.reload();
   }
 });
+
+if ($("wall-sync-btn")) {
+  $("wall-sync-btn").onclick = async () => {
+    const btn = $("wall-sync-btn");
+    btn.disabled = true;
+    try {
+      const res = await api("/wall/sync", "POST");
+      const m = (res.imported_mcps || []).length, s = (res.imported_skills || []).length;
+      toast(m || s ? `已新收编 ${m} 个 MCP 与 ${s} 个技能上墙` : `本机墙面已是最新（共 ${res.total_mcps || 0} 个 MCP · ${res.total_skills || 0} 个技能）`);
+      window.magterm?.load(api, panel).catch(() => {});
+    } catch (e) { showError(e); } finally { btn.disabled = false; }
+  };
+}

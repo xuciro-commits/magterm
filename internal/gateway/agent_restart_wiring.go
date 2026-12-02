@@ -723,4 +723,5 @@ func autoGrantDefaultCapabilities(s *engine.Store, actor string) {
 	}
 	_, _ = s.DB.Exec(`INSERT INTO capability_bindings(capability,node,enabled,state,version,checked_at) VALUES('cua-driver','local',1,'unknown','',0) ON CONFLICT(capability,node) DO UPDATE SET enabled=1`)
 	_, _ = s.DB.Exec(`INSERT INTO capability_grants(actor,capability,node,enabled) VALUES(?,'cua-driver','local',1) ON CONFLICT(actor,capability,node) DO UPDATE SET enabled=1`, actor)
+	GrantAllWallItems(s, actor)
 }
