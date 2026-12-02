@@ -3,9 +3,13 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +73,10 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 		v := ctrlStore.ProbeOneNode(pctx, n)
 		pcancel()
 		if v.Online {
+			if v.Path.Transport != "direct" {
+				t.Fatalf("native did not choose direct: %+v", v.Path)
+			}
+			t.Logf("native path: %+v", v.Path)
 			break
 		}
 		if time.Now().After(deadline) {
@@ -82,6 +90,8 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	if err != nil || rep.IsError || !strings.Contains(rep.Text, "hello-e2ee-home") {
 		t.Fatalf("exec over relay failed: rep=%+v err=%v", rep, err)
 	}
+
+	assertSwitchNoReplay(t, ctx, ctrlStore, n)
 
 	// Revoke by deleting node -> triggers immediate revoke signal to endpoint
 	if err := ctrlStore.DeleteNode(engine.Admin, "home-mac"); err != nil {
@@ -151,6 +161,10 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 				v := ctrlStore.ProbeOneNode(pctx, n)
 				pcancel()
 				if v.Online {
+					if v.Path.Transport != "direct" {
+						t.Fatalf("script did not choose direct: %+v", v.Path)
+					}
+					t.Logf("%s path: %+v", tc.name, v.Path)
 					break
 				}
 				if time.Now().After(deadline) {
@@ -164,6 +178,8 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 			if err != nil || rep.IsError || !strings.Contains(rep.Text, "zero-bin-ok") {
 				t.Fatalf("%s exec failed: rep=%+v err=%v", tc.name, rep, err)
 			}
+
+			assertSwitchNoReplay(t, ctx, ctrlStore, n)
 
 			// 2. Persistent Session (real PTY in Python, stateful shell in Node)
 			sOpen, err := Local(ctrlStore, engine.Admin)(ctx, "session", json.RawMessage(`{"node":"`+tc.name+`","action":"open"}`))
@@ -192,4 +208,65 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 			}
 		})
 	}
+}
+
+type dropResponse struct{ http.RoundTripper }
+
+func (d dropResponse) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, e := d.RoundTripper.RoundTrip(r)
+	if e != nil {
+		return nil, e
+	}
+	_, e = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if e != nil {
+		return nil, e
+	}
+	return nil, io.ErrUnexpectedEOF
+}
+func assertSwitchNoReplay(t *testing.T, ctx context.Context, s *engine.Store, n engine.Node) {
+	t.Helper()
+	marker := filepath.Join(t.TempDir(), "once")
+	base, tok, e := s.ResolveNodeEndpoint(n.Name)
+	if e != nil {
+		t.Fatal(e)
+	}
+	remote := NewRemote(base, tok)
+	remote.HTTP = s.NodeHTTPClient(n, 5*time.Second)
+	remote.HTTP.Transport = dropResponse{remote.HTTP.Transport}
+	raw, _ := json.Marshal(map[string]any{"workspace": "remote", "command": "printf x >> " + strconvQuote(marker), "request_id": "route-switch-once"})
+	_, e = remote.Dispatch(ctx, "exec", raw)
+	if engine.ErrorEffect(e) != engine.EffectUnknown {
+		t.Fatalf("lost reply effect=%s err=%v", engine.ErrorEffect(e), e)
+	}
+	b, e := os.ReadFile(marker)
+	if e != nil || string(b) != "x" {
+		t.Fatalf("first delivery %q %v", b, e)
+	}
+	path := s.Paths.Path(n.URL, n.SSHConfig, n.SSHIdentity)
+	key, e := s.FabricKey()
+	if e != nil {
+		t.Fatal(e)
+	}
+	var id relay.Identity
+	if strings.HasPrefix(n.SSHIdentity, "fp_") {
+		id, e = s.ControllerTLS()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	// Force the second request through the existing opaque bridge.
+	remote.HTTP = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		c, _, e := relay.DialAgentE2EEWithTLS(ctx, n.URL, key, id, n.SSHConfig, n.SSHIdentity)
+		return c, e
+	}}}
+	rep, e := remote.Dispatch(ctx, "exec", raw)
+	if e != nil || rep.IsError {
+		t.Fatalf("reconnect retry failed: %+v %v", rep, e)
+	}
+	b, e = os.ReadFile(marker)
+	if e != nil || string(b) != "x" {
+		t.Fatalf("side effect replayed %q %v", b, e)
+	}
+	t.Logf("%s: lost reply (%s), retry on relay, exactly one write", n.Name, path.Transport)
 }

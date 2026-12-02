@@ -71,6 +71,8 @@ func dialUpgradeWithHeaders(ctx context.Context, relayURL, subPath, upgradeProto
 		return nil, err
 	}
 
+	stop := context.AfterFunc(ctx, func() { rawConn.Close() })
+	defer stop()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = rawConn.SetDeadline(deadline)
 	}

@@ -1,5 +1,5 @@
 const net=require("node:net"),tls=require("node:tls"),stream=require("node:stream"),crypto=require("node:crypto"),cp=require("node:child_process"),os=require("node:os");
-const CFG=JSON.parse(process.env.MT_CFG),JOBS=new Map(),HOME=os.homedir()||"/tmp",SH=process.env.SHELL||"/bin/sh";
+const CFG=JSON.parse(process.env.MT_CFG),JOBS=new Map(),REQUESTS=new Map(),HOME=os.homedir()||"/tmp",SH=process.env.SHELL||"/bin/sh";
 function dialUpgrade(uStr,path,proto,hdrs){
  return new Promise((res,rej)=>{
   const u=new URL(uStr.split("#")[0]),isTls=u.protocol==="https:"||u.protocol==="wss:",port=Number(u.port)||(isTls?443:80);
@@ -15,6 +15,21 @@ function dialUpgrade(uStr,path,proto,hdrs){
   });
  });
 }
+function startOnce(a,pers){
+ const raw=a.request_id||"";
+ if(typeof raw!=="string"||Buffer.byteLength(raw)>128||Array.from(raw).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))throw Object.assign(Error("invalid request_id"),{effect:"none"});
+ const rid=raw.trim();
+ if(!rid)return startJob(a,pers);
+ if(REQUESTS.has(rid)){
+  const j=REQUESTS.get(rid);
+  if(!j)throw Object.assign(Error("previous launch result unknown; inspect jobs before retrying"),{effect:"unknown"});
+  return j;
+ }
+ REQUESTS.set(rid,null);
+ const j=startJob(a,pers);
+ REQUESTS.set(rid,j);
+ return j;
+}
 function startJob(a,pers){
  const id=crypto.randomBytes(12).toString("hex"),cwd=(a.cwd||HOME).replace(/^~(?=\/|$)/,HOME);
  const argv=a.argv||(a.command?[SH,"-lc",a.command]:[SH]);
@@ -23,7 +38,9 @@ function startJob(a,pers){
  const notify=()=>{for(const w of j.waiters.splice(0))w();};
  p.stdout.on("data",d=>{j.buf=Buffer.concat([j.buf,d]);notify();});
  p.stderr.on("data",d=>{j.buf=Buffer.concat([j.buf,d]);notify();});
- p.on("close",c=>{j.code=c??0;j.state=j.code===0?"succeeded":"failed";notify();});
+ p.on("error",e=>{j.error=e.message;j.effect=p.pid?"unknown":"none";j.state="failed";notify();});
+ p.stdin.on("error",()=>{});
+ p.on("close",c=>{j.code=c;j.state=c===0&&!j.error?"succeeded":"failed";if(j.state==="failed"&&!j.effect)j.effect="unknown";notify();});
  if(a.stdin)p.stdin.write(a.stdin);
  if(a.stdin_base64)p.stdin.write(Buffer.from(a.stdin_base64,"base64"));
  if(!pers&&!a.keep_stdin)p.stdin.end();
@@ -37,22 +54,22 @@ async function waitJob(j,cur,ms,settle=0){
 }
 async function handleTool(t,a){
  if(t==="exec"){
-  const j=startJob(a,false),ms=Math.min(Number(a.yield_ms||a.wait_ms||15000),20000);
+  const j=startOnce(a,false),ms=Math.min(Number(a.yield_ms||a.wait_ms||15000),20000);
   if(j.state==="running")await new Promise(r=>{const tm=setTimeout(r,ms);const chk=()=>{if(j.state!=="running"){clearTimeout(tm);r();}else j.waiters.push(chk);};j.waiters.push(chk);});
   const out=j.buf.subarray(0,524288).toString("utf8");
-  return j.state==="running"?{text:"state=running job="+j.id+" next_cursor="+j.buf.length+"\n"+out}:{text:"exit="+j.code+" job="+j.id+"\n"+out,is_error:j.code!==0};
+  return j.state==="running"?{text:"state=running job="+j.id+" next_cursor="+j.buf.length+"\n"+out}:{text:"exit="+j.code+" job="+j.id+"\n"+out,is_error:j.state!=="succeeded",...(j.state==="failed"?{effect:j.effect||"unknown"}:{})};
  }
  if(t==="session"){
   const act=a.action||"open";
-  if(act==="open"){const j=startJob(a,true);return{text:"session="+j.id+" state="+j.state};}
+  if(act==="open"){const j=startOnce(a,true);return{text:"session="+j.id+" state="+j.state};}
   if(act==="list")return{text:[...JOBS.values()].filter(x=>x.persistent&&x.state==="running").map(x=>"session="+x.id+" state="+x.state).join("\n")||"no active sessions"};
-  const j=JOBS.get(a.id||"");if(!j)return{text:"session not found",is_error:true};
+  const j=JOBS.get(a.id||"");if(!j)return{text:"session not found",is_error:true,effect:"none"};
   if(act==="close"){try{process.kill(-j.proc.pid,"SIGTERM");}catch{}return{text:"session="+j.id+" closed"};}
   if(act==="exec"){const cur=j.buf.length;j.proc.stdin.write((a.command||"")+"\n");const[,,ch,nxt]=await waitJob(j,cur,Number(a.yield_ms||1500),60);return{text:"session="+j.id+" next_cursor="+nxt+"\n"+ch.toString("utf8")};}
   return{text:"session="+j.id+" ok"};
  }
  if(t==="io"){
-  const j=JOBS.get(a.id||"");if(!j)return{text:"job not found",is_error:true};
+  const j=JOBS.get(a.id||"");if(!j)return{text:"job not found",is_error:true,effect:"none"};
   if(a.signal){try{process.kill(-j.proc.pid,a.signal);}catch{}}
   if(a.stdin)j.proc.stdin.write(a.stdin);
   if(a.eof)j.proc.stdin.end();
@@ -66,7 +83,12 @@ function serveStream(sid){
   const dup=new stream.Duplex({read(){},write(c,e,cb){raw.write(c,e,cb);},final(cb){raw.end(cb);},destroy(err,cb){raw.destroy(err);cb(err);}});
   if(rest&&rest.length)dup.push(rest);
   raw.on("data",d=>dup.push(d));raw.on("end",()=>dup.push(null));raw.on("error",e=>dup.destroy(e));
-  const ss=new tls.TLSSocket(dup,{isServer:true,cert:CFG.ec,key:CFG.ek,ca:[CFG.cp],requestCert:true,rejectUnauthorized:true});
+  const ss=new tls.TLSSocket(dup,{isServer:true,...TLS_OPTIONS});
+  serveHTTP(ss);
+ }).catch(()=>{});
+}
+const TLS_OPTIONS={cert:CFG.ec,key:CFG.ek,ca:[CFG.cp],requestCert:true,rejectUnauthorized:true};
+function serveHTTP(ss){
   ss.on("error",()=>ss.destroy());
   let b=Buffer.alloc(0),handled=false,authed=false;
   ss.on("data",async c=>{
@@ -85,19 +107,47 @@ function serveStream(sid){
    let out={status:"ok"};
    if(p==="/api/v1/runtime")out={hostname:os.hostname(),os:process.platform,arch:process.arch,cpus:os.cpus().length,shell:SH,version:"node-agent",max_active:32};
    else if(p==="/api/v1/workspaces")out=[{name:"remote",root:HOME}];
-   else if(p.startsWith("/api/v1/tools/"))out=await handleTool(p.split("/").pop(),JSON.parse(body||"{}"));
+   else if(p.startsWith("/api/v1/tools/")){
+    let args;
+    try{args=JSON.parse(body||"{}");}catch(e){out={text:"invalid request",is_error:true,effect:"none"};}
+    if(args!==undefined)try{out=await handleTool(p.split("/").pop(),args);}catch(e){out={text:String(e.message),is_error:true,effect:e.effect||"unknown"};}
+   }
    const pl=Buffer.from(JSON.stringify(out));
    ss.end("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+pl.length+"\r\n\r\n"+pl);
   });
- }).catch(()=>{});
 }
+async function directListener(){
+ const sockets=new Set();
+ const server=tls.createServer({...TLS_OPTIONS,handshakeTimeout:3000},ss=>serveHTTP(ss));
+ server.on("connection",s=>{
+  if(sockets.size>=32){s.destroy();return;}
+  sockets.add(s);s.on("close",()=>sockets.delete(s));
+ });
+ server.on("tlsClientError",(_,s)=>s.destroy());
+ const stop=()=>{server.close();for(const s of sockets)s.destroy();};
+ try{
+  await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,"0.0.0.0",ok);});
+  const port=server.address().port;
+  const privateIP=a=>{const p=a.split(".").map(Number);return p[0]===10||p[0]===192&&p[1]===168||p[0]===172&&p[1]>=16&&p[1]<=31||p[0]===100&&p[1]>=64&&p[1]<=127;};
+  const addresses=[...new Set(Object.values(os.networkInterfaces()).flat().filter(a=>a&&a.family==="IPv4"&&!a.internal&&privateIP(a.address)).map(a=>a.address+":"+port))].sort().slice(0,16);
+  if(!addresses.length){stop();return {stop:()=>{}};}
+  const payload="mt-direct-v1\n"+CFG.id+"\n"+addresses.join("\n");
+  const candidates={addresses,cert:new crypto.X509Certificate(CFG.ec).raw.toString("base64"),signature:crypto.sign("sha256",Buffer.from(payload),CFG.ek).toString("hex")};
+  return {candidates,stop};
+ }catch{stop();return {stop:()=>{}};}
+}
+
 (async()=>{
  while(true){
+  let direct;
   try{
    const compat=Boolean(CFG.ep);
    const[s,rest]=await dialUpgrade(CFG.gw,"/v2/agent",compat?"magpiper-agent":"magterm-agent",{});
+   direct=await directListener();
+   s.setTimeout(65000,()=>s.destroy());
    let buf=rest.toString(),stage=compat?1:0;
-   if(compat)s.write(JSON.stringify({node_id:CFG.id,name:CFG.n,hostname:os.hostname(),os:process.platform,arch:process.arch,ep_pub:CFG.ep,ticket:CFG.t,proof_sig:CFG.k})+"\n");
+   const reg={node_id:CFG.id,name:CFG.n,hostname:os.hostname(),os:process.platform,arch:process.arch,ep_pub:CFG.ep,ticket:CFG.t,proof_sig:CFG.k,candidates:direct.candidates};
+   if(compat)s.write(JSON.stringify(reg)+"\n");
    const hb=setInterval(()=>{try{s.write('{"type":"ping"}\n');}catch{}},20000);
    await new Promise((res)=>{
     const proc=()=>{
@@ -105,7 +155,7 @@ function serveStream(sid){
      while((idx=buf.indexOf("\n"))>=0){
       const ln=buf.slice(0,idx);buf=buf.slice(idx+1);if(!ln.trim())continue;
       const m=JSON.parse(ln);
-      if(stage===0){stage=1;s.write(JSON.stringify({node_id:CFG.id,name:CFG.n,hostname:os.hostname(),os:process.platform,arch:process.arch,ticket:CFG.t,proof_sig:CFG.k})+"\n");}
+      if(stage===0){stage=1;s.write(JSON.stringify(reg)+"\n");}
       else if(stage===1){if(m.error)process.exit(1);stage=2;}
       else if(m.type==="revoke"){clearInterval(hb);s.destroy();process.exit(0);}
       else if(m.type==="open_stream")serveStream(m.stream_id);
@@ -114,7 +164,7 @@ function serveStream(sid){
     proc();s.on("data",d=>{buf+=d.toString();proc();});s.on("close",res);s.on("error",res);
    });
    clearInterval(hb);
-  }catch{}
+  }catch{}finally{direct?.stop();}
   await new Promise(r=>setTimeout(r,2000));
  }
 })();

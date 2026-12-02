@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"magterm/internal/relay"
+	"net/http/httptrace"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +18,7 @@ import (
 
 type ToolReply struct {
 	Text       string              `json:"text"`
+	Effect     engine.Effect       `json:"effect,omitempty"`
 	IsError    bool                `json:"is_error,omitempty"`
 	Contents   []ReplyContent      `json:"contents,omitempty"`
 	Structured map[string]any      `json:"structured,omitempty"`
@@ -325,6 +328,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 				lines = append(lines, fmt.Sprintf("node=%s%s state=%s conn=%s latency=%dms mode=%s %s workspaces=[%s]",
 					v.Name, lbl, st, conn, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
+				if v.Path.Transport != "" {
+					lines[len(lines)-1] += fmt.Sprintf(" transport=%s connect_ms=%d fallback=%q", v.Path.Transport, v.Path.ConnectMs, v.Path.Fallback)
+				}
 			}
 			if len(lines) == 0 {
 				return ToolReply{Text: "no authorized nodes"}, nil
@@ -346,7 +352,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 
 		targetNode, cleanedRaw := stripNodeField(raw)
 		if !p.AllowsNode(targetNode) {
-			return ToolReply{}, engine.ErrDenied
+			return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 		}
 		if name == "exec" {
 			var v ExecArgs
@@ -383,13 +389,21 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if !n.IsNativeSSH() {
 				base, tok, rErr := s.ResolveNodeEndpoint(targetNode)
 				if rErr != nil {
-					return ToolReply{}, rErr
+					return ToolReply{}, engine.WithEffect(rErr, engine.EffectNone)
 				}
 				if traceID != 0 {
 					s.Routes.Route(traceID)
 				}
 				remote := NewRemote(base, tok)
 				remote.HTTP = s.NodeHTTPClient(n, 35*time.Second)
+				defer remote.HTTP.CloseIdleConnections()
+				if traceID != 0 {
+					ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+						if c, ok := i.Conn.(interface{ PathInfo() relay.PathInfo }); ok && c.PathInfo().Transport == "relay" {
+							s.Routes.Route(traceID, "中继")
+						}
+					}})
+				}
 				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {
 					return ToolReply{}, dErr
@@ -403,6 +417,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			s.Routes.Route(traceID)
 		}
 		raw = cleanedRaw
+		effect := engine.EffectNone
+		defer func() { retErr = engine.WithEffect(retErr, effect) }()
 
 		switch name {
 		case "exec":
@@ -448,12 +464,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
+			effect = engine.EffectUnknown
 			waitMs := 0
 			if !v.Background {
 				waitMs = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
 			}
 			if waitMs > 0 && j.Active() {
-				j, _ = s.Wait(ctx, p, j.ID, waitMs)
+				if waited, e := s.Wait(ctx, p, j.ID, waitMs); e == nil {
+					j = waited
+				} else {
+					return ToolReply{}, e
+				}
 			}
 			j, sl, err := s.ReadJobStream(p, j.ID, 0, 256<<10, "all")
 			if err != nil {
@@ -500,7 +521,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			txt = attachNodeHeader(txt, j.Node)
 			failed := !j.Active() && j.State != "succeeded"
-			return ToolReply{Text: txt, IsError: failed}, nil
+			return ToolReply{Text: txt, IsError: failed, Effect: j.Effect}, nil
 
 		case "session":
 			var v SessionArgs
@@ -544,7 +565,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if err != nil {
 					return ToolReply{}, err
 				}
-				if v.Command != "" && !reused {
+				effect = engine.EffectUnknown
+				if v.Command != "" && !reused && j.Active() {
 					waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
 					if waitMs == 0 {
 						waitMs = 1
@@ -568,7 +590,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if strings.TrimSpace(body) != "" {
 					hdr += "\n" + body
 				}
-				return ToolReply{Text: attachNodeHeader(hdr, j.Node)}, nil
+				return ToolReply{Text: attachNodeHeader(hdr, j.Node), Effect: j.Effect, IsError: !j.Active() && j.State != "succeeded"}, nil
 
 			case "exec":
 				if v.ID == "" || v.Command == "" {
@@ -670,6 +692,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 				wroteOrSignaled = true
+				effect = engine.EffectUnknown
 			}
 			if v.Signal != "" {
 				if v.Cursor == nil && preCursor == nil {
@@ -681,6 +704,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 				wroteOrSignaled = true
+				effect = engine.EffectUnknown
 			}
 
 			cursor := int64(-1)
@@ -737,7 +761,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if body != "" {
 				hdr += "\n" + body
 			}
-			return ToolReply{Text: attachNodeHeader(hdr, j.Node)}, nil
+			return ToolReply{Text: attachNodeHeader(hdr, j.Node), Effect: j.Effect}, nil
 
 		case "jobs":
 			var v JobsArgs
@@ -799,6 +823,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 				ln := fmt.Sprintf("id=%s kind=%s state=%s exit=%s pid=%d elapsed=%s cwd=%s cmd=%q",
 					j.ID, kind, j.State, exitStr, j.PID, formatElapsed(end-j.Created), j.Cwd, cmdDesc)
+				if j.Effect != "" {
+					ln += " effect=" + string(j.Effect)
+				}
 				lines = append(lines, attachNodeHeader(ln, j.Node))
 				if len(lines) >= limit {
 					break
@@ -830,7 +857,7 @@ func buildSessionExecReply(j engine.Job, sl engine.StreamSlice, elapsedMs int64)
 		hdr = fmt.Sprintf("state=running mode=%s pid=%d elapsed=%s next_cursor=%d cwd=%s session=%s",
 			j.Mode, j.PID, formatElapsed(elapsedMs), sl.NextCursor, j.Cwd, j.ID)
 	} else {
-		code := 0
+		code := -1
 		if j.ExitCode != nil {
 			code = *j.ExitCode
 		}
@@ -841,7 +868,11 @@ func buildSessionExecReply(j engine.Job, sl engine.StreamSlice, elapsedMs int64)
 	if body != "" {
 		hdr += "\n" + body
 	}
-	return ToolReply{Text: hdr, IsError: isErr}
+	ef := j.Effect
+	if isErr && ef == "" {
+		ef = engine.EffectUnknown
+	}
+	return ToolReply{Text: hdr, IsError: isErr, Effect: ef}
 }
 
 func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly bool, confirmBeforeExec bool) {
@@ -858,6 +889,9 @@ func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, rea
 		}
 		rep, err := d(ctx, name, raw)
 		if err != nil {
+			if ef := engine.ErrorEffect(err); ef != "" {
+				return (ToolReply{Text: err.Error(), IsError: true, Effect: ef}).MCPResult(), nil, nil
+			}
 			return nil, nil, err
 		}
 		return rep.MCPResult(), nil, nil

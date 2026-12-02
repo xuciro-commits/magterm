@@ -735,23 +735,17 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 		return cmd, slave, nil
 	}
 
-	var reconnectSlave *os.File
-	if n.Mode == "reliable_ssh" && j.Persistent {
-		if dupFd, dErr := syscall.Dup(int(ptySlave.Fd())); dErr == nil {
-			syscall.CloseOnExec(dupFd)
-			reconnectSlave = os.NewFile(uintptr(dupFd), "pty-slave-dup")
-		}
+	ok, markErr := s.markDispatched(id)
+	if markErr != nil {
+		return markErr
 	}
-	defer func() {
-		if reconnectSlave != nil {
-			_ = reconnectSlave.Close()
-		}
-	}()
-
+	if !ok {
+		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+	}
 	cmd, usedSlave, err := spawnSSH(j.Spec.Cwd)
 	if err != nil {
 		s.Mux.setState(n.Name, ConnStateOffline, err.Error())
-		return s.finish(id, "failed", nil, "", "启动远端 SSH PTY 失败："+err.Error(), false)
+		return s.finishBeforeStart(id, "failed", "启动远端 SSH PTY 失败："+err.Error())
 	}
 	_ = usedSlave.Close()
 	curCmdMu.Lock()
@@ -775,7 +769,7 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 	if nr, _ := res.RowsAffected(); nr != 1 {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
-		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
 	}
 	s.Mux.setState(n.Name, ConnStateReady, "")
 
@@ -818,45 +812,9 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 			if cmd.ProcessState != nil {
 				exitCode = cmd.ProcessState.ExitCode()
 			}
-			if n.Mode == "reliable_ssh" && j.Persistent && exitCode == 255 && !userStopped.Load() && reconnectSlave != nil {
-				curJob, jErr := s.Job(Admin, id)
-				if jErr == nil && !curJob.CancelRequested && curJob.State == "running" {
-					s.Mux.DropMux(n)
-					s.Mux.setState(n.Name, ConnStateReconnecting, "SSH 终端链路闪断，正在自动恢复会话")
-					reconnected := false
-					for attempt := range 15 {
-						time.Sleep(time.Duration(min(150*(attempt+1), 1000)) * time.Millisecond)
-						cj, ce := s.Job(Admin, id)
-						if ce != nil || cj.CancelRequested || userStopped.Load() {
-							break
-						}
-						dupFd, dErr := syscall.Dup(int(reconnectSlave.Fd()))
-						if dErr != nil {
-							break
-						}
-						syscall.CloseOnExec(dupFd)
-						ptySlave = os.NewFile(uintptr(dupFd), "pty-slave-reconn")
-						nextCmd, nextSlave, sErr := spawnSSH(cj.Cwd)
-						if sErr == nil {
-							_ = nextSlave.Close()
-							curCmdMu.Lock()
-							curCmd = nextCmd
-							cmd = nextCmd
-							curCmdMu.Unlock()
-							s.Mux.registerActiveSSH(id, nextCmd.Process.Pid)
-							s.Mux.setState(n.Name, ConnStateReady, "")
-							reconnected = true
-							break
-						}
-					}
-					if reconnected {
-						continue
-					}
-				}
-			}
-			if reconnectSlave != nil {
-				_ = reconnectSlave.Close()
-				reconnectSlave = nil
+			if exitCode == 255 && !userStopped.Load() {
+				s.Mux.DropMux(n)
+				s.Mux.setState(n.Name, ConnStateOffline, "SSH PTY 中断，原会话结果未知；不会自动重建或重放输入")
 			}
 			_ = ptyMaster.Close()
 			ioWG.Wait()
@@ -1047,8 +1005,15 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 		defer ctrlSrv.Close()
 	}
 
+	ok, markErr := s.markDispatched(id)
+	if markErr != nil {
+		return markErr
+	}
+	if !ok {
+		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+	}
 	if err := cmd.Start(); err != nil {
-		return s.finish(id, "failed", nil, "", "启动 SSH 命令失败："+err.Error(), false)
+		return s.finishBeforeStart(id, "failed", "启动 SSH 命令失败："+err.Error())
 	}
 	s.Mux.registerActiveSSH(id, cmd.Process.Pid)
 	defer s.Mux.registerActiveSSH(id, 0)
@@ -1068,7 +1033,7 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 	if nr, _ := res.RowsAffected(); nr != 1 {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
-		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
 	}
 	s.Mux.setState(n.Name, ConnStateReady, "")
 
@@ -1183,7 +1148,7 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	var boot strings.Builder
 	boot.WriteString("set -e\n")
 	boot.WriteString("d=" + remDirExpr + "\n")
-	boot.WriteString("mkdir -p \"$d\" && chmod 700 \"$d\"\n")
+	boot.WriteString("mkdir -p \"$HOME/.cache/magterm-remote\"; mkdir \"$d\" || { echo 'MT_ALREADY: remote job exists; inspect before retry'; exit 125; }; chmod 700 \"$d\"\n")
 	boot.WriteString(": > \"$d/out\"; : > \"$d/err\"\n")
 	boot.WriteString("(" + buildRemoteCdSnippet(n.DefaultCwd, j.Spec.Cwd) + " && pwd -P > \"$d/cwd\") || { rm -rf \"$d\"; echo 'MT_ERR:工作目录不存在'; exit 126; }\n")
 	if hasSudoPass {
@@ -1228,12 +1193,24 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	} else if hasStaticStdin {
 		lCmd.Stdin = bytes.NewReader(initStdin)
 	}
+	ok, markErr := s.markDispatched(id)
+	if markErr != nil {
+		launchCancel()
+		return markErr
+	}
+	if !ok {
+		launchCancel()
+		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+	}
 	launchOut, launchErr := lCmd.CombinedOutput()
 	launchCancel()
 	if launchErr != nil {
+		if lCmd.Process == nil {
+			return s.finishBeforeStart(id, "failed", launchErr.Error())
+		}
 		outStr := strings.TrimSpace(string(launchOut))
 		if idx := strings.Index(outStr, "MT_ERR:"); idx >= 0 {
-			return s.finish(id, "failed", nil, "", outStr[idx+7:], false)
+			return s.finishBeforeStart(id, "failed", outStr[idx+7:])
 		}
 		return s.finish(id, "failed", nil, "", "启动 Reliable SSH 远端守护任务失败："+launchErr.Error(), false)
 	}
@@ -1353,7 +1330,7 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 	if nr, _ := res.RowsAffected(); nr != 1 {
 		killRemoteJob("KILL")
 		_ = runRemoteControl("rm -rf "+remDirExpr, nil)
-		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
 	}
 	s.Mux.setState(n.Name, ConnStateReady, "")
 

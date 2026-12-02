@@ -21,19 +21,20 @@ import (
 // AgentRegistration is the public routing metadata announced by an outbound
 // Endpoint over its persistent /v2/agent control channel.
 type AgentRegistration struct {
-	NodeID      string `json:"node_id"`
-	Name        string `json:"name"`
-	Hostname    string `json:"hostname"`
-	OS          string `json:"os"`
-	Arch        string `json:"arch"`
-	Mode        string `json:"mode"` // "owned" | "assist" | "enroll"
-	EPPubHex    string `json:"ep_pub,omitempty"`
-	EPPubKeyID  string `json:"ep_pub_id,omitempty"` // "pk_<hex>" or "sfp_<hex>"
-	TLSCertFP   string `json:"tls_fp,omitempty"`    // optional "sfp_<64 hex>" for magpiper script runtime
-	Ticket      string `json:"ticket"`
-	ExpiresAt   int64  `json:"expires_at,omitempty"` // unix ms (0 = no lease expiry)
-	ConnectedAt int64  `json:"connected_at"`
-	ProofSig    string `json:"proof_sig"`
+	NodeID      string      `json:"node_id"`
+	Name        string      `json:"name"`
+	Hostname    string      `json:"hostname"`
+	OS          string      `json:"os"`
+	Arch        string      `json:"arch"`
+	Mode        string      `json:"mode"` // "owned" | "assist" | "enroll"
+	EPPubHex    string      `json:"ep_pub,omitempty"`
+	EPPubKeyID  string      `json:"ep_pub_id,omitempty"` // "pk_<hex>" or "sfp_<hex>"
+	TLSCertFP   string      `json:"tls_fp,omitempty"`    // optional "sfp_<64 hex>" for magpiper script runtime
+	Ticket      string      `json:"ticket"`
+	ExpiresAt   int64       `json:"expires_at,omitempty"` // unix ms (0 = no lease expiry)
+	ConnectedAt int64       `json:"connected_at"`
+	ProofSig    string      `json:"proof_sig"`
+	Candidates  *Candidates `json:"candidates,omitempty"`
 }
 
 type AgentControlMsg struct {
@@ -67,15 +68,16 @@ func (a *liveAgent) sendLocked(msg AgentControlMsg) error {
 
 // AgentView is returned to an authenticated Controller querying GET /v2/agents or /v2/agents-watch.
 type AgentView struct {
-	NodeID      string `json:"node_id"`
-	Name        string `json:"name"`
-	Hostname    string `json:"hostname"`
-	OS          string `json:"os"`
-	Arch        string `json:"arch"`
-	Mode        string `json:"mode"`
-	EPPubKeyID  string `json:"ep_pub_id"`
-	ExpiresAt   int64  `json:"expires_at,omitempty"`
-	ConnectedAt int64  `json:"connected_at"`
+	NodeID      string      `json:"node_id"`
+	Name        string      `json:"name"`
+	Hostname    string      `json:"hostname"`
+	OS          string      `json:"os"`
+	Arch        string      `json:"arch"`
+	Mode        string      `json:"mode"`
+	EPPubKeyID  string      `json:"ep_pub_id"`
+	ExpiresAt   int64       `json:"expires_at,omitempty"`
+	ConnectedAt int64       `json:"connected_at"`
+	Candidates  *Candidates `json:"candidates,omitempty"`
 }
 
 func headerAny(r *http.Request, suffix string) string {
@@ -242,6 +244,7 @@ func (h *Hub) listAgents(ctrlPub string) []AgentView {
 			EPPubKeyID:  ag.info.EPPubKeyID,
 			ExpiresAt:   ag.info.ExpiresAt,
 			ConnectedAt: ag.info.ConnectedAt,
+			Candidates:  ag.info.Candidates,
 		})
 	}
 	return out
@@ -748,8 +751,14 @@ func DialAgentE2EEWithTLS(ctx context.Context, gatewayURL string, ctrlKey Fabric
 	return DialAgentE2EEWithIdentity(ctx, gatewayURL, ctrlKey, ctrlTLS, nodeID, expectedEPPubID, rawConn)
 }
 
-func DialAgentE2EEWithIdentity(_ context.Context, _ string, ctrlKey FabricKey, ctrlID Identity, nodeID, expectedEPPubID string, rawConn net.Conn) (net.Conn, int64, error) {
+func DialAgentE2EEWithIdentity(ctx context.Context, _ string, ctrlKey FabricKey, ctrlID Identity, nodeID, expectedEPPubID string, rawConn net.Conn) (net.Conn, int64, error) {
 	t0 := time.Now()
+	stop := context.AfterFunc(ctx, func() { rawConn.Close() })
+	defer stop()
+	if err := ctx.Err(); err != nil {
+		rawConn.Close()
+		return nil, 0, err
+	}
 	if strings.HasPrefix(expectedEPPubID, "sfp_") {
 		_ = rawConn.SetDeadline(time.Now().Add(8 * time.Second))
 		e2eeConn, sErr := WrapScriptClientE2EE(rawConn, expectedEPPubID)
@@ -940,6 +949,13 @@ func runSingleAgentControlSession(
 	} else {
 		reg.ProofSig = hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte("mpagent-v1|"+ticket.CtrlPub+"|"+reg.NodeID+"|"+ticket.Sig)))
 	}
+	selfID, e := epKey.TLSIdentity("magterm-endpoint")
+	if e != nil {
+		return false, e
+	}
+	candidates, stopDirect := directListener(ctx, reg.NodeID, selfID, ctrlExpectedPin, serveStream)
+	defer stopDirect()
+	reg.Candidates = candidates
 	if e = enc.Encode(reg); e != nil {
 		return false, e
 	}
@@ -1089,25 +1105,29 @@ func RunUniversalAgent(
 				continue
 			}
 		}
+		candidates, stopDirect := directListener(ctx, nodeID, selfTLS, ctrlExpectedFP, serveStream)
 		reg := AgentRegistration{
-			NodeID:   nodeID,
-			Name:     displayName,
-			Hostname: hostname,
-			OS:       osName,
-			Arch:     archName,
-			Mode:     ticket.Mode,
-			EPPubHex: epPubHex,
-			Ticket:   encodedTicket,
-			ProofSig: proofOrTokenHex,
+			Candidates: candidates,
+			NodeID:     nodeID,
+			Name:       displayName,
+			Hostname:   hostname,
+			OS:         osName,
+			Arch:       archName,
+			Mode:       ticket.Mode,
+			EPPubHex:   epPubHex,
+			Ticket:     encodedTicket,
+			ProofSig:   proofOrTokenHex,
 		}
 		_ = enc.Encode(reg)
 		if !sc.Scan() {
+			stopDirect()
 			_ = conn.Close()
 			continue
 		}
 		_ = conn.SetDeadline(time.Time{})
 		var ack AgentControlMsg
 		if json.Unmarshal(sc.Bytes(), &ack) != nil || ack.Error != "" {
+			stopDirect()
 			_ = conn.Close()
 			if strings.Contains(ack.Error, "invalid") || strings.Contains(ack.Error, "expired") || strings.Contains(ack.Error, "revoked") {
 				if onRevoke != nil {
@@ -1183,6 +1203,7 @@ func RunUniversalAgent(
 			}
 		}
 		close(done)
+		stopDirect()
 		_ = conn.Close()
 		if revoked {
 			if onRevoke != nil {

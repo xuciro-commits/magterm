@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"magterm/internal/relay"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sort"
 	"strings"
@@ -190,7 +192,9 @@ func validRoutedArgs(args map[string]json.RawMessage) bool {
 	return true
 }
 
-func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principal, route, tool string, raw json.RawMessage, traceID uint64) (ToolReply, error) {
+func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principal, route, tool string, raw json.RawMessage, traceID uint64) (_ ToolReply, retErr error) {
+	effect := engine.EffectNone
+	defer func() { retErr = engine.WithEffect(retErr, effect) }()
 	parent, child, ok := splitDeviceRoute(route)
 	if !ok || !p.AllowsNode(route) {
 		return ToolReply{}, engine.ErrDenied
@@ -235,17 +239,18 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 		return ToolReply{}, err
 	}
 	if traceID != 0 {
-		var hops []string
-		if n.IsRelay() {
-			hops = append(hops, "中继")
-		}
-		hops = append(hops, parent)
-		s.Routes.Route(traceID, hops...)
+		s.Routes.Route(traceID, parent)
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+			if c, ok := i.Conn.(interface{ PathInfo() relay.PathInfo }); ok && c.PathInfo().Transport == "relay" {
+				s.Routes.Route(traceID, "中继", parent)
+			}
+		}})
 	}
 	data, err := rem.Request(ctx, http.MethodPost, "/api/v1/routed-tools/"+url.PathEscape(child)+"/"+tool, bytes.NewReader(payload))
 	if err != nil {
 		return ToolReply{}, err
 	}
+	effect = engine.EffectUnknown
 	var rep ToolReply
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -519,19 +524,19 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 	// Execute one-hop routed tools on a child node owned by this Gateway
 	mux.HandleFunc("POST /api/v1/routed-tools/{child}/{tool}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
-			fail(w, engine.ErrDenied)
+			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 			return
 		}
 		child, tool := r.PathValue("child"), r.PathValue("tool")
 		n, err := s.Store.Node(child)
 		if err != nil || n.IsGateway() {
-			fail(w, engine.ErrNotFound)
+			fail(w, engine.WithEffect(engine.ErrNotFound, engine.EffectNone))
 			return
 		}
 		switch tool {
 		case "exec", "session", "io", "jobs":
 		default:
-			fail(w, engine.ErrDenied)
+			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 			return
 		}
 		var args map[string]json.RawMessage
@@ -539,25 +544,25 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 			if err == nil {
 				err = errors.New("无效参数")
 			}
-			fail(w, err)
+			fail(w, engine.WithEffect(err, engine.EffectNone))
 			return
 		}
 		if !validRoutedArgs(args) {
-			fail(w, engine.ErrDenied)
+			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 			return
 		}
 		if n.IsNativeSSH() && (tool == "io" || tool == "session") {
 			var id string
 			if val := args["id"]; len(val) > 0 {
 				if json.Unmarshal(val, &id) != nil {
-					fail(w, engine.ErrDenied)
+					fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 					return
 				}
 			}
 			if id != "" {
 				j, jErr := s.Store.Job(p, id)
 				if jErr != nil || j.Node != child {
-					fail(w, engine.ErrDenied)
+					fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 					return
 				}
 			}

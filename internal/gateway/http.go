@@ -12,9 +12,11 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -68,7 +70,11 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, engine.ErrCapacity):
 		status = 429
 	}
-	write(w, status, map[string]string{"error": err.Error()})
+	v := map[string]string{"error": err.Error()}
+	if e := engine.ErrorEffect(err); e != "" {
+		v["effect"] = string(e)
+	}
+	write(w, status, v)
 }
 
 func decodeBytes(raw []byte, out any) error {
@@ -916,25 +922,39 @@ func NewRemote(base, token string) Remote {
 }
 
 func (r Remote) Request(ctx context.Context, method, path string, body io.Reader) (json.RawMessage, error) {
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
+	effect := func() engine.Effect {
+		if method == http.MethodGet || method == http.MethodHead || !connected.Load() {
+			return engine.EffectNone
+		}
+		return engine.EffectUnknown
+	}
 	req, e := http.NewRequestWithContext(ctx, method, r.Base+path, body)
 	if e != nil {
-		return nil, e
+		return nil, engine.WithEffect(e, engine.EffectNone)
 	}
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("Content-Type", "application/json")
+	// Never let a transport replay an application body after delivery.
+	req.GetBody = nil
 	resp, e := r.HTTP.Do(req)
 	if e != nil {
-		return nil, fmt.Errorf("服务不可用：%w", e)
+		return nil, engine.WithEffect(fmt.Errorf("服务不可用：%w", e), effect())
 	}
 	defer resp.Body.Close()
 	raw, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if e != nil {
-		return nil, e
+		return nil, engine.WithEffect(e, effect())
 	}
 	if resp.StatusCode/100 != 2 {
 		var v map[string]string
 		_ = json.Unmarshal(raw, &v)
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, v["error"])
+		ef := engine.Effect(v["effect"])
+		if ef != engine.EffectNone && ef != engine.EffectUnknown {
+			ef = effect()
+		}
+		return nil, engine.WithEffect(fmt.Errorf("HTTP %d: %s", resp.StatusCode, v["error"]), ef)
 	}
 	return raw, nil
 }
@@ -948,5 +968,5 @@ func (r Remote) Dispatch(ctx context.Context, name string, raw json.RawMessage) 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	e = dec.Decode(&v)
-	return v, e
+	return v, engine.WithEffect(e, engine.EffectUnknown)
 }

@@ -203,6 +203,7 @@ type Job struct {
 	PID             int    `json:"pid,omitempty"`
 	Cwd             string `json:"cwd,omitempty"`
 	State           string `json:"state"`
+	Effect          Effect `json:"effect,omitempty"`
 	ExitCode        *int   `json:"exit_code,omitempty"`
 	LastExit        *int   `json:"last_exit,omitempty"`
 	CmdSeq          int64  `json:"cmd_seq,omitempty"`
@@ -220,6 +221,7 @@ func (j Job) Active() bool { return j.State == "starting" || j.State == "running
 
 type Store struct {
 	Routes            RouteTrace
+	Paths             relay.PathDialer
 	MCP               MCPObservations
 	CapabilityRuntime capability.Runtime
 	MCPJobRuntime     MCPJobRuntime
@@ -368,6 +370,7 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "jobs", "rows INTEGER NOT NULL DEFAULT 36")
 	ensureColumn(db, "jobs", "node TEXT NOT NULL DEFAULT 'local'")
 	ensureColumn(db, "jobs", "request_id TEXT NOT NULL DEFAULT ''")
+	ensureColumn(db, "jobs", "effect TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_identity TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
@@ -766,7 +769,7 @@ func (s *Store) Revoke(p Principal, name string) error {
 	return s.RemoveLocalToken(name)
 }
 
-const jobCols = "id,node,request_id,actor,spec,mode,persistent,pid,cwd,state,exit_code,last_exit,cmd_seq,signal,cols,rows,error,created,updated,cancel_requested,truncated"
+const jobCols = "id,node,request_id,actor,spec,mode,persistent,pid,cwd,state,exit_code,last_exit,cmd_seq,signal,cols,rows,error,created,updated,cancel_requested,truncated,effect"
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var j Job
@@ -775,7 +778,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	err := row.Scan(
 		&j.ID, &j.Node, &j.RequestID, &j.Actor, &raw, &j.Mode, &j.Persistent, &j.PID, &j.Cwd,
 		&j.State, &code, &lastExit, &j.CmdSeq, &j.Signal, &j.Cols, &j.Rows,
-		&j.Error, &j.Created, &j.Updated, &j.CancelRequested, &j.Truncated,
+		&j.Error, &j.Created, &j.Updated, &j.CancelRequested, &j.Truncated, &j.Effect,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, ErrNotFound
@@ -790,6 +793,11 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	if lastExit.Valid {
 		n := int(lastExit.Int64)
 		j.LastExit = &n
+	}
+	if j.Active() || j.State == "succeeded" {
+		j.Effect = ""
+	} else if j.Effect != EffectNone {
+		j.Effect = EffectUnknown
 	}
 	err = json.Unmarshal([]byte(raw), &j.Spec)
 	if j.Node == "" {
@@ -927,7 +935,7 @@ func (s *Store) Cancel(p Principal, id string) (Job, error) {
 
 func (s *Store) Sweep() error {
 	now := time.Now().UnixMilli()
-	_, err := s.DB.Exec("UPDATE jobs SET state='lost',error='Supervisor heartbeat expired; process outcome unknown',updated=? WHERE state IN ('starting','running') AND updated<?", now, now-30000)
+	_, err := s.DB.Exec("UPDATE jobs SET state='lost',effect='unknown',error='Supervisor heartbeat expired; process outcome unknown',updated=? WHERE state IN ('starting','running') AND updated<?", now, now-30000)
 	if err != nil {
 		return err
 	}

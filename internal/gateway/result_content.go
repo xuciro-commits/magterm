@@ -35,7 +35,7 @@ func typedEncoding(s string) bool {
 	return false
 }
 func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encoding string) (ToolReply, error) {
-	rep := ToolReply{Text: header, IsError: !j.Active() && j.State != "succeeded"}
+	rep := ToolReply{Text: header, Effect: j.Effect, IsError: !j.Active() && j.State != "succeeded"}
 	if j.Persistent || j.Mode != "exec" {
 		return rep, errors.New("typed output requires a non-PTY exec job")
 	}
@@ -110,6 +110,18 @@ func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encod
 func (r ToolReply) MCPResult() *mcp.CallToolResult {
 	if r.Native != nil {
 		return r.Native
+	}
+	if r.Effect == engine.EffectNone || r.Effect == engine.EffectUnknown {
+		r.Text += "\neffect=" + string(r.Effect)
+		if r.Effect == engine.EffectUnknown {
+			r.Text += " — inspect jobs/io before retrying; do not replay blindly"
+		}
+		st := map[string]any{}
+		for k, v := range r.Structured {
+			st[k] = v
+		}
+		st["effect"] = string(r.Effect)
+		r.Structured = st
 	}
 	out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: r.Text}}, IsError: r.IsError, StructuredContent: r.Structured}
 	for _, c := range r.Contents {

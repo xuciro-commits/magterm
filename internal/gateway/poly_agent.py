@@ -1,7 +1,8 @@
-import base64,fcntl,hashlib,json,os,platform,pty,select,signal,socket,ssl,struct,subprocess,sys,tempfile,termios,threading,time,urllib.parse
+import base64,fcntl,hashlib,ipaddress,re,json,os,platform,pty,select,signal,socket,ssl,struct,subprocess,sys,tempfile,termios,threading,time,urllib.parse
 
 CFG=json.loads(CFG_JSON)
 JOBS,LOCK={},threading.Lock()
+REQUESTS,START_LOCK={},threading.Lock()
 HOME=os.path.expanduser("~") or "/tmp"
 SHELL=os.environ.get("SHELL") or "/bin/sh"
 
@@ -68,7 +69,8 @@ def start_job(args,persistent=False):
  if use_pty:
   m,sl=pty.openpty()
   set_winsz(m,args.get("rows") or 36,args.get("cols") or 120)
-  p=subprocess.Popen(argv,stdin=sl,stdout=sl,stderr=sl,cwd=cwd,env=env,start_new_session=True)
+  try: p=subprocess.Popen(argv,stdin=sl,stdout=sl,stderr=sl,cwd=cwd,env=env,start_new_session=True)
+  except OSError as e: os.close(sl); os.close(m); raise StartError(str(e),"none")
   os.close(sl); j.master=m; j.proc=p
   def rdr():
    while True:
@@ -80,7 +82,8 @@ def start_job(args,persistent=False):
    code=p.wait(); os.close(m); j.finish(code)
   threading.Thread(target=rdr,daemon=True).start()
  else:
-  p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,cwd=cwd,env=env,start_new_session=True)
+  try: p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,cwd=cwd,env=env,start_new_session=True)
+  except OSError as e: raise StartError(str(e),"none")
   j.proc=p
   inp=args.get("stdin")
   if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"])
@@ -96,6 +99,27 @@ def start_job(args,persistent=False):
   threading.Thread(target=rdr,daemon=True).start()
  with LOCK: JOBS[jid]=j
  return j
+
+class StartError(Exception):
+ def __init__(self,text,effect): super().__init__(text); self.effect=effect
+
+def start_once(args,persistent=False):
+ rid=args.get("request_id") or ""
+ if not isinstance(rid,str) or len(rid.encode())>128 or any(ord(c)<32 or ord(c)==127 for c in rid): raise StartError("invalid request_id","none")
+ rid=rid.strip()
+ if not rid: return start_job(args,persistent)
+ with START_LOCK:
+  if rid in REQUESTS:
+   j=REQUESTS[rid]
+   if j is None: raise StartError("previous launch result unknown; inspect jobs before retrying","unknown")
+   return j
+  REQUESTS[rid]=None
+  try: j=start_job(args,persistent)
+  except StartError as e:
+   if e.effect=="none": del REQUESTS[rid]
+   raise
+  REQUESTS[rid]=j
+  return j
 
 def wait_job(j,cursor,wait_ms,settle=0.0):
  end=time.time()+(wait_ms/1000.0)
@@ -114,7 +138,7 @@ def wait_job(j,cursor,wait_ms,settle=0.0):
 
 def handle_tool(tool,args):
  if tool=="exec":
-  j=start_job(args,False)
+  j=start_once(args,False)
   wms=min(int(args.get("yield_ms") or args.get("wait_ms") or 15000),20000)
   end=time.time()+(wms/1000.0)
   with j.cond:
@@ -122,17 +146,17 @@ def handle_tool(tool,args):
    raw=bytes(j.buf[:524288])
   if j.state=="running":
    return {"text":f"state=running job={j.id} next_cursor={len(raw)}\n"+raw.decode("utf-8","replace")}
-  return {"text":f"exit={j.exit_code} job={j.id}\n"+raw.decode("utf-8","replace"),"is_error":j.exit_code!=0}
+  return {"text":f"exit={j.exit_code} job={j.id}\n"+raw.decode("utf-8","replace"),"is_error":j.exit_code!=0,**({"effect":"unknown"} if j.exit_code!=0 else {})}
  if tool=="session":
   act=args.get("action") or "open"
   if act=="open":
-   j=start_job(args,True); time.sleep(0.05)
+   j=start_once(args,True); time.sleep(0.05)
    return {"text":f"session={j.id} state={j.state}"}
   if act=="list":
    with LOCK: rows=[f"session={x.id} state={x.state}" for x in JOBS.values() if x.persistent and x.state=="running"]
    return {"text":"\n".join(rows) or "no active sessions"}
   with LOCK: j=JOBS.get(args.get("id") or "")
-  if not j: return {"text":"session not found","is_error":True}
+  if not j: return {"text":"session not found","is_error":True,"effect":"none"}
   if act=="resize":
    if j.master: set_winsz(j.master,args.get("rows") or 36,args.get("cols") or 120)
    return {"text":f"session={j.id} resized"}
@@ -147,7 +171,7 @@ def handle_tool(tool,args):
    return {"text":f"session={j.id} next_cursor={nxt}\n"+chunk.decode("utf-8","replace")}
  if tool=="io":
   with LOCK: j=JOBS.get(args.get("id") or "")
-  if not j: return {"text":"job not found","is_error":True}
+  if not j: return {"text":"job not found","is_error":True,"effect":"none"}
   sig=args.get("signal")
   if sig and hasattr(signal,sig):
    try: os.killpg(j.proc.pid,getattr(signal,sig))
@@ -190,7 +214,11 @@ def bridge_sock(raw,rest):
 def serve_stream(sid):
  try:
   raw,rest=dial_upgrade(CFG["gw"],"/v2/bridge","magpiper-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid,"X-Magpiper-Role":"endpoint","X-Magpiper-Stream":sid})
-  ss=E2EE_CTX.wrap_socket(bridge_sock(raw,rest),server_side=True)
+  serve_http(E2EE_CTX.wrap_socket(bridge_sock(raw,rest),server_side=True))
+ except Exception: pass
+
+def serve_http(ss):
+ try:
   if "fp_"+hashlib.sha256(ss.getpeercert(True)).hexdigest()!=CFG["cf"]: ss.close(); return
   buf=b""
   while b"\r\n\r\n" not in buf:
@@ -205,7 +233,7 @@ def serve_stream(sid):
    if ln.lower().startswith("content-length:"): clen=int(ln.split(":",1)[1].strip())
   while len(body)<clen:
    d=ss.recv(8192)
-   if not d: break
+   if not d: return
    body+=d
   path=path.split("?",1)[0]
   if path=="/api/v1/runtime":
@@ -213,21 +241,108 @@ def serve_stream(sid):
   elif path=="/api/v1/workspaces":
    out=[{"name":"remote","root":HOME}]
   elif path.startswith("/api/v1/tools/"):
-   out=handle_tool(path.rsplit("/",1)[1],json.loads(body.decode() or "{}"))
+   try: args=json.loads(body[:clen].decode() or "{}")
+   except Exception: out={"text":"invalid request","is_error":True,"effect":"none"}
+   else:
+    try: out=handle_tool(path.rsplit("/",1)[1],args)
+    except StartError as e: out={"text":str(e),"is_error":True,"effect":e.effect}
+    except Exception as e: out={"text":str(e),"is_error":True,"effect":"unknown"}
   else: out={"status":"ok"}
   payload=json.dumps(out).encode()
   ss.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+str(len(payload)).encode()+b"\r\n\r\n"+payload)
-  ss.close()
  except Exception: pass
+ finally:
+  ss.close()
+
+
+def private_address(a):
+ try:
+  ip=ipaddress.IPv4Address(a)
+  return any(ip in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10"))
+ except ValueError: return False
+
+def local_addresses():
+ ips=set()
+ try: ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
+ except OSError: pass
+ # UDP connect only chooses a local route; no datagram is sent.
+ try:
+  with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+   s.connect(("192.0.2.1",9)); ips.add(s.getsockname()[0])
+ except OSError: pass
+ # System-provided interface tools include VPN addresses; no install is required.
+ for cmd in (["ifconfig"],["ip","-4","addr"]):
+  try:
+   out=subprocess.check_output(cmd,stderr=subprocess.DEVNULL,timeout=2).decode("utf-8","replace")
+   ips.update(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)",out))
+  except (OSError,subprocess.SubprocessError): pass
+ return sorted(a for a in ips if private_address(a))
+
+class DirectListener:
+ def __init__(self):
+  self.ln=None; self.active=set(); self.lock=threading.Lock(); self.closed=False; self.candidates=None
+  try:
+   self.ln=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+   self.ln.bind(("0.0.0.0",0)); self.ln.listen(32); self.ln.settimeout(1)
+   addresses=[a+":"+str(self.ln.getsockname()[1]) for a in local_addresses()][:16]
+   if not addresses: self.close(); return
+   payload=("mt-direct-v1\n"+CFG["id"]+"\n"+"\n".join(addresses)).encode()
+   # Python ssl does not expose signing. Reuse the host's OpenSSL executable
+   # when available; otherwise retain the existing relay-only transport.
+   with tempfile.NamedTemporaryFile(mode="w") as key:
+    key.write(CFG["ek"]); key.flush()
+    sig=subprocess.check_output(["openssl","dgst","-sha256","-sign",key.name],input=payload,stderr=subprocess.DEVNULL,timeout=3)
+   self.candidates={"addresses":addresses,"cert":base64.b64encode(ssl.PEM_cert_to_DER_cert(CFG["ec"])).decode(),"signature":sig.hex()}
+   threading.Thread(target=self.accept,daemon=True).start()
+  except Exception: self.close()
+ def accept(self):
+  while not self.closed:
+   try: raw,_=self.ln.accept()
+   except socket.timeout: continue
+   except OSError: break
+   with self.lock:
+    if self.closed or len(self.active)>=32: raw.close(); continue
+    self.active.add(raw)
+   threading.Thread(target=self.serve,args=(raw,),daemon=True).start()
+ def serve(self,raw):
+  ss=None
+  try:
+   raw.settimeout(3)
+   ss=E2EE_CTX.wrap_socket(raw,server_side=True)
+   with self.lock:
+    self.active.discard(raw)
+    if self.closed: return
+    self.active.add(ss)
+   ss.settimeout(35)
+   serve_http(ss)
+  except Exception: pass
+  finally:
+   with self.lock:
+    self.active.discard(raw)
+    if ss: self.active.discard(ss)
+   if ss: ss.close()
+   raw.close()
+ def close(self):
+  with self.lock:
+   self.closed=True
+   if self.ln: self.ln.close()
+   for s in self.active:
+    try: s.shutdown(socket.SHUT_RDWR)
+    except OSError: pass
+    s.close()
+
 
 while True:
+ direct=None; stop=None; s=None; f=None
  try:
   compat=bool(CFG.get("ep"))
   rs,rest=dial_upgrade(CFG["gw"],"/v2/agent","magpiper-agent" if compat else "magterm-agent",{})
   s=bridge_sock(rs,rest); rest=b""
-  f=s.makefile("rb")
+  s.settimeout(65); f=s.makefile("rb")
   if not compat: _ch=json.loads(rest.split(b"\n",1)[0] if b"\n" in rest else f.readline())
   reg={"node_id":CFG["id"],"name":CFG["n"],"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"ep_pub":CFG.get("ep",""),"ticket":CFG["t"],"proof_sig":CFG["k"]}
+  direct=DirectListener()
+  if direct.candidates: reg["candidates"]=direct.candidates
   s.sendall((json.dumps(reg)+"\n").encode())
   ack=json.loads((rest.split(b"\n",1)[0] if (compat and b"\n" in rest) else f.readline()))
   if ack.get("error"): os._exit(1)
@@ -243,5 +358,10 @@ while True:
    m=json.loads(ln)
    if m.get("type")=="revoke": stop.set(); s.close(); os._exit(0)
    if m.get("type")=="open_stream": threading.Thread(target=serve_stream,args=(m["stream_id"],),daemon=True).start()
-  stop.set(); s.close()
- except Exception: time.sleep(2)
+ except Exception: pass
+ finally:
+  if stop: stop.set()
+  if direct: direct.close()
+  if f: f.close()
+  if s: s.close()
+ time.sleep(2)

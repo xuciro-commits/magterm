@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,7 +282,9 @@ func (s *Store) Start(p Principal, spec Spec) (Job, error) {
 	return j, err
 }
 
-func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) {
+func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, retErr error) {
+	effect := EffectNone
+	defer func() { retErr = WithEffect(retErr, effect) }()
 	reqID, err := normalizeRequestID(spec.RequestID)
 	if err != nil {
 		return Job{}, false, err
@@ -300,9 +303,9 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) 
 	if reqID != "" {
 		var existingID string
 		if qErr := s.DB.QueryRow("SELECT job_id FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID); qErr == nil && existingID != "" {
-			if existingJob, jErr := s.Job(p, existingID); jErr == nil {
-				return existingJob, true, nil
-			}
+			existingJob, jErr := s.Job(p, existingID)
+			effect = EffectUnknown
+			return existingJob, true, jErr
 		}
 	}
 
@@ -386,9 +389,9 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) 
 		if qErr := tx.QueryRow("SELECT job_id FROM idempotency_keys WHERE actor=? AND request_id=?", p.Name, reqID).Scan(&existingID); qErr == nil && existingID != "" {
 			_ = tx.Rollback()
 			_ = os.Remove(filepath.Join(s.Dir, "run", id+".stdin"))
-			if existingJob, jErr := s.Job(p, existingID); jErr == nil {
-				return existingJob, true, nil
-			}
+			existingJob, jErr := s.Job(p, existingID)
+			effect = EffectUnknown
+			return existingJob, true, jErr
 		}
 	}
 
@@ -404,8 +407,8 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) 
 		}
 	}
 	res, err := tx.Exec(
-		`INSERT INTO jobs(id,node,request_id,workspace,actor,spec,mode,persistent,cwd,cols,rows,state,created,updated)
-		 SELECT ?,?,?,?,?,?,?,?,?,?,?,'starting',?,?
+		`INSERT INTO jobs(id,node,request_id,workspace,actor,spec,mode,persistent,cwd,cols,rows,state,created,updated,effect)
+		 SELECT ?,?,?,?,?,?,?,?,?,?,?,'starting',?,?,'none'
 		 WHERE (SELECT count(*) FROM jobs WHERE state IN ('starting','running'))<?`,
 		id, targetNode, reqID, dbWorkspace, p.Name, string(raw), spec.Mode, spec.Persistent, spec.Cwd, int(spec.Cols), int(spec.Rows), now, now, MaxActive,
 	)
@@ -441,6 +444,7 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) 
 	exe, err := os.Executable()
 	inTestBinary := err != nil || strings.HasSuffix(exe, ".test")
 	if inTestBinary {
+		effect = EffectUnknown
 		go func() { _ = s.Worker(id) }()
 	} else {
 		cmd := exec.Command(exe, "worker", "--home", s.Dir, id)
@@ -448,6 +452,7 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (Job, bool, error) 
 		cmd.Env = cleanEnv()
 		err = cmd.Start()
 		if err == nil {
+			effect = EffectUnknown
 			go func() { _ = cmd.Wait() }()
 		} else {
 			_ = s.finish(id, "failed", nil, "", "无法启动任务监督进程："+err.Error(), false)
@@ -759,11 +764,18 @@ func (s *Store) Worker(id string) error {
 	var stdinMu sync.Mutex
 	stdinClosed := false
 
+	ok, markErr := s.markDispatched(id)
+	if markErr != nil {
+		return markErr
+	}
+	if !ok {
+		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+	}
 	if err = cmd.Start(); err != nil {
 		if ptySlave != nil {
 			_ = ptySlave.Close()
 		}
-		return s.finish(id, "failed", nil, "", err.Error(), false)
+		return s.finishBeforeStart(id, "failed", err.Error())
 	}
 	if ptySlave != nil {
 		_ = ptySlave.Close()
@@ -780,7 +792,7 @@ func (s *Store) Worker(id string) error {
 	if n, _ := result.RowsAffected(); n != 1 {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
-		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
 	}
 
 	if sockLn != nil {
@@ -1051,7 +1063,9 @@ func (s *Store) waitWorkerEvent(ctx context.Context, id string, cursor int64, se
 	}
 }
 
-func (s *Store) WriteInput(ctx context.Context, p Principal, id string, data []byte, eof bool) error {
+func (s *Store) WriteInput(ctx context.Context, p Principal, id string, data []byte, eof bool) (retErr error) {
+	effect := EffectNone
+	defer func() { retErr = WithEffect(retErr, effect) }()
 	j, err := s.Job(p, id)
 	if err != nil {
 		return err
@@ -1072,7 +1086,13 @@ func (s *Store) WriteInput(ctx context.Context, p Principal, id string, data []b
 	if err != nil {
 		return err
 	}
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
+	req.GetBody = nil
 	resp, err := hc.Do(req)
+	if connected.Load() {
+		effect = EffectUnknown
+	}
 	if err != nil {
 		return err
 	}
@@ -1084,7 +1104,9 @@ func (s *Store) WriteInput(ctx context.Context, p Principal, id string, data []b
 	return nil
 }
 
-func (s *Store) SendSignal(ctx context.Context, p Principal, id, sig string) (Job, error) {
+func (s *Store) SendSignal(ctx context.Context, p Principal, id, sig string) (_ Job, retErr error) {
+	effect := EffectNone
+	defer func() { retErr = WithEffect(retErr, effect) }()
 	j, err := s.Job(p, id)
 	if err != nil {
 		return Job{}, err
@@ -1098,7 +1120,14 @@ func (s *Store) SendSignal(ctx context.Context, p Principal, id, sig string) (Jo
 		body, _ := json.Marshal(map[string]string{"signal": sigUpper})
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/signal", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		if resp, rErr := hc.Do(req); rErr == nil {
+		var connected atomic.Bool
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
+		req.GetBody = nil
+		resp, rErr := hc.Do(req)
+		if connected.Load() {
+			effect = EffectUnknown
+		}
+		if rErr == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode != 200 {
@@ -1109,6 +1138,9 @@ func (s *Store) SendSignal(ctx context.Context, p Principal, id, sig string) (Jo
 			cancel()
 			return s.Job(p, id)
 		}
+		if connected.Load() {
+			return j, rErr
+		}
 	}
 	if sigUpper == "SIGTERM" || sigUpper == "SIGKILL" || sigUpper == "TERM" || sigUpper == "KILL" {
 		return s.Cancel(p, id)
@@ -1116,7 +1148,9 @@ func (s *Store) SendSignal(ctx context.Context, p Principal, id, sig string) (Jo
 	return j, errors.New("进程控制通道尚未就绪或已关闭")
 }
 
-func (s *Store) ResizeSession(ctx context.Context, p Principal, id string, cols, rows uint16) (Job, error) {
+func (s *Store) ResizeSession(ctx context.Context, p Principal, id string, cols, rows uint16) (_ Job, retErr error) {
+	effect := EffectNone
+	defer func() { retErr = WithEffect(retErr, effect) }()
 	j, err := s.Job(p, id)
 	if err != nil {
 		return Job{}, err
@@ -1132,7 +1166,13 @@ func (s *Store) ResizeSession(ctx context.Context, p Principal, id string, cols,
 	body, _ := json.Marshal(map[string]uint16{"cols": cols, "rows": rows})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/resize", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
+	req.GetBody = nil
 	resp, err := hc.Do(req)
+	if connected.Load() {
+		effect = EffectUnknown
+	}
 	if err != nil {
 		return j, err
 	}
@@ -1256,10 +1296,12 @@ func (s *Store) SessionOpenWithIdempotency(ctx context.Context, p Principal, spe
 		cancel()
 	}
 	j, sl, err := s.ReadJobStream(p, j.ID, 0, 65536, "all")
-	return j, sl, reused, err
+	return j, sl, reused, WithEffect(err, EffectUnknown)
 }
 
-func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string, waitMs int) (Job, StreamSlice, error) {
+func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string, waitMs int) (_ Job, _ StreamSlice, retErr error) {
+	effect := EffectNone
+	defer func() { retErr = WithEffect(retErr, effect) }()
 	j, err := s.Job(p, id)
 	if err != nil {
 		return Job{}, StreamSlice{}, err
@@ -1281,6 +1323,7 @@ func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string
 	if err := s.WriteInput(ctx, p, id, []byte(payload), false); err != nil {
 		return j, StreamSlice{}, err
 	}
+	effect = EffectUnknown
 	if waitMs <= 0 {
 		waitMs = DefaultYieldMs
 	}
@@ -1296,7 +1339,11 @@ func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string
 			return s.ReadJobStream(p, id, startCursor, 256<<10, "all")
 		}
 		if wCtx.Err() != nil {
-			return s.ReadJobStream(p, id, startCursor, 256<<10, "all")
+			cur, sl, e := s.ReadJobStream(p, id, startCursor, 256<<10, "all")
+			if cur.Active() && cur.CmdSeq <= prevSeq {
+				cur.LastExit = nil
+			}
+			return cur, sl, e
 		}
 		s.waitWorkerEvent(wCtx, id, -1, prevSeq, false)
 	}

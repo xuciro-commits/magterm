@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -130,6 +131,7 @@ type NodeView struct {
 	Runtime     *RuntimeSummary `json:"runtime,omitempty"`
 	Workspaces  []Workspace     `json:"workspaces,omitempty"`
 	SudoEnabled bool            `json:"sudo_enabled"`
+	Path        relay.PathInfo  `json:"path,omitempty"`
 }
 
 func (s *Store) nodeTokenPath(name string) string {
@@ -428,8 +430,7 @@ func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 						return nil, err
 					}
 				}
-				conn, _, err := relay.DialAgentE2EEWithTLS(ctx, n.URL, ctrlKey, ctrlTLS, n.SSHConfig, n.SSHIdentity)
-				return conn, err
+				return s.Paths.Dial(ctx, n.URL, ctrlKey, ctrlTLS, n.SSHConfig, n.SSHIdentity)
 			},
 		}
 	}
@@ -469,12 +470,24 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 		return view
 	}
 	client := s.NodeHTTPClient(n, 2500*time.Millisecond)
+	defer client.CloseIdleConnections()
+	var pathMu sync.Mutex
+	var runtimePath relay.PathInfo
 	doGet := func(path string, target any) (int, error) {
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if e != nil {
 			return 0, e
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
+		if path == "/api/v1/runtime" {
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+				if c, ok := i.Conn.(interface{ PathInfo() relay.PathInfo }); ok {
+					pathMu.Lock()
+					runtimePath = c.PathInfo()
+					pathMu.Unlock()
+				}
+			}}))
+		}
 		resp, e := client.Do(req)
 		if e != nil {
 			return 0, e
@@ -489,6 +502,14 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 	var rt RuntimeSummary
 	code, err := doGet("/api/v1/runtime", &rt)
 	view.LatencyMs = time.Since(t0).Milliseconds()
+	if n.IsRelay() {
+		pathMu.Lock()
+		view.Path = runtimePath
+		pathMu.Unlock()
+		if view.Path.Transport == "" && err != nil {
+			view.Path = s.Paths.Path(n.URL, n.SSHConfig, n.SSHIdentity)
+		}
+	}
 	if err != nil {
 		if code == 401 || code == 403 {
 			view.State = "auth_error"
@@ -512,6 +533,9 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 	prefix := "在线"
 	if n.IsRelay() {
 		prefix = "E2EE 中继"
+		if view.Path.Transport == "direct" {
+			prefix = "E2EE 直连"
+		}
 	}
 	view.Message = fmt.Sprintf("%s · %dms", prefix, view.LatencyMs)
 	return view
