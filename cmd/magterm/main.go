@@ -673,7 +673,9 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		// Spawn an independent watchdog before draining so if the new binary
 		// fails to come up healthy, the backup is rolled back automatically.
 		if backupPath != "" {
-			spawnUpgradeWatchdog(baseURL, targetPath, backupPath, targetVersion)
+			if e := spawnUpgradeWatchdog(baseURL, targetPath, backupPath, targetVersion); e != nil {
+				return e
+			}
 		}
 		go func() {
 			time.Sleep(150 * time.Millisecond)

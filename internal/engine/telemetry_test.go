@@ -1,6 +1,17 @@
 package engine
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
 
 func TestParseTelemetryDarwin(t *testing.T) {
 	raw := `
@@ -83,4 +94,56 @@ func TestTelemetryAcceleratorsUnknownVsZero(t *testing.T) {
 	if missing.GPUPercent != nil || missing.GPUCores != 0 || missing.NPUCores != 0 || missing.Process != nil {
 		t.Fatal(missing)
 	}
+}
+
+func TestLocalTelemetrySharedSample(t *testing.T) {
+	s, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	samples := make(chan NodeTelemetry, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); samples <- s.SampleNodeTelemetry(ctx, "local") }()
+	}
+	wg.Wait()
+	close(samples)
+	var at int64
+	for v := range samples {
+		if v.Error != "" || v.Process == nil || v.Process.RSSMB == nil || v.CPUPercent == nil {
+			t.Fatalf("incomplete native telemetry: %+v", v)
+		}
+		if at != 0 && at != v.SampledAt {
+			t.Fatal("duplicate sampling")
+		}
+		at = v.SampledAt
+		raw, _ := json.Marshal(v)
+		t.Log(string(raw))
+	}
+	if v := s.SampleNodeTelemetry(ctx, "local"); v.SampledAt != at {
+		t.Fatal("warm cache missed")
+	}
+}
+func TestNativeRSSMatchesSystem(t *testing.T) {
+	v := nativeRSS()
+	if v == nil || *v <= 0 {
+		t.Fatal("RSS missing")
+	}
+	raw, e := exec.Command("ps", "-p", strconv.Itoa(os.Getpid()), "-o", "rss=").Output()
+	if e != nil {
+		t.Skip(e)
+	}
+	kb, e := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+	if e != nil || kb <= 0 {
+		t.Skip("system RSS unavailable")
+	}
+	mb := kb / 1024
+	if math.Abs(*v-mb) > max(8, mb*0.30) {
+		t.Fatalf("native RSS %.3f vs ps %.3f MiB", *v, mb)
+	}
+	t.Logf("native RSS %.3f MiB; ps %.3f MiB", *v, mb)
 }

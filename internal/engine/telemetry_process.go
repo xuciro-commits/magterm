@@ -4,15 +4,8 @@ package engine
 
 import (
 	"context"
-	"encoding/xml"
-	"fmt"
 	"math"
-	"os"
-	"os/exec"
 	"regexp"
-	"runtime"
-	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -46,22 +39,11 @@ func sampleProcess(ctx context.Context) processSnapshot {
 		s.cpuAt = time.Now()
 		s.cpuOK = true
 	}
-	pid := strconv.Itoa(os.Getpid())
-	if b, e := exec.CommandContext(ctx, "/bin/ps", "-p", pid, "-o", "rss=").Output(); e == nil {
-		if kb, e := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); e == nil && kb >= 0 {
-			mb := float64(kb) / 1024
-			s.rssMB = &mb
-		}
-	}
-	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		// Registry client counters are best effort and OS-version dependent.
-		// Keep only this process's numeric counters, not other client identifiers.
-		if b, e := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-r", "-c", "AGXDeviceUserClient", "-d", "1", "-a").Output(); e == nil {
-			s.gpu = parseGPUCounters(string(b), pid)
+	s.rssMB = nativeRSS()
+	if ctx.Err() == nil {
+		s.gpu, s.ane = nativeProcessRegistry()
+		if s.gpu != nil {
 			s.gpuAt = time.Now()
-		}
-		if b, e := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-r", "-c", "H11ANEInUserClient", "-d", "1", "-a").Output(); e == nil {
-			s.ane = parseANEConnection(string(b), pid)
 		}
 	}
 	return s
@@ -69,135 +51,12 @@ func sampleProcess(ctx context.Context) processSnapshot {
 
 var registryOwner = regexp.MustCompile(`^pid ([0-9]+),`)
 
-type registryClient struct {
-	id    uint64
-	owner string
-	usage *registryUsage
-}
-type registryUsage struct {
-	Counters []registryCounter `xml:"dict"`
-}
-type registryCounter struct{ ns *uint64 }
-
-// Decode only the named property values needed by telemetry. Do not retain
-// other properties, child registry dictionaries, or owner names in output.
-func readRegistryDict(d *xml.Decoder, start xml.StartElement, read func(string, xml.StartElement) error) error {
-	var key string
-	for {
-		tok, e := d.Token()
-		if e != nil {
-			return e
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Local == "key" {
-				if e = d.DecodeElement(&key, &t); e != nil {
-					return e
-				}
-				continue
-			}
-			if e = read(key, t); e != nil {
-				return e
-			}
-			key = ""
-		case xml.EndElement:
-			if t.Name == start.Name {
-				return nil
-			}
-		}
+func ownerMatch(owner, pid string) (bool, bool) {
+	m := registryOwner.FindStringSubmatch(owner)
+	if m == nil {
+		return false, false
 	}
-}
-func (c *registryClient) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	return readRegistryDict(d, start, func(k string, v xml.StartElement) error {
-		switch k {
-		case "IORegistryEntryID":
-			return d.DecodeElement(&c.id, &v)
-		case "IOUserClientCreator":
-			return d.DecodeElement(&c.owner, &v)
-		case "AppUsage":
-			if v.Name.Local != "array" {
-				return fmt.Errorf("unexpected GPU usage format")
-			}
-			c.usage = &registryUsage{}
-			return d.DecodeElement(c.usage, &v)
-		default:
-			return d.Skip()
-		}
-	})
-}
-func (c *registryCounter) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	return readRegistryDict(d, start, func(k string, v xml.StartElement) error {
-		if k == "accumulatedGPUTime" {
-			var ns uint64
-			if e := d.DecodeElement(&ns, &v); e != nil {
-				return e
-			}
-			c.ns = &ns
-			return nil
-		}
-		return d.Skip()
-	})
-}
-func readRegistryClients(raw string) []registryClient {
-	var p struct {
-		Clients []registryClient `xml:"array>dict"`
-	}
-	if xml.Unmarshal([]byte(raw), &p) != nil || len(p.Clients) == 0 {
-		return nil
-	}
-	return p.Clients
-}
-
-// Missing, malformed, or unattributable counters are unknown, not zero.
-func parseGPUCounters(raw, pid string) map[string]uint64 {
-	clients := readRegistryClients(raw)
-	if clients == nil {
-		return nil
-	}
-	out := map[string]uint64{}
-	for _, c := range clients {
-		m := registryOwner.FindStringSubmatch(c.owner)
-		if m == nil {
-			return nil
-		}
-		if m[1] != pid {
-			continue
-		}
-		if c.id == 0 || c.usage == nil {
-			return nil
-		}
-		var sum uint64
-		for _, v := range c.usage.Counters {
-			if v.ns == nil || *v.ns > math.MaxUint64-sum {
-				return nil
-			}
-			sum += *v.ns
-		}
-		id := strconv.FormatUint(c.id, 16)
-		if _, ok := out[id]; ok {
-			return nil
-		}
-		out[id] = sum
-	}
-	return out
-}
-func parseANEConnection(raw, pid string) *bool {
-	clients := readRegistryClients(raw)
-	if clients == nil {
-		return nil
-	}
-	for _, c := range clients {
-		m := registryOwner.FindStringSubmatch(c.owner)
-		if m == nil {
-			return nil
-		}
-		if m[1] == pid {
-			v := true
-			return &v
-		}
-	}
-	v := false
-	return &v
+	return m[1] == pid, true
 }
 func processDelta(a, b processSnapshot) *ProcessTelemetry {
 	p := &ProcessTelemetry{RSSMB: b.rssMB, NPUConnected: b.ane}

@@ -57,6 +57,7 @@ type desktopHost struct {
 	container                                                  objc.ID
 	windowOnly                                                 bool
 	hiddenSeq                                                  atomic.Uint64
+	hiddenTimer                                                *time.Timer
 }
 
 // The desktop shell only trusts a loopback gateway with its local admin token.
@@ -717,14 +718,20 @@ func (h *desktopHost) scheduleIdleReclaim() {
 		return
 	}
 	seq := h.hiddenSeq.Add(1)
-	go func() {
-		time.Sleep(2 * time.Minute)
+	if h.hiddenTimer != nil {
+		h.hiddenTimer.Stop()
+	}
+	h.hiddenTimer = time.AfterFunc(2*time.Minute, func() {
 		if h.hiddenSeq.Load() == seq {
 			os.Exit(0)
 		}
-	}()
+	})
 }
 
 func (h *desktopHost) cancelIdleReclaim() {
 	h.hiddenSeq.Add(1)
+	if h.hiddenTimer != nil {
+		h.hiddenTimer.Stop()
+		h.hiddenTimer = nil
+	}
 }

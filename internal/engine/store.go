@@ -225,6 +225,7 @@ type Store struct {
 	Paths                   relay.PathDialer
 	relayConnections        relayConnections
 	nodeObservations        observationCache[Node, NodeView]
+	telemetryObservations   observationCache[Node, NodeTelemetry]
 	childObservations       observationCache[Node, []NodeView]
 	relayHealthObservations observationCache[string, relay.HealthView]
 	observationSlots        chan struct{}
@@ -467,6 +468,7 @@ func OpenWorker(dir string) (*Store, error) {
 func (s *Store) Close() error {
 	s.ConsoleEvents.close()
 	s.RelayEvents.close()
+	s.telemetryObservations.invalidate("", true)
 	s.nodeObservations.invalidate("", true)
 	s.childObservations.invalidate("", true)
 	s.relayHealthObservations.invalidate("", true)

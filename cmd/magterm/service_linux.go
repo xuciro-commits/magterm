@@ -134,4 +134,4 @@ func ensureLocalDaemon(ctx context.Context, base string) error {
 	return systemdUser("start", linuxUnit)
 }
 
-func spawnUpgradeWatchdog(string, string, string, string) {}
+func spawnUpgradeWatchdog(string, string, string, string) error { return nil }

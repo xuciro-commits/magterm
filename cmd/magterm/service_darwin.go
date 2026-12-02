@@ -354,10 +354,10 @@ func ensureLocalDaemon(ctx context.Context, base string) error {
 	}
 }
 
-func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string) {
+func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string) error {
 	exe, err := os.Executable()
 	if err != nil {
-		return
+		return err
 	}
 	cmd := exec.Command(exe, "_upgrade-watchdog",
 		"--url", baseURL,
@@ -366,7 +366,11 @@ func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string)
 		"--expect", expectVersion,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	_ = cmd.Start()
+	if e := cmd.Start(); e != nil {
+		return e
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // Reload the installed service without changing its plist, credentials, grants,

@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -60,12 +62,14 @@ if [ "$OS" = "Darwin" ]; then
   echo "MEM_FREE_PCT=$(memory_pressure -Q 2>/dev/null | awk '/free percentage/ {gsub(/%/,"",$NF); print $NF}')"
   echo "UNIFIED=$(uname -m)"
   echo "VRAM_LIMIT_MB=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)"
+  if [ "${MAGTERM_NATIVE_REGISTRY:-}" != "1" ]; then
   # Select numeric properties only. Raw registry data never leaves this pipeline.
   ioreg -r -c IOAccelerator -d 1 -l -w 0 2>/dev/null | awk '
     /"PerformanceStatistics"/ { if (match($0, /"Device Utilization %"=[0-9]+/)) { v=substr($0,RSTART,RLENGTH);sub(/.*=/,"",v);print "GPU_PCT=" v; exit } }'
   ioreg -r -c IOAccelerator -d 1 -l -w 0 2>/dev/null | awk '/"gpu-core-count" = [0-9]+/ {print "GPU_CORES=" $NF;exit}'
   ioreg -r -c H11ANEIn -d 1 -l -w 0 2>/dev/null | awk '/"DeviceProperties"/ {if (match($0, /"ANEDevicePropertyNumANECores"=[0-9]+/)) {v=substr($0,RSTART,RLENGTH);sub(/.*=/,"",v);print "NPU_CORES=" v;exit}}'
 
+  fi
   df -k / 2>/dev/null | awk 'NR==2 {print "DISK_KB=" $2 " " $3 " " $5}'
 else
   OSV=$(awk -F= '/^PRETTY_NAME=/ {gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null)
@@ -197,7 +201,7 @@ func parseTelemetryOutput(node, out string) NodeTelemetry {
 	return t
 }
 
-func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTelemetry {
+func (s *Store) sampleNodeTelemetry(ctx context.Context, node string, selected Node) NodeTelemetry {
 	node = strings.TrimSpace(node)
 	if node == "" {
 		node = "local"
@@ -213,12 +217,12 @@ func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTeleme
 	}
 	if node == "local" {
 		cmd := exec.CommandContext(pctx, "/bin/sh", "-c", telemetryProbeScript)
+		if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+			cmd.Env = append(os.Environ(), "MAGTERM_NATIVE_REGISTRY=1")
+		}
 		out, err = cmd.Output()
 	} else {
-		n, nErr := s.Node(node)
-		if nErr != nil {
-			return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: "节点不存在"}
-		}
+		n := selected
 		if !n.IsNativeSSH() {
 			return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: "暂不支持此接入模式的遥测"}
 		}
@@ -242,6 +246,50 @@ func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTeleme
 	t := parseTelemetryOutput(node, string(out))
 	if node == "local" {
 		t.Process = processDelta(before, sampleProcess(pctx))
+		nativeHostRegistry(&t)
+	}
+	return t
+}
+
+// Share on-demand samples by exact device configuration. No background timer.
+func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTelemetry {
+	node = strings.TrimSpace(node)
+	if node == "" {
+		node = "local"
+	}
+	unknown := func(message string) NodeTelemetry {
+		return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: message}
+	}
+	var n Node
+	if node != "local" {
+		var e error
+		n, e = s.Node(node)
+		if e != nil {
+			return unknown("节点不存在")
+		}
+	}
+	t, e := s.telemetryObservations.getWithTimeout(ctx, node, n, false, 7*time.Second, func(work context.Context) (NodeTelemetry, time.Duration, error) {
+		select {
+		case s.observationSlots <- struct{}{}:
+			defer func() { <-s.observationSlots }()
+		case <-work.Done():
+			return NodeTelemetry{}, 0, work.Err()
+		}
+		t := s.sampleNodeTelemetry(work, node, n)
+		ttl := 4 * time.Second
+		if t.Error != "" {
+			ttl = time.Second
+		}
+		return t, ttl, nil
+	})
+	if e != nil {
+		return unknown(e.Error())
+	}
+	if node != "local" {
+		current, e := s.Node(node)
+		if e != nil || !reflect.DeepEqual(n, current) {
+			return unknown("设备已变更")
+		}
 	}
 	return t
 }
