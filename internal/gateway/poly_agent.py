@@ -328,8 +328,6 @@ def private_address(a):
 
 def local_addresses():
  ips=set()
- try: ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
- except OSError: pass
  # UDP connect only chooses a local route; no datagram is sent.
  try:
   with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
