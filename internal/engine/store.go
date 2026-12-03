@@ -19,7 +19,7 @@ import (
 	_ "magterm/internal/sqlite"
 )
 
-const Version = "1.2.7"
+const Version = "1.2.8"
 const MaxActive = 16
 const MaxLogBytes = 128 << 20
 const InternalSSHWorkspace = "__ssh__"
