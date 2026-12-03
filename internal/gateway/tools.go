@@ -31,7 +31,7 @@ type ExecArgs struct {
 	Handle      string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat to preserve worker identity; omit on first call of a new conversation"`
 	ReplyTo     string            `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline alongside this call"`
 	ReplyBody   string            `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
-	Capability  string            `json:"capability,omitempty" jsonschema:"optional builtin/approved capability: collab (checkin|board|send|reply|ack|inbox|wait), human (ask|confirm|handoff), glass, cua-driver, or mcp-<id>; mutually exclusive with command/argv"`
+	Capability  string            `json:"capability,omitempty" jsonschema:"optional builtin/approved capability: collab (checkin|board|send|reply|ack|inbox|wait|wake), human (ask|confirm|handoff), glass, cua-driver, or mcp-<id>; mutually exclusive with command/argv"`
 	Operation   string            `json:"operation,omitempty"`
 	Arguments   map[string]any    `json:"arguments,omitempty"`
 	Node        string            `json:"node,omitempty"`

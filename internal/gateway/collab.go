@@ -293,6 +293,23 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 		return
 	}
 	if len(rep.Contents) > 0 || rep.Native != nil {
+		// No mail claims or changes to the native result's content/structured data.
+		// MCP metadata provides an advisory; clients may not render it to the model.
+		if s.HasPendingCollabMail(p, worker) {
+			hint := "未读消息待领取；请调用 collab/inbox"
+			if rep.Native != nil {
+				cp := *rep.Native
+				meta := mcp.Meta{}
+				for k, v := range cp.Meta {
+					meta[k] = v
+				}
+				meta["magterm/collab_unread"] = hint
+				cp.Meta = meta
+				rep.Native = &cp
+			} else if rep.Structured != nil {
+				rep.Structured["collab_unread"] = hint
+			}
+		}
 		return
 	}
 	rep.Text = attachWorkerIdentityHeader(rep.Text, worker)
@@ -647,11 +664,11 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 		target, _ := args["worker"].(string)
 		message, _ := args["message_id"].(string)
-		result, e := s.RequestCollabWake(p, self.ID, strings.TrimSpace(target), strings.TrimSpace(message))
+		result, e := s.WakeCollabConversation(ctx, p, self.ID, strings.TrimSpace(target), strings.TrimSpace(message))
 		if e != nil {
 			return ToolReply{}, e
 		}
-		if result.New {
+		if result.New && result.State != "wake_dispatched" && result.State != "confirmed" {
 			RecordMobileNotice(s.Dir, "collab_wake", "会话待激活", result.Worker+" 有待领取消息 "+result.MessageID, "")
 		}
 		rep := ToolReply{Text: fmt.Sprintf("state=%s worker=%s message_id=%s new_request=%t", result.State, result.Worker, result.MessageID, result.New), Structured: map[string]any{"wake": result}}
@@ -692,7 +709,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			Cwd:            argCwd,
 			Tool:           "collab/inbox",
 		})
-		claimed, banner := s.ClaimPiggybackEnvelope(p, self, false)
+		claimed, banner := s.ClaimInboxEnvelope(p, self)
 		finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 		if claimed == nil {
 			claimed = []engine.CollabMessage{}
@@ -915,6 +932,34 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 		l, err := s.Store.SetCollabLocator(p, r.PathValue("id"), req.Kind, req.Locator, true)
 		respond(w, map[string]any{"locator": l}, err)
 	}))
+	mux.HandleFunc("PUT /api/v1/collab/budget", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var req struct {
+			A      string `json:"a"`
+			B      string `json:"b"`
+			Rounds int    `json:"rounds"`
+			TTLS   int    `json:"ttl_s"`
+		}
+		if e := decode(w, r, &req); e != nil {
+			fail(w, e)
+			return
+		}
+		b, e := s.Store.SetCollabBudget(p, req.A, req.B, req.Rounds, req.TTLS)
+		respond(w, map[string]any{"budget": b}, e)
+	}))
+	mux.HandleFunc("POST /api/v1/collab/budget/renew", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var req struct {
+			A          string `json:"a"`
+			B          string `json:"b"`
+			Generation int64  `json:"generation"`
+		}
+		if e := decode(w, r, &req); e != nil {
+			fail(w, e)
+			return
+		}
+		b, e := s.Store.RenewCollabBudget(p, req.A, req.B, req.Generation)
+		respond(w, map[string]any{"budget": b}, e)
+	}))
+
 	mux.HandleFunc("POST /api/v1/collab/wake", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var req struct {
 			Worker  string `json:"worker"`
@@ -924,8 +969,8 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		result, err := s.Store.RequestCollabWake(p, "", req.Worker, req.Message)
-		if err == nil && result.New {
+		result, err := s.Store.WakeCollabConversation(r.Context(), p, "", req.Worker, req.Message)
+		if err == nil && result.New && result.State != "wake_dispatched" && result.State != "confirmed" {
 			RecordMobileNotice(s.Store.Dir, "collab_wake", "会话待激活", result.Worker+" 有待领取消息 "+result.MessageID, "")
 		}
 		respond(w, map[string]any{"wake": result}, err)

@@ -218,14 +218,16 @@
         <div class="card-head">
           <div>
             <h3>在岗 AI 工牌 · 跨会话协作通信</h3>
-            <p>每个独立聊天会话拥有唯一工牌；捎句话会在目标会话下一条命令首行自动带上（挂起监听中的会话会立刻唤醒），工具写回记为「已投递」，引用回复后流转为「已回复」。</p>
+            <p>每个会话保留独立信箱；接收通道与宿主激活分别显示，只有 ACK 或引用回复才表示确认。</p>
           </div>
           <div class="cap-controls">
             <span class="ag-ver" id="collab-board-summary"></span>
+ <button type="button" class="quiet" id="collab-budget-btn">协作额度</button>
             <button type="button" class="quiet" id="collab-prune-btn" hidden title="一键移除已断开离线或长期闲置的废弃工牌">清理闲置工牌</button>
           </div>
         </div>
         <div id="collab-workers-list" class="collab-workers-grid"></div>
+ <div id="collab-budgets-list" class="collab-msg-list" hidden></div>
         <form id="collab-send-form" class="collab-send-bar">
           <select id="collab-send-target" class="std-select" aria-label="捎话给谁"></select>
           <button type="button" id="collab-reply-chip" class="chip-btn" hidden title="点击取消引用回复"></button>

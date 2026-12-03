@@ -471,7 +471,7 @@ $("push-test-btn").onclick = async () => {
 };
 
 function workerStateText(w) {
-  if(w.wake_pending)return "○ 待人工激活";
+  if(w.wake_pending)return "○ "+(({verifying:"正在核验",dispatching:"正在发起续接",wake_dispatched:"等待确认",uncertain:"续接结果不确定",manual_notified:"待人工激活"})[w.wake_state]||"待激活");
   if(w.reception_state==="inflight_opportunity"&&!w.executing)return "● 工具调用中";
   if(w.reception_state==="dormant_queued"&&!w.executing&&(w.queued_count||w.pending_ack_count))return "○ 待激活";
   if (w.state === "running") return w.active_waiter ? "● 执行中 · 监听中" : "● 执行中";

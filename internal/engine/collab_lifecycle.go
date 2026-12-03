@@ -1,0 +1,376 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// A grant is scoped to two exact, persistent conversation identities. A round
+// is two peer messages; a resume attempt has a separate counter. No thread ID,
+// execution progress, or restart can mint extra budget.
+type CollabBudget struct {
+	A            string `json:"a"`
+	B            string `json:"b"`
+	Rounds       int    `json:"rounds"`
+	MessagesUsed int    `json:"messages_used"`
+	WakesUsed    int    `json:"wakes_used"`
+	ExpiresAt    int64  `json:"expires_at"`
+	Generation   int64  `json:"generation"`
+	TTLS         int    `json:"ttl_s"`
+}
+
+func collabPair(a, b string) (string, string) {
+	if a > b {
+		return b, a
+	}
+	return a, b
+}
+
+const collabBudgetColumns = "a,b,rounds,messages_used,wakes_used,expires_at,generation,ttl_s"
+
+func scanCollabBudget(row interface{ Scan(...any) error }) (CollabBudget, error) {
+	var b CollabBudget
+	e := row.Scan(&b.A, &b.B, &b.Rounds, &b.MessagesUsed, &b.WakesUsed, &b.ExpiresAt, &b.Generation, &b.TTLS)
+	return b, e
+}
+func (s *Store) SetCollabBudget(p Principal, a, b string, rounds, ttlS int) (CollabBudget, error) {
+	if !p.Admin || p.Delegated {
+		return CollabBudget{}, ErrDenied
+	}
+	a, b = collabPair(strings.TrimSpace(a), strings.TrimSpace(b))
+	if a == "" || a == b || rounds < 0 || rounds > 100 || ttlS < 0 || ttlS > 86400 {
+		return CollabBudget{}, WithEffect(errors.New("需要两个不同会话、0–100 轮、最多 24 小时"), EffectNone)
+	}
+	if ttlS == 0 {
+		ttlS = 8 * 3600
+	}
+	s.Collab.sendMu.Lock()
+	defer s.Collab.sendMu.Unlock()
+	s.Collab.mu.Lock()
+	valid := true
+	for _, id := range []string{a, b} {
+		w := s.Collab.workers[id]
+		if w == nil || w.DismissedAt > 0 || w.IdentityKind == "connection" && !w.HandleConfirmed {
+			valid = false
+		}
+	}
+	s.Collab.mu.Unlock()
+	if !valid {
+		return CollabBudget{}, WithEffect(errors.New("协作额度需要已确认身份的工牌"), EffectNone)
+	}
+	now := time.Now().UnixMilli()
+	// Every explicit owner renewal creates a new generation. An identical
+	// HTTP retry must not reset a budget: renew is a separate, explicit action.
+	// Setting an existing unchanged limit preserves usage and expiry.
+	tx, e := s.DB.Begin()
+	if e != nil {
+		return CollabBudget{}, e
+	}
+	defer tx.Rollback()
+	prev, e := scanCollabBudget(tx.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return CollabBudget{}, e
+	}
+	if e == nil && prev.Rounds == rounds && prev.TTLS == ttlS {
+		return prev, nil
+	}
+	_, e = tx.Exec(`INSERT INTO collab_budgets(a,b,rounds,messages_used,wakes_used,expires_at,generation,ttl_s) VALUES(?,?,?,0,0,?,1,?)
+ ON CONFLICT(a,b) DO UPDATE SET rounds=excluded.rounds,messages_used=0,wakes_used=0,expires_at=excluded.expires_at,ttl_s=excluded.ttl_s,generation=collab_budgets.generation+1`, a, b, rounds, now+int64(ttlS)*1000, ttlS)
+	if e != nil {
+		return CollabBudget{}, e
+	}
+	out, e := scanCollabBudget(tx.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
+	if e != nil {
+		return out, e
+	}
+	if e = tx.Commit(); e != nil {
+		return out, e
+	}
+	s.collabLifecycleChanged()
+	_ = s.Audit(p.Name, "collab.budget.set", a+" "+b)
+	return out, nil
+}
+
+// Renewal is compare-and-swap. Replayed requests cannot renew twice.
+func (s *Store) RenewCollabBudget(p Principal, a, b string, generation int64) (CollabBudget, error) {
+	if !p.Admin || p.Delegated {
+		return CollabBudget{}, ErrDenied
+	}
+	a, b = collabPair(a, b)
+	s.Collab.sendMu.Lock()
+	defer s.Collab.sendMu.Unlock()
+	res, e := s.DB.Exec("UPDATE collab_budgets SET messages_used=0,wakes_used=0,generation=generation+1,expires_at=?+ttl_s*1000 WHERE a=? AND b=? AND generation=? AND rounds>0", time.Now().UnixMilli(), a, b, generation)
+	if e != nil {
+		return CollabBudget{}, e
+	}
+	n, e := res.RowsAffected()
+	if e != nil {
+		return CollabBudget{}, e
+	}
+	if n != 1 {
+		return CollabBudget{}, WithEffect(errors.New("额度版本已变化或已关闭，请刷新后续签"), EffectNone)
+	}
+	s.collabLifecycleChanged()
+	_ = s.Audit(p.Name, "collab.budget.renew", a+" "+b)
+	return scanCollabBudget(s.DB.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
+}
+func (s *Store) CollabBudgets(p Principal) ([]CollabBudget, error) {
+	if !p.Admin || p.Delegated {
+		return nil, ErrDenied
+	}
+	rows, e := s.DB.Query("SELECT " + collabBudgetColumns + " FROM collab_budgets ORDER BY a,b")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []CollabBudget{}
+	for rows.Next() {
+		b, e := scanCollabBudget(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+func consumeCollabMessageBudget(tx *sql.Tx, from, to string, now int64) error {
+	if from == "" {
+		return nil
+	}
+	if to == "" {
+		var n int
+		if e := tx.QueryRow("SELECT COUNT(*) FROM collab_budgets WHERE a=? OR b=?", from, from).Scan(&n); e != nil {
+			return e
+		}
+		if n > 0 {
+			return WithEffect(errors.New("已设置协作额度的会话必须明确指定目标工牌，不能使用不确定广播"), EffectNone)
+		}
+		return nil
+	}
+	if from == to {
+		return nil
+	}
+	a, b := collabPair(from, to)
+	budget, e := scanCollabBudget(tx.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil
+	} // preexisting unbudgeted peer messaging remains compatible
+	if e != nil {
+		return e
+	}
+	if budget.ExpiresAt <= now || budget.MessagesUsed >= budget.Rounds*2 {
+		return WithEffect(fmt.Errorf("协作额度已用完或到期（%d/%d 条），等待主人续签", budget.MessagesUsed, budget.Rounds*2), EffectNone)
+	}
+	res, e := tx.Exec("UPDATE collab_budgets SET messages_used=messages_used+1 WHERE a=? AND b=? AND generation=? AND expires_at>? AND messages_used<rounds*2", a, b, budget.Generation, now)
+	if e != nil {
+		return e
+	}
+	n, e := res.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if n != 1 {
+		return WithEffect(ErrCapacity, EffectNone)
+	}
+	return nil
+}
+func (s *Store) collabLifecycleChanged() {
+	s.Collab.mu.Lock()
+	s.Collab.bumpBoardLocked()
+	s.Collab.mu.Unlock()
+}
+
+// Only trusted gateway integration code can register an adapter. There is no
+// shell command, URL navigation, arbitrary prompt, or adapter selection in a
+// caller's MCP arguments. Verify must be read-only and establish the exact
+// existing session, account, workspace, authorization and availability.
+// Resume must preserve the host's existing permission policy.
+type CollabResumeTarget struct {
+	Worker    string
+	Actor     string
+	Kind      string
+	Locator   string
+	Cwd       string
+	MessageID string
+}
+type CollabResumeAdapter interface {
+	Verify(context.Context, CollabResumeTarget) error
+	Resume(context.Context, CollabResumeTarget, string) error
+}
+
+func (s *Store) RegisterCollabResumeAdapter(kind string, adapter CollabResumeAdapter) {
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	s.Collab.initLocked()
+	if adapter == nil {
+		delete(s.Collab.adapters, kind)
+	} else {
+		s.Collab.adapters[kind] = adapter
+	}
+}
+
+const collabWakeTimeout = 30 * time.Second
+
+// Wake lifecycle states are durable, distinct from mailbox delivery states.
+// A crash after reservation is uncertain, not retryable automatically.
+func (s *Store) maintainCollabWakeLifecycle(now int64) {
+	_, _ = s.DB.Exec(`UPDATE collab_wake_requests SET lifecycle='confirmed',updated_at=? WHERE lifecycle<>'confirmed' AND EXISTS (SELECT 1 FROM collab_messages m WHERE m.id=collab_wake_requests.message_id AND m.state IN ('acknowledged','replied') AND m.delivered_worker=collab_wake_requests.worker_id)`, now)
+	_, _ = s.DB.Exec(`UPDATE collab_wake_requests SET lifecycle='expired',updated_at=? WHERE lifecycle NOT IN ('confirmed','expired') AND EXISTS(SELECT 1 FROM collab_messages m WHERE m.id=collab_wake_requests.message_id AND (m.expires_at<=? OR m.state='expired'))`, now, now)
+	_, _ = s.DB.Exec("UPDATE collab_wake_requests SET lifecycle='manual_notified',updated_at=? WHERE lifecycle='verifying' AND updated_at<=?", now, now-collabWakeTimeout.Milliseconds())
+	_, _ = s.DB.Exec("UPDATE collab_wake_requests SET lifecycle='uncertain',updated_at=? WHERE lifecycle IN ('dispatching','wake_dispatched') AND updated_at<=?", now, now-collabWakeTimeout.Milliseconds())
+}
+func (s *Store) setWakeLifecycle(message, attempt, old, next string) {
+	_, _ = s.DB.Exec("UPDATE collab_wake_requests SET lifecycle=?,updated_at=? WHERE message_id=? AND attempt_id=? AND lifecycle=?", next, time.Now().UnixMilli(), message, attempt, old)
+	s.collabLifecycleChanged()
+}
+
+func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, worker, message string) (CollabWakeRequest, error) {
+	r, e := s.RequestCollabWake(p, self, worker, message)
+	if e != nil || r.State != "manual_notified" {
+		return r, e
+	}
+	now := time.Now().UnixMilli()
+	s.maintainCollabWakeLifecycle(now)
+	var lifecycle string
+	if e = s.DB.QueryRow("SELECT lifecycle FROM collab_wake_requests WHERE message_id=? AND worker_id=?", message, worker).Scan(&lifecycle); e != nil {
+		if errors.Is(e, sql.ErrNoRows) {
+			return r, nil
+		}
+		return r, e
+	}
+	if lifecycle != "manual_notified" {
+		r.State = lifecycle
+		return r, nil
+	}
+	// Only the original exact peer pair may spend its grant. Owner-originated
+	// mail and unsupported hosts remain manual, never automatically activated.
+	var from string
+	if e = s.DB.QueryRow("SELECT from_worker FROM collab_messages WHERE id=?", message).Scan(&from); e != nil {
+		return r, e
+	}
+	if from == "" || from == worker {
+		return r, nil
+	}
+	a, b := collabPair(from, worker)
+	budget, e := scanCollabBudget(s.DB.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
+	if errors.Is(e, sql.ErrNoRows) {
+		return r, nil
+	}
+	if e != nil {
+		return r, e
+	}
+	if budget.ExpiresAt <= now || budget.WakesUsed >= budget.Rounds || budget.MessagesUsed > budget.Rounds*2 {
+		r.State = "budget_exhausted"
+		return r, nil
+	}
+	var l CollabHostLocator
+	if e = s.DB.QueryRow("SELECT host_kind,host_locator,verified FROM collab_locators WHERE worker_id=?", worker).Scan(&l.Kind, &l.Locator, &l.Verified); e != nil || !l.Verified {
+		return r, nil
+	}
+	s.Collab.mu.Lock()
+	adapter := s.Collab.adapters[l.Kind]
+	w := s.Collab.workers[worker]
+	target := CollabResumeTarget{Worker: worker, Kind: l.Kind, Locator: l.Locator, MessageID: message}
+	if w != nil {
+		target.Actor = w.Actor
+		target.Cwd = w.Cwd
+	}
+	s.Collab.mu.Unlock()
+	if adapter == nil || target.Actor == "" {
+		return r, nil
+	}
+	// Prevent two callers from both verifying/dispatching a single request.
+	attempt, e := Random(12)
+	if e != nil {
+		return r, e
+	}
+	res, e := s.DB.Exec("UPDATE collab_wake_requests SET lifecycle='verifying',updated_at=?,attempt_id=? WHERE message_id=? AND lifecycle='manual_notified' AND NOT EXISTS (SELECT 1 FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND r.message_id<>? AND r.lifecycle IN ('verifying','dispatching','wake_dispatched','uncertain') AND m.expires_at>? AND m.state NOT IN ('acknowledged','replied','expired'))", now, attempt, message, worker, message, now)
+	if e != nil {
+		return r, e
+	}
+	n, e := res.RowsAffected()
+	if e != nil {
+		return r, e
+	}
+	if n != 1 {
+		r.State = "wake_pending"
+		return r, nil
+	}
+	s.collabLifecycleChanged()
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if e = adapter.Verify(callCtx, target); e != nil || callCtx.Err() != nil {
+		s.setWakeLifecycle(message, attempt, "verifying", "manual_notified")
+		return r, nil
+	}
+	// Recheck exact binding, original grant generation, live worker and pending
+	// mailbox immediately before reserving the irreversible resume attempt.
+	s.Collab.sendMu.Lock()
+	if !s.actorAllowsCollab(target.Actor) || s.HasDedicatedCollabWaiter(worker) || s.collabDeliveryOpportunity("", worker, "", "") == "inflight_opportunity" {
+		s.Collab.sendMu.Unlock()
+		s.setWakeLifecycle(message, attempt, "verifying", "manual_notified")
+		if s.notifyCollabTarget("", worker, "", "") > 0 {
+			r.State = "woke_waiter"
+		} else if s.collabDeliveryOpportunity("", worker, "", "") == "inflight_opportunity" {
+			r.State = "inflight_opportunity"
+		}
+		return r, nil
+	}
+	tx, e := s.DB.Begin()
+	if e != nil {
+		s.Collab.sendMu.Unlock()
+		s.setWakeLifecycle(message, attempt, "verifying", "manual_notified")
+		return r, e
+	}
+	now = time.Now().UnixMilli()
+	res, e = tx.Exec(`UPDATE collab_wake_requests SET lifecycle='dispatching',updated_at=? WHERE message_id=? AND worker_id=? AND lifecycle='verifying' AND attempt_id=?
+ AND EXISTS (SELECT 1 FROM collab_messages m WHERE m.id=? AND m.to_worker=? AND m.state='queued' AND m.expires_at>?)
+ AND EXISTS (SELECT 1 FROM collab_locators l JOIN collab_workers w ON w.id=l.worker_id WHERE l.worker_id=? AND l.host_kind=? AND l.host_locator=? AND l.verified=1 AND w.dismissed_at=0)`, now, message, worker, attempt, message, worker, now, worker, l.Kind, l.Locator)
+	n = 0
+	if e == nil {
+		n, e = res.RowsAffected()
+	}
+	if e == nil && n == 1 {
+		res, e = tx.Exec("UPDATE collab_budgets SET wakes_used=wakes_used+1 WHERE a=? AND b=? AND generation=? AND expires_at>? AND wakes_used<rounds AND messages_used<=rounds*2", a, b, budget.Generation, now)
+		if e == nil {
+			n, e = res.RowsAffected()
+		}
+	}
+	if e != nil || n != 1 || callCtx.Err() != nil {
+		_ = tx.Rollback()
+		s.Collab.sendMu.Unlock()
+		s.setWakeLifecycle(message, attempt, "verifying", "manual_notified")
+		return r, e
+	}
+	e = tx.Commit()
+	s.Collab.sendMu.Unlock()
+	if e != nil {
+		s.setWakeLifecycle(message, attempt, "verifying", "manual_notified")
+		return r, e
+	}
+	s.collabLifecycleChanged()
+	// The payload is a fixed receipt request, not the peer's task body.
+	prompt := "请调用 collab/inbox 查收 " + message + "，确认原会话的待处理消息。"
+	if callCtx.Err() != nil {
+		s.setWakeLifecycle(message, attempt, "dispatching", "uncertain")
+		r.State = "uncertain"
+		return r, nil
+	}
+	if e = adapter.Resume(callCtx, target, prompt); e != nil {
+		s.setWakeLifecycle(message, attempt, "dispatching", "uncertain")
+		r.State = "uncertain"
+		return r, nil
+	}
+	s.setWakeLifecycle(message, attempt, "dispatching", "wake_dispatched")
+	r.State = "wake_dispatched"
+	// ACK may have raced with the adapter result; never overwrite a confirmed state.
+	s.maintainCollabWakeLifecycle(time.Now().UnixMilli())
+	if e = s.DB.QueryRow("SELECT lifecycle FROM collab_wake_requests WHERE message_id=?", message).Scan(&lifecycle); e == nil {
+		r.State = lifecycle
+	}
+	return r, nil
+}

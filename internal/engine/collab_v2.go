@@ -130,6 +130,7 @@ type CollabHostLocator struct {
 }
 
 var chatGPTLocator = regexp.MustCompile(`^https://chatgpt\.com/c/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var cliSessionLocator = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var geminiAXLocator = regexp.MustCompile(`^sidebar\.conversation\.c_[0-9a-fA-F]{16}$`)
 
 func validHostLocator(kind, locator string) bool {
@@ -138,6 +139,8 @@ func validHostLocator(kind, locator string) bool {
 		return chatGPTLocator.MatchString(locator)
 	case "gemini-macos":
 		return geminiAXLocator.MatchString(locator)
+	case "codex-cli", "claude-cli", "gemini-cli":
+		return cliSessionLocator.MatchString(locator)
 	default:
 		return false
 	}
@@ -150,16 +153,20 @@ func (s *Store) SetCollabLocator(p Principal, worker, kind, locator string, veri
 	if !validHostLocator(kind, locator) {
 		return CollabHostLocator{}, WithEffect(errors.New("不支持或无效的宿主会话定位符"), EffectNone)
 	}
+	s.Collab.sendMu.Lock()
+	defer s.Collab.sendMu.Unlock()
 	s.Collab.mu.Lock()
-	defer s.Collab.mu.Unlock()
 	w := s.Collab.workers[worker]
-	if w == nil || w.DismissedAt > 0 || p.Delegated || (!p.Admin && (w.Actor != p.Name || !p.AllowsCollab())) {
+	validIdentity := w != nil && (w.IdentityKind != "connection" || w.HandleConfirmed)
+	validOwner := w != nil && w.DismissedAt == 0 && !p.Delegated && (p.Admin || w.Actor == p.Name && p.AllowsCollab())
+	s.Collab.mu.Unlock()
+	if !validOwner {
 		return CollabHostLocator{}, ErrDenied
 	}
 	if verify && (!p.Admin || p.Delegated) {
 		return CollabHostLocator{}, ErrDenied
 	}
-	if w.IdentityKind == "connection" && !w.HandleConfirmed {
+	if !validIdentity {
 		return CollabHostLocator{}, WithEffect(errors.New("需先确认逻辑会话身份，不能将定位符绑定到临时连接"), EffectNone)
 	}
 	// Serialize against a duplicate verified locator; one binding per live worker.
@@ -186,7 +193,7 @@ func (s *Store) SetCollabLocator(p Principal, worker, kind, locator string, veri
 		}
 		return CollabHostLocator{}, WithEffect(errors.New("已确认定位符只能由主人修改"), EffectNone)
 	}
-	s.Collab.bumpBoardLocked()
+	s.collabLifecycleChanged()
 	return CollabHostLocator{kind, locator, verify}, nil
 }
 
@@ -240,20 +247,20 @@ func (s *Store) RequestCollabWake(p Principal, self, worker, message string) (Co
 	if s.collabDeliveryOpportunity("", worker, "", "") == "inflight_opportunity" {
 		return CollabWakeRequest{MessageID: message, Worker: worker, State: "inflight_opportunity"}, nil
 	}
-	// A single outstanding request per worker; repeat calls do not spam owner.
-	// Retain until the request's originating message is confirmed or expired.
-	var prior string
-	err := s.DB.QueryRow(`SELECT r.message_id FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1) LIMIT 1`, worker, now).Scan(&prior)
-	if err == nil {
-		return CollabWakeRequest{MessageID: message, Worker: worker, State: "manual_notified"}, nil
+	// Persist every requested message independently. A previous manual
+	// notification suppresses duplicate notices, never creation of a new row.
+	var outstanding int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1)`, worker, now).Scan(&outstanding); err != nil {
+		return CollabWakeRequest{}, err
 	}
-	res, err := s.DB.Exec("INSERT OR IGNORE INTO collab_wake_requests(message_id,worker_id,requested_at) VALUES(?,?,?)", message, worker, now)
+	res, err := s.DB.Exec("INSERT OR IGNORE INTO collab_wake_requests(message_id,worker_id,requested_at,updated_at) VALUES(?,?,?,?)", message, worker, now, now)
 	if err != nil {
 		return CollabWakeRequest{}, err
 	}
 	n, _ := res.RowsAffected()
+
 	s.Collab.mu.Lock()
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
-	return CollabWakeRequest{MessageID: message, Worker: worker, State: "manual_notified", New: n > 0}, nil
+	return CollabWakeRequest{MessageID: message, Worker: worker, State: "manual_notified", New: n > 0 && outstanding == 0}, nil
 }

@@ -513,11 +513,19 @@ func TestC07_Sub100msEarlyWakeupWithoutKillingProcess(t *testing.T) {
 	resCh := make(chan callRes, 1)
 	go func() {
 		t0 := time.Now()
-		rep, cErr := disp(engine.WithCollabSession(ctx, "s_wake"), "exec", json.RawMessage(`{"command":"sleep 0.9 && printf STILL_ALIVE_OK","yield_ms":6000}`))
+		rep, cErr := disp(engine.WithCollabSession(ctx, "s_wake"), "exec", json.RawMessage(`{"command":"sleep 2 && printf STILL_ALIVE_OK","yield_ms":6000}`))
 		resCh <- callRes{rep: rep, err: cErr, elapsed: time.Since(t0)}
 	}()
 
-	time.Sleep(120 * time.Millisecond)
+	// Synchronize on the actual waiter rather than assuming process startup
+	// and SQLite work always finish within 120ms on a busy host.
+	deadline := time.Now().Add(3 * time.Second)
+	for !st.HasOrdinaryCollabWaiter("chatgpt#1") {
+		if time.Now().After(deadline) {
+			t.Fatal("exec did not register its wake channel")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	sendT0 := time.Now()
 	_, dState, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{
 		To:   "chatgpt#1",

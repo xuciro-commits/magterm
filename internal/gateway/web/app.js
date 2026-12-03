@@ -4498,7 +4498,7 @@ if ($("collab-reply-chip")) {
 }
 
 function collabStateInfo(w) {
-  if (w.wake_pending) return { dot:"remote",tagCls:"",text:"待人工激活" };
+  if (w.wake_pending) return { dot:"remote",tagCls:"",text:({verifying:"正在核验",dispatching:"正在发起续接",wake_dispatched:"等待确认",uncertain:"续接结果不确定",manual_notified:"待人工激活"})[w.wake_state]||"待激活" };
   if (w.reception_state === "inflight_opportunity" && !w.executing) return {dot:"online",tagCls:"active",text:"工具调用中"};
   if (w.reception_state === "dormant_queued" && !w.executing && (w.queued_count || w.pending_ack_count)) return {dot:"remote",tagCls:"",text:"待激活"};
 
@@ -4531,6 +4531,31 @@ function renderCollabBoard() {
   if (!me?.admin || !onActivityPage) { card.hidden = true; return; }
   const workers = collabBoard.workers || [];
   const messages = collabBoard.messages || [];
+  const budgetBox=$("collab-budgets-list");
+  if(budgetBox){
+    const budgets=collabBoard.budgets||[];
+    budgetBox.replaceChildren();budgetBox.hidden=!budgets.length;
+    for(const b of budgets){
+      const line=node("div",undefined,"collab-msg-row");
+      const label=b.rounds===0?"已关闭":b.expires_at<=Date.now()?"已到期":b.messages_used>=b.rounds*2?"已用完":"有效";
+      line.append(node("span",b.a+" ↔ "+b.b+" · 消息 "+b.messages_used+"/"+(b.rounds*2)+" · 唤醒 "+b.wakes_used+"/"+b.rounds+" · "+label));
+      const renew=node("button","续签","quiet");renew.type="button";renew.disabled=!b.rounds;
+      renew.onclick=async()=>{try{await api("/collab/budget/renew","POST",{a:b.a,b:b.b,generation:b.generation});await refreshCollabBoard();}catch(e){showError(e);}};
+      line.append(renew);budgetBox.append(line);
+    }
+  }
+  const budgetBtn=$("collab-budget-btn");
+  if(budgetBtn)budgetBtn.onclick=async()=>{
+    const ids=workers.map(w=>w.id);
+    if(ids.length<2){toast("需要两个已确认身份的会话");return;}
+    const a=prompt("第一个工牌",ids[0]);if(a===null)return;
+    const b=prompt("第二个工牌",ids.find(x=>x!==a)||"");if(b===null)return;
+    const n=prompt("允许协作轮数（每轮两条消息，最多一次主动续接；0 关闭，默认8小时）","30");if(n===null)return;
+    const rounds=Number(n);
+    if(!Number.isInteger(rounds)||rounds<0||rounds>100){toast("请输入0–100整数");return;}
+    try{await api("/collab/budget","PUT",{a:a.trim(),b:b.trim(),rounds,ttl_s:28800});await refreshCollabBoard();}catch(e){showError(e);}
+  };
+
   const activeClients = (clientsCache || []).filter(c => !c.revoked);
   if (!workers.length && !messages.length && !activeClients.length) {
     card.hidden = true;
@@ -4618,9 +4643,10 @@ function renderCollabBoard() {
     const bindBtn = node("button",w.locator_verified ? "定位" : "绑定", "quiet");
     bindBtn.type="button";
     bindBtn.onclick=async()=>{
-      const value=prompt("确认此工牌的真实会话定位符（ChatGPT 对话 URL 或 Gemini sidebar.conversation.c_...）",w.host_locator||"");
+      const kindInput=prompt("宿主类型：chatgpt-web / gemini-macos / codex-cli / claude-cli / gemini-cli",w.host_kind||"chatgpt-web");if(kindInput===null)return;
+      const value=prompt("确认此工牌的真实会话定位符（对话 URL、AX 标识或 CLI 会话 UUID）",w.host_locator||"");
       if(value===null||!value.trim())return;
-      const locator=value.trim(), kind=locator.startsWith("https://chatgpt.com/c/")?"chatgpt-web":"gemini-macos";
+      const locator=value.trim(), kind=kindInput.trim();
       try {await api("/collab/workers/"+encodeURIComponent(w.id)+"/locator","PUT",{host_kind:kind,host_locator:locator});await refreshCollabBoard();}catch(e){showError(e);}
     };
     acts.append(bindBtn);
@@ -4678,7 +4704,7 @@ function renderCollabBoard() {
     }
     if(m.to_worker && (m.state==="queued" || m.state==="inflight" || m.state==="delivered"&&m.ack_required)){
       const wakeBtn=node("button","请求激活","quiet");wakeBtn.type="button";
-      wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(r.wake?.state==="manual_notified"?"已登记待人工激活":"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
+      wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(({manual_notified:"已登记待人工激活",wake_dispatched:"已发起续接，等待确认",uncertain:"续接结果不确定，请勿重复启动",budget_exhausted:"协作额度已耗尽，请续签",woke_waiter:"已通知等待通道",confirmed:"已确认"})[r.wake?.state]||"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
       right.append(wakeBtn);
       const copyWake=node("button","复制续接语","quiet");copyWake.type="button";
       copyWake.onclick=()=>navigator.clipboard.writeText("请调用 collab/inbox 查收 "+m.id).then(()=>toast("已复制续接语")).catch(showError);
