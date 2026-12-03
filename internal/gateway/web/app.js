@@ -179,6 +179,7 @@ function panel(name, view = "") {
     renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
     if (me?.admin) renderClients(clientsCache);
   }
+  if (name === "jobs" && me?.admin) refreshCollabBoard().catch(() => {});
   if (name === "desktop") refreshDesktop().catch(() => {});
   if (name === "capabilities") refreshCapabilities().catch(showError);
   window.magterm?.navigate(name);
@@ -241,8 +242,9 @@ function logout() {
   fleetNodes=[];routedDevices=[];relayGroups={};topologyErrors={};sshHosts=[];nodeTelemetry={};nodeTelemetryLoading.clear();
   configuredRelay="";embeddedRelay=null;relayStatus=null;deviceSelection="local";lastMetaFetch=0;
   capData=null;skillData=[];sharedMCP=[];capEpoch++;oauthDrafts.clear();expandedAgents.clear();mcpProbes.clear();
-  lastRelaySeq=0;humanGateState={paused:false,stopped:false};
-  for(const id of ["job-list","workspace-cards","agents-wired","agents-unwired","device-tree","node-cards","gateway-cards","routed-device-detail","output","rpc-result"])$(id)?.replaceChildren();
+  lastRelaySeq=0;lastCollabSeq=null;collabBoard={workers:[],messages:[]};humanGateState={paused:false,stopped:false};
+  for(const id of ["job-list","workspace-cards","agents-wired","agents-unwired","device-tree","node-cards","gateway-cards","routed-device-detail","output","rpc-result","collab-workers-list","collab-messages-list"])$(id)?.replaceChildren();
+  if($("collab-board-card"))$("collab-board-card").hidden=true;
   renderHumanAsks();$("term-stdin-input").value="";
 
   closeEditClient();
@@ -329,7 +331,7 @@ async function loginWith(value, restoring = false) {
   }
   try {
     await refresh(true);
-    if (me?.admin) { refreshCapabilities().catch(() => {}); refreshDesktop().catch(() => {}); refreshWebPushConfig().catch(() => {}); refreshMobileRemote().catch(() => {}); }
+    if (me?.admin) { refreshCollabBoard().catch(() => {}); refreshCapabilities().catch(() => {}); refreshDesktop().catch(() => {}); refreshWebPushConfig().catch(() => {}); refreshMobileRemote().catch(() => {}); }
   } catch (err) { showError(err); }
 }
 
@@ -340,7 +342,7 @@ $("login-form").onsubmit = e => {
 };
 $("refresh").onclick = async () => {
   try {
-    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve(), me?.admin ? refreshHumanGate() : Promise.resolve(), me?.admin ? refreshHumanAsks() : Promise.resolve()]);
+    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve(), me?.admin ? refreshHumanGate() : Promise.resolve(), me?.admin ? refreshHumanAsks() : Promise.resolve(), me?.admin ? refreshCollabBoard() : Promise.resolve()]);
     if (!me?.admin) toast("状态已刷新");
   } catch (e) { showError(e); }
 };
@@ -2164,6 +2166,7 @@ async function patchClientGrants(c, nextPatch) {
     grants: {
       allow_pty: nextPatch.allow_pty ?? !!g.allow_pty,
       allow_remote_ingress: nextPatch.allow_remote_ingress ?? !!g.allow_remote_ingress,
+      disallow_collab: nextPatch.disallow_collab ?? !!g.disallow_collab,
       allowed_nodes: nextPatch.allowed_nodes ?? (g.allowed_nodes || ["*"])
     }
   });
@@ -2247,7 +2250,14 @@ function buildAgentInlineExpansion(c, t, local) {
     ingCb.onchange = () => patchClientGrants(c, { allow_remote_ingress: ingCb.checked }).then(() => toast("已更新远程连接权限")).catch(showError);
     ingWrap.append(ingCb, node("span", "允许从网页版或外网连入"));
 
-    line.append(allWrap, ptyWrap, ingWrap);
+    const collabWrap = node("label", undefined, "check-chip");
+    const collabCb = document.createElement("input");
+    collabCb.type = "checkbox";
+    collabCb.checked = !g.disallow_collab;
+    collabCb.onchange = () => patchClientGrants(c, { disallow_collab: !collabCb.checked }).then(() => toast(collabCb.checked ? "已允许与其他 AI 协作传话" : "已关闭跨 AI 传话（仍接收主人口信）")).catch(showError);
+    collabWrap.append(collabCb, node("span", "允许与其他 AI 协作传话"));
+
+    line.append(allWrap, ptyWrap, ingWrap, collabWrap);
     v.append(line);
 
     const nodeLine = node("div", undefined, "ag-vl");
@@ -2532,6 +2542,7 @@ function openEditClientModal(c) {
   sel.value = c.workspace;
   $("edit-grant-pty").checked = !!g.allow_pty;
   $("edit-grant-ingress").checked = !!g.allow_remote_ingress;
+  if ($("edit-grant-collab")) $("edit-grant-collab").checked = !g.disallow_collab;
   renderGrantNodeCheckboxes($("edit-grant-nodes"), g.allowed_nodes || ["local"]);
   $("edit-client-card").hidden = false;
   $("edit-client-label").focus();
@@ -2609,6 +2620,7 @@ function renderClients(clients,force=true) {
       node("span", nodeSummary, "ag-acc"),
       node("span", g.allow_remote_ingress ? (relayBridgeOnline ? "外网可连入" : "远程地址已开") : "仅本机软件", "ag-acc")
     );
+    if (g.disallow_collab) st.append(node("span", "仅收主人口信", "ag-acc"));
     who.append(tLine, st);
     row.append(who);
 
@@ -2694,6 +2706,7 @@ function renderClients(clients,force=true) {
         $("client-editor").hidden = false;
         $("client-form").reset();
         $("new-grant-pty").checked = true;
+        if ($("new-grant-collab")) $("new-grant-collab").checked = true;
         renderGrantNodeCheckboxes($("new-grant-nodes"), ["*"]);
         selectProvider(pr.provider);
         $("client-name").value = pr.defaultId;
@@ -2780,6 +2793,7 @@ $("add-client").onclick = () => {
   $("client-form").reset();
   $("new-grant-pty").checked = true;
   $("new-grant-ingress").checked = true;
+  if ($("new-grant-collab")) $("new-grant-collab").checked = true;
   renderGrantNodeCheckboxes($("new-grant-nodes"), ["*"]);
   selectProvider("generic");
   $("client-name").focus();
@@ -2810,12 +2824,14 @@ $("edit-client-form").onsubmit = async e => {
   e.preventDefault();
   clearError();
   try {
+    const prevClient = clientsCache.find(x => x.name === editClientID);
     await api("/clients/" + encodeURIComponent(editClientID), "PATCH", {
       label: $("edit-client-label").value.trim(),
       workspace: $("edit-client-workspace").value,
       grants: {
         allow_pty: $("edit-grant-pty").checked,
         allow_remote_ingress: $("edit-grant-ingress").checked,
+        disallow_collab: $("edit-grant-collab") ? !$("edit-grant-collab").checked : !!(prevClient?.grants?.disallow_collab),
         allowed_nodes: collectCheckedNodes($("edit-grant-nodes"))
       }
     });
@@ -2835,6 +2851,7 @@ $("client-form").onsubmit = async e => {
     const grants = {
       allow_pty: $("new-grant-pty").checked,
       allow_remote_ingress: $("new-grant-ingress").checked,
+      disallow_collab: $("new-grant-collab") ? !$("new-grant-collab").checked : false,
       allowed_nodes: collectCheckedNodes($("new-grant-nodes"))
     };
     const payload = { name: $("client-name").value.trim(), workspace: $("client-workspace").value, auto_grant: true, grants };
@@ -2885,6 +2902,7 @@ function paintConnections() {
   const activeClients = clientsCache.filter(c => !c.revoked);
   $("badge-clients").textContent = activeClients.length;
   renderClients(clientsCache,false);
+  renderCollabBoard();
   if(paints.changed("tunnel-detail",[detailName,tunnels,locals,tunnelStale,localStale]))renderTunnelDetail();
 }
 async function refreshClients(force=true) {
@@ -2930,6 +2948,7 @@ function startConnectionEvents(){
         observations=snap.observations||{};protocols=snap.protocols||{};
         if(snap.relay_seq&&snap.relay_seq!==lastRelaySeq){const prev=lastRelaySeq;lastRelaySeq=snap.relay_seq;if(prev!==0)refreshFleet(false).catch(()=>{});}
         if((snap.mobile_stamp||"")!==lastMobileStamp){const prevM=lastMobileStamp;lastMobileStamp=snap.mobile_stamp||"";if(prevM!==null){refreshMobileRemote().catch(()=>{});refreshWebPushConfig().catch(()=>{});}}
+        if((snap.collab_seq??0)!==lastCollabSeq){const prevC=lastCollabSeq;lastCollabSeq=snap.collab_seq??0;if(prevC!==null)refreshCollabBoard().catch(()=>{});}
         document.dispatchEvent(new CustomEvent("magterm:connection-snapshot",{detail:snap}));
         paintConnections();
       }
@@ -4183,6 +4202,145 @@ if ($("web-push-test-btn")) {
       toast(r.delivered ? ("已向 " + r.delivered + " 台设备发出加密测试通知") : "推送未送达，请检查网络");
       await refreshWebPushConfig();
     } catch (e) { showError(e); }
+  };
+}
+
+/* ==================== COLLAB WORKER BADGES & PIGGYBACK MAILBOX ==================== */
+let collabBoard = { workers: [], messages: [] };
+let lastCollabSeq = null;
+
+function collabStateInfo(w) {
+  if (w.state === "running") return { cls: "on", text: "执行中" };
+  if (w.state === "listening") return { cls: "on", text: "待命监听" };
+  if (w.state === "active") return { cls: "on", text: "在岗活跃" };
+  return { cls: "wait", text: "空闲" };
+}
+
+function renderCollabBoard() {
+  const card = $("collab-board-card"), wBox = $("collab-workers-list"), mBox = $("collab-messages-list"), sel = $("collab-send-target"), sum = $("collab-board-summary");
+  if (!card || !wBox || !mBox || !sel) return;
+  if (!me?.admin) { card.hidden = true; return; }
+  const workers = collabBoard.workers || [];
+  const messages = collabBoard.messages || [];
+  const activeClients = (clientsCache || []).filter(c => !c.revoked);
+  if (!workers.length && !messages.length && !activeClients.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  if (sum) {
+    sum.textContent = workers.length ? (workers.length + " 个工位在岗") : "暂未检测到活跃工位 · 可提前留口信";
+  }
+
+  const prevTarget = sel.value;
+  if (document.activeElement !== sel) {
+    sel.replaceChildren();
+    const seenTargets = new Set();
+    for (const w of workers) {
+      seenTargets.add(w.id);
+      const opt = new Option("捎给 " + (w.display_title || w.id), w.id);
+      sel.append(opt);
+    }
+    for (const c of activeClients) {
+      if (!workers.some(w => w.actor === c.name)) {
+        const opt = new Option("捎给 " + (c.label || c.name) + " (下次调用收到)", c.name);
+        sel.append(opt);
+        seenTargets.add(c.name);
+      }
+    }
+    sel.append(new Option("全部在岗 AI（顺风广播）", "*"));
+    seenTargets.add("*");
+    if (prevTarget && seenTargets.has(prevTarget)) sel.value = prevTarget;
+    else if (workers[0]) sel.value = workers[0].id;
+    else if (activeClients[0]) sel.value = activeClients[0].name;
+    else sel.value = "*";
+  }
+
+  wBox.replaceChildren();
+  for (const w of workers) {
+    const chip = node("div", undefined, "collab-worker-chip" + (sel.value === w.id ? " selected" : ""));
+    const top = node("div", undefined, "collab-w-top");
+    const stInfo = collabStateInfo(w);
+    const titleWrap = node("div", undefined, "collab-w-title");
+    const stDot = node("span", undefined, "node-dot " + (stInfo.cls === "on" ? "online" : "remote"));
+    titleWrap.append(stDot, node("span", w.display_title || w.id));
+
+    const acts = node("div", undefined, "collab-w-acts");
+    acts.append(node("span", stInfo.text + (w.queued_count ? (" · 待收 " + w.queued_count) : ""), "tag " + (stInfo.cls === "on" ? "active" : "")));
+    const aliasBtn = node("button", "备注", "quiet");
+    aliasBtn.type = "button";
+    aliasBtn.title = "给这个 AI 会话工位起个好认的备注（如前端/后端）";
+    aliasBtn.onclick = async () => {
+      const next = prompt("给工位「" + w.id + "」起个好认的备注名（留空恢复默认）：", w.owner_alias || w.role || "");
+      if (next === null) return;
+      try {
+        await api("/collab/workers/" + encodeURIComponent(w.id), "PATCH", { owner_alias: next.trim() });
+        await refreshCollabBoard();
+      } catch (e) { showError(e); }
+    };
+    const pickBtn = node("button", "捎句话", "chip-btn");
+    pickBtn.type = "button";
+    pickBtn.onclick = () => {
+      sel.value = w.id;
+      renderCollabBoard();
+      $("collab-send-body")?.focus();
+    };
+    acts.append(aliasBtn, pickBtn);
+    top.append(titleWrap, acts);
+
+    const metaParts = [friendlyNodeName(w.node || "local")];
+    if (w.cwd) metaParts.push(w.cwd);
+    if (w.last_command) metaParts.push("$ " + w.last_command);
+    else if (w.summary) metaParts.push(w.summary);
+    const meta = node("div", metaParts.join(" · "), "collab-w-meta");
+    meta.title = metaParts.join(" · ");
+    chip.append(top, meta);
+    if (Array.isArray(w.claims) && w.claims.length) {
+      chip.append(node("div", "关注文件：" + w.claims.join(", "), "collab-w-meta"));
+    }
+    wBox.append(chip);
+  }
+
+  const recent = messages.slice(0, 4);
+  mBox.hidden = recent.length === 0;
+  mBox.replaceChildren();
+  for (const m of recent) {
+    const row = node("div", undefined, "collab-msg-row");
+    const fromStr = m.from_kind === "owner" ? (m.from_actor?.startsWith("mobile:") ? "手机捎话" : "主人捎话") : (m.from_worker || m.from_actor);
+    const toStr = m.to_worker || (m.to_actor === "*" ? "全部在岗 AI" : m.to_actor);
+    const body = node("span", fromStr + " → " + toStr + "：" + m.body, "collab-msg-body");
+    body.title = m.body;
+    const stateText = m.state === "delivered" ? "已收到 ✓" : (m.state === "inflight" ? "投递中…" : (m.state === "expired" ? "已过期" : "待领取"));
+    const pill = node("span", stateText, "tag " + (m.state === "delivered" ? "succeeded" : (m.state === "expired" ? "failed" : "")));
+    row.append(body, pill);
+    mBox.append(row);
+  }
+}
+
+async function refreshCollabBoard() {
+  if (!me?.admin) return;
+  const sessionToken = token, session = api.stamp();
+  const snap = await api("/collab/board?limit=8");
+  if (token !== sessionToken || api.stamp() !== session || !me?.admin) return;
+  collabBoard = snap || { workers: [], messages: [] };
+  renderCollabBoard();
+}
+
+if ($("collab-send-form")) {
+  $("collab-send-form").onsubmit = async e => {
+    e.preventDefault();
+    const sel = $("collab-send-target"), inp = $("collab-send-body"), btn = $("collab-send-submit");
+    const to = sel.value || "*";
+    const body = inp.value.trim();
+    if (!body) return;
+    btn.disabled = true;
+    try {
+      const r = await api("/collab/send", "POST", { to, kind: "steer", body });
+      inp.value = "";
+      const d = r.delivery_state;
+      toast(d === "woke_waiter" ? "已即时唤醒 AI 并送达口信！" : (d === "queued_active" ? "已放入顺风信箱，下一条命令返回首行自动带上" : "口信已存好，AI 下次调用时立即收到"));
+      await refreshCollabBoard();
+    } catch (err) { showError(err); } finally { btn.disabled = false; }
   };
 }
 

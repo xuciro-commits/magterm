@@ -276,6 +276,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		case "exec", "session", "io":
 			traceID = s.Routes.Begin(p.Name, node, name)
 		}
+		var collabWorker engine.CollabWorker
+		var collabAllowPiggyback, collabIncludeRadar bool
 		if traceID != 0 {
 			defer func() {
 				// Record only authorized routes, and preserve explicit local bindings.
@@ -305,9 +307,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				s.Routes.End(traceID, retErr != nil || reply.IsError)
 			}()
 		}
+		defer func() {
+			if retErr == nil {
+				applyPiggybackReply(s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, &reply)
+			}
+		}()
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 			return ToolReply{}, err
 		}
+		collabWorker, collabAllowPiggyback, collabIncludeRadar = prepareDispatchCollab(ctx, s, p, node, name, raw)
 		var finishInFlight func()
 		ctx, finishInFlight = RegisterInFlightDispatch(ctx, s)
 		defer finishInFlight()
@@ -516,6 +524,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return ToolReply{}, err
 			}
 			s.Routes.Bind(traceID, j.ID)
+			s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
 			effect = engine.EffectUnknown
 			waitMs := 0
 			if !v.Background {
@@ -523,10 +532,16 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			if waitMs > 0 && j.Active() {
 				waitStarted := time.Now()
-				waited, e := s.WaitTask(ctx, p, j.ID, j.Node, waitMs)
+				waitCtx, stopWake, wokeByMail := collabWakeContext(ctx, s, p, collabWorker, 120*time.Millisecond)
+				waited, e := s.WaitTask(waitCtx, p, j.ID, j.Node, waitMs)
+				stopWake()
 				s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
 				if e == nil {
 					j = *waited.Process
+				} else if ctx.Err() == nil && *wokeByMail {
+					if cur, jErr := s.Job(p, j.ID); jErr == nil {
+						j = cur
+					}
 				} else {
 					return ToolReply{Text: fmt.Sprintf("state=%s job=%s wait interrupted: %v", j.State, j.ID, e), Structured: map[string]any{"job": j.ID, "state": j.State}, IsError: true, Effect: engine.EffectUnknown}, nil
 				}
@@ -536,6 +551,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{Text: fmt.Sprintf("job=%s output unavailable: %v", jobID, err), Structured: map[string]any{"job": jobID}, IsError: true, Effect: engine.EffectUnknown}, nil
 			}
+			s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
 			elapsed := time.Since(t0).Milliseconds()
 			if !j.Active() && j.Updated >= j.Created {
 				elapsed = j.Updated - j.Created
@@ -623,6 +639,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 				s.Routes.Bind(traceID, j.ID)
+				s.BindTaskWorker(j.ID, collabWorker.ID, false, j.Cwd)
 				effect = engine.EffectUnknown
 				if v.Command != "" && !reused && j.Active() {
 					waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
@@ -791,14 +808,23 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				err error
 			)
 			waitStarted := time.Now()
+			grace := time.Duration(0)
+			if wroteOrSignaled {
+				grace = 40 * time.Millisecond
+			}
+			waitCtx, stopWake, wokeByMail := collabWakeContext(ctx, s, p, collabWorker, grace)
 			if !hasExplicitWait && !wroteOrSignaled && v.Cursor != nil {
 				if curJob, jErr := s.Job(p, v.ID); jErr == nil && curJob.Active() && curJob.Mode == "exec" && !curJob.Persistent {
-					j, sl, err = s.WaitExecChunk(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+					j, sl, err = s.WaitExecChunk(waitCtx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
 				} else {
-					j, sl, err = s.WaitOutput(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+					j, sl, err = s.WaitOutput(waitCtx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
 				}
 			} else {
-				j, sl, err = s.WaitOutput(ctx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+				j, sl, err = s.WaitOutput(waitCtx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
+			}
+			stopWake()
+			if err != nil && ctx.Err() == nil && *wokeByMail {
+				j, sl, err = s.ReadJobStream(p, v.ID, cursor, 128<<10, v.Stream)
 			}
 			if waitMs > 0 {
 				s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
@@ -806,6 +832,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if err != nil {
 				return ToolReply{}, err
 			}
+			s.BindTaskWorker(j.ID, collabWorker.ID, j.Active() && !j.Persistent, j.Cwd)
 			parts := []string{fmt.Sprintf("state=%s", j.State)}
 			if !j.Active() && j.ExitCode != nil {
 				parts = append(parts, fmt.Sprintf("exit=%d", *j.ExitCode))
@@ -994,7 +1021,7 @@ func traceReplyHandle(tool string, raw json.RawMessage, rep ToolReply) string {
 			return v
 		}
 	}
-	first, _, _ := strings.Cut(rep.Text, "\n")
+	first := statusHeaderLine(rep.Text)
 	fields := strings.Fields(first)
 	for i := len(fields) - 1; i >= 0; i-- {
 		k, v, ok := strings.Cut(fields[i], "=")
@@ -1010,7 +1037,7 @@ func traceReplyOutcome(tool string, rep ToolReply) (string, *int) {
 	if v, ok := rep.Structured["state"].(string); ok {
 		state = v
 	}
-	first, _, _ := strings.Cut(rep.Text, "\n")
+	first := statusHeaderLine(rep.Text)
 	var exit *int
 	for _, f := range strings.Fields(first) {
 		k, v, ok := strings.Cut(f, "=")

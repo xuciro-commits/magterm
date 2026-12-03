@@ -274,6 +274,59 @@ try {
   await mobPage.locator(".bar.cpu").first().waitFor({ timeout: 8000 });
   assert.equal(await mobPage.locator("#ios-a2hs-card").isVisible(), true, "iPhone Safari should display Add-to-Home-Screen guide");
   await page.locator("#web-push-badge", { hasText: "已绑定 1 台手机/iPad" }).waitFor({ timeout: 5000 });
+  // C11: Multi-worker Collab Badges & Piggyback Mailbox across Desktop + Mobile real browsers
+  const ingMeta = await (await fetch(`${base}/api/v1/mcp-ingress`, { headers: { Authorization: `Bearer ${admin}` } })).json();
+  const remTok = ingMeta.tokens?.["remote-mcp"];
+  assert.ok(remTok, "expected remote-mcp client token");
+  const agentTool = async (sessKey, tool, body) => {
+    const r = await fetch(`${base}/api/v1/tools/${tool}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${remTok}`, "Content-Type": "application/json", "X-Magterm-Worker-Session": sessKey },
+      body: JSON.stringify(body),
+    });
+    assert.ok(r.ok, `agentTool ${tool} HTTP ${r.status}`);
+    return r.json();
+  };
+  await agentTool("smoke_tab_1", "exec", { capability: "collab", operation: "checkin", arguments: { role: "前端联调", claims: ["app.js"] } });
+  await agentTool("smoke_tab_2", "exec", { command: "printf SMOKE_TAB_2" });
+
+  // Desktop: switch to 待办与运行 -> verify 2 workers rendered -> click 捎句话 -> send owner mail
+  await page.locator("#activity-nav").click();
+  if (await page.locator("#activity-tabs [data-panel=jobs]").isVisible()) await page.locator("#activity-tabs [data-panel=jobs]").click();
+  await page.locator('#collab-board-card:not([hidden])').waitFor();
+  const wChip1 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#1 · 前端联调" });
+  await wChip1.waitFor();
+  await page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" }).waitFor();
+  await wChip1.getByRole("button", { name: "捎句话" }).click();
+  await page.locator("#collab-send-body").fill("来自电脑面板的顺风口信");
+  await page.locator("#collab-send-submit").click();
+  await page.locator(".collab-msg-row", { hasText: "来自电脑面板的顺风口信" }).waitFor();
+
+  // Mobile iPhone Safari: refresh -> verify worker pill -> tap pill -> send mobile owner mail
+  await mobPage.locator("#refresh-btn").click();
+  const mPill1 = mobPage.locator(".worker-pill", { hasText: "remote-mcp#1 · 前端联调" });
+  await mPill1.waitFor();
+  await mPill1.click();
+  await mobPage.locator("#collab-input").fill("来自手机遥控的顺风口信");
+  await mobPage.locator("#collab-submit").click();
+  await mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" }).waitFor();
+
+  // Agent Tab 1 executes next command -> receives BOTH desktop & mobile owner mails -> next call ACKs to 已收到 ✓
+  const claimRep = await agentTool("smoke_tab_1", "exec", { command: "printf GOT_PIGGYBACK" });
+  assert.match(claimRep.text, /来自电脑面板的顺风口信/);
+  assert.match(claimRep.text, /来自手机遥控的顺风口信/);
+  await agentTool("smoke_tab_1", "exec", { command: "printf ACK_PIGGYBACK" });
+  await page.locator(".collab-msg-row", { hasText: "已收到 ✓" }).first().waitFor({ timeout: 5000 });
+
+  // Desktop 我的 AI: toggle Allow Collab off -> verify 仅收主人口信 pill -> toggle back on
+  await page.locator('.nav[data-panel="clients"]').click();
+  const collabToggle = page.locator('#agents-wired .ag-exp label', { hasText: "允许与其他 AI 协作传话" }).locator("input[type=checkbox]");
+  await collabToggle.uncheck();
+  await page.locator('#agents-wired .ag-acc', { hasText: "仅收主人口信" }).waitFor();
+  await collabToggle.check();
+  await page.locator('#agents-wired .ag-acc', { hasText: "仅收主人口信" }).waitFor({ state: "detached" });
+  console.log("✔ C11 Collab UI real browser: multi-tab worker badges, Desktop & iPhone piggyback send, SSE implicit ACK, and client collab grant toggle");
+
   if (process.env.MAGTERM_SCREENSHOT_DIR) {
     await page.waitForTimeout(250);
     await page.screenshot({ path: `${process.env.MAGTERM_SCREENSHOT_DIR}/magterm-desktop-qr.png` });

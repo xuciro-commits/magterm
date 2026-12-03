@@ -493,6 +493,7 @@ func (s Server) Handler() http.Handler {
 	s.registerNodes(mux)
 	s.registerDesktop(mux)
 	s.registerHumanGate(mux)
+	s.registerCollabAdminRoutes(mux)
 	s.registerMobileRemoteAdminRoutes(mux)
 	mountMobileCompanionRoutes(mux, s.Store, s.BaseURL)
 
@@ -761,7 +762,11 @@ func (s Server) Handler() http.Handler {
 		if base == "" {
 			base = "http://" + r.Host
 		}
-		v, e := LocalWithBase(s.Store, p, base)(r.Context(), r.PathValue("name"), raw)
+		sessKey := r.Header.Get(workerSessionHeader)
+		if sessKey == "" {
+			sessKey = r.Header.Get("Mcp-Session-Id")
+		}
+		v, e := LocalWithBase(s.Store, p, base)(engine.WithCollabSession(r.Context(), sessKey), r.PathValue("name"), raw)
 		if e == nil && !p.Admin {
 			s.Store.MCP.Record(p.Name, "gateway/call", v.IsError)
 		}
@@ -792,8 +797,20 @@ func (s Server) Handler() http.Handler {
 		if base == "" {
 			base = "http://" + r.Host
 		}
-		return StoreMCP(s.Store, p, LocalWithBase(s.Store, p, base))
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 4 << 20})
+		sessKey := r.Header.Get("Mcp-Session-Id")
+		if sessKey == "" {
+			sessKey = r.Header.Get(workerSessionHeader)
+		}
+		disp := LocalWithBase(s.Store, p, base)
+		return StoreMCP(s.Store, p, func(ctx context.Context, tool string, raw json.RawMessage) (ToolReply, error) {
+			return disp(engine.WithCollabSession(ctx, sessKey), tool, raw)
+		})
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:           true,
+		JSONResponse:        true,
+		MaxRequestBodyBytes: 4 << 20,
+		MintSessionID:       func(*http.Request) string { return engine.MintStatelessMCPSessionID(s.Store.Dir) },
+	})
 	mux.Handle("/mcp", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) { mcpHTTP.ServeHTTP(w, r) }))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -837,6 +854,7 @@ type Remote struct {
 	HTTP           *http.Client
 	ExecutionActor string
 	ExecutionPTY   bool
+	WorkerSession  string
 }
 
 func NewRemote(base, token string) Remote {
@@ -862,6 +880,9 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 	}
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("Content-Type", "application/json")
+	if r.WorkerSession != "" {
+		req.Header.Set(workerSessionHeader, r.WorkerSession)
+	}
 	if r.ExecutionActor != "" {
 		req.Header.Set(delegatedActorHeader, r.ExecutionActor)
 		pty := "0"

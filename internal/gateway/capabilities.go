@@ -43,6 +43,7 @@ var capabilityCatalog = []CapabilityDescriptor{
 	{"agent-browser", "自动操作网页浏览器", "cli", "让 AI 打开网页、查资料、填表，并复用你已登录的网站状态", "agent-browser", browserGuide},
 	{"cua-driver", "操控电脑桌面软件", "mcp", "让 AI 在后台查看窗口、截图和点按桌面软件，默认不抢你的鼠标", "cua-driver", cuaGuide},
 	{"human", "遇到问题向你发通知确认", "builtin", "遇到验证码、扫码登录或重要操作时先停下发通知，等你拍板后再继续", "", humanGuide},
+	{"collab", "多智能体协同与顺风捎话", "builtin", "查看同场在岗 AI 工牌动态、互发协作口信或挂起待命接单", "", collabGuide},
 	{"glass", "远程画面亲自接管", "cli", "遇到滑块、扫码或人脸验证时，生成一次性网页画面让你亲自点按几秒钟", "glass", glassGuide},
 }
 
@@ -572,6 +573,19 @@ func capabilityViews(s *engine.Store, p engine.Principal) ([]capabilityView, err
 			ProxyAllowed: false,
 		})
 	}
+	if d, ok := descriptor("collab"); ok && (p.Admin || (shell && p.AllowsCollab())) && p.AllowsNode("local") {
+		out = append(out, capabilityView{
+			Descriptor: d,
+			CapabilityBinding: engine.CapabilityBinding{
+				ID:      "collab",
+				Node:    "local",
+				Enabled: true,
+				State:   "ready",
+			},
+			ShellAllowed: shell,
+			ProxyAllowed: false,
+		})
+	}
 	return out, nil
 }
 
@@ -711,6 +725,8 @@ func resourceDiscoverySummary(ctx context.Context, s *engine.Store, p engine.Pri
 				lines = append(lines, fmt.Sprintf("desktop node=%s state=%s: prefer exec(node=%q,capability=\"cua-driver\",operation=\"run_steps\",arguments={...}) and agent_display virtual screens.", c.Node, c.State, c.Node))
 			case "glass":
 				lines = append(lines, fmt.Sprintf("visual_takeover node=%s state=%s: exec(node=%q,capability=\"glass\",operation=\"request_takeover\",arguments={\"prompt\":\"...\"}) sends a private one-time browser takeover link to the owner.", c.Node, c.State, c.Node))
+			case "collab":
+				lines = append(lines, fmt.Sprintf("collab node=%s state=%s: exec(capability=\"collab\",operation=\"board\"|\"checkin\"|\"send\"|\"inbox\"|\"wait\",arguments={...}) inspects peer workers and exchanges out-of-band messages.", c.Node, c.State))
 			}
 			if len(lines) >= maxEntries {
 				break
@@ -806,6 +822,25 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 			"required": []string{"prompt"},
 		}
 		out["operations"] = []string{"ask", "confirm", "handoff"}
+		out["input_schema"] = schema
+		out["broker_schema"] = schema
+		return ToolReply{Text: text, Structured: out}, nil
+	}
+	if x.ID == "collab" {
+		schema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"role":      map[string]any{"type": "string", "description": "Short role label for checkin (e.g. 前端开发 / 后端审计)"},
+				"summary":   map[string]any{"type": "string", "description": "Brief status summary for checkin"},
+				"claims":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Advisory file paths currently being edited"},
+				"to":        map[string]any{"type": "string", "description": "Target worker (e.g. chatgpt#1, chatgpt, *, or cwd:/path)"},
+				"kind":      map[string]any{"type": "string", "description": "Message kind: task, question, review, contract, reply, note"},
+				"body":      map[string]any{"type": "string", "description": "Message content"},
+				"thread_id": map[string]any{"type": "string", "description": "Optional thread identifier for replies"},
+				"timeout_s": map[string]any{"type": "integer", "description": "Optional standby wait seconds for wait operation"},
+			},
+		}
+		out["operations"] = []string{"checkin", "board", "send", "inbox", "wait"}
 		out["input_schema"] = schema
 		out["broker_schema"] = schema
 		return ToolReply{Text: text, Structured: out}, nil
@@ -975,6 +1010,9 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 	}
 	if v.Capability == "human" {
 		return invokeHumanCapability(ctx, s, p, node, v)
+	}
+	if v.Capability == "collab" {
+		return invokeCollabCapability(ctx, s, p, node, v, time.Now())
 	}
 	if v.Capability == "glass" {
 		return invokeGlassCapability(ctx, s, p, node, v)

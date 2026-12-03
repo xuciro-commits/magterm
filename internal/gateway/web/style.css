@@ -579,3 +579,23 @@ to{opacity: 1;}
 @media (max-width: 680px) {
   .mobile-pair-hero { grid-template-columns: 1fr; }
 }
+
+/* === Collab Worker Badges & Piggyback Mailbox === */
+.collab-workers-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.collab-workers-grid:empty { display: none; }
+.collab-worker-chip { display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); min-width: 0; }
+.collab-worker-chip.selected { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--bg)); }
+.collab-w-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.collab-w-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; font-size: 12.5px; color: var(--fg); }
+.collab-w-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collab-w-meta { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--code); }
+.collab-w-acts { display: flex; align-items: center; gap: 5px; flex: none; }
+.collab-send-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.collab-send-bar select.std-select { width: 210px; flex: none; }
+.collab-send-bar input { flex: 1 1 220px; min-width: 180px; }
+.collab-msg-list { margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 5px; }
+.collab-msg-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--fg-2); }
+.collab-msg-body { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 680px) {
+  .collab-send-bar select.std-select { width: 100%; }
+}

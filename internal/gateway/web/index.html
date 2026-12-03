@@ -151,6 +151,7 @@
             <div class="grant-box">
               <label class="check"><input type="checkbox" id="edit-grant-pty"> <span>允许保持长连接的命令行终端窗口</span></label>
               <label class="check"><input type="checkbox" id="edit-grant-ingress"> <span>允许从网页版 AI 或外网连接（如网页版 Claude / Gemini）</span></label>
+              <label class="check"><input type="checkbox" id="edit-grant-collab" checked> <span>允许与其他 AI 互相看在岗状态并协作传话</span></label>
               <div class="ag-ver">允许操作哪几台电脑：</div><div id="edit-grant-nodes" class="chip-row"></div>
             </div>
             <div class="client-actions"><button class="primary" type="submit">保存修改</button></div>
@@ -182,6 +183,7 @@
             <div class="grant-box">
               <label class="check"><input type="checkbox" id="new-grant-pty" checked> <span>允许保持长连接的命令行终端窗口</span></label>
               <label class="check"><input type="checkbox" id="new-grant-ingress"> <span>生成可供网页版 AI 或外网连入的专属网址</span></label>
+              <label class="check"><input type="checkbox" id="new-grant-collab" checked> <span>允许与其他 AI 互相看在岗状态并协作传话</span></label>
               <div class="ag-ver">允许操作哪几台电脑：</div><div id="new-grant-nodes" class="chip-row"></div>
             </div>
             <div id="local-fields" hidden class="grant-box">
@@ -214,6 +216,22 @@
       </div>
       <template data-slot="page"></template>
       <section id="jobs" class="panel" hidden>
+        <div id="collab-board-card" class="editor-card admin-only" hidden>
+          <div class="card-head">
+            <div>
+              <h3>在岗 AI 工牌 · 顺风捎话</h3>
+              <p>不用切回聊天框打断 AI 思考，也不用停掉它正在跑的命令；捎句话会在它下一条命令返回首行自动带上（挂起等待中的命令会立刻提前唤醒）。</p>
+            </div>
+            <span class="ag-ver" id="collab-board-summary"></span>
+          </div>
+          <div id="collab-workers-list" class="collab-workers-grid"></div>
+          <form id="collab-send-form" class="collab-send-bar">
+            <select id="collab-send-target" class="std-select" aria-label="捎话给谁"></select>
+            <input id="collab-send-body" type="text" maxlength="2000" placeholder="写一句要顺风捎给 AI 的话（按回车直接发）…" autocomplete="off" required>
+            <button type="submit" class="primary" id="collab-send-submit">捎句话</button>
+          </form>
+          <div id="collab-messages-list" class="collab-msg-list" hidden></div>
+        </div>
         <div class="ag-lead">
           <span>AI 执行过的命令与打开的终端窗口</span>
           <div class="ag-lead-acts">

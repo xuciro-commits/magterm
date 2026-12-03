@@ -869,7 +869,7 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		boot := mintBootTicketLocked(store.Dir, dev.ID)
 		mobileMu.Unlock()
 
-		obsCtx, obsCancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		obsCtx, obsCancel := context.WithTimeout(r.Context(), 4500*time.Millisecond)
 		var nodes []engine.NodeView
 		var telMap map[string]engine.NodeTelemetry
 		var obsWG sync.WaitGroup
@@ -925,6 +925,10 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		if tasks, err := store.Tasks(engine.Admin, engine.TaskQuery{Active: true, Limit: 50}); err == nil {
 			activeTasks = len(tasks)
 		}
+		collabBoard, _ := store.CollabBoard(engine.Admin, false, 8)
+		if collabBoard.Workers == nil {
+			collabBoard.Workers = []engine.CollabWorker{}
+		}
 
 		write(w, 200, map[string]any{
 			"device": map[string]any{
@@ -938,10 +942,39 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			"latest_notice":   latestNotice,
 			"gate":            InspectHumanGate(store),
 			"asks":            asks,
+			"workers":         collabBoard.Workers,
+			"collab_messages": collabBoard.Messages,
 			"nodes":           nodeCards,
 			"active_tasks":    activeTasks,
 			"push_public_key": pubKey,
 			"version":         engine.Version,
+		})
+	}))
+
+	mux.HandleFunc("POST /m/api/collab/send", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		var req struct {
+			To   string `json:"to"`
+			Kind string `json:"kind"`
+			Body string `json:"body"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		msg, dState, err := store.SendCollabMessage(engine.Admin, "mobile:"+dev.Label, engine.CollabSendSpec{
+			To:   req.To,
+			Kind: req.Kind,
+			Body: req.Body,
+		})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		_ = store.Audit("mobile:"+dev.ID, "mobile.collab.send", msg.ID+"->"+req.To)
+		write(w, 200, map[string]any{
+			"ok":             true,
+			"message":        msg,
+			"delivery_state": dState,
 		})
 	}))
 

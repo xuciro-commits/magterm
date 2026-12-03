@@ -70,6 +70,18 @@
     .bar.cpu > i { background: var(--blue); }
     .bar.mem > i { background: var(--green); }
     .bar.disk > i { background: var(--violet); }
+    select { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; background: var(--bg); color: var(--fg); font-size: 14.5px; outline: none; }
+    .worker-pills { display: flex; flex-direction: column; gap: 8px; }
+    .worker-pills:empty { display: none; }
+    .worker-pill { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); text-align: left; font-weight: 500; align-items: stretch; }
+    .worker-pill.active { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, var(--bg)); }
+    .worker-pill-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; font-weight: 650; }
+    .worker-pill-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .collab-form { display: flex; flex-direction: column; gap: 8px; }
+    .collab-input-row { display: flex; gap: 8px; }
+    .collab-input-row input { flex: 1; padding: 10px 12px; font-size: 15px; }
+    .collab-recent-item { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--fg2); padding-top: 6px; border-top: 1px dashed var(--line); }
+    .collab-recent-item span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
     .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px #0006; z-index: 99; }
     .notice-banner { border-color: var(--green); background: color-mix(in srgb, var(--green) 12%, var(--card)); animation: popIn .22s ease-out; }
     @keyframes popIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
@@ -131,6 +143,28 @@
           <span id="asks-badge" class="pill">0 项</span>
         </div>
         <div id="asks-list"></div>
+      </section>
+
+      <!-- Active AI Workers & Piggyback Mailbox -->
+      <section id="collab-card" class="card">
+        <div class="row">
+          <div>
+            <h2>在岗 AI · 顺风捎话</h2>
+            <p id="collab-desc">给正在干活的 AI 顺风带句话，下一条命令首行自动收到。</p>
+          </div>
+          <span id="collab-badge" class="pill">0 在岗</span>
+        </div>
+        <div id="collab-workers" class="worker-pills"></div>
+        <form id="collab-form" class="collab-form">
+          <select id="collab-target" aria-label="捎话对象">
+            <option value="*">全部在岗 AI（顺风广播）</option>
+          </select>
+          <div class="collab-input-row">
+            <input id="collab-input" type="text" maxlength="2000" placeholder="写一句要捎给 AI 的话…" autocomplete="off" required>
+            <button type="submit" class="primary quiet" id="collab-submit">捎句话</button>
+          </div>
+        </form>
+        <div id="collab-recent"></div>
       </section>
 
       <!-- Master AI Switch -->

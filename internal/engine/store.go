@@ -88,6 +88,7 @@ type ClientGrants struct {
 	AllowPTY           bool     `json:"allow_pty"`
 	AllowedNodes       []string `json:"allowed_nodes"`
 	AllowRemoteIngress bool     `json:"allow_remote_ingress"`
+	DisallowCollab     bool     `json:"disallow_collab,omitempty"`
 }
 
 func DefaultClientGrants() ClientGrants {
@@ -163,6 +164,10 @@ func (p Principal) CanUsePTY(_ Workspace) bool {
 	return (p.Admin && !p.Delegated) || p.Grants.AllowPTY
 }
 
+func (p Principal) AllowsCollab() bool {
+	return (p.Admin && !p.Delegated) || !p.Grants.DisallowCollab
+}
+
 type Client struct {
 	Label     string       `json:"label"`
 	Name      string       `json:"name"`
@@ -232,6 +237,7 @@ type Store struct {
 	RelayEvents             RelayEvents
 	ConsoleEvents           ConsoleEvents
 	MCP                     MCPObservations
+	Collab                  CollabRuntime
 	CapabilityRuntime       capability.Runtime
 	MCPJobRuntime           MCPJobRuntime
 	DB                      *sql.DB
@@ -403,6 +409,7 @@ func Open(dir string) (*Store, error) {
 	ensureColumn(db, "nodes", "ssh_identity TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "ssh_config TEXT NOT NULL DEFAULT ''")
 	ensureColumn(db, "nodes", "default_cwd TEXT NOT NULL DEFAULT '~'")
+	ensureColumn(db, "client_grants", "disallow_collab INTEGER NOT NULL DEFAULT 0")
 	for _, trig := range []string{
 		"relay_owned_node_revoked", "relay_owned_pending_revoked", "relay_owned_pending_reissued",
 		"relay_node_deleted", "relay_invite_reissued", "relay_invite_deleted", "callback_node_deleted",
@@ -433,6 +440,10 @@ func Open(dir string) (*Store, error) {
 	_, _ = db.Exec("INSERT OR IGNORE INTO workspaces(name,root) VALUES(?,?)", InternalSSHWorkspace, "/")
 
 	if err = os.Chmod(dbPath, 0600); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.ensureCollabTable(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -524,10 +535,11 @@ func (s *Store) Auth(token, admin string) (Principal, error) {
 	err := s.DB.QueryRow(`SELECT c.name, c.workspace,
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
-		COALESCE(g.allow_remote_ingress, 0)
+		COALESCE(g.allow_remote_ingress, 0),
+		COALESCE(g.disallow_collab, 0)
 		FROM clients c LEFT JOIN client_grants g ON g.name = c.name
 		WHERE c.digest=? AND c.revoked=0`, digest(token)).Scan(
-		&p.Name, &p.Workspace, &p.Grants.AllowPTY, &rawNodes, &p.Grants.AllowRemoteIngress,
+		&p.Name, &p.Workspace, &p.Grants.AllowPTY, &rawNodes, &p.Grants.AllowRemoteIngress, &p.Grants.DisallowCollab,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrDenied
@@ -687,9 +699,9 @@ func saveGrantsTx(tx *sql.Tx, name string, g ClientGrants) error {
 	g = normalizeGrants(g)
 	rawNodes, _ := json.Marshal(g.AllowedNodes)
 	_, err := tx.Exec(
-		`INSERT INTO client_grants(name, allow_pty, allowed_nodes, allow_remote_ingress) VALUES(?,?,?,?)
-		 ON CONFLICT(name) DO UPDATE SET allow_pty=excluded.allow_pty, allowed_nodes=excluded.allowed_nodes, allow_remote_ingress=excluded.allow_remote_ingress`,
-		name, g.AllowPTY, string(rawNodes), g.AllowRemoteIngress,
+		`INSERT INTO client_grants(name, allow_pty, allowed_nodes, allow_remote_ingress, disallow_collab) VALUES(?,?,?,?,?)
+		 ON CONFLICT(name) DO UPDATE SET allow_pty=excluded.allow_pty, allowed_nodes=excluded.allowed_nodes, allow_remote_ingress=excluded.allow_remote_ingress, disallow_collab=excluded.disallow_collab`,
+		name, g.AllowPTY, string(rawNodes), g.AllowRemoteIngress, g.DisallowCollab,
 	)
 	if err != nil {
 		return err
@@ -748,7 +760,8 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 		COALESCE(m.label, c.name),
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
-		COALESCE(g.allow_remote_ingress, 0)
+		COALESCE(g.allow_remote_ingress, 0),
+		COALESCE(g.disallow_collab, 0)
 		FROM clients c
 		LEFT JOIN client_metadata m ON m.name = c.name
 		LEFT JOIN client_grants g ON g.name = c.name
@@ -762,7 +775,7 @@ func (s *Store) Clients(p Principal) ([]Client, error) {
 	for rows.Next() {
 		var c Client
 		var rawNodes string
-		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked, &c.Label, &c.Grants.AllowPTY, &rawNodes, &c.Grants.AllowRemoteIngress); err != nil {
+		if err = rows.Scan(&c.Name, &c.Workspace, &c.Created, &c.Revoked, &c.Label, &c.Grants.AllowPTY, &rawNodes, &c.Grants.AllowRemoteIngress, &c.Grants.DisallowCollab); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(rawNodes), &c.Grants.AllowedNodes)

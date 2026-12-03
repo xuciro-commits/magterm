@@ -208,11 +208,12 @@ func (s *Store) ClientPrincipalForOAuth(name, wantDigestPrefix string) (Principa
 	err := s.DB.QueryRow(`SELECT c.name, c.workspace, c.digest,
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
-		COALESCE(g.allow_remote_ingress, 0)
+		COALESCE(g.allow_remote_ingress, 0),
+		COALESCE(g.disallow_collab, 0)
 		FROM clients c LEFT JOIN client_grants g ON g.name = c.name
 		WHERE c.name=? AND c.revoked=0`, name).Scan(
 		&pr.Name, &pr.Workspace, &fullDigest,
-		&pr.Grants.AllowPTY, &rawNodes, &pr.Grants.AllowRemoteIngress,
+		&pr.Grants.AllowPTY, &rawNodes, &pr.Grants.AllowRemoteIngress, &pr.Grants.DisallowCollab,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, "", ErrDenied

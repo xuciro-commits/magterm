@@ -467,6 +467,7 @@ type StreamableHTTPOptions struct {
 	Stateless           bool
 	JSONResponse        bool
 	MaxRequestBodyBytes int64
+	MintSessionID       func(*http.Request) string
 }
 
 func NewStreamableHTTPHandler(getServer func(*http.Request) *Server, opts *StreamableHTTPOptions) http.Handler {
@@ -538,6 +539,11 @@ func NewStreamableHTTPHandler(getServer func(*http.Request) *Server, opts *Strea
 		if !msg.isRequest() {
 			w.WriteHeader(http.StatusAccepted)
 			return
+		}
+		if msg.Method == "initialize" && opts != nil && opts.MintSessionID != nil && strings.TrimSpace(r.Header.Get("Mcp-Session-Id")) == "" {
+			if sid := opts.MintSessionID(r); sid != "" {
+				w.Header().Set("Mcp-Session-Id", sid)
+			}
 		}
 		reply := srv.handleRequest(r.Context(), ss, msg)
 		writeJSONRPC(w, http.StatusOK, reply)

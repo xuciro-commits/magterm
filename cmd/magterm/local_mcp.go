@@ -68,6 +68,7 @@ func namedMCP(args []string) error {
 	if e != nil {
 		return e
 	}
+	remote.WorkerSession = "stdio_" + id[:16]
 	body, _ := json.Marshal(map[string]string{"id": id})
 	life, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

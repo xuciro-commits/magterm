@@ -212,8 +212,8 @@ func (s *Store) CurrentPrincipal(p Principal) (Principal, error) {
 	var fresh Principal
 	fresh.Name = p.Name
 	var nodes string
-	e := s.DB.QueryRow(`SELECT c.workspace,COALESCE(g.allow_pty,1),COALESCE(g.allowed_nodes,'["local"]'),COALESCE(g.allow_remote_ingress,0)
- FROM clients c LEFT JOIN client_grants g ON g.name=c.name WHERE c.name=? AND c.revoked=0`, p.Name).Scan(&fresh.Workspace, &fresh.Grants.AllowPTY, &nodes, &fresh.Grants.AllowRemoteIngress)
+	e := s.DB.QueryRow(`SELECT c.workspace,COALESCE(g.allow_pty,1),COALESCE(g.allowed_nodes,'["local"]'),COALESCE(g.allow_remote_ingress,0),COALESCE(g.disallow_collab,0)
+ FROM clients c LEFT JOIN client_grants g ON g.name=c.name WHERE c.name=? AND c.revoked=0`, p.Name).Scan(&fresh.Workspace, &fresh.Grants.AllowPTY, &nodes, &fresh.Grants.AllowRemoteIngress, &fresh.Grants.DisallowCollab)
 	if errors.Is(e, sql.ErrNoRows) {
 		return Principal{}, ErrDenied
 	}

@@ -367,8 +367,20 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 		if err != nil {
 			return nil
 		}
-		return StoreMCP(store, p, LocalWithBase(store, p, baseURL))
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 4 << 20})
+		sessKey := r.Header.Get("Mcp-Session-Id")
+		if sessKey == "" {
+			sessKey = r.Header.Get(workerSessionHeader)
+		}
+		disp := LocalWithBase(store, p, baseURL)
+		return StoreMCP(store, p, func(ctx context.Context, tool string, raw json.RawMessage) (ToolReply, error) {
+			return disp(engine.WithCollabSession(ctx, sessKey), tool, raw)
+		})
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:           true,
+		JSONResponse:        true,
+		MaxRequestBodyBytes: 4 << 20,
+		MintSessionID:       func(*http.Request) string { return engine.MintStatelessMCPSessionID(store.Dir) },
+	})
 
 	writeUnauthorizedChallenge := func(w http.ResponseWriter, r *http.Request, invalidToken bool) {
 		origin, prefix := resolvePublicOriginAndPrefix(r)

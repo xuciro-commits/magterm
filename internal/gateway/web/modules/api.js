@@ -3,7 +3,7 @@
 export function createAPI({getToken,onUnauthorized,fetcher=globalThis.fetch}){
   let generation=0, revision=0;
   const pending=new Map();
-  const sharedReads=new Set(["/topology","/clients","/integrations/chatgpt","/integrations/local","/mcp-ingress","/ssh-hosts","/nearby","/capabilities","/skills","/mcp-servers","/runtime","/workspaces","/jobs","/human-asks","/human-gate","/web-console","/mobile-remote","/relay-settings","/embedded-relay","/update"]);
+  const sharedReads=new Set(["/topology","/clients","/integrations/chatgpt","/integrations/local","/mcp-ingress","/ssh-hosts","/nearby","/capabilities","/skills","/mcp-servers","/runtime","/workspaces","/jobs","/human-asks","/human-gate","/collab/board","/web-console","/mobile-remote","/relay-settings","/embedded-relay","/update"]);
   async function api(path,method="GET",body){
     if(typeof method!=="string")throw new TypeError("API 调用格式错误：请使用 api(path, method, body)");
     const requestToken=getToken(), session=generation;

@@ -376,6 +376,7 @@ async function refreshStatus() {
     startNoticeWatcher();
     renderPushSection(st.device || {});
     renderAsks(st.asks || []);
+    renderCollab(st.workers || [], st.collab_messages || []);
     renderGate(gateState, st.active_tasks);
     renderNodes(st.nodes || []);
   } catch (e) {
@@ -468,6 +469,106 @@ $("push-test-btn").onclick = async () => {
     toast(r.ok ? "测试提醒已送达！" : "发送未成功，请重试");
   } catch (e) { toast(e.message); }
 };
+
+function workerStateText(w) {
+  if (w.state === "running") return "● 执行中";
+  if (w.state === "listening") return "● 待命收信";
+  if (w.state === "active") return "● 在岗活跃";
+  return "○ 空闲";
+}
+
+function renderCollab(workers, messages) {
+  const badge = $("collab-badge"), wBox = $("collab-workers"), sel = $("collab-target"), recBox = $("collab-recent");
+  if (!badge || !wBox || !sel) return;
+  badge.textContent = workers.length ? (workers.length + " 在岗") : "待命";
+
+  const prevTarget = sel.value || "*";
+  if (document.activeElement !== sel) {
+    sel.replaceChildren();
+    for (const w of workers) {
+      const opt = document.createElement("option");
+      opt.value = w.id;
+      opt.textContent = "捎给 " + (w.display_title || w.id);
+      sel.append(opt);
+    }
+    const allOpt = document.createElement("option");
+    allOpt.value = "*";
+    allOpt.textContent = "全部在岗 AI（顺风广播）";
+    sel.append(allOpt);
+    if ([...sel.options].some(o => o.value === prevTarget)) sel.value = prevTarget;
+    else if (workers[0]) sel.value = workers[0].id;
+    else sel.value = "*";
+  }
+
+  wBox.replaceChildren();
+  for (const w of workers) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "worker-pill" + (sel.value === w.id ? " active" : "");
+    const top = document.createElement("div");
+    top.className = "worker-pill-top";
+    const left = document.createElement("span");
+    left.textContent = w.display_title || w.id;
+    const right = document.createElement("span");
+    right.style.fontSize = "12px";
+    right.style.color = (w.state === "running" || w.state === "listening" || w.state === "active") ? "var(--green)" : "var(--muted)";
+    right.textContent = workerStateText(w) + (w.queued_count ? (" · 待收 " + w.queued_count) : "");
+    top.append(left, right);
+    const sub = document.createElement("div");
+    sub.className = "worker-pill-sub";
+    const parts = [w.node === "local" ? "家里电脑" : w.node];
+    if (w.cwd) parts.push(w.cwd.split("/").slice(-2).join("/"));
+    if (w.last_command) parts.push(w.last_command);
+    sub.textContent = parts.filter(Boolean).join(" · ");
+    btn.append(top, sub);
+    btn.onclick = () => {
+      sel.value = w.id;
+      renderCollab(workers, messages);
+      $("collab-input")?.focus();
+    };
+    wBox.append(btn);
+  }
+
+  if (recBox) {
+    recBox.replaceChildren();
+    const recent = (messages || []).slice(0, 3);
+    for (const m of recent) {
+      const row = document.createElement("div");
+      row.className = "collab-recent-item";
+      const txt = document.createElement("span");
+      const toLabel = m.to_worker || (m.to_actor === "*" ? "全部 AI" : m.to_actor);
+      const fromLabel = m.from_kind === "owner" ? "我" : (m.from_worker || m.from_actor);
+      txt.textContent = fromLabel + " → " + toLabel + "：" + m.body;
+      const st = document.createElement("span");
+      st.style.flex = "none";
+      st.style.color = m.state === "delivered" ? "var(--green)" : "var(--amber)";
+      st.textContent = m.state === "delivered" ? "已收到 ✓" : (m.state === "inflight" ? "投递中" : "待领取");
+      row.append(txt, st);
+      recBox.append(row);
+    }
+  }
+}
+
+if ($("collab-form")) {
+  $("collab-form").onsubmit = async e => {
+    e.preventDefault();
+    const inp = $("collab-input"), btn = $("collab-submit"), to = $("collab-target").value || "*";
+    const body = inp.value.trim();
+    if (!body) return;
+    btn.disabled = true;
+    try {
+      const r = await mapi("/collab/send", "POST", { to, kind: "steer", body });
+      inp.value = "";
+      const d = r.delivery_state;
+      toast(d === "woke_waiter" ? "已即时唤醒 AI 并送达口信！" : (d === "queued_active" ? "已塞入顺风信箱，下一条命令首行送达" : "口信已存好，AI 下次调用立即收到"));
+      await refreshStatus();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
 
 $("refresh-btn").onclick = () => refreshStatus().then(() => toast("已刷新"));
 

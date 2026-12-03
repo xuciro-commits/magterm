@@ -359,6 +359,9 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
+		if sid, rErr := engine.Random(8); rErr == nil {
+			remote.WorkerSession = "stdio_" + sid
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, e = remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
 		cancel()
