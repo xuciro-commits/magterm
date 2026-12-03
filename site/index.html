@@ -153,9 +153,19 @@ footer.footer{margin-top: 36px; padding: 34px 0 48px; border-top: 1.5px dashed r
 .footer-links{display: flex; gap: 20px; font-weight: 600;}
 .footer-links a{color: var(--ink-body); text-decoration: none;}
 .footer-links a:hover{color: var(--accent);}
+/* Field notes reuse the existing physical-panel visual system. */
+.case-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start;}
+.case-title{font-size:clamp(23px,3vw,30px);line-height:1.3;color:var(--ink-strong);margin:8px 0 12px;}
+.case-route{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 4px;font-family:var(--mono);font-size:12px;color:var(--ink-muted);}
+.case-route strong{font-family:var(--sans);color:var(--ink-strong);}
+.case-evidence{display:grid;gap:13px;min-width:0;}
+.case-evidence .prim-crt-screen{padding:22px;gap:12px;}
+.case-evidence pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;}
+.case-outcome{color:#94d7b5;font-size:14px;font-weight:700;}
+.case-note{font-size:12.5px;color:var(--ink-muted);line-height:1.65;}
 @media (max-width: 960px) {
 .nav-links{display: none;}
-.stitched-grid, .arch-pillars, .prim-layout, .compare-plaque, .release-plaque{grid-template-columns: 1fr;}
+.stitched-grid, .arch-pillars, .prim-layout, .compare-plaque, .release-plaque, .case-layout{grid-template-columns: 1fr;}
 .meter-grid{grid-template-columns: repeat(2, 1fr);}
 }
   </style>
@@ -180,6 +190,7 @@ footer.footer{margin-top: 36px; padding: 34px 0 48px; border-top: 1.5px dashed r
         <a href="#benchmarks">体积与内存</a>
         <a href="#architecture">连接架构</a>
         <a href="#primitives">五个原语</a>
+        <a href="#cases">真实案例</a>
         <a href="#download">下载与安装</a>
       </nav>
       <div class="nav-actions">
@@ -594,6 +605,59 @@ footer.footer{margin-top: 36px; padding: 34px 0 48px; border-top: 1.5px dashed r
             </div>
           </div>
         </div>
+      </div>
+    </section>
+    <!-- Field case: cross-device troubleshooting, verified on real devices -->
+    <section class="section" id="cases" aria-labelledby="case-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Field Notes / 01</span>
+          <h2 id="case-heading">一次对话，修好两台设备之间的问题</h2>
+          <p>不只是让 AI 在电脑上执行命令。让它连接真实设备，跨越系统边界，沿着证据找到故障并验证结果。</p>
+        </div>
+        <article class="arch-plaque case-layout">
+          <div>
+            <span class="section-kicker">Real Case · 2026.12</span>
+            <h3 class="case-title">Google Play 下载一直超时，AI 从手机查到了路由器</h3>
+            <p>应用商店可以浏览，却始终无法下载。用户将 Android 手机用 USB 接入 MacBook，并允许 ADB 调试；ChatGPT 通过 Magterm 调用本机 ADB 和局域网路由器的 SSH 终端，在同一对话中完成排障。</p>
+            <div class="case-route" aria-label="执行路径"><strong>ChatGPT</strong> → <strong>Magterm</strong> → <span>MacBook / ADB</span> + <span>Router / SSH</span></div>
+            <ol class="step-list">
+              <li><span class="step-num">1</span><div><strong>定位手机错误</strong><span>检查存储、系统下载组件和网络，从真实 logcat 日志捕获 Cronet 下载超时。</span></div></li>
+              <li><span class="step-num">2</span><div><strong>跨设备关联证据</strong><span>读取路由器的 Mihomo 连接记录，发现应用 API 正常、APK CDN 下载始终为 0 字节。对照不同 DNS 解析结果，定位下载调度与网络路径不一致。</span></div></li>
+              <li><span class="step-num">3</span><div><strong>修复并真实验收</strong><span>备份原配置、校验候选规则，热更新 DNS 策略并写入持久配置。重新发起下载，通过 ADB 确认目标应用实际安装成功。</span></div></li>
+            </ol>
+          </div>
+          <div class="case-evidence">
+            <div class="prim-crt-bezel">
+              <div class="prim-crt-screen">
+                <div class="prim-detail-head"><span class="prim-detail-title">Execution evidence</span><span class="prim-detail-hint">ADB + SSH</span></div>
+                <pre>01 / Android · logcat
+net::ERR_TIMED_OUT
+Download Service Error: CANNOT_CONNECT (8)
+
+02 / Router · connection statistics
+APK CDN received: 0 bytes
+DNS policy: mismatch identified
+
+03 / Router · configuration validation
+configuration file test is successful
+Hot reload: HTTP 204
+
+04 / Android · package verification
+Muse from Meta
+versionName=18.0.0.8.161
+installed=true</pre>
+                <div class="prim-detail-foot case-outcome">下载完成 · 真机安装已验证</div>
+              </div>
+            </div>
+            <div class="arch-pillars" style="margin-top:4px;padding-top:14px;gap:12px;">
+              <div class="arch-pillar"><strong>2 个执行节点</strong><span>本机与路由器</span></div>
+              <div class="arch-pillar"><strong>0 次路由器重启</strong><span>配置热更新</span></div>
+              <div class="arch-pillar"><strong>0 次数据清除</strong><span>保留账号与应用数据</span></div>
+            </div>
+            <p class="case-note">真实设备案例，日志节选与归纳，已隐去私人网络地址及设备标识。Magterm 提供经用户授权的执行通道；诊断、修复方案和验收由接入的 AI 完成。路由器重启后的恢复未在本次验证中测试。</p>
+          </div>
+        </article>
       </div>
     </section>
     <!-- Section 5: Download & Quickstart -->
