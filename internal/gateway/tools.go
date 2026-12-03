@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +49,7 @@ type ExecArgs struct {
 	KeepStdin   bool              `json:"keep_stdin,omitempty"`
 	PTY         bool              `json:"pty,omitempty"`
 	Background  bool              `json:"background,omitempty"`
+	NoTimeout   bool              `json:"no_timeout,omitempty" jsonschema:"disable the default 600s wall-clock timeout for long-running gates"`
 	TimeoutS    *int              `json:"timeout_s,omitempty"`
 	YieldMs     *int              `json:"yield_ms,omitempty"`
 	WaitMs      *int              `json:"wait_ms,omitempty"`
@@ -535,7 +539,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				Cols:        v.Cols,
 				Rows:        v.Rows,
 			}
-			if v.TimeoutS != nil {
+			if v.NoTimeout {
+				spec.NoTimeout = true
+			} else if v.TimeoutS != nil {
 				if *v.TimeoutS == 0 {
 					spec.NoTimeout = true
 				} else {
@@ -860,7 +866,20 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			s.BindTaskWorker(j.ID, collabWorker.ID, j.Active() && !j.Persistent, j.Cwd)
 			parts := []string{fmt.Sprintf("state=%s", j.State)}
-			if !j.Active() && j.ExitCode != nil {
+			if j.Active() {
+				if j.PID > 0 {
+					parts = append(parts, fmt.Sprintf("pid=%d", j.PID))
+				}
+				if j.Created > 0 {
+					elapsed := time.Since(time.UnixMilli(j.Created)).Round(10 * time.Millisecond)
+					parts = append(parts, "elapsed="+elapsed.String())
+				}
+				if sl.NextCursor == sl.Cursor && isLocalNode(j.Node) && j.PID > 0 {
+					if chName := sampleActiveChildComm(j.PID); chName != "" {
+						parts = append(parts, "child="+chName)
+					}
+				}
+			} else if j.ExitCode != nil {
 				parts = append(parts, fmt.Sprintf("exit=%d", *j.ExitCode))
 			}
 			if j.Signal != "" {
@@ -1104,4 +1123,30 @@ func traceReplyOutcome(tool string, rep ToolReply) (string, *int) {
 	}
 	// For persistent sessions this is the invocation's outcome, not session life.
 	return state, exit
+}
+
+func sampleActiveChildComm(parentPID int) string {
+	if parentPID <= 0 || runtime.GOOS == "windows" {
+		return ""
+	}
+	pctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(pctx, "pgrep", "-P", strconv.Itoa(parentPID)).Output()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 {
+		return ""
+	}
+	lastPID := fields[len(fields)-1]
+	commOut, err := exec.CommandContext(pctx, "ps", "-o", "comm=", "-p", lastPID).Output()
+	if err != nil {
+		return ""
+	}
+	name := filepath.Base(strings.TrimSpace(string(commOut)))
+	if name == "" || strings.ContainsAny(name, " \t\r\n") {
+		return ""
+	}
+	return name
 }

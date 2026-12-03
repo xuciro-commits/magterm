@@ -25,7 +25,7 @@ import (
 
 const (
 	DefaultYieldMs    = 15000
-	MaxYieldMs        = 20000
+	MaxYieldMs        = 15000
 	MaxActiveJobs     = 32
 	maxRetainedJobs   = 256
 	maxJobBufferBytes = 4 << 20
