@@ -24,8 +24,8 @@ const collabSessionInstructions = `Session Identity & Multi-Agent Collaboration:
 1. Own Identity Continuity: Every conversation has a unique worker badge (<client>#<n>). When a tool status line includes handle=ch_..., pass handle="ch_..." in subsequent exec/session/io calls within THIS chat conversation so your identity and mailbox stay stable across MCP reconnects; omit handle on the first call of a brand-new conversation.
 2. Peer & Owner Messaging (no extra MCP tools needed):
    -Piggyback mail arrives above the status line as [magterm.mail id=cm_...]. Reply inline on your next command via reply_to="cm_...", reply_body="..." on exec/session/io, OR call exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}).
-   -Proactive ops: exec(capability="collab", operation="board"|"checkin"|"send"|"reply"|"inbox"|"wait", arguments={...}). From is strictly derived by the gateway (never specify from); to accepts an exact worker ("chatgpt#1"), unambiguous client ("chatgpt"), "owner", "*", or "cwd:/path".
-   -Tail Listening Lifecycle: Before concluding a collaborative turn where a reply may arrive shortly, call exec(capability="collab", operation="wait") (~20s standby window): if a message arrives, it wakes immediately with state=received; when the window expires, it unregisters the listener and returns state=timeout (idle). Once your turn finishes without an active call, subsequent messages stay queued safely until your next call (the gateway never pushes unsolicited turns).`
+   -Proactive ops: exec(capability="collab", operation="board"|"checkin"|"send"|"reply"|"ack"|"inbox"|"wait", arguments={...}). From is strictly derived by the gateway (never specify from); to accepts an exact worker ("chatgpt#1"), unambiguous client ("chatgpt"), "owner", "*", or "cwd:/path".
+   -Listening Lifecycle: While working, keep one bounded collab/wait outstanding when your host supports independent parallel results. Renew on receive/timeout; on failure use normal calls as fallback. Acknowledge received message IDs with collab/ack, ack_ids on the next ordinary tool call, or reply_to. Do not start an infinite blocking loop on hosts that wait for a whole tool batch. On finishing, stop renewal and checkin(listen=false) if needed. Messages remain queued when no call is active.`
 
 const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra MCP tools needed):
 - Identity: Pass handle="ch_..." from your first status line to preserve your logical conversation badge across MCP restarts. From is verified by the gateway (never pass from).
@@ -33,6 +33,7 @@ const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra M
 - exec(capability="collab", operation="board") -> inspect peer workers (<actor>#<slot>, state, role, cwd, running command, claims)
 - exec(capability="collab", operation="send", arguments={"to":"chatgpt#1"|"chatgpt"|"owner"|"*","kind":"review"|"task"|"question"|"contract"|"reply"|"note","body":"..."})
 - exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}) -> quote-reply to original sender & auto-link thread (or pass reply_to + reply_body directly on exec/session/io)
+- exec(capability="collab", operation="ack", arguments={"message_ids":["cm_..."]}) -> explicitly acknowledge received IDs; reply_to also acknowledges
 - exec(capability="collab", operation="inbox") -> claim pending messages explicitly
 - exec(capability="collab", operation="wait", yield_ms=20000) -> stand by in listening state (~20s tail window); returns state=received immediately on mail, or state=timeout (exiting listening) when window ends; messages arriving after your turn ends remain queued`
 
@@ -127,6 +128,7 @@ func statusHeaderLine(text string) string {
 		}
 		if strings.HasPrefix(trimmed, "[magterm.mail.more]") ||
 			strings.HasPrefix(trimmed, "[magterm.radar]") ||
+			strings.HasPrefix(trimmed, "[magterm.control]") ||
 			strings.HasPrefix(trimmed, "[magterm.reply ") {
 			if !hasNL {
 				return ""
@@ -167,6 +169,8 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		Handle     string         `json:"handle"`
 		ReplyTo    string         `json:"reply_to"`
 		ReplyBody  string         `json:"reply_body"`
+		RequestID  string         `json:"request_id"`
+		AckIDs     []string       `json:"ack_ids"`
 		Capability string         `json:"capability"`
 		Operation  string         `json:"operation"`
 		Arguments  map[string]any `json:"arguments"`
@@ -235,12 +239,20 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		Command:    cmdSummary,
 	})
 
+	if len(meta.AckIDs) > 0 {
+		if ids, err := s.AcknowledgeCollabMessages(w, meta.AckIDs); err != nil {
+			replyBanner = "[magterm.control] ack=failed; use collab/ack with IDs received by THIS conversation"
+		} else {
+			replyBanner = fmt.Sprintf("[magterm.control] ack=ok count=%d", len(ids))
+		}
+	}
 	if strings.TrimSpace(meta.ReplyTo) != "" || strings.TrimSpace(meta.ReplyBody) != "" {
 		if strings.TrimSpace(meta.ReplyTo) == "" || strings.TrimSpace(meta.ReplyBody) == "" {
 			return w, false, false, "", engine.WithEffect(errors.New("顺风回复需同时提供 reply_to（原消息 ID）与 reply_body（回复内容）"), engine.EffectNone)
 		}
 		sentMsg, dState, sErr := s.SendCollabMessage(p, "", engine.CollabSendSpec{
 			FromWorker: w.ID,
+			RequestID:  meta.RequestID,
 			ReplyTo:    strings.TrimSpace(meta.ReplyTo),
 			Kind:       "reply",
 			Body:       meta.ReplyBody,
@@ -252,11 +264,18 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		if toStr == "" {
 			toStr = sentMsg.ToActor
 		}
-		replyBanner = fmt.Sprintf("[magterm.reply id=%s reply_to=%s to=%s delivery=%s thread=%s]", sentMsg.ID, sentMsg.ReplyToID, toStr, dState, sentMsg.ThreadID)
+		if replyBanner != "" {
+			replyBanner += "\n"
+		}
+		replyBanner += fmt.Sprintf("[magterm.reply id=%s reply_to=%s to=%s delivery=%s thread=%s]", sentMsg.ID, sentMsg.ReplyToID, toStr, dState, sentMsg.ThreadID)
 	}
 
 	isTextEncoding := (enc == "" || enc == "utf8") && !typedEncoding(enc)
-	attachIdentity := isTextEncoding && (tool == "exec" || tool == "session" || tool == "io")
+	// Skill resources are byte-exact, including legacy text fallback.
+	attachIdentity := isTextEncoding && !(tool == "nodes" && strings.HasPrefix(meta.Action, "skills/"))
+	if p.AllowsCollab() && (tool == "exec" || (tool == "session" && (meta.Action == "exec" || meta.Action == "open")) || tool == "io") {
+		s.SetCollabListenIntent(w.ID, true)
+	}
 	includeRadar = isTextEncoding && (tool == "exec" || tool == "session") && capName == ""
 	return w, attachIdentity, includeRadar, replyBanner, nil
 }
@@ -265,15 +284,7 @@ func finalizeClaimedDelivery(ctx context.Context, s *engine.Store, workerID stri
 	if s == nil || len(claimed) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(claimed))
-	for _, m := range claimed {
-		ids = append(ids, m.ID)
-	}
-	if ctx != nil && ctx.Err() != nil {
-		s.RollbackInflightMessages(ids)
-		return
-	}
-	s.CommitDeliveredMessages(ids, workerID)
+	s.FinalizeCollabClaims(claimed, workerID, ctx != nil && ctx.Err() != nil)
 }
 
 func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, allowPiggyback, includeRadar bool, replyBanner string, rep *ToolReply) {
@@ -295,10 +306,37 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 
 	var prefixes []string
 	if replyBanner != "" {
-		prefixes = append(prefixes, replyBanner)
+		if strings.HasPrefix(replyBanner, "[magterm.control]") && !strings.Contains(replyBanner, "\n") && banner == "" && rep.Text != "" {
+			head, rest, hasNL := strings.Cut(rep.Text, "\n")
+			rep.Text = head + " " + replyBanner
+			if hasNL {
+				rep.Text += "\n" + rest
+			}
+		} else {
+			prefixes = append(prefixes, replyBanner)
+		}
 	}
 	if banner != "" {
 		prefixes = append(prefixes, banner)
+	}
+	if len(claimed) > 0 {
+		prefixes = append(prefixes, `[magterm.control] receipt=ack_required action=collab/ack args.message_ids=received_message_ids; or ack_ids on next ordinary tool call; reply_to also confirms receipt`)
+	}
+	if hint := s.CollabControlHint(worker, p.AllowsCollab()); hint != "" {
+		// A control-only hint belongs to the extensible status header, never in
+		// front of job= / exit=, and never inside raw stdout/stderr.
+		if len(prefixes) == 0 && rep.Text != "" {
+			head, rest, hasNL := strings.Cut(rep.Text, "\n")
+			rep.Text = head + " " + hint
+			if hasNL {
+				rep.Text += "\n" + rest
+			}
+			if rep.Structured != nil {
+				rep.Structured["collab_control"] = hint
+			}
+			return
+		}
+		prefixes = append(prefixes, hint)
 	}
 	if len(prefixes) == 0 {
 		return
@@ -316,12 +354,14 @@ func collabWakeContext(ctx context.Context, s *engine.Store, p engine.Principal,
 	if s == nil || worker.ID == "" || p.Admin || p.Delegated {
 		return ctx, func() {}, &woke
 	}
-	mailCh, unreg := s.RegisterCollabWaiter(worker.Actor, worker.ID, worker.Cwd, false)
+	mailCh, unreg, _ := s.RegisterCollabWaiter(worker.Actor, worker.ID, worker.Cwd, false)
 	waitCtx, cancel := context.WithCancel(ctx)
 	doneCh := make(chan struct{})
+	finished := make(chan struct{})
 	alreadyQueued := s.HasPendingCollabMail(p, worker)
 
 	go func() {
+		defer close(finished)
 		if alreadyQueued {
 			if graceIfQueued <= 0 {
 				woke = true
@@ -360,6 +400,7 @@ func collabWakeContext(ctx context.Context, s *engine.Store, p engine.Principal,
 		close(doneCh)
 		unreg()
 		cancel()
+		<-finished
 	}
 	return waitCtx, cleanup, &woke
 }
@@ -426,6 +467,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if err != nil {
 			return ToolReply{}, err
 		}
+		if want, ok := args["listen"].(bool); ok {
+			s.SetCollabListenIntent(w.ID, want)
+		}
 		board, _ := s.CollabBoard(p, false, 0)
 		var peers []engine.CollabWorker
 		var lines []string
@@ -469,7 +513,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if limit <= 0 {
 			limit = 10
 		}
-		board, err := s.CollabBoard(p, includeIdle, limit)
+		board, err := s.CollabBoard(p, includeIdle, limit, self.ID)
 		if err != nil {
 			return ToolReply{}, err
 		}
@@ -538,6 +582,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		ttlS := toInt(args["ttl_s"])
 		msg, dState, err := s.SendCollabMessage(p, "", engine.CollabSendSpec{
 			FromWorker: self.ID,
+			RequestID:  v.RequestID,
 			To:         to,
 			ReplyTo:    replyTo,
 			Kind:       kind,
@@ -550,6 +595,8 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 		note := ""
 		switch dState {
+		case "reused":
+			note = "同一 request_id 已发送，返回原消息。"
 		case "delivered_owner":
 			note = "回复已实时呈现在主人的管理面板与随身手机端。"
 		case "woke_waiter":
@@ -578,6 +625,17 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
 		return rep, nil
 
+	case "ack":
+		if p.Admin || p.Delegated {
+			return ToolReply{}, engine.WithEffect(errors.New("ack requires recipient conversation"), engine.EffectNone)
+		}
+		self := s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, Tool: "collab/ack"})
+		ids, err := s.AcknowledgeCollabMessages(self, stringSliceArg(args["message_ids"]))
+		if err != nil {
+			return ToolReply{}, err
+		}
+		return ToolReply{Text: attachWorkerIdentityHeader(fmt.Sprintf("state=ok op=ack count=%d", len(ids)), self), Structured: map[string]any{"acknowledged_ids": ids, "worker": self.ID}}, nil
+
 	case "inbox":
 		if p.Admin && !p.Delegated {
 			board, err := s.CollabBoard(p, true, 20)
@@ -605,7 +663,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 		hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=ok messages=%d", len(claimed)), self)
 		if banner != "" {
-			hdr += "\n" + banner
+			hdr += "\n" + banner + "\n[magterm.control] receipt=ack_required action=collab/ack args.message_ids=received_message_ids"
 		}
 		st := map[string]any{
 			"worker":   self.ID,
@@ -636,7 +694,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			}
 			hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=%s count=%d", stateName, len(claimed)), self)
 			if banner != "" {
-				hdr += "\n" + banner
+				hdr += "\n" + banner + "\n[magterm.control] receipt=ack_required action=collab/ack args.message_ids=received_message_ids"
 			} else if tail != "" {
 				hdr += "\n" + tail
 			}
@@ -651,15 +709,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			return ToolReply{Text: hdr, Structured: st}
 		}
 
-		claimed, banner := s.ClaimPiggybackEnvelope(p, self, false)
-		if len(claimed) > 0 {
-			return mkWaitReply("received", claimed, banner, ""), nil
-		}
-
-		mailCh, unreg := s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
-		defer unreg()
-
-		claimed, banner = s.ClaimPiggybackEnvelope(p, self, false)
+		mailCh, unreg, stopped := s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
+		defer func() { unreg() }()
+		claimed, banner := s.ClaimWaitEnvelope(p, self)
 		if len(claimed) > 0 {
 			return mkWaitReply("received", claimed, banner, ""), nil
 		}
@@ -676,19 +728,41 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 
 		timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
 		defer timer.Stop()
-		select {
-		case <-mailCh:
-			claimed, banner = s.ClaimPiggybackEnvelope(p, self, false)
-			return mkWaitReply("received", claimed, banner, ""), nil
-		case <-timer.C:
-			unreg()
-			return mkWaitReply("timeout", nil, "", "本次收尾监听窗口已结束（已退出监听态，当前无新口信）；如需继续等待可再次调用 wait，回合结束后到达的消息将安全保留在队列中。"), nil
-		case <-ctx.Done():
-			return ToolReply{}, engine.WithEffect(ctx.Err(), engine.EffectNone)
+		for {
+			select {
+			case <-stopped:
+				return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
+			case <-mailCh:
+				select {
+				case <-stopped:
+					return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
+				default:
+				}
+				claimed, banner = s.ClaimWaitEnvelope(p, self)
+				if len(claimed) > 0 {
+					return mkWaitReply("received", claimed, banner, ""), nil
+				}
+				select {
+				case <-stopped:
+					return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
+				default:
+				}
+				unreg()
+				mailCh, unreg, stopped = s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
+				claimed, banner = s.ClaimWaitEnvelope(p, self)
+				if len(claimed) > 0 {
+					return mkWaitReply("received", claimed, banner, ""), nil
+				}
+			case <-timer.C:
+				unreg()
+				return mkWaitReply("timeout", nil, "", "本次监听结束；仍在工作或等待回复时，请再次调用 wait。"), nil
+			case <-ctx.Done():
+				return ToolReply{}, engine.WithEffect(ctx.Err(), engine.EffectNone)
+			}
 		}
 
 	default:
-		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，支持 checkin、board、send、reply、inbox、wait", op), engine.EffectNone)
+		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，支持 checkin、board、send、reply、ack、inbox、wait", op), engine.EffectNone)
 	}
 }
 

@@ -195,8 +195,12 @@ type CollabWorker struct {
 	LastSeenAt      int64    `json:"last_seen_at"`
 	DismissedAt     int64    `json:"dismissed_at,omitempty"`
 	QueuedCount     int      `json:"queued_count"`
+	PendingAckCount int      `json:"pending_ack_count"`
 	DisplayTitle    string   `json:"display_title"`
 	ActiveWaiter    bool     `json:"active_waiter"`
+	ConnectionState string   `json:"connection_state"`
+	Executing       bool     `json:"executing"`
+	RecentActivity  bool     `json:"recent_activity"`
 }
 
 func (w CollabWorker) SelfHandle() string {
@@ -228,16 +232,19 @@ type CollabMessage struct {
 	Body            string `json:"body"`
 	CreatedAt       int64  `json:"created_at"`
 	ExpiresAt       int64  `json:"expires_at"`
-	State           string `json:"state"` // "queued"|"inflight"|"delivered"|"replied"|"expired"
+	State           string `json:"state"` // "queued"|"inflight"|"delivered"|"acknowledged"|"replied"|"expired"
 	InflightWorker  string `json:"inflight_worker,omitempty"`
 	InflightSeq     uint64 `json:"inflight_seq,omitempty"`
 	InflightAt      int64  `json:"inflight_at,omitempty"`
 	DeliveredWorker string `json:"delivered_worker,omitempty"`
 	DeliveredAt     int64  `json:"delivered_at,omitempty"`
+	AcknowledgedAt  int64  `json:"acknowledged_at,omitempty"`
+	AckRequired     bool   `json:"ack_required"`
 	RepliedAt       int64  `json:"replied_at,omitempty"`
 }
 
 type CollabSendSpec struct {
+	RequestID  string
 	FromWorker string
 	To         string
 	ReplyTo    string
@@ -279,6 +286,8 @@ type collabConnLease struct {
 
 type CollabRuntime struct {
 	mu            sync.Mutex
+	deliveryMu    sync.Mutex // serialize listener registration, notification and mailbox claim
+	sendMu        sync.Mutex // serialize send idempotency and thread sequencing
 	loaded        bool
 	nextSlot      map[string]int
 	workers       map[string]*CollabWorker                // key: workerID ("chatgpt#1")
@@ -290,6 +299,8 @@ type CollabRuntime struct {
 	metaObs       map[string]*CollabClientMetaObservation // key: actor
 	radarSent     map[string]int64                        // key: selfID + "->" + peerID + "@" + cwd -> tsMs
 	waiters       map[uint64]*collabWaiter
+	listenIntent  map[string]int64
+	controlSent   map[string]int64
 	nextWaiterSeq uint64
 	boardSeq      uint64
 	boardWake     chan struct{}
@@ -300,6 +311,8 @@ type collabWaiter struct {
 	workerID  string
 	cwd       string
 	listening bool
+	notified  bool
+	stop      chan struct{}
 	ch        chan struct{}
 }
 
@@ -315,6 +328,8 @@ func (r *CollabRuntime) initLocked() {
 		r.metaObs = map[string]*CollabClientMetaObservation{}
 		r.radarSent = map[string]int64{}
 		r.waiters = map[uint64]*collabWaiter{}
+		r.listenIntent = map[string]int64{}
+		r.controlSent = map[string]int64{}
 		r.boardWake = make(chan struct{})
 	}
 }
@@ -357,6 +372,10 @@ func (s *Store) ensureCollabTable() error {
 		dismissed_at INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX IF NOT EXISTS collab_workers_actor ON collab_workers(actor, last_seen_at DESC);
+ CREATE TABLE IF NOT EXISTS collab_task_bindings (
+   task_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, created_at INTEGER NOT NULL
+ );
+ CREATE INDEX IF NOT EXISTS collab_task_worker ON collab_task_bindings(worker_id);
 
 	CREATE TABLE IF NOT EXISTS collab_messages (
 		id TEXT PRIMARY KEY,
@@ -388,6 +407,13 @@ func (s *Store) ensureCollabTable() error {
 	ensureColumn(s.DB, "collab_messages", "replied_by_id TEXT NOT NULL DEFAULT ''")
 	ensureColumn(s.DB, "collab_messages", "replied_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_messages", "delivered_worker TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_messages", "ack_required INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "collab_messages", "acknowledged_at INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "collab_messages", "send_key TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_messages", "send_fingerprint TEXT NOT NULL DEFAULT ''")
+	if _, err := s.DB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS collab_send_key ON collab_messages(send_key) WHERE send_key<>''`); err != nil {
+		return err
+	}
 	return s.loadCollabWorkers()
 }
 
@@ -492,7 +518,7 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 		last_command=excluded.last_command,
 		call_seq=excluded.call_seq,
 		last_seen_at=excluded.last_seen_at,
-		dismissed_at=excluded.dismissed_at`,
+		dismissed_at=excluded.dismissed_at WHERE excluded.call_seq>=collab_workers.call_seq`,
 		w.ID, w.Actor, w.Slot, w.IdentityKind, w.NativeConvID, w.ConvHandle, w.BoundConnID,
 		hc, w.Role, w.Summary, w.OwnerAlias, string(claimsRaw), w.Node, w.Cwd,
 		w.LastTool, w.LastCommand, w.CallSeq, w.CreatedAt, w.LastSeenAt, w.DismissedAt,
@@ -587,24 +613,21 @@ func (s *Store) RecordMCPMetaObservation(actor string, meta map[string]any) {
 }
 
 func (r *CollabRuntime) isConnOnlineLocked(actor, connID string, lastSeenAt, now int64) bool {
-	if now-lastSeenAt >= CollabOfflineWindow.Milliseconds() {
-		return false
-	}
 	if connID == "" {
-		return true
+		return now-lastSeenAt < CollabOfflineWindow.Milliseconds()
 	}
 	lease := r.conns[actor+"\x00"+connID]
 	if lease == nil {
 		// Non-heartbeating HTTP/test connection: online unless silent >= CollabOfflineWindow.
-		return true
+		return now-lastSeenAt < CollabOfflineWindow.Milliseconds()
 	}
 	if lease.closedAt > 0 {
 		return false
 	}
-	if lease.heartbeats && now-lease.lastSeenAt > CollabConnLeaseTTL.Milliseconds() {
-		return false
+	if lease.heartbeats {
+		return now-lease.lastSeenAt <= CollabConnLeaseTTL.Milliseconds()
 	}
-	return true
+	return now-lastSeenAt < CollabOfflineWindow.Milliseconds()
 }
 
 func (r *CollabRuntime) computeWorkerStateLocked(w *CollabWorker, activeWaiter bool, now int64) string {
@@ -728,7 +751,10 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 	}
 	lbl := s.clientLabel(actor)
 	nativeKey, nativeID, allMetaKeys := extractNativeConversationID(actor, in.CallMeta)
-
+	var durableWorkerID string
+	if taskID != "" {
+		_ = s.DB.QueryRow(`SELECT b.worker_id FROM collab_task_bindings b JOIN collab_workers w ON w.id=b.worker_id WHERE b.task_id=? AND w.actor=? AND w.dismissed_at=0`, taskID, actor).Scan(&durableWorkerID)
+	}
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
 	if len(allMetaKeys) > 0 {
@@ -786,10 +812,12 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	// Priority 3a: Job / persistent PTY session capability handle inheritance
 	if w == nil && taskID != "" {
-		if wid, ok := s.Collab.byTask[taskID]; ok {
-			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 {
-				w = cand
-			}
+		wid := durableWorkerID
+		if wid == "" {
+			wid = s.Collab.byTask[taskID]
+		}
+		if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 {
+			w = cand
 		}
 	}
 
@@ -797,19 +825,18 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	// Priority 3b: Same-connection explicit worker match (never across connections!)
 	if w == nil && explicit != "" && strings.HasPrefix(explicit, actor+"#") && connID != "" {
-		if cand := s.Collab.workers[explicit]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.BoundConnID == connID && (!sharedMux || !cand.HandleConfirmed) {
+		if cand := s.Collab.workers[explicit]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.BoundConnID == connID && !cand.HandleConfirmed {
 			w = cand
 		}
 	}
 
 	// Priority 3c: Strict connection-scoped fallback (never merges two distinct connections!)
-	// On dedicated per-session connections (stdio_*, mcs_*), calls omitting handle on the
-	// exact same live connection stay bound to that connection's confirmed worker; on shared
-	// tunnel multiplexers (mux_*), confirmed handles never absorb un-handled calls.
+	// A transport is not proof of a logical conversation. Confirmed workers never
+	// absorb calls that omit their logical handle/native ID.
 	if w == nil && connID != "" {
 		connMapKey := actor + "\x00" + connID
 		if wid, ok := s.Collab.byConn[connMapKey]; ok {
-			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.NativeConvID == "" && (!sharedMux || !cand.HandleConfirmed) {
+			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.NativeConvID == "" && !cand.HandleConfirmed {
 				w = cand
 			}
 		}
@@ -821,14 +848,6 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	// Priority 3d: Sessionless internal test / CLI call
 	if w == nil {
-		if cwd != "" {
-			for _, cand := range s.Collab.workers {
-				if cand.Actor == actor && cand.DismissedAt == 0 && cand.BoundConnID == "" && cand.NativeConvID == "" && !cand.HandleConfirmed && cand.Cwd == cwd && now-cand.LastSeenAt <= CollabActiveWindow.Milliseconds() {
-					w = cand
-					break
-				}
-			}
-		}
 		if w == nil {
 			defaultID := actor + "#1"
 			if existing, ok := s.Collab.workers[defaultID]; ok && existing.DismissedAt == 0 && existing.BoundConnID == "" && existing.NativeConvID == "" && !existing.HandleConfirmed {
@@ -871,9 +890,6 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 	if cmd := truncateCollabLine(in.Command, 96); cmd != "" {
 		w.LastCommand = cmd
 	}
-	if taskID != "" {
-		s.Collab.byTask[taskID] = w.ID
-	}
 	if w.State != "running" && w.State != "listening" {
 		w.State = "active"
 	}
@@ -884,7 +900,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	if retirePrevID != "" && s.DB != nil {
 		var qCnt int
-		_ = s.DB.QueryRow(`SELECT COUNT(1) FROM collab_messages WHERE to_worker=? AND state IN ('queued','inflight') AND expires_at>?`, retirePrevID, now).Scan(&qCnt)
+		_ = s.DB.QueryRow(`SELECT COUNT(1) FROM collab_messages WHERE to_worker=? AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at>?`, retirePrevID, now).Scan(&qCnt)
 		if qCnt == 0 {
 			var retired *CollabWorker
 			s.Collab.mu.Lock()
@@ -910,7 +926,14 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string) {
 	taskID = strings.TrimSpace(taskID)
-	if workerID == "" {
+	if workerID == "" || taskID == "" {
+		return
+	}
+	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO collab_task_bindings(task_id,worker_id,created_at) VALUES(?,?,?)`, taskID, workerID, time.Now().UnixMilli()); err != nil {
+		return
+	}
+	var bound string
+	if err := s.DB.QueryRow(`SELECT worker_id FROM collab_task_bindings WHERE task_id=?`, taskID).Scan(&bound); err != nil || bound != workerID {
 		return
 	}
 	var toSave *CollabWorker
@@ -1039,7 +1062,7 @@ func (s *Store) DismissWorker(workerID string) error {
 	s.Collab.mu.Unlock()
 
 	s.saveCollabWorker(cp)
-	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE to_worker=? AND state IN ('queued','inflight')`, workerID)
+	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE to_worker=? AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1))`, workerID)
 	_ = s.Audit("owner", "collab.worker.dismiss", workerID)
 	return nil
 }
@@ -1049,7 +1072,18 @@ func (s *Store) DismissWorker(workerID string) error {
 func (s *Store) PruneCollabWorkers(includeIdle bool) (int, error) {
 	now := time.Now().UnixMilli()
 	var victims []CollabWorker
-
+	pending := map[string]bool{}
+	rows, err := s.DB.Query(`SELECT DISTINCT to_worker FROM collab_messages WHERE to_worker<>'' AND expires_at>? AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1))`, now)
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			pending[id] = true
+		}
+	}
+	rows.Close()
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
 	activeWaiterSet := map[string]bool{}
@@ -1063,7 +1097,7 @@ func (s *Store) PruneCollabWorkers(includeIdle bool) (int, error) {
 			continue
 		}
 		st := s.Collab.computeWorkerStateLocked(w, activeWaiterSet[w.ID], now)
-		if st == "offline" || (includeIdle && st == "idle") {
+		if !pending[w.ID] && (st == "offline" || (includeIdle && st == "idle")) {
 			w.DismissedAt = now
 			if w.BoundConnID != "" {
 				ck := w.Actor + "\x00" + w.BoundConnID
@@ -1081,7 +1115,7 @@ func (s *Store) PruneCollabWorkers(includeIdle bool) (int, error) {
 
 	for _, v := range victims {
 		s.saveCollabWorker(v)
-		_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE to_worker=? AND state IN ('queued','inflight')`, v.ID)
+		_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE to_worker=? AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1))`, v.ID)
 	}
 	return len(victims), nil
 }
@@ -1097,10 +1131,12 @@ func (s *Store) ResetCollabState() error {
 	s.Collab.byConn = map[string]string{}
 	s.Collab.byTask = map[string]string{}
 	s.Collab.radarSent = map[string]int64{}
+	s.Collab.listenIntent = map[string]int64{}
+	s.Collab.controlSent = map[string]int64{}
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
 
-	if _, err := s.DB.Exec(`DELETE FROM collab_workers; DELETE FROM collab_messages;`); err != nil {
+	if _, err := s.DB.Exec(`DELETE FROM collab_task_bindings; DELETE FROM collab_workers; DELETE FROM collab_messages;`); err != nil {
 		return err
 	}
 	_ = s.Audit("owner", "collab.reset", "all")
@@ -1109,9 +1145,20 @@ func (s *Store) ResetCollabState() error {
 
 func (s *Store) SweepCollab(now int64) {
 	s.maintainCollabMessages(now)
+	_, _ = s.DB.Exec(`DELETE FROM collab_task_bindings WHERE created_at<? AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=collab_task_bindings.task_id)`, now-(24*time.Hour).Milliseconds())
 	// Prune closed connection records older than 2 hours from memory
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
+	for k, expiry := range s.Collab.listenIntent {
+		if expiry <= now {
+			delete(s.Collab.listenIntent, k)
+		}
+	}
+	for k, sent := range s.Collab.controlSent {
+		if now-sent > (2 * time.Minute).Milliseconds() {
+			delete(s.Collab.controlSent, k)
+		}
+	}
 	for k, lease := range s.Collab.conns {
 		last := max(lease.lastSeenAt, lease.closedAt)
 		if now-last > 2*time.Hour.Milliseconds() {
@@ -1123,12 +1170,15 @@ func (s *Store) SweepCollab(now int64) {
 
 // RegisterCollabWaiter subscribes a blocked exec / io / collab.wait call so any
 // incoming owner or peer message targeting this worker immediately wakes the wait.
-func (s *Store) RegisterCollabWaiter(actor, workerID, cwd string, listening bool) (<-chan struct{}, func()) {
+func (s *Store) RegisterCollabWaiter(actor, workerID, cwd string, listening bool) (<-chan struct{}, func(), <-chan struct{}) {
 	ch := make(chan struct{})
+	stop := make(chan struct{})
 	if actor == "" {
-		return ch, func() {}
+		return ch, func() {}, stop
 	}
 	normCwd := normCollabCwd(cwd)
+	s.Collab.deliveryMu.Lock()
+	defer s.Collab.deliveryMu.Unlock()
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
 	s.Collab.nextWaiterSeq++
@@ -1138,65 +1188,154 @@ func (s *Store) RegisterCollabWaiter(actor, workerID, cwd string, listening bool
 		workerID:  workerID,
 		cwd:       normCwd,
 		listening: listening,
+		stop:      stop,
 		ch:        ch,
 	}
 	if listening && workerID != "" {
-		if w := s.Collab.workers[workerID]; w != nil {
-			w.State = "listening"
-			w.LastSeenAt = time.Now().UnixMilli()
-			s.Collab.bumpBoardLocked()
-		}
+		s.Collab.bumpBoardLocked()
 	}
 	s.Collab.mu.Unlock()
 
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
+			s.Collab.deliveryMu.Lock()
 			s.Collab.mu.Lock()
 			delete(s.Collab.waiters, seq)
 			if listening && workerID != "" {
-				if w := s.Collab.workers[workerID]; w != nil && w.State == "listening" {
-					w.State = "active"
-					s.Collab.bumpBoardLocked()
-				}
+				s.Collab.bumpBoardLocked()
 			}
 			s.Collab.mu.Unlock()
+			s.Collab.deliveryMu.Unlock()
+			if listening && workerID != "" && !s.HasDedicatedCollabWaiter(workerID) {
+				// A canceled listener must not strand mail while an exec/io is pending.
+				var pending int
+				_ = s.DB.QueryRow(`SELECT COUNT(*) FROM collab_messages WHERE state='queued' AND expires_at>? AND (to_worker=? OR (to_worker='' AND to_actor=?))`, time.Now().UnixMilli(), workerID, actor).Scan(&pending)
+				if pending > 0 {
+					s.notifyCollabTarget(actor, workerID, "", "")
+				}
+			}
 		})
 	}
-	return ch, cleanup
+	return ch, cleanup, stop
 }
 
+// A notified dedicated waiter remains registered until its response completes.
+// Ordinary exec/io waiters cannot steal that worker's mailbox during wakeup.
 func (s *Store) notifyCollabTarget(toActor, toWorker, toCwd, excludeWorker string) int {
 	normCwd := normCollabCwd(toCwd)
+	s.Collab.deliveryMu.Lock()
+	defer s.Collab.deliveryMu.Unlock()
 	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
 	s.Collab.initLocked()
-	woke := 0
-	for k, w := range s.Collab.waiters {
+	matched := func(w *collabWaiter) bool {
 		if excludeWorker != "" && w.workerID == excludeWorker {
-			continue
+			return false
 		}
-		matched := false
 		switch {
 		case toWorker != "":
-			matched = (w.workerID == toWorker)
+			return w.workerID == toWorker
 		case toActor == "*":
-			matched = (normCwd == "" || (w.cwd != "" && w.cwd == normCwd))
-		case toActor != "" && toActor != "owner":
-			matched = (w.actor == toActor)
-		}
-		if matched {
-			close(w.ch)
-			delete(s.Collab.waiters, k)
-			woke++
+			return normCwd == "" || (w.cwd != "" && w.cwd == normCwd)
+		default:
+			return toActor != "" && toActor != "owner" && w.actor == toActor
 		}
 	}
+	preferred := map[string]bool{}
+	for _, w := range s.Collab.waiters {
+		if w.listening && matched(w) {
+			preferred[w.workerID] = true
+		}
+	}
+	woke := 0
+	for _, w := range s.Collab.waiters {
+		if !matched(w) || (!w.listening && preferred[w.workerID]) {
+			continue
+		}
+		if !w.notified {
+			close(w.ch)
+			w.notified = true
+		}
+		woke++
+	}
 	s.Collab.bumpBoardLocked()
-	s.Collab.mu.Unlock()
 	return woke
 }
 
+// SetCollabListenIntent tracks a soft, bounded work lease; it never opens an
+// unsolicited tool call. A new normal execution renews it, checkin can end it.
+func (s *Store) SetCollabListenIntent(id string, want bool) {
+	if id == "" {
+		return
+	}
+	s.Collab.deliveryMu.Lock()
+	defer s.Collab.deliveryMu.Unlock()
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	s.Collab.initLocked()
+	if want {
+		s.Collab.listenIntent[id] = time.Now().Add(2 * time.Minute).UnixMilli()
+		return
+	}
+	delete(s.Collab.listenIntent, id)
+	for k, wt := range s.Collab.waiters {
+		if wt.workerID == id && wt.listening {
+			close(wt.stop)
+			delete(s.Collab.waiters, k)
+		}
+	}
+	s.Collab.bumpBoardLocked()
+}
+
+func (s *Store) CollabControlHint(w CollabWorker, allowPeer bool) string {
+	if w.ID == "" {
+		return ""
+	}
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	s.Collab.initLocked()
+	now := time.Now().UnixMilli()
+	var hints []string
+	for _, wt := range s.Collab.waiters {
+		if wt.workerID == w.ID && wt.listening {
+			delete(s.Collab.controlSent, w.ID+"/wait")
+			return ""
+		}
+	}
+	if w.IdentityKind == "connection" && !w.HandleConfirmed && w.ConvHandle != "" {
+		key := w.ID + "/identity"
+		if now-s.Collab.controlSent[key] >= 60000 {
+			s.Collab.controlSent[key] = now
+			hints = append(hints, "identity=connection_only action=echo_current_handle_on_next_call")
+		}
+	}
+	if allowPeer && s.Collab.listenIntent[w.ID] > now {
+		key := w.ID + "/wait"
+		if now-s.Collab.controlSent[key] >= 60000 {
+			s.Collab.controlSent[key] = now
+			hints = append(hints, "listener=offline action=resume_wait_while_working_if_host_supports_parallel_results")
+		}
+	}
+	if len(hints) == 0 {
+		return ""
+	}
+	return "[magterm.control] " + strings.Join(hints, "; ")
+}
+
+func (s *Store) HasDedicatedCollabWaiter(workerID string) bool {
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	for _, w := range s.Collab.waiters {
+		if w.workerID == workerID && w.listening {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) HasPendingCollabMail(p Principal, worker CollabWorker) bool {
-	if worker.Actor == "" || (p.Admin && !p.Delegated) {
+	if worker.Actor == "" || (p.Admin && !p.Delegated) || s.HasDedicatedCollabWaiter(worker.ID) {
 		return false
 	}
 	now := time.Now().UnixMilli()
@@ -1210,30 +1349,30 @@ func (s *Store) HasPendingCollabMail(p Principal, worker CollabWorker) bool {
 		AND (
 			to_worker = ?
 			OR (to_worker = '' AND to_actor = ?)
-			OR (to_actor = '*' AND from_worker <> ? AND (to_cwd = '' OR (? <> '' AND to_cwd = ?)))
+			OR (to_actor = '*' AND from_worker <> ? AND (delivered_worker='' OR delivered_worker=?) AND (to_cwd = '' OR (? <> '' AND to_cwd = ?)))
 		)`
 	allowInt := 0
 	if peerAllowed {
 		allowInt = 1
 	}
-	_ = s.DB.QueryRow(q, now, allowInt, worker.ID, worker.Actor, worker.ID, normCwd, normCwd).Scan(&cnt)
+	_ = s.DB.QueryRow(q, now, allowInt, worker.ID, worker.Actor, worker.ID, worker.ID, normCwd, normCwd).Scan(&cnt)
 	return cnt > 0
 }
 
-// CommitDeliveredMessages transitions claimed inflight messages to 'delivered'
-// the moment the MCP tool response is ready to write back to an active caller.
-func (s *Store) CommitDeliveredMessages(ids []string, workerID string) {
-	if len(ids) == 0 || workerID == "" {
-		return
-	}
-	now := time.Now().UnixMilli()
+// FinalizeCollabClaims records transport preparation, NOT model acknowledgment.
+// Each update is fenced by the original claim sequence and recipient.
+func (s *Store) FinalizeCollabClaims(claims []CollabMessage, workerID string, aborted bool) {
 	changed := false
-	for _, id := range ids {
-		res, err := s.DB.Exec(`UPDATE collab_messages
-			SET state='delivered', delivered_at=?, delivered_worker=?,
-				to_worker = CASE WHEN to_worker='' AND to_actor<>'*' THEN ? ELSE to_worker END
-			WHERE id=? AND state='inflight'`,
-			now, workerID, workerID, id)
+	for _, m := range claims {
+		var res sql.Result
+		var err error
+		if aborted {
+			res, err = s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0 WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, m.ID, workerID, m.InflightSeq)
+		} else {
+			res, err = s.DB.Exec(`UPDATE collab_messages SET state='delivered', delivered_at=?, delivered_worker=?, ack_required=1,
+     to_worker=CASE WHEN to_worker='' AND to_actor<>'*' THEN ? ELSE to_worker END
+     WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, time.Now().UnixMilli(), workerID, workerID, m.ID, workerID, m.InflightSeq)
+		}
 		if err == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
 				changed = true
@@ -1247,36 +1386,59 @@ func (s *Store) CommitDeliveredMessages(ids []string, workerID string) {
 	}
 }
 
-// RollbackInflightMessages immediately restores claimed messages back to 'queued'
-// when an RPC context cancels or disconnects before delivering the response.
-func (s *Store) RollbackInflightMessages(ids []string) {
-	if len(ids) == 0 {
-		return
+// AcknowledgeCollabMessages is idempotent and scoped to the actual recipient.
+// It can accept a late ACK after a transport retry requeues the same message.
+func (s *Store) AcknowledgeCollabMessages(worker CollabWorker, ids []string) ([]string, error) {
+	if worker.ID == "" || len(ids) == 0 || len(ids) > 64 {
+		return nil, errors.New("ack requires 1..64 message_ids and a resolved recipient")
 	}
-	changed := false
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	acked := []string{}
+	seen := map[string]bool{}
 	for _, id := range ids {
-		res, err := s.DB.Exec(`UPDATE collab_messages
-			SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
-			WHERE id=? AND state='inflight'`, id)
-		if err == nil {
-			if n, _ := res.RowsAffected(); n > 0 {
-				changed = true
-			}
+		if seen[id] {
+			continue
 		}
+		seen[id] = true
+		var state, recipient string
+		var expiry int64
+		if err := tx.QueryRow(`SELECT state, delivered_worker, expires_at FROM collab_messages WHERE id=?`, id).Scan(&state, &recipient, &expiry); err != nil || recipient != worker.ID {
+			return nil, WithEffect(fmt.Errorf("消息 %q 尚未投递给当前会话，不能确认", id), EffectNone)
+		}
+		if state == "acknowledged" || state == "replied" {
+			acked = append(acked, id)
+			continue
+		}
+		if expiry <= now || state == "expired" {
+			return nil, WithEffect(fmt.Errorf("消息 %q 已过期", id), EffectNone)
+		}
+		if _, err := tx.Exec(`UPDATE collab_messages SET state='acknowledged', acknowledged_at=?, ack_required=0 WHERE id=? AND delivered_worker=? AND state IN ('delivered','queued','inflight')`, now, id, worker.ID); err != nil {
+			return nil, err
+		}
+		acked = append(acked, id)
 	}
-	if changed {
-		s.Collab.mu.Lock()
-		s.Collab.bumpBoardLocked()
-		s.Collab.mu.Unlock()
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
+	s.Collab.mu.Lock()
+	s.Collab.bumpBoardLocked()
+	s.Collab.mu.Unlock()
+	return acked, nil
 }
 
 func (s *Store) maintainCollabMessages(now int64) {
-	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE state IN ('queued','inflight') AND expires_at<=?`, now)
+	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at<=?`, now)
 	_, _ = s.DB.Exec(`UPDATE collab_messages
 		SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
 		WHERE state='inflight' AND inflight_at > 0 AND inflight_at <= ?`,
 		now-CollabInflightTimeout.Milliseconds())
+	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
+ WHERE state='delivered' AND ack_required=1 AND delivered_at<=? AND expires_at>?`, now-CollabInflightTimeout.Milliseconds(), now)
 }
 
 func (s *Store) RequeueExpiredInflightAt(nowMs int64) {
@@ -1287,6 +1449,29 @@ func (s *Store) RequeueExpiredInflightAt(nowMs int64) {
 // (client vs exact worker vs owner), links ReplyTo threads, persists the message,
 // and wakes any active wait on the target worker.
 func (s *Store) SendCollabMessage(sender Principal, fromSource string, spec CollabSendSpec) (CollabMessage, string, error) {
+	s.Collab.sendMu.Lock()
+	defer s.Collab.sendMu.Unlock()
+	requestID, err := normalizeRequestID(spec.RequestID)
+	if err != nil {
+		return CollabMessage{}, "", WithEffect(err, EffectNone)
+	}
+	sendKey, fingerprint := "", ""
+	if requestID != "" {
+		sendKey = InvocationFingerprint([]string{sender.Name, fromSource, spec.FromWorker, requestID})
+		fingerprint = InvocationFingerprint(spec)
+		var msg CollabMessage
+		var oldFingerprint string
+		err := s.DB.QueryRow(`SELECT id,thread_id,reply_to_id,hop,from_kind,from_actor,from_worker,from_role,to_actor,to_worker,to_cwd,kind,body,created_at,expires_at,state,delivered_at,send_fingerprint FROM collab_messages WHERE send_key=?`, sendKey).Scan(&msg.ID, &msg.ThreadID, &msg.ReplyToID, &msg.Hop, &msg.FromKind, &msg.FromActor, &msg.FromWorker, &msg.FromRole, &msg.ToActor, &msg.ToWorker, &msg.ToCwd, &msg.Kind, &msg.Body, &msg.CreatedAt, &msg.ExpiresAt, &msg.State, &msg.DeliveredAt, &oldFingerprint)
+		if err == nil {
+			if oldFingerprint != fingerprint {
+				return CollabMessage{}, "", WithEffect(ErrRequestConflict, EffectNone)
+			}
+			return msg, "reused", nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return CollabMessage{}, "", err
+		}
+	}
 	body := strings.TrimSpace(spec.Body)
 	if body == "" {
 		return CollabMessage{}, "", WithEffect(errors.New("口信内容不能为空"), EffectNone)
@@ -1315,7 +1500,7 @@ func (s *Store) SendCollabMessage(sender Principal, fromSource string, spec Coll
 			fw := strings.TrimSpace(spec.FromWorker)
 			allowedReply := (om.ToWorker != "" && om.ToWorker == fw) ||
 				(om.DeliveredWorker != "" && om.DeliveredWorker == fw) ||
-				(om.ToWorker == "" && (om.ToActor == sender.Name || om.ToActor == "*"))
+				(om.ToWorker == "" && om.DeliveredWorker == "" && om.ToActor == sender.Name)
 			if !allowedReply {
 				return CollabMessage{}, "", WithEffect(fmt.Errorf("原消息 %s 并非发给当前会话工位（%s），无法代为回复", replyToID, fw), EffectNone)
 			}
@@ -1555,10 +1740,10 @@ func (s *Store) SendCollabMessage(sender Principal, fromSource string, spec Coll
 
 	_, err = tx.Exec(`INSERT INTO collab_messages(
 		id, thread_id, reply_to_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, delivered_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, delivered_at, send_key, send_fingerprint
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		msg.ID, msg.ThreadID, msg.ReplyToID, msg.Hop, msg.FromKind, msg.FromActor, msg.FromWorker, msg.FromRole,
-		msg.ToActor, msg.ToWorker, msg.ToCwd, msg.Kind, msg.Body, msg.CreatedAt, msg.ExpiresAt, msg.State, msg.DeliveredAt,
+		msg.ToActor, msg.ToWorker, msg.ToCwd, msg.Kind, msg.Body, msg.CreatedAt, msg.ExpiresAt, msg.State, msg.DeliveredAt, sendKey, fingerprint,
 	)
 	if err != nil {
 		return CollabMessage{}, "", err
@@ -1566,7 +1751,7 @@ func (s *Store) SendCollabMessage(sender Principal, fromSource string, spec Coll
 
 	if origMsg != nil {
 		_, _ = tx.Exec(`UPDATE collab_messages
-			SET state='replied', replied_by_id=?, replied_at=?,
+			SET state='replied', replied_by_id=?, replied_at=?, ack_required=0,
 				delivered_at = CASE WHEN delivered_at=0 THEN ? ELSE delivered_at END,
 				delivered_worker = CASE WHEN delivered_worker='' THEN ? ELSE delivered_worker END
 			WHERE id=?`,
@@ -1689,6 +1874,20 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 // messages into transient 'inflight' state bound to (worker.ID, worker.CallSeq)
 // and returns the claimed messages plus the formatted out-of-band envelope banner.
 func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, includeRadar bool) ([]CollabMessage, string) {
+	return s.claimCollabEnvelope(p, worker, includeRadar, false)
+}
+
+// ClaimWaitEnvelope is reserved for the explicit listener.
+func (s *Store) ClaimWaitEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string) {
+	return s.claimCollabEnvelope(p, worker, false, true)
+}
+
+func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRadar, dedicated bool) ([]CollabMessage, string) {
+	s.Collab.deliveryMu.Lock()
+	defer s.Collab.deliveryMu.Unlock()
+	if dedicated != s.HasDedicatedCollabWaiter(worker.ID) {
+		return nil, ""
+	}
 	if worker.ID == "" || (p.Admin && !p.Delegated) {
 		return nil, ""
 	}
@@ -1715,11 +1914,11 @@ func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, include
 		AND (
 			to_worker = ?
 			OR (to_worker = '' AND to_actor = ?)
-			OR (to_actor = '*' AND from_worker <> ? AND (to_cwd = '' OR (? <> '' AND to_cwd = ?)))
+			OR (to_actor = '*' AND from_worker <> ? AND (delivered_worker='' OR delivered_worker=?) AND (to_cwd = '' OR (? <> '' AND to_cwd = ?)))
 		)
 		ORDER BY (from_kind = 'owner') DESC, created_at ASC, rowid ASC
 		LIMIT ?`,
-		now, allowInt, worker.ID, worker.Actor, worker.ID, normCwd, normCwd, CollabMaxBatchDeliver+1,
+		now, allowInt, worker.ID, worker.Actor, worker.ID, worker.ID, normCwd, normCwd, CollabMaxBatchDeliver+1,
 	)
 	if err != nil {
 		return nil, ""
@@ -1756,7 +1955,9 @@ func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, include
 			}
 		}
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, ""
+	}
 
 	if len(claimed) > 0 {
 		s.Collab.mu.Lock()
@@ -1813,7 +2014,7 @@ type CollabBoardSnapshot struct {
 	ObservedMeta []CollabClientMetaObservation `json:"observed_meta,omitempty"`
 }
 
-func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int) (CollabBoardSnapshot, error) {
+func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, viewerWorker ...string) (CollabBoardSnapshot, error) {
 	if !viewer.Admin && !viewer.AllowsCollab() {
 		return CollabBoardSnapshot{}, WithEffect(errors.New("当前 AI 客户端未开启跨智能体协作权限"), EffectNone)
 	}
@@ -1839,6 +2040,17 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int) (C
 		qRows.Close()
 	}
 
+	ackCounts := map[string]int{}
+	if rows, err := s.DB.Query(`SELECT delivered_worker,COUNT(*) FROM collab_messages WHERE state='delivered' AND ack_required=1 AND expires_at>? GROUP BY delivered_worker`, now); err == nil {
+		for rows.Next() {
+			var id string
+			var n int
+			if rows.Scan(&id, &n) == nil {
+				ackCounts[id] = n
+			}
+		}
+		rows.Close()
+	}
 	// Verify any workers marked "running" and peer actor grants against SQLite outside lock
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
@@ -1857,11 +2069,27 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int) (C
 	}
 	s.Collab.mu.Unlock()
 
-	deadJobs := map[string]bool{}
+	liveJobs := map[string]string{}
+	liveRows, liveErr := s.DB.Query(`SELECT b.worker_id, j.id FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE j.state IN ('starting','running') AND j.persistent=0 ORDER BY j.created DESC`)
+	if liveErr != nil {
+		return CollabBoardSnapshot{}, liveErr
+	}
+	for liveRows.Next() {
+		var wid, id string
+		if liveRows.Scan(&wid, &id) == nil && liveJobs[wid] == "" {
+			liveJobs[wid] = id
+		}
+	}
+	if err := liveRows.Err(); err != nil {
+		liveRows.Close()
+		return CollabBoardSnapshot{}, err
+	}
+	liveRows.Close()
+	deadJobs := map[string]string{}
 	for _, pair := range checkJobIDs {
 		var jState string
 		if s.DB.QueryRow(`SELECT state FROM jobs WHERE id=?`, pair[1]).Scan(&jState) != nil || (jState != "starting" && jState != "running") {
-			deadJobs[pair[0]] = true
+			deadJobs[pair[0]] = pair[1]
 		}
 	}
 	allowedActors := map[string]bool{}
@@ -1882,7 +2110,10 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int) (C
 		if w.DismissedAt > 0 {
 			continue
 		}
-		if deadJobs[w.ID] {
+		if id := liveJobs[w.ID]; id != "" {
+			w.ActiveJob = id
+			w.State = "running"
+		} else if deadJobs[w.ID] != "" && deadJobs[w.ID] == w.ActiveJob {
 			w.ActiveJob = ""
 			w.State = "active"
 		}
@@ -1897,8 +2128,19 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int) (C
 		cp := *w
 		cp.Claims = slices.Clone(w.Claims)
 		cp.ActiveWaiter = activeWaiterSet[w.ID]
+		cp.Executing = cp.ActiveJob != "" && cp.State == "running"
+		cp.RecentActivity = ageMs < CollabRecentActiveWindow.Milliseconds()
+		cp.ConnectionState = "unknown"
+		if lease := s.Collab.conns[w.Actor+"\x00"+w.BoundConnID]; lease != nil {
+			if lease.closedAt > 0 || (lease.heartbeats && now-lease.lastSeenAt > CollabConnLeaseTTL.Milliseconds()) {
+				cp.ConnectionState = "offline"
+			} else if lease.heartbeats {
+				cp.ConnectionState = "online"
+			}
+		}
 		cp.State = s.Collab.computeWorkerStateLocked(&cp, cp.ActiveWaiter, now)
 		cp.QueuedCount = qCnt
+		cp.PendingAckCount = ackCounts[w.ID]
 		cp.DisplayTitle = formatWorkerTitle(cp)
 		workers = append(workers, cp)
 	}
@@ -1942,20 +2184,26 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int) (C
 	if msgLimit > 0 {
 		limit := min(msgLimit, 50)
 		const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-			to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at`
+			to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required`
 		var mRows *sql.Rows
 		if viewer.Admin {
 			mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
 		} else {
-			mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE from_actor=? OR to_actor=? OR to_actor='*' ORDER BY created_at DESC, rowid DESC LIMIT ?`,
-				viewer.Name, viewer.Name, limit)
+			// A client principal may contain multiple independent conversations.
+			// No private history is exposed without an exact resolved worker.
+			if len(viewerWorker) > 0 && viewerWorker[0] != "" {
+				wid := viewerWorker[0]
+				mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE (from_actor=? AND from_worker=?) OR (to_actor=? AND to_worker=? AND state IN ('delivered','acknowledged','replied')) OR (to_actor='*' AND delivered_worker=? AND state IN ('delivered','acknowledged','replied')) ORDER BY created_at DESC, rowid DESC LIMIT ?`, viewer.Name, wid, viewer.Name, wid, wid, limit)
+			} else {
+				return CollabBoardSnapshot{Workers: workers, Messages: []CollabMessage{}}, nil
+			}
 		}
 		if err == nil {
 			for mRows.Next() {
 				var m CollabMessage
 				if mRows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
 					&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-					&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt) == nil {
+					&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired) == nil {
 					msgs = append(msgs, m)
 				}
 			}

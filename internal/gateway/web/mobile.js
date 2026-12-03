@@ -471,11 +471,11 @@ $("push-test-btn").onclick = async () => {
 };
 
 function workerStateText(w) {
-  if (w.state === "running") return "● 执行中";
+  if (w.state === "running") return w.active_waiter ? "● 执行中 · 监听中" : "● 执行中";
   if (w.state === "listening") return "● 监听中";
   if (w.state === "active") return "● 近期活跃";
-  if (w.state === "offline") return "◌ 离线";
-  return "○ 空闲";
+  if (w.state === "offline") return w.connection_state === "unknown" ? "◌ 连接未知" : "◌ 离线";
+  return "○ 无网关活动";
 }
 
 function renderCollab(workers, messages) {
@@ -515,7 +515,7 @@ function renderCollab(workers, messages) {
     const right = document.createElement("span");
     right.style.fontSize = "12px";
     right.style.color = (w.state === "running" || w.state === "listening" || w.state === "active") ? "var(--green)" : "var(--muted)";
-    right.textContent = workerStateText(w) + (w.queued_count ? (" · 待收 " + w.queued_count) : "");
+    right.textContent = workerStateText(w) + (w.queued_count ? (" · 待收 " + w.queued_count) : "") + (w.pending_ack_count ? (" · 待确认 " + w.pending_ack_count) : "");
     top.append(left, right);
     const sub = document.createElement("div");
     sub.className = "worker-pill-sub";
@@ -548,8 +548,8 @@ function renderCollab(workers, messages) {
       route.textContent = fromLabel + " → " + toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : "");
       const st = document.createElement("span");
       st.style.flex = "none";
-      st.style.color = (m.state === "replied" || m.state === "delivered") ? "var(--green)" : "var(--amber)";
-      st.textContent = m.state === "replied" ? "已回复 ↩" : (m.state === "delivered" ? "已投递" : (m.state === "expired" ? "已过期" : "待领取"));
+      st.style.color = (m.state === "replied" || m.state === "acknowledged") ? "var(--green)" : "var(--amber)";
+      st.textContent = ({replied:"已回复 ↩",acknowledged:"已确认",delivered:m.ack_required?"待确认":"历史已投递",inflight:"投递中",expired:"已过期"})[m.state] || "待领取";
       head.append(route, st);
       const bodyEl = document.createElement("div");
       bodyEl.className = "collab-recent-body";

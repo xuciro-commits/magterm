@@ -27,10 +27,11 @@ type ToolReply struct {
 type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
 
 type ExecArgs struct {
+	AckIDs      []string          `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle      string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat to preserve worker identity; omit on first call of a new conversation"`
 	ReplyTo     string            `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline alongside this call"`
 	ReplyBody   string            `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
-	Capability  string            `json:"capability,omitempty" jsonschema:"optional builtin/approved capability: collab (checkin|board|send|reply|inbox|wait), human (ask|confirm|handoff), glass, cua-driver, or mcp-<id>; mutually exclusive with command/argv"`
+	Capability  string            `json:"capability,omitempty" jsonschema:"optional builtin/approved capability: collab (checkin|board|send|reply|ack|inbox|wait), human (ask|confirm|handoff), glass, cua-driver, or mcp-<id>; mutually exclusive with command/argv"`
 	Operation   string            `json:"operation,omitempty"`
 	Arguments   map[string]any    `json:"arguments,omitempty"`
 	Node        string            `json:"node,omitempty"`
@@ -54,6 +55,7 @@ type ExecArgs struct {
 }
 
 type SessionArgs struct {
+	AckIDs    []string          `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle    string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat"`
 	ReplyTo   string            `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline"`
 	ReplyBody string            `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
@@ -73,20 +75,21 @@ type SessionArgs struct {
 }
 
 type IOArgs struct {
-	Handle      string `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat"`
-	ReplyTo     string `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline"`
-	ReplyBody   string `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
-	Node        string `json:"node,omitempty"`
-	ID          string `json:"id"`
-	Stdin       string `json:"stdin,omitempty"`
-	StdinBase64 string `json:"stdin_base64,omitempty"`
-	EOF         bool   `json:"eof,omitempty"`
-	Signal      string `json:"signal,omitempty"` // SIGINT, SIGTSTP, SIGCONT, SIGTERM, SIGKILL, SIGHUP, SIGQUIT, EOF
-	Cursor      *int64 `json:"cursor,omitempty"`
-	Stream      string `json:"stream,omitempty"`                                                                    // "all" | "stdout" | "stderr"
-	Encoding    string `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
-	YieldMs     *int   `json:"yield_ms,omitempty"`
-	WaitMs      *int   `json:"wait_ms,omitempty"`
+	AckIDs      []string `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
+	Handle      string   `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat"`
+	ReplyTo     string   `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline"`
+	ReplyBody   string   `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
+	Node        string   `json:"node,omitempty"`
+	ID          string   `json:"id"`
+	Stdin       string   `json:"stdin,omitempty"`
+	StdinBase64 string   `json:"stdin_base64,omitempty"`
+	EOF         bool     `json:"eof,omitempty"`
+	Signal      string   `json:"signal,omitempty"` // SIGINT, SIGTSTP, SIGCONT, SIGTERM, SIGKILL, SIGHUP, SIGQUIT, EOF
+	Cursor      *int64   `json:"cursor,omitempty"`
+	Stream      string   `json:"stream,omitempty"`                                                                    // "all" | "stdout" | "stderr"
+	Encoding    string   `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
+	YieldMs     *int     `json:"yield_ms,omitempty"`
+	WaitMs      *int     `json:"wait_ms,omitempty"`
 }
 
 const (
@@ -113,9 +116,11 @@ func resolveYieldMs(yieldMs, waitMs *int, defaultMs int, startedAt time.Time) in
 }
 
 type JobsArgs struct {
-	Node  string `json:"node,omitempty"`
-	State string `json:"state,omitempty"` // "active" | "all"
-	Limit int    `json:"limit,omitempty"`
+	AckIDs []string `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
+	Handle string   `json:"handle,omitempty" jsonschema:"conversation handle from this chat"`
+	Node   string   `json:"node,omitempty"`
+	State  string   `json:"state,omitempty"` // "active" | "all"
+	Limit  int      `json:"limit,omitempty"`
 }
 
 type Empty struct{}

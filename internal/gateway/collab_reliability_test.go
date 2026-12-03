@@ -1,0 +1,226 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"magterm/internal/engine"
+)
+
+func reliabilityClient(t *testing.T, st *engine.Store, actor string) engine.Principal {
+	t.Helper()
+	g := engine.DefaultClientGrants()
+	if _, err := st.NewClientWithGrants(engine.Admin, actor, "main", g); err != nil {
+		t.Fatal(err)
+	}
+	return engine.Principal{Name: actor, Workspace: "main", Grants: g}
+}
+func reliabilityCall(t *testing.T, d Dispatch, ctx context.Context, tool string, args map[string]any) ToolReply {
+	t.Helper()
+	b, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := d(ctx, tool, b)
+	if err != nil || r.IsError {
+		t.Fatalf("%s: %v %s", tool, err, r.Text)
+	}
+	return r
+}
+func reliabilityState(t *testing.T, st *engine.Store, id string) engine.CollabMessage {
+	t.Helper()
+	b, err := st.CollabBoard(engine.Admin, true, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range b.Messages {
+		if m.ID == id {
+			return m
+		}
+	}
+	t.Fatalf("missing message %s", id)
+	return engine.CollabMessage{}
+}
+func TestC12_WaitPriorityAndCancellationFallback(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "worker")
+	w := st.TouchWorker(p, engine.CollabTouchInput{SessionKey: "stdio_test", Tool: "exec"})
+	ordinary, releaseOrdinary, _ := st.RegisterCollabWaiter(p.Name, w.ID, w.Cwd, false)
+	defer releaseOrdinary()
+	wait, releaseWait, _ := st.RegisterCollabWaiter(p.Name, w.ID, w.Cwd, true)
+	msg, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: w.ID, Body: "priority"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wait:
+	case <-time.After(time.Second):
+		t.Fatal("dedicated wait not woken")
+	}
+	select {
+	case <-ordinary:
+		t.Fatal("ordinary waiter woken despite dedicated listener")
+	default:
+	}
+	if got, _ := st.ClaimPiggybackEnvelope(p, w, false); len(got) != 0 {
+		t.Fatal("piggyback stole dedicated mail")
+	}
+	releaseWait()
+	select {
+	case <-ordinary:
+	case <-time.After(time.Second):
+		t.Fatal("canceled wait did not wake fallback")
+	}
+	got, _ := st.ClaimPiggybackEnvelope(p, w, false)
+	if len(got) != 1 || got[0].ID != msg.ID {
+		t.Fatalf("fallback: %+v", got)
+	}
+	st.FinalizeCollabClaims(got, w.ID, false)
+}
+func TestC13_ExplicitAckRetryIdempotenceAndPrivateBoard(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "chatgpt")
+	d := Local(st, p)
+	a := engine.WithCollabCallMeta(engine.WithCollabSession(context.Background(), "mux_shared"), map[string]any{"openai/session": "a"})
+	b := engine.WithCollabCallMeta(engine.WithCollabSession(context.Background(), "mux_shared"), map[string]any{"openai/session": "b"})
+	r := reliabilityCall(t, d, a, "exec", map[string]any{"command": "true"})
+	id := extractHeaderToken(r.Text, "worker=")
+	reliabilityCall(t, d, b, "exec", map[string]any{"command": "true"})
+	spec := engine.CollabSendSpec{To: id, Body: "PRIVATE_UNIQUE", RequestID: "message-1"}
+	m, _, err := st.SendCollabMessage(engine.Admin, "owner", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, state, err := st.SendCollabMessage(engine.Admin, "owner", spec)
+	if err != nil || state != "reused" || again.ID != m.ID {
+		t.Fatalf("idempotence: %+v %s %v", again, state, err)
+	}
+	spec.Body = "different"
+	if _, _, err := st.SendCollabMessage(engine.Admin, "owner", spec); err == nil {
+		t.Fatal("conflicting idempotency key accepted")
+	}
+	board := reliabilityCall(t, d, b, "exec", map[string]any{"capability": "collab", "operation": "board"})
+	if strings.Contains(fmt.Sprint(board.Structured), "PRIVATE_UNIQUE") {
+		t.Fatal("private board leak")
+	}
+	got := reliabilityCall(t, d, a, "jobs", map[string]any{})
+	if !strings.Contains(got.Text, "PRIVATE_UNIQUE") {
+		t.Fatal("jobs fallback missing")
+	}
+	if s := reliabilityState(t, st, m.ID); s.State != "delivered" || !s.AckRequired {
+		t.Fatalf("transport not distinguished: %+v", s)
+	}
+	if _, err := d(b, "exec", json.RawMessage(fmt.Sprintf(`{"capability":"collab","operation":"ack","arguments":{"message_ids":[%q]}}`, m.ID))); err == nil {
+		t.Fatal("sibling ack accepted")
+	}
+	st.RequeueExpiredInflightAt(time.Now().Add(engine.CollabInflightTimeout + time.Second).UnixMilli())
+	if s := reliabilityState(t, st, m.ID); s.State != "queued" {
+		t.Fatalf("not retried: %+v", s)
+	}
+	got = reliabilityCall(t, d, a, "nodes", map[string]any{"action": "protocol"})
+	if !strings.Contains(got.Text, "PRIVATE_UNIQUE") {
+		t.Fatal("nodes retry missing")
+	}
+	reliabilityCall(t, d, a, "exec", map[string]any{"command": "true", "ack_ids": []string{m.ID}})
+	reliabilityCall(t, d, a, "exec", map[string]any{"capability": "collab", "operation": "ack", "arguments": map[string]any{"message_ids": []string{m.ID}}})
+	st.RequeueExpiredInflightAt(time.Now().Add(engine.CollabInflightTimeout + time.Second).UnixMilli())
+	if s := reliabilityState(t, st, m.ID); s.State != "acknowledged" || s.AcknowledgedAt == 0 || s.AckRequired {
+		t.Fatalf("bad ack: %+v", s)
+	}
+}
+func TestC14_WorkLeaseAndIndependentRunningListening(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "worker")
+	d := Local(st, p)
+	ctx := engine.WithCollabSession(context.Background(), "stdio_test")
+	r := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "sleep 4", "background": true})
+	id := extractHeaderToken(r.Text, "worker=")
+	job := extractHeaderToken(r.Text, "job=")
+	handle := extractHeaderToken(r.Text, "handle=")
+	if !strings.Contains(r.Text, "resume_wait") {
+		t.Fatal("missing recovery hint")
+	}
+	r = reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "true", "handle": handle})
+	if strings.Contains(r.Text, "resume_wait") {
+		t.Fatal("hint not rate limited")
+	}
+	ch := make(chan ToolReply, 1)
+	go func() {
+		r, _ := d(ctx, "exec", json.RawMessage(fmt.Sprintf(`{"capability":"collab","operation":"wait","handle":%q,"yield_ms":4000}`, handle)))
+		ch <- r
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !st.HasDedicatedCollabWaiter(id) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !st.HasDedicatedCollabWaiter(id) {
+		t.Fatal("wait not registered")
+	}
+	b, err := st.CollabBoard(engine.Admin, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, w := range b.Workers {
+		if w.ID == id {
+			found = w.Executing && w.ActiveWaiter && w.State == "running"
+		}
+	}
+	if !found {
+		t.Fatalf("running/listening must coexist: %+v", b.Workers)
+	}
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "checkin", "handle": handle, "arguments": map[string]any{"listen": false}})
+	select {
+	case w := <-ch:
+		if !strings.Contains(w.Text, "state=stopped") {
+			t.Fatalf("wait did not stop: %s", w.Text)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stop did not release wait")
+	}
+	if st.HasDedicatedCollabWaiter(id) {
+		t.Fatal("zombie wait")
+	}
+	_, _ = d(ctx, "io", json.RawMessage(fmt.Sprintf(`{"id":%q,"handle":%q,"signal":"SIGTERM"}`, job, handle)))
+}
+func TestC15_ConfirmedHandleNeverAbsorbsUnknownChatAndTaskBindingSurvivesRestart(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "gemini")
+	d := Local(st, p)
+	ctx := engine.WithCollabSession(context.Background(), "stdio_shared")
+	first := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "true"})
+	id := extractHeaderToken(first.Text, "worker=")
+	h := extractHeaderToken(first.Text, "handle=")
+	job := extractHeaderToken(first.Text, "job=")
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "true", "handle": h})
+	m, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: id, Body: "ORIGINAL_PRIVATE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "true"})
+	if extractHeaderToken(unknown.Text, "worker=") == id || strings.Contains(unknown.Text, "ORIGINAL_PRIVATE") {
+		t.Fatal("unknown chat absorbed into confirmed handle")
+	}
+	// Reopen the same isolated test store to prove durable mapping, not in-memory affinity.
+	dir := st.Dir
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	w := reopened.TouchWorker(p, engine.CollabTouchInput{SessionKey: "stdio_new", TaskID: job, Tool: "io"})
+	if w.ID != id {
+		t.Fatalf("durable task identity lost: got %s want %s", w.ID, id)
+	}
+	got, _ := reopened.ClaimPiggybackEnvelope(p, w, false)
+	if len(got) != 1 || got[0].ID != m.ID {
+		t.Fatalf("mail not restored: %+v", got)
+	}
+}
