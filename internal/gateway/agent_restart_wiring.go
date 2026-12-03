@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"magterm/internal/engine"
@@ -49,7 +48,7 @@ var (
 	listRunningProcs = defaultListRunningProcs
 	quitMacBundle    = defaultQuitMacBundle
 	openMacBundle    = defaultOpenMacBundle
-	signalProcess    = func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
+	signalProcess    = func(pid int) error { return defaultSignalTermProcess(pid) }
 	appQuitWaitLimit = 15 * time.Second
 	appPollInterval  = 200 * time.Millisecond
 )
@@ -196,12 +195,18 @@ func agentConfigTargetPath(homeDir string, v engine.LocalClient) string {
 		if runtime.GOOS == "darwin" {
 			return filepath.Join(homeDir, "Library", "Application Support", "Code", "User", "mcp.json")
 		}
+		if runtime.GOOS == "windows" {
+			return filepath.Join(windowsRoamingAppData(homeDir), "Code", "User", "mcp.json")
+		}
 		return filepath.Join(homeDir, ".config", "Code", "User", "mcp.json")
 	case "claude":
 		if strings.Contains(v.Name, "claude-code") {
 			return filepath.Join(homeDir, ".claude.json")
 		}
 		if strings.Contains(v.Name, "zed") {
+			if runtime.GOOS == "windows" {
+				return filepath.Join(windowsRoamingAppData(homeDir), "Zed", "settings.json")
+			}
 			return filepath.Join(homeDir, ".config", "zed", "settings.json")
 		}
 		if strings.Contains(v.Name, "opencode") {
@@ -209,6 +214,9 @@ func agentConfigTargetPath(homeDir string, v engine.LocalClient) string {
 		}
 		if runtime.GOOS == "darwin" {
 			return filepath.Join(homeDir, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+		}
+		if runtime.GOOS == "windows" {
+			return filepath.Join(windowsRoamingAppData(homeDir), "Claude", "claude_desktop_config.json")
 		}
 		return filepath.Join(homeDir, ".claude.json")
 	}
@@ -402,7 +410,20 @@ func runsNodeScript(cmd, exe string) bool {
 	return false
 }
 
+func windowsRoamingAppData(homeDir string) string {
+	if ad := os.Getenv("APPDATA"); ad != "" {
+		realHome, _ := os.UserHomeDir()
+		if realHome != "" && strings.EqualFold(filepath.Clean(homeDir), filepath.Clean(realHome)) {
+			return ad
+		}
+	}
+	return filepath.Join(homeDir, "AppData", "Roaming")
+}
+
 func defaultListRunningProcs() []runningProcInfo {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	procCacheMu.Lock()
 	if time.Since(procCacheAt) < 1500*time.Millisecond && procCacheList != nil {
 		out := slices.Clone(procCacheList)
@@ -645,7 +666,7 @@ func (s Server) restartLocalAgentApp(ctx context.Context, v LocalView) error {
 		records := loadWiringRecords(s.Store.Dir)
 		stale, _ := findStaleCodexAppServers(listRunningProcs(), records[v.Name].ChangedAt)
 		for _, proc := range stale {
-			_ = signalProcess(proc.pid, syscall.SIGTERM)
+			_ = signalProcess(proc.pid)
 		}
 		time.Sleep(250 * time.Millisecond)
 		invalidateProcCache()

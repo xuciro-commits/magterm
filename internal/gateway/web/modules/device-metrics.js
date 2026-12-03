@@ -14,6 +14,8 @@ export function shortCPUName(m) {
 export function shortOSName(osVer, rt) {
   const raw = (osVer || rt?.os || "").toLowerCase();
   if (raw.includes("macos") || raw.includes("darwin")) return { text: osVer || "macOS", cls: "nb-macos" };
+  if (raw.includes("windows") || raw.includes("win32")) return { text: osVer || "Windows", cls: "nb-windows" };
+  if (raw.includes("android")) return { text: osVer || "Android", cls: "nb-linux" };
   if (raw.includes("openwrt")) return { text: (osVer || "OpenWrt").replace(/-SNAPSHOT/i, ""), cls: "nb-openwrt" };
   if (raw.includes("linux") || raw.includes("ubuntu") || raw.includes("debian")) return { text: osVer || "Linux", cls: "nb-linux" };
   return { text: osVer || rt?.os || "", cls: "nb-other" };

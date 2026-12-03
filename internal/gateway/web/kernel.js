@@ -49,9 +49,7 @@
     if (part.icon) { const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 20 20"); icon.setAttribute("class", "nav-ic"); icon.innerHTML = part.icon; nav.prepend(icon); }
     nav.onclick = () => navigate(part.key);
     if(part.key==="routing"){
-      nav.hidden=true;delete nav.dataset.panel; // existing activity tab is the only navigation entry
-      document.querySelector("#activity-nav").dataset.panel="routing";
-      document.querySelector("#activity-nav").onclick=()=>navigate("routing");
+      nav.hidden=true;delete nav.dataset.panel; // existing activity sub-tab is the navigation entry
     }
     document.querySelector('template[data-slot="nav"]').before(nav);
     const p = { main, nav, part, disposers: [], broken: false }; pages.set(part.key,p);

@@ -29,6 +29,8 @@ type Candidates struct {
 }
 
 const DirectHeadStart = 150 * time.Millisecond
+const verifiedDirectHintTTL = 10 * time.Minute
+const discoveredCandidateTTL = 90 * time.Second
 const maxCandidates = 16
 
 func candidatePayload(node string, addresses []string) []byte {
@@ -211,6 +213,7 @@ func (c *pathConn) PathInfo() PathInfo { return c.path }
 type PathDialer struct {
 	mu          sync.Mutex
 	hints       map[string]candidateCache
+	discovered  map[string]candidateCache
 	paths       map[string]PathInfo
 	discoveries map[string]*candidateFlight
 }
@@ -239,7 +242,7 @@ func (d *PathDialer) sharedDiscovery(ctx context.Context, key string, source fun
 		if d.discoveries == nil {
 			d.discoveries = map[string]*candidateFlight{}
 		}
-		c, cancel := context.WithTimeout(context.Background(), time.Second)
+		c, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 		f = &candidateFlight{done: make(chan struct{}), cancel: cancel}
 		d.discoveries[key] = f
 		go func(f *candidateFlight) {
@@ -294,13 +297,23 @@ func (d *PathDialer) DialWithNearby(ctx context.Context, gateway string, key Fab
 			}
 			for _, a := range agents {
 				if a.NodeID == node {
-					return candidateCache{addresses: verifiedCandidates(node, pin, a.Candidates), until: time.Now().Add(15 * time.Second)}
+					addrs := verifiedCandidates(node, pin, a.Candidates)
+					if len(addrs) > 0 {
+						cacheKey := gateway + "\n" + node + "\n" + pin
+						d.mu.Lock()
+						if d.discovered == nil {
+							d.discovered = map[string]candidateCache{}
+						}
+						d.discovered[cacheKey] = candidateCache{addresses: slices.Clone(addrs), until: time.Now().Add(discoveredCandidateTTL)}
+						d.mu.Unlock()
+					}
+					return candidateCache{addresses: addrs, until: time.Now().Add(discoveredCandidateTTL)}
 				}
 			}
 			return candidateCache{}
 		},
 		direct: func(ctx context.Context, addr string) (net.Conn, error) {
-			c, e := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+			c, e := (&net.Dialer{Timeout: 2500 * time.Millisecond, KeepAlive: 20 * time.Second}).DialContext(ctx, "tcp", addr)
 			if e != nil {
 				return nil, e
 			}
@@ -322,7 +335,7 @@ func (d *PathDialer) DialWithNearby(ctx context.Context, gateway string, key Fab
 			if len(a) == 0 {
 				return candidateCache{}
 			}
-			return candidateCache{addresses: a, until: time.Now().Add(15 * time.Second)}
+			return candidateCache{addresses: a, until: time.Now().Add(discoveredCandidateTTL)}
 		}
 	}
 	cacheKey := gateway + "\n" + node + "\n" + pin
@@ -385,10 +398,15 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 	}
 	d.mu.Lock()
 	hint, ok := d.hints[cacheKey]
+	discHint, discOK := d.discovered[cacheKey]
 	d.mu.Unlock()
 	if ok && (hint.nearby != (sources.nearby != nil) || time.Now().After(hint.until)) {
 		hint = candidateCache{}
 		ok = false
+	}
+	if discOK && time.Now().After(discHint.until) {
+		discHint = candidateCache{}
+		discOK = false
 	}
 	discoveries := make(chan candidateCache, 2)
 	discovering := 0
@@ -404,7 +422,7 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 			}
 			discovering++
 			go func(source func(context.Context) candidateCache) {
-				discovery, stop := context.WithTimeout(context.Background(), time.Second)
+				discovery, stop := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 				detach := context.AfterFunc(raceCtx, stop)
 				defer detach()
 				defer stop()
@@ -430,6 +448,9 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 		}
 	}
 	launchDirect(hint.addresses)
+	if !ok && discOK {
+		launchDirect(discHint.addresses)
+	}
 	reason := "no authenticated direct candidates"
 	if remaining > 0 {
 		reason = "direct candidates did not connect within 150ms"
@@ -480,7 +501,7 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 					if d.hints == nil {
 						d.hints = map[string]candidateCache{}
 					}
-					d.hints[cacheKey] = candidateCache{addresses: []string{r.address}, until: time.Now().Add(15 * time.Second), nearby: sources.nearby != nil}
+					d.hints[cacheKey] = candidateCache{addresses: []string{r.address}, until: time.Now().Add(verifiedDirectHintTTL), nearby: sources.nearby != nil}
 				}
 				d.mu.Unlock()
 				return &pathConn{Conn: r.conn, path: p}, nil
@@ -496,10 +517,9 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 					if current := d.hints[cacheKey]; slices.Equal(current.addresses, hint.addresses) && current.until.Equal(hint.until) {
 						delete(d.hints, cacheKey)
 					}
+					delete(d.discovered, cacheKey)
 					d.mu.Unlock()
-					if sources.nearby != nil {
-						startDiscovery()
-					}
+					startDiscovery()
 				}
 			} else {
 				relayDone = true

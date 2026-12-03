@@ -38,7 +38,7 @@ func ReadLocalToken(home, name string) (string, error) {
 		return "", e
 	}
 	st, e := os.Lstat(path)
-	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if e != nil || !st.Mode().IsRegular() || hasInsecurePerm(st.Mode()) {
 		return "", errors.New("本地客户端令牌不存在或权限不安全，请检查授权")
 	}
 	b, e := os.ReadFile(path)

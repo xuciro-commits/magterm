@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package engine
 
 import (
@@ -7,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,13 +17,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -167,18 +168,68 @@ type sshConnEntry struct {
 }
 
 type SSHControlPool struct {
-	mu      sync.Mutex
-	dir     string
-	entries map[string]*sshConnEntry
-	nodes   map[string]Node
+	mu       sync.Mutex
+	dir      string
+	entries  map[string]*sshConnEntry
+	nodes    map[string]Node
+	resolver func(string) (Node, bool)
 
 	activeMu   sync.Mutex
 	activePIDs map[string]int
 }
 
+func (p *SSHControlPool) SetNodeResolver(fn func(string) (Node, bool)) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.resolver = fn
+	p.mu.Unlock()
+}
+
+func (p *SSHControlPool) resolveNode(name string) (Node, bool) {
+	if p == nil || name == "" {
+		return Node{}, false
+	}
+	p.mu.Lock()
+	n, ok := p.nodes[name]
+	fn := p.resolver
+	p.mu.Unlock()
+	if ok && n.SSHTarget != "" {
+		return n, true
+	}
+	if fn != nil {
+		if resolved, rOK := fn(name); rOK {
+			p.mu.Lock()
+			p.nodes[name] = resolved
+			p.mu.Unlock()
+			return resolved, true
+		}
+	}
+	return Node{}, false
+}
+
+func encodePowerShellCommand(psScript string) string {
+	u16 := utf16.Encode([]rune(psScript))
+	b := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(b[i*2:], v)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+func psSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
 func NewSSHControlPool(storeDir string) *SSHControlPool {
 	sum := sha256.Sum256([]byte(storeDir))
-	cmDir := fmt.Sprintf("/tmp/qr-cm-%d-%s", os.Getuid(), hex.EncodeToString(sum[:4]))
+	var cmDir string
+	if runtime.GOOS == "windows" {
+		cmDir = filepath.Join(os.TempDir(), "mt-cm-"+hex.EncodeToString(sum[:4]))
+	} else {
+		cmDir = fmt.Sprintf("/tmp/qr-cm-%d-%s", os.Getuid(), hex.EncodeToString(sum[:4]))
+	}
 	_ = os.MkdirAll(cmDir, 0700)
 	_ = os.Chmod(cmDir, 0700)
 	return &SSHControlPool{
@@ -213,27 +264,77 @@ func (p *SSHControlPool) ActiveTransportPID(jobID string) int {
 
 func (p *SSHControlPool) controlSocketPath(n Node) string {
 	_ = os.MkdirAll(p.dir, 0700)
-	key := fmt.Sprintf("%s|%s|%d|%s|%s", n.Name, n.SSHTarget, n.SSHPort, n.SSHIdentity, n.SSHConfig)
+	key := fmt.Sprintf("%s|%s|%d|%s|%s|%s", n.Name, n.SSHTarget, n.SSHPort, n.SSHIdentity, n.SSHConfig, n.JumpNode())
 	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(p.dir, hex.EncodeToString(sum[:8])+".s")
 }
 
+func quoteSSHProxyWord(s string) string {
+	s = strings.ReplaceAll(s, "%", "%%")
+	if !strings.ContainsAny(s, " \t\"'\\$&;|<>()") {
+		return s
+	}
+	if runtime.GOOS == "windows" {
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	}
+	return shellQuote(s)
+}
+
+func (p *SSHControlPool) ProxyCommandForJump(jumpName string) string {
+	return p.proxyCommandDepth(jumpName, 1)
+}
+
+func (p *SSHControlPool) proxyCommandDepth(jumpName string, depth int) string {
+	if p == nil || jumpName == "" || depth > 3 {
+		return ""
+	}
+	jn, ok := p.resolveNode(jumpName)
+	if !ok || !jn.IsNativeSSH() || jn.SSHTarget == "" {
+		return ""
+	}
+	sshBin := "ssh"
+	if resolved, err := executable("ssh"); err == nil && resolved != "" {
+		sshBin = resolved
+	}
+	jArgs := p.muxArgsDepth(jn, true, depth)
+	parts := make([]string, 0, len(jArgs)+5)
+	parts = append(parts, quoteSSHProxyWord(sshBin))
+	for _, a := range jArgs {
+		parts = append(parts, quoteSSHProxyWord(a))
+	}
+	parts = append(parts, "-W", "%h:%p", "--", quoteSSHProxyWord(jn.SSHTarget))
+	return strings.Join(parts, " ")
+}
+
 func (p *SSHControlPool) MuxArgs(n Node, quiet bool) []string {
+	return p.muxArgsDepth(n, quiet, 0)
+}
+
+func (p *SSHControlPool) muxArgsDepth(n Node, quiet bool, depth int) []string {
 	if n.Name != "" {
 		p.mu.Lock()
 		p.nodes[n.Name] = n
 		p.mu.Unlock()
 	}
-	sock := p.controlSocketPath(n)
 	args := []string{
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new",
-		"-o", "ConnectTimeout=5",
+		"-o", "ConnectTimeout=6",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
-		"-o", "ControlMaster=auto",
-		"-o", "ControlPath=" + sock,
-		"-o", "ControlPersist=10m",
+	}
+	if runtime.GOOS != "windows" {
+		sock := p.controlSocketPath(n)
+		args = append(args,
+			"-o", "ControlMaster=auto",
+			"-o", "ControlPath="+sock,
+			"-o", "ControlPersist=10m",
+		)
+	}
+	if jump := n.JumpNode(); jump != "" && depth < 3 {
+		if pc := p.proxyCommandDepth(jump, depth+1); pc != "" {
+			args = append(args, "-o", "ProxyCommand="+pc)
+		}
 	}
 	if n.SSHConfig != "" {
 		args = append(args, "-F", n.SSHConfig)
@@ -259,7 +360,7 @@ func (p *SSHControlPool) MuxArgs(n Node, quiet bool) []string {
 }
 
 func (p *SSHControlPool) CheckMux(n Node) bool {
-	if p == nil || n.SSHTarget == "" {
+	if p == nil || n.SSHTarget == "" || runtime.GOOS == "windows" {
 		return false
 	}
 	sock := p.controlSocketPath(n)
@@ -280,7 +381,7 @@ func (p *SSHControlPool) CheckMux(n Node) bool {
 }
 
 func (p *SSHControlPool) DropMux(n Node) {
-	if p == nil || n.SSHTarget == "" {
+	if p == nil || n.SSHTarget == "" || runtime.GOOS == "windows" {
 		return
 	}
 	sock := p.controlSocketPath(n)
@@ -382,8 +483,13 @@ func (p *SSHControlPool) EnsureReady(ctx context.Context, n Node) (latencyMs int
 	if wasMuxAlive && cachedRT != nil {
 		t0 := time.Now()
 		args := append([]string{"-n", "-T"}, p.MuxArgs(n, true)...)
-		args = append(args, n.SSHTarget, "true")
+		pingCmd := "true"
+		if cachedRT.OS == "windows" {
+			pingCmd = `powershell -NoLogo -NoProfile -NonInteractive -Command "exit 0"`
+		}
+		args = append(args, n.SSHTarget, pingCmd)
 		cmd := exec.CommandContext(ctx, sshBin, args...)
+		setDetachedSysProcAttr(cmd)
 		cmd.Env = cleanEnv()
 		if runErr := cmd.Run(); runErr == nil {
 			rtt := time.Since(t0).Milliseconds()
@@ -407,27 +513,46 @@ func (p *SSHControlPool) EnsureReady(ctx context.Context, n Node) (latencyMs int
 	args := append([]string{"-n", "-T"}, p.MuxArgs(n, true)...)
 	args = append(args, n.SSHTarget, probeCmd)
 	cmd := exec.CommandContext(ctx, sshBin, args...)
+	setDetachedSysProcAttr(cmd)
 	cmd.Env = cleanEnv()
 	out, runErr := cmd.Output()
+	rtt := time.Since(t0).Milliseconds()
+
+	parseLines := func(raw []byte) []string {
+		s := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		return strings.Split(strings.TrimSpace(s), "\n")
+	}
+	lines := parseLines(out)
+	firstLower := ""
+	if len(lines) > 0 {
+		firstLower = strings.ToLower(strings.TrimSpace(lines[0]))
+	}
+	looksWindows := strings.Contains(firstLower, "windows") || strings.Contains(firstLower, "mingw") || strings.Contains(firstLower, "msys") || strings.Contains(firstLower, "cygwin")
+
+	if runErr != nil || looksWindows {
+		psProbe := `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output 'windows'; Write-Output $env:PROCESSOR_ARCHITECTURE; Write-Output $env:COMPUTERNAME; Write-Output $env:NUMBER_OF_PROCESSORS; Write-Output 'powershell.exe'; Write-Output $HOME`
+		tWin := time.Now()
+		winArgs := append([]string{"-n", "-T"}, p.MuxArgs(n, true)...)
+		winArgs = append(winArgs, n.SSHTarget, "powershell -NoLogo -NoProfile -NonInteractive -EncodedCommand "+encodePowerShellCommand(psProbe))
+		winCmd := exec.CommandContext(ctx, sshBin, winArgs...)
+		setDetachedSysProcAttr(winCmd)
+		winCmd.Env = cleanEnv()
+		if winOut, winErr := winCmd.Output(); winErr == nil {
+			wLines := parseLines(winOut)
+			if len(wLines) > 0 && strings.EqualFold(strings.TrimSpace(wLines[0]), "windows") {
+				lines = wLines
+				runErr = nil
+				rtt = time.Since(tWin).Milliseconds()
+			}
+		}
+	}
+
 	if runErr != nil {
 		msg := "SSH 连接不可达（请确认目标在线且免密公钥可用）"
 		p.setState(n.Name, ConnStateOffline, msg)
 		return 0, nil, "", ConnStateOffline, errors.New(msg)
 	}
-	rtt := time.Since(t0).Milliseconds()
 
-	if !wasMuxAlive && p.CheckMux(n) {
-		tWarm := time.Now()
-		wArgs := append([]string{"-n", "-T"}, p.MuxArgs(n, true)...)
-		wArgs = append(wArgs, n.SSHTarget, "true")
-		wCmd := exec.CommandContext(ctx, sshBin, wArgs...)
-		wCmd.Env = cleanEnv()
-		if wCmd.Run() == nil {
-			rtt = time.Since(tWarm).Milliseconds()
-		}
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	getLine := func(i int, def string) string {
 		if i < len(lines) && strings.TrimSpace(lines[i]) != "" {
 			return strings.TrimSpace(lines[i])
@@ -435,6 +560,25 @@ func (p *SSHControlPool) EnsureReady(ctx context.Context, n Node) (latencyMs int
 		return def
 	}
 	osName := strings.ToLower(getLine(0, "unix"))
+	if strings.Contains(osName, "windows") || strings.Contains(osName, "mingw") || strings.Contains(osName, "msys") {
+		osName = "windows"
+	}
+
+	if !wasMuxAlive && p.CheckMux(n) {
+		tWarm := time.Now()
+		wArgs := append([]string{"-n", "-T"}, p.MuxArgs(n, true)...)
+		pingCmd := "true"
+		if osName == "windows" {
+			pingCmd = `powershell -NoLogo -NoProfile -NonInteractive -Command "exit 0"`
+		}
+		wArgs = append(wArgs, n.SSHTarget, pingCmd)
+		wCmd := exec.CommandContext(ctx, sshBin, wArgs...)
+		setDetachedSysProcAttr(wCmd)
+		wCmd.Env = cleanEnv()
+		if wCmd.Run() == nil {
+			rtt = time.Since(tWarm).Milliseconds()
+		}
+	}
 	arch := strings.ToLower(getLine(1, "unknown"))
 	if arch == "aarch64" {
 		arch = "arm64"
@@ -591,7 +735,56 @@ fi
 	return b.String()
 }
 
-func (s *Store) workerSSH(id string, j Job, n Node, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, ws *workerEventState) error {
+func buildRemoteWindowsPowerShellScript(defaultCwd string, spec Spec, persistent, ptyMode bool) string {
+	var b strings.Builder
+	b.WriteString("[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n")
+	if len(spec.Env) > 0 {
+		keys := make([]string, 0, len(spec.Env))
+		for k := range spec.Env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			b.WriteString("$env:" + k + " = " + psSingleQuote(spec.Env[k]) + "\n")
+		}
+	}
+	cwd := strings.TrimSpace(spec.Cwd)
+	if cwd == "" || cwd == "." {
+		cwd = strings.TrimSpace(defaultCwd)
+	}
+	if cwd != "" && cwd != "~" {
+		if strings.HasPrefix(cwd, "~/") || strings.HasPrefix(cwd, "~\\") {
+			b.WriteString("Set-Location -LiteralPath (Join-Path $HOME " + psSingleQuote(cwd[2:]) + ") -ErrorAction Stop\n")
+		} else {
+			b.WriteString("Set-Location -LiteralPath " + psSingleQuote(cwd) + " -ErrorAction Stop\n")
+		}
+	}
+	if persistent {
+		if ptyMode {
+			b.WriteString(`function global:prompt { $ec = if ($?) { 0 } else { 1 }; "$([char]27)]133;D;$ec;$($executionContext.SessionState.Path.CurrentLocation.Path)$([char]7)PS $($executionContext.SessionState.Path.CurrentLocation)> " }` + "\n")
+		} else {
+			b.WriteString("& powershell -NoLogo -NoProfile -NoExit -Command -\n")
+		}
+		return b.String()
+	}
+	if spec.Command != "" {
+		b.WriteString("$global:LASTEXITCODE = 0\n")
+		b.WriteString("& ([ScriptBlock]::Create(" + psSingleQuote(spec.Command) + "))\n")
+		b.WriteString("if ($LASTEXITCODE -ne $null -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 } else { exit 0 }\n")
+		return b.String()
+	}
+	if len(spec.Argv) > 0 {
+		quoted := make([]string, 0, len(spec.Argv))
+		for _, a := range spec.Argv {
+			quoted = append(quoted, psSingleQuote(a))
+		}
+		b.WriteString("& " + strings.Join(quoted, " ") + "\n")
+		b.WriteString("if ($LASTEXITCODE -ne $null) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 } else { exit 0 }\n")
+	}
+	return b.String()
+}
+
+func (s *Store) workerSSH(id string, j Job, n Node, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, wrapCtrl func(http.Handler) http.Handler, ws *workerEventState) error {
 	sshBin, err := executable("ssh")
 	if err != nil {
 		return s.finish(id, "failed", nil, "", "未找到本机 ssh 客户端", false)
@@ -607,26 +800,81 @@ func (s *Store) workerSSH(id string, j Job, n Node, initStdin []byte, f *os.File
 		ws.broker.Publish(id)
 	}
 
+	var rt *RuntimeSummary
+	if s.Mux != nil {
+		_, _, rt, _, _ = s.Mux.Snapshot(n.Name)
+		if rt == nil {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, rt, _, _, _ = s.Mux.EnsureReady(pctx, n)
+			cancel()
+		}
+	}
+
 	if j.Mode == "pty" {
-		return s.workerSSHPTY(id, j, n, sshBin, initStdin, f, fw, sockLn, ws, onPromptMark)
+		return s.workerSSHPTY(id, j, n, rt, sshBin, initStdin, f, fw, sockLn, wrapCtrl, ws, onPromptMark)
+	}
+	if rt != nil && rt.OS == "windows" {
+		return s.workerWindowsSSHPipe(id, j, n, sshBin, initStdin, f, fw, sockLn, wrapCtrl, ws, onPromptMark)
 	}
 	if n.Mode == "reliable_ssh" {
-		return s.workerReliableSSH(id, j, n, sshBin, initStdin, f, fw, sockLn, ws, onPromptMark)
+		return s.workerReliableSSH(id, j, n, sshBin, initStdin, f, fw, sockLn, wrapCtrl, ws, onPromptMark)
 	}
-	return s.workerNativeSSHPipe(id, j, n, sshBin, initStdin, f, fw, sockLn, ws, onPromptMark)
+	return s.workerNativeSSHPipe(id, j, n, sshBin, initStdin, f, fw, sockLn, wrapCtrl, ws, onPromptMark)
 }
 
-func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, ws *workerEventState, onPromptMark func(int, string)) error {
-	cols, rows := j.Spec.Cols, j.Spec.Rows
-	ptyMaster, ptySlave, err := openPTY(cols, rows)
-	if err != nil {
-		return s.finish(id, "failed", nil, "", "创建伪终端 PTY 失败："+err.Error(), false)
+func (s *Store) workerSSHPTY(id string, j Job, n Node, rt *RuntimeSummary, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, wrapCtrl func(http.Handler) http.Handler, ws *workerEventState, onPromptMark func(int, string)) error {
+	args := append([]string{"-tt"}, s.Mux.MuxArgs(n, true)...)
+	if rt != nil && rt.OS == "windows" {
+		psScript := buildRemoteWindowsPowerShellScript(n.DefaultCwd, j.Spec, j.Persistent, true)
+		if j.Persistent {
+			args = append(args, n.SSHTarget, "powershell -NoLogo -NoExit -EncodedCommand "+encodePowerShellCommand(psScript))
+		} else {
+			args = append(args, n.SSHTarget, "powershell -NoLogo -NoProfile -EncodedCommand "+encodePowerShellCommand(psScript))
+		}
+	} else {
+		script := buildRemotePersistentPTYScript(id, n.DefaultCwd, j.Spec)
+		args = append(args, n.SSHTarget, "sh -c "+shellQuote(script))
 	}
-	defer ptyMaster.Close()
+
+	ptySess, dispatched, err := startSSHPTY(j.Spec.Cols, j.Spec.Rows, sshBin, args, cleanEnv(), func() (bool, error) {
+		return s.markDispatched(id)
+	})
+	if err != nil {
+		if dispatched {
+			s.Mux.setState(n.Name, ConnStateOffline, err.Error())
+			return s.finishBeforeStart(id, "failed", "启动远端 SSH PTY 失败："+err.Error())
+		}
+		return s.finish(id, "failed", nil, "", err.Error(), false)
+	}
+	if ptySess == nil {
+		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+	}
+	defer ptySess.Close()
+
+	procPID := ptySess.PID()
+	s.Mux.registerActiveSSH(id, procPID)
+	defer s.Mux.registerActiveSSH(id, 0)
+
+	initCwd := j.Spec.Cwd
+	if initCwd == "" || initCwd == "." {
+		initCwd = n.DefaultCwd
+	}
+	res, err := s.DB.Exec(
+		"UPDATE jobs SET state='running',pid=?,cwd=?,updated=? WHERE id=? AND state='starting' AND cancel_requested=0",
+		procPID, initCwd, time.Now().UnixMilli(), id,
+	)
+	if err != nil {
+		_ = ptySess.Signal("SIGKILL", false)
+		return err
+	}
+	if nr, _ := res.RowsAffected(); nr != 1 {
+		_ = ptySess.Signal("SIGKILL", false)
+		_, _, _ = ptySess.Wait()
+		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
+	}
+	s.Mux.setState(n.Name, ConnStateReady, "")
 
 	var stdinMu sync.Mutex
-	var curCmdMu sync.Mutex
-	var curCmd *exec.Cmd
 	userStopped := atomic.Bool{}
 
 	if sockLn != nil {
@@ -639,10 +887,10 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 			defer stdinMu.Unlock()
 			var wErr error
 			if len(data) > 0 {
-				_, wErr = ptyMaster.Write(data)
+				_, wErr = ptySess.Write(data)
 			}
 			if closeEOF && wErr == nil {
-				_, wErr = ptyMaster.Write([]byte{0x04})
+				_, wErr = ptySess.Write([]byte{0x04})
 			}
 			if wErr != nil {
 				http.Error(w, wErr.Error(), 400)
@@ -659,34 +907,28 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 			stdinMu.Lock()
 			switch sigUpper {
 			case "EOF":
-				_, _ = ptyMaster.Write([]byte{0x04})
+				_, _ = ptySess.Write([]byte{0x04})
 				stdinMu.Unlock()
 				w.WriteHeader(200)
 				return
 			case "INT", "SIGINT":
-				_, _ = ptyMaster.Write([]byte{0x03})
+				_, _ = ptySess.Write([]byte{0x03})
 				stdinMu.Unlock()
 				w.WriteHeader(200)
 				return
 			case "TSTP", "SIGTSTP":
-				_, _ = ptyMaster.Write([]byte{0x1a})
+				_, _ = ptySess.Write([]byte{0x1a})
 				stdinMu.Unlock()
 				w.WriteHeader(200)
 				return
 			}
 			stdinMu.Unlock()
-			sig, ok := parseSignal(sigUpper)
-			if !ok {
+			if _, ok := normalizeSignalName(sigUpper); !ok {
 				http.Error(w, "不支持的信号："+req.Signal, 400)
 				return
 			}
 			userStopped.Store(true)
-			curCmdMu.Lock()
-			c := curCmd
-			curCmdMu.Unlock()
-			if c != nil && c.Process != nil {
-				_ = syscall.Kill(-c.Process.Pid, sig)
-			}
+			_ = ptySess.Signal(sigUpper, false)
 			w.WriteHeader(200)
 		})
 		mux.HandleFunc("POST /resize", func(w http.ResponseWriter, r *http.Request) {
@@ -697,42 +939,166 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			req.Cols = min(max(req.Cols, 20), 500)
 			req.Rows = min(max(req.Rows, 5), 250)
-			if e := resizePTY(ptyMaster, req.Cols, req.Rows); e != nil {
+			if e := ptySess.Resize(req.Cols, req.Rows); e != nil {
 				http.Error(w, e.Error(), 400)
 				return
 			}
 			_, _ = s.DB.Exec("UPDATE jobs SET cols=?,rows=?,updated=? WHERE id=?", int(req.Cols), int(req.Rows), time.Now().UnixMilli(), id)
 			w.WriteHeader(200)
 		})
-		ctrlSrv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+		ctrlSrv := &http.Server{Handler: wrapCtrl(mux), ReadHeaderTimeout: 3 * time.Second}
 		go func() { _ = ctrlSrv.Serve(sockLn) }()
 		defer ctrlSrv.Close()
 	}
 
-	spawnSSH := func(startCwd string) (*exec.Cmd, *os.File, error) {
-		if ptySlave == nil {
-			return nil, nil, errors.New("PTY slave closed")
+	if len(initStdin) > 0 {
+		go func() {
+			stdinMu.Lock()
+			defer stdinMu.Unlock()
+			_, _ = ptySess.Write(initStdin)
+			if j.Spec.StdinEOF {
+				_, _ = ptySess.Write([]byte{0x04})
+			}
+		}()
+	}
+
+	var (
+		ioWG    sync.WaitGroup
+		ptyCode *int
+		ptySig  string
+	)
+	ioWG.Add(1)
+	go func() {
+		defer ioWG.Done()
+		var dst io.Writer = fw.streamAdapter(StreamPTY)
+		if j.Persistent {
+			dst = &osc133Filter{dst: dst, onMark: onPromptMark}
 		}
-		slave := ptySlave
-		ptySlave = nil
-		specCopy := j.Spec
-		if startCwd != "" {
-			specCopy.Cwd = startCwd
+		buf := make([]byte, 32768)
+		for {
+			nr, rErr := ptySess.Read(buf)
+			if nr > 0 {
+				_, _ = dst.Write(buf[:nr])
+			}
+			if rErr != nil {
+				break
+			}
 		}
-		script := buildRemotePersistentPTYScript(id, n.DefaultCwd, specCopy)
-		args := append([]string{"-tt"}, s.Mux.MuxArgs(n, true)...)
-		args = append(args, n.SSHTarget, "sh -c "+shellQuote(script))
-		cmd := exec.Command(sshBin, args...)
-		cmd.Env = cleanEnv()
-		cmd.Stdin = slave
-		cmd.Stdout = slave
-		cmd.Stderr = slave
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-		if err := cmd.Start(); err != nil {
-			_ = slave.Close()
-			return nil, nil, err
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		var wErr error
+		ptyCode, ptySig, wErr = ptySess.Wait()
+		if ptyCode != nil && *ptyCode == 255 && !userStopped.Load() {
+			s.Mux.DropMux(n)
+			s.Mux.setState(n.Name, ConnStateOffline, "SSH PTY 中断，原会话结果未知；不会自动重建或重放输入")
 		}
-		return cmd, slave, nil
+		_ = ptySess.Close()
+		ioWG.Wait()
+		done <- wErr
+	}()
+
+	return s.superviseLoop(id, j, func() int { return procPID }, done, func() (*int, string) {
+		return ptyCode, ptySig
+	}, f, fw, &userStopped)
+}
+
+func (s *Store) workerWindowsSSHPipe(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, wrapCtrl func(http.Handler) http.Handler, ws *workerEventState, onPromptMark func(int, string)) error {
+	psScript := buildRemoteWindowsPowerShellScript(n.DefaultCwd, j.Spec, j.Persistent, false)
+	needStdin := j.Mode == "stream" || j.Persistent || len(initStdin) > 0
+	args := []string{"-T"}
+	if !needStdin {
+		args = append(args, "-n")
+	}
+	args = append(args, s.Mux.MuxArgs(n, true)...)
+	args = append(args, n.SSHTarget, "powershell -NoLogo -NoProfile -EncodedCommand "+encodePowerShellCommand(psScript))
+
+	cmd := exec.Command(sshBin, args...)
+	cmd.Env = cleanEnv()
+	setPgidSysProcAttr(cmd)
+	stdoutPipe, e1 := cmd.StdoutPipe()
+	stderrPipe, e2 := cmd.StderrPipe()
+	if e1 != nil || e2 != nil {
+		return s.finish(id, "failed", nil, "", "创建 SSH 输出管道失败", false)
+	}
+	var stdinWriter io.WriteCloser
+	if needStdin {
+		var sErr error
+		stdinWriter, sErr = cmd.StdinPipe()
+		if sErr != nil {
+			return s.finish(id, "failed", nil, "", "创建 SSH 输入管道失败："+sErr.Error(), false)
+		}
+		defer stdinWriter.Close()
+	}
+
+	var stdinMu sync.Mutex
+	stdinClosed := false
+	remoteSigSent := ""
+	var remoteSigMu sync.Mutex
+
+	if sockLn != nil {
+		mux := http.NewServeMux()
+		ws.registerWaitHandler(mux, id)
+		mux.HandleFunc("POST /write", func(w http.ResponseWriter, r *http.Request) {
+			data, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+			closeEOF := r.URL.Query().Get("eof") == "1"
+			stdinMu.Lock()
+			defer stdinMu.Unlock()
+			if stdinWriter == nil || stdinClosed {
+				if len(data) > 0 {
+					http.Error(w, "当前任务标准输入已关闭", 400)
+					return
+				}
+				w.WriteHeader(200)
+				return
+			}
+			if len(data) > 0 {
+				if _, wErr := stdinWriter.Write(data); wErr != nil {
+					http.Error(w, wErr.Error(), 400)
+					return
+				}
+			}
+			if closeEOF {
+				_ = stdinWriter.Close()
+				stdinClosed = true
+			}
+			w.WriteHeader(200)
+		})
+		mux.HandleFunc("POST /signal", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Signal string `json:"signal"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sigUpper := strings.ToUpper(strings.TrimSpace(req.Signal))
+			if sigUpper == "EOF" {
+				stdinMu.Lock()
+				if stdinWriter != nil && !stdinClosed {
+					_ = stdinWriter.Close()
+					stdinClosed = true
+				}
+				stdinMu.Unlock()
+				w.WriteHeader(200)
+				return
+			}
+			sFull, ok := normalizeSignalName(sigUpper)
+			if !ok {
+				http.Error(w, "不支持的信号："+req.Signal, 400)
+				return
+			}
+			remoteSigMu.Lock()
+			if sFull != "SIGTSTP" && sFull != "SIGCONT" {
+				remoteSigSent = sFull
+			}
+			remoteSigMu.Unlock()
+			if sFull != "SIGTSTP" && sFull != "SIGCONT" && cmd.Process != nil {
+				killProcessGroup(cmd.Process.Pid)
+			}
+			w.WriteHeader(200)
+		})
+		ctrlSrv := &http.Server{Handler: wrapCtrl(mux), ReadHeaderTimeout: 3 * time.Second}
+		go func() { _ = ctrlSrv.Serve(sockLn) }()
+		defer ctrlSrv.Close()
 	}
 
 	ok, markErr := s.markDispatched(id)
@@ -742,15 +1108,9 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 	if !ok {
 		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
 	}
-	cmd, usedSlave, err := spawnSSH(j.Spec.Cwd)
-	if err != nil {
-		s.Mux.setState(n.Name, ConnStateOffline, err.Error())
-		return s.finishBeforeStart(id, "failed", "启动远端 SSH PTY 失败："+err.Error())
+	if err := cmd.Start(); err != nil {
+		return s.finishBeforeStart(id, "failed", "启动 Windows SSH 命令失败："+err.Error())
 	}
-	_ = usedSlave.Close()
-	curCmdMu.Lock()
-	curCmd = cmd
-	curCmdMu.Unlock()
 	s.Mux.registerActiveSSH(id, cmd.Process.Pid)
 	defer s.Mux.registerActiveSSH(id, 0)
 
@@ -763,91 +1123,68 @@ func (s *Store) workerSSHPTY(id string, j Job, n Node, sshBin string, initStdin 
 		cmd.Process.Pid, initCwd, time.Now().UnixMilli(), id,
 	)
 	if err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killProcessGroup(cmd.Process.Pid)
 		return err
 	}
 	if nr, _ := res.RowsAffected(); nr != 1 {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killProcessGroup(cmd.Process.Pid)
 		_ = cmd.Wait()
 		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
 	}
 	s.Mux.setState(n.Name, ConnStateReady, "")
 
-	if len(initStdin) > 0 {
+	if len(initStdin) > 0 && stdinWriter != nil {
 		go func() {
 			stdinMu.Lock()
 			defer stdinMu.Unlock()
-			_, _ = ptyMaster.Write(initStdin)
-			if j.Spec.StdinEOF {
-				_, _ = ptyMaster.Write([]byte{0x04})
+			if !stdinClosed {
+				_, _ = stdinWriter.Write(initStdin)
+				if j.Mode == "exec" || j.Spec.StdinEOF {
+					_ = stdinWriter.Close()
+					stdinClosed = true
+				}
 			}
 		}()
 	}
 
 	var ioWG sync.WaitGroup
-	ioWG.Add(1)
+	ioWG.Add(2)
 	go func() {
 		defer ioWG.Done()
-		var dst io.Writer = fw.streamAdapter(StreamPTY)
+		var dst io.Writer = fw.streamAdapter(StreamStdout)
 		if j.Persistent {
 			dst = &osc133Filter{dst: dst, onMark: onPromptMark}
 		}
-		buf := make([]byte, 32768)
-		for {
-			nr, rErr := ptyMaster.Read(buf)
-			if nr > 0 {
-				_, _ = dst.Write(buf[:nr])
-			}
-			if rErr != nil {
-				break
-			}
-		}
+		_, _ = io.Copy(dst, stdoutPipe)
+	}()
+	go func() {
+		defer ioWG.Done()
+		_, _ = io.Copy(fw.streamAdapter(StreamStderr), stderrPipe)
 	}()
 
 	done := make(chan error, 1)
 	go func() {
-		for {
-			wErr := cmd.Wait()
-			exitCode := 0
-			if cmd.ProcessState != nil {
-				exitCode = cmd.ProcessState.ExitCode()
-			}
-			if exitCode == 255 && !userStopped.Load() {
-				s.Mux.DropMux(n)
-				s.Mux.setState(n.Name, ConnStateOffline, "SSH PTY 中断，原会话结果未知；不会自动重建或重放输入")
-			}
-			_ = ptyMaster.Close()
-			ioWG.Wait()
-			done <- wErr
-			return
-		}
+		ioWG.Wait()
+		done <- cmd.Wait()
 	}()
 
-	return s.superviseLoop(id, j, func() int {
-		curCmdMu.Lock()
-		defer curCmdMu.Unlock()
-		if curCmd != nil && curCmd.Process != nil {
-			return curCmd.Process.Pid
-		}
-		return 0
-	}, done, func() (*int, string) {
-		curCmdMu.Lock()
-		c := curCmd
-		curCmdMu.Unlock()
-		if c != nil && c.ProcessState != nil {
-			if wst, ok := c.ProcessState.Sys().(syscall.WaitStatus); ok && wst.Signaled() {
-				sigStr := signalName(wst.Signal())
-				code := 128 + int(wst.Signal())
-				return &code, sigStr
+	stopped := atomic.Bool{}
+	return s.superviseLoop(id, j, func() int { return cmd.Process.Pid }, done, func() (*int, string) {
+		if cmd.ProcessState != nil {
+			code := cmd.ProcessState.ExitCode()
+			remoteSigMu.Lock()
+			rs := remoteSigSent
+			remoteSigMu.Unlock()
+			if rs != "" && code != 0 {
+				return &code, rs
 			}
-			code := c.ProcessState.ExitCode()
 			return &code, ""
 		}
 		return nil, ""
-	}, f, fw, &userStopped)
+	}, f, fw, &stopped)
 }
 
-func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, ws *workerEventState, onPromptMark func(int, string)) error {
+func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, wrapCtrl func(http.Handler) http.Handler, ws *workerEventState, onPromptMark func(int, string)) error {
 	pidFile := "/tmp/qr-pid-" + id[:16]
 	sudoPass := ""
 	if !j.Persistent && CommandUsesSudo(j.Spec) {
@@ -905,7 +1242,7 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 
 	cmd := exec.Command(sshBin, args...)
 	cmd.Env = cleanEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setPgidSysProcAttr(cmd)
 	stdoutPipe, e1 := cmd.StdoutPipe()
 	stderrPipe, e2 := cmd.StderrPipe()
 	if e1 != nil || e2 != nil {
@@ -983,24 +1320,23 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 				w.WriteHeader(200)
 				return
 			}
-			sig, ok := parseSignal(sigUpper)
+			sFull, ok := normalizeSignalName(sigUpper)
 			if !ok {
 				http.Error(w, "不支持的信号："+req.Signal, 400)
 				return
 			}
-			sFull := signalName(sig)
 			remoteSigMu.Lock()
 			if sFull != "SIGTSTP" && sFull != "SIGCONT" {
 				remoteSigSent = sFull
 			}
 			remoteSigMu.Unlock()
 			_ = sendRemoteSignal(sFull)
-			if sig == syscall.SIGKILL {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if sFull == "SIGKILL" {
+				killProcessGroup(cmd.Process.Pid)
 			}
 			w.WriteHeader(200)
 		})
-		ctrlSrv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+		ctrlSrv := &http.Server{Handler: wrapCtrl(mux), ReadHeaderTimeout: 3 * time.Second}
 		go func() { _ = ctrlSrv.Serve(sockLn) }()
 		defer ctrlSrv.Close()
 	}
@@ -1027,11 +1363,11 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 		cmd.Process.Pid, initCwd, time.Now().UnixMilli(), id,
 	)
 	if err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killProcessGroup(cmd.Process.Pid)
 		return err
 	}
 	if nr, _ := res.RowsAffected(); nr != 1 {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killProcessGroup(cmd.Process.Pid)
 		_ = cmd.Wait()
 		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
 	}
@@ -1080,7 +1416,7 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 			rs := remoteSigSent
 			remoteSigMu.Unlock()
 			if code > 128 && code <= 160 {
-				sigStr := signalName(syscall.Signal(code - 128))
+				sigStr := signalNameFromExitOffset(code - 128)
 				return &code, sigStr
 			}
 			if rs != "" && code != 0 {
@@ -1092,7 +1428,7 @@ func (s *Store) workerNativeSSHPipe(id string, j Job, n Node, sshBin string, ini
 	}, f, fw, &stopped)
 }
 
-func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, ws *workerEventState, onPromptMark func(int, string)) error {
+func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initStdin []byte, f *os.File, fw *framedWriter, sockLn net.Listener, wrapCtrl func(http.Handler) http.Handler, ws *workerEventState, onPromptMark func(int, string)) error {
 	remDirExpr := `"$HOME/.cache/magterm-remote/` + id + `"`
 	keepLiveStdin := (j.Mode == "stream" || j.Persistent) && !j.Spec.StdinEOF
 	hasStaticStdin := !keepLiveStdin && len(initStdin) > 0
@@ -1300,12 +1636,11 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 				w.WriteHeader(200)
 				return
 			}
-			sig, ok := parseSignal(sigUpper)
+			sFull, ok := normalizeSignalName(sigUpper)
 			if !ok {
 				http.Error(w, "不支持的信号："+req.Signal, 400)
 				return
 			}
-			sFull := signalName(sig)
 			remoteSigMu.Lock()
 			if sFull != "SIGTSTP" && sFull != "SIGCONT" {
 				remoteSigSent = sFull
@@ -1314,7 +1649,7 @@ func (s *Store) workerReliableSSH(id string, j Job, n Node, sshBin string, initS
 			killRemoteJob(strings.TrimPrefix(sFull, "SIG"))
 			w.WriteHeader(200)
 		})
-		ctrlSrv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+		ctrlSrv := &http.Server{Handler: wrapCtrl(mux), ReadHeaderTimeout: 3 * time.Second}
 		go func() { _ = ctrlSrv.Serve(sockLn) }()
 		defer ctrlSrv.Close()
 	}
@@ -1382,7 +1717,7 @@ exit 0
 			fArgs = append(fArgs, n.SSHTarget, "sh -c "+shellQuote(followScript))
 			fCmd := exec.Command(sshBin, fArgs...)
 			fCmd.Env = cleanEnv()
-			fCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			setPgidSysProcAttr(fCmd)
 			so, _ := fCmd.StdoutPipe()
 			se, _ := fCmd.StderrPipe()
 
@@ -1529,7 +1864,7 @@ exit 0
 		fc := activeFollower
 		followerMu.Unlock()
 		if fc != nil && fc.Process != nil {
-			_ = syscall.Kill(-fc.Process.Pid, syscall.SIGKILL)
+			killProcessGroup(fc.Process.Pid)
 		}
 		killRemoteJob("TERM")
 		time.Sleep(80 * time.Millisecond)
@@ -1571,7 +1906,7 @@ waitReliable:
 		rs := remoteSigSent
 		remoteSigMu.Unlock()
 		if ec > 128 && ec <= 160 {
-			sigStr = signalName(syscall.Signal(ec - 128))
+			sigStr = signalNameFromExitOffset(ec - 128)
 		} else if rs != "" && ec != 0 {
 			sigStr = rs
 		}
@@ -1657,7 +1992,7 @@ loop:
 
 	if userStopped == nil {
 		if pid := pidFn(); pid > 0 {
-			_ = syscall.Kill(-pid, syscall.SIGTERM)
+			terminateProcessGroupTerm(pid)
 		}
 	}
 	code, sigStr := exitFn()

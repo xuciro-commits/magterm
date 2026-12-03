@@ -80,8 +80,9 @@
     .collab-form { display: flex; flex-direction: column; gap: 8px; }
     .collab-input-row { display: flex; gap: 8px; }
     .collab-input-row input { flex: 1; padding: 10px 12px; font-size: 15px; }
-    .collab-recent-item { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--fg2); padding-top: 6px; border-top: 1px dashed var(--line); }
-    .collab-recent-item span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .collab-recent-item { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--fg2); padding-top: 8px; margin-top: 6px; border-top: 1px dashed var(--line); }
+    .collab-recent-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+    .collab-recent-body { white-space: pre-wrap; word-break: break-word; color: var(--fg); line-height: 1.45; }
     .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px #0006; z-index: 99; }
     .notice-banner { border-color: var(--green); background: color-mix(in srgb, var(--green) 12%, var(--card)); animation: popIn .22s ease-out; }
     @keyframes popIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }

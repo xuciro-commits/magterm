@@ -36,6 +36,7 @@ type Hub struct {
 	revoked        map[string]map[string]int64
 	mcpIngresses   map[string][]*liveMCPIngress
 	mcpStreams     map[string]chan net.Conn
+	joinSlots      map[string]joinSlotLease
 	v2Rev          uint64
 	v2Notify       chan struct{}
 	activeSessions atomic.Int64
@@ -58,6 +59,7 @@ func NewHubWithCapacity(limit int) *Hub {
 		revoked:      make(map[string]map[string]int64),
 		mcpIngresses: make(map[string][]*liveMCPIngress),
 		mcpStreams:   make(map[string]chan net.Conn),
+		joinSlots:    make(map[string]joinSlotLease),
 		v2Rev:        1,
 		v2Notify:     make(chan struct{}),
 	}
@@ -230,6 +232,7 @@ func (h *Hub) HTTPHandlerWithStatic(version, dlDir string) http.Handler {
 	}
 	h.mountV2Routes(mux)
 	h.mountMCPIngressRoutes(mux)
+	h.mountShortJoinRoutes(mux)
 	return h.limitUpgrades(mux)
 }
 

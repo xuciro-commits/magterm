@@ -58,13 +58,14 @@ func (er *EmbeddedRelay) BindScopedMCP(h http.Handler) {
 }
 
 func (er *EmbeddedRelay) combinedHandler() http.Handler {
-	relayHandler := er.hub.HTTPHandler(engine.Version)
+	_ = os.MkdirAll(filepath.Join(er.dir, "dl"), 0755)
+	relayHandler := er.hub.HTTPHandlerWithStatic(engine.Version, filepath.Join(er.dir, "dl"))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		er.mu.Lock()
 		scoped := er.scopedMCP
 		er.mu.Unlock()
 		p := r.URL.Path
-		if scoped != nil && !strings.Contains(p, "/mcp/in_") && !strings.Contains(p, "/m/in_") && (p == "/m" || strings.HasPrefix(p, "/m/") || p == "/mcp" ||
+		if scoped != nil && !strings.Contains(p, "/mcp/in_") && !strings.Contains(p, "/m/in_") && (p == "/j" || strings.HasPrefix(p, "/j/") || p == "/m" || strings.HasPrefix(p, "/m/") || p == "/mcp" ||
 			strings.HasPrefix(p, "/mcp/mt_") ||
 			strings.HasPrefix(p, "/mcp/oauth/") ||
 			strings.HasPrefix(p, "/mcp/.well-known/") ||

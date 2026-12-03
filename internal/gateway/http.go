@@ -496,6 +496,7 @@ func (s Server) Handler() http.Handler {
 	s.registerCollabAdminRoutes(mux)
 	s.registerMobileRemoteAdminRoutes(mux)
 	mountMobileCompanionRoutes(mux, s.Store, s.BaseURL)
+	mountShortJoinHTTPRoutes(mux, s.Store.Dir, "", "/m")
 
 	mux.HandleFunc("GET /api/v1/sessions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
@@ -766,7 +767,11 @@ func (s Server) Handler() http.Handler {
 		if sessKey == "" {
 			sessKey = r.Header.Get("Mcp-Session-Id")
 		}
-		v, e := LocalWithBase(s.Store, p, base)(engine.WithCollabSession(r.Context(), sessKey), r.PathValue("name"), raw)
+		callCtx := engine.WithCollabSession(r.Context(), sessKey)
+		if callMeta := decodeMCPCallMetaFromHTTP(r); len(callMeta) > 0 {
+			callCtx = engine.WithCollabCallMeta(callCtx, callMeta)
+		}
+		v, e := LocalWithBase(s.Store, p, base)(callCtx, r.PathValue("name"), raw)
 		if e == nil && !p.Admin {
 			s.Store.MCP.Record(p.Name, "gateway/call", v.IsError)
 		}
@@ -801,9 +806,21 @@ func (s Server) Handler() http.Handler {
 		if sessKey == "" {
 			sessKey = r.Header.Get(workerSessionHeader)
 		}
+		hdrMeta := decodeMCPCallMetaFromHTTP(r)
 		disp := LocalWithBase(s.Store, p, base)
 		return StoreMCP(s.Store, p, func(ctx context.Context, tool string, raw json.RawMessage) (ToolReply, error) {
-			return disp(engine.WithCollabSession(ctx, sessKey), tool, raw)
+			ctx = engine.WithCollabSession(ctx, sessKey)
+			if len(hdrMeta) > 0 {
+				merged := make(map[string]any, len(hdrMeta)+len(engine.CollabCallMetaFromContext(ctx)))
+				for k, v := range hdrMeta {
+					merged[k] = v
+				}
+				for k, v := range engine.CollabCallMetaFromContext(ctx) {
+					merged[k] = v
+				}
+				ctx = engine.WithCollabCallMeta(ctx, merged)
+			}
+			return disp(ctx, tool, raw)
 		})
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
@@ -839,7 +856,7 @@ func (s Server) Handler() http.Handler {
 				return
 			}
 			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "Web 控制台已关闭。请在 Magterm 左下角开启。", http.StatusServiceUnavailable)
+			http.Error(w, "Web 控制台当前未开启。请在 Magterm「扩展与系统 → 软件升级与环境」中打开允许浏览器访问，或在终端运行 magterm dashboard。", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -882,6 +899,9 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 	req.Header.Set("Content-Type", "application/json")
 	if r.WorkerSession != "" {
 		req.Header.Set(workerSessionHeader, r.WorkerSession)
+	}
+	if encMeta := encodeMCPCallMetaHeader(engine.CollabCallMetaFromContext(ctx)); encMeta != "" {
+		req.Header.Set(mcpCallMetaHeader, encMeta)
 	}
 	if r.ExecutionActor != "" {
 		req.Header.Set(delegatedActorHeader, r.ExecutionActor)

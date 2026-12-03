@@ -265,6 +265,7 @@ func checkLatestFallback(ctx context.Context, cfg Config, origErr error) (*Relea
 		URL:     fmt.Sprintf("%s/%s/releases/tag/%s", cfg.WebBase, cfg.Repo, tag),
 		Assets: []Asset{
 			{Name: "Magterm-macos-arm64.zip", URL: dlBase + "/Magterm-macos-arm64.zip"},
+			{Name: fmt.Sprintf("magterm-windows-%s.zip", runtime.GOARCH), URL: fmt.Sprintf("%s/magterm-windows-%s.zip", dlBase, runtime.GOARCH)},
 			{Name: fmt.Sprintf("magterm-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH), URL: fmt.Sprintf("%s/magterm-%s-%s.tar.gz", dlBase, runtime.GOOS, runtime.GOARCH)},
 			{Name: "SHA256SUMS.txt", URL: dlBase + "/SHA256SUMS.txt"},
 			{Name: "SHA256SUMS.sig", URL: dlBase + "/SHA256SUMS.sig"},
@@ -278,7 +279,9 @@ func SelectAsset(rel *Release, goos, goarch string, isAppBundle bool) (Asset, bo
 		return Asset{}, false
 	}
 	want := fmt.Sprintf("magterm-%s-%s.tar.gz", goos, goarch)
-	if goos == "darwin" && goarch == "arm64" && isAppBundle {
+	if goos == "windows" {
+		want = fmt.Sprintf("magterm-windows-%s.zip", goarch)
+	} else if goos == "darwin" && goarch == "arm64" && isAppBundle {
 		want = "Magterm-macos-arm64.zip"
 	}
 	for _, a := range rel.Assets {
@@ -452,8 +455,21 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 		if err := unpackZip(ctx, archivePath, unpackDir); err != nil {
 			return "", fmt.Errorf("解压安装包失败: %w", err)
 		}
-		stagedTarget = filepath.Join(unpackDir, "Magterm.app")
-		binaryToTest = filepath.Join(stagedTarget, "Contents", "MacOS", "magterm")
+		if runtime.GOOS == "windows" || !isAppBundle {
+			binName := "magterm"
+			if runtime.GOOS == "windows" {
+				binName = "magterm.exe"
+			}
+			found, err := findBinary(unpackDir, binName)
+			if err != nil {
+				return "", err
+			}
+			stagedTarget = found
+			binaryToTest = found
+		} else {
+			stagedTarget = filepath.Join(unpackDir, "Magterm.app")
+			binaryToTest = filepath.Join(stagedTarget, "Contents", "MacOS", "magterm")
+		}
 	} else if strings.HasSuffix(asset.Name, ".tar.gz") {
 		if err := unpackTarGz(archivePath, unpackDir); err != nil {
 			return "", fmt.Errorf("解压安装包失败: %w", err)
@@ -756,7 +772,9 @@ func SwapAtomic(stagedPath, targetPath string) (string, error) {
 	hadOld := false
 	if _, err := os.Stat(targetPath); err == nil {
 		hadOld = true
-		_ = os.RemoveAll(backup)
+		if rmErr := os.RemoveAll(backup); rmErr != nil {
+			backup = fmt.Sprintf("%s.%d.bak", filepath.Join(parent, "."+base), time.Now().UnixMilli())
+		}
 		if err := os.Rename(targetPath, backup); err != nil {
 			_ = os.RemoveAll(sibling)
 			return "", fmt.Errorf("备份当前版本失败: %w", err)

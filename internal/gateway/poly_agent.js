@@ -1,5 +1,12 @@
-const net=require("node:net"),tls=require("node:tls"),stream=require("node:stream"),crypto=require("node:crypto"),cp=require("node:child_process"),os=require("node:os"),dgram=require("node:dgram");
-const CFG=JSON.parse(process.env.MT_CFG),JOBS=new Map(),REQUESTS=new Map(),HOME=os.homedir()||"/tmp",SH=process.env.SHELL||"/bin/sh";
+const net=require("node:net"),tls=require("node:tls"),stream=require("node:stream"),crypto=require("node:crypto"),cp=require("node:child_process"),os=require("node:os"),fs=require("node:fs"),dgram=require("node:dgram");
+const IS_WIN=process.platform==="win32",OS_NAME=IS_WIN?"windows":process.platform;
+const CFG=JSON.parse(process.env.MT_CFG),JOBS=new Map(),REQUESTS=new Map(),HOME=os.homedir()||os.tmpdir()||"/tmp";
+const SH=IS_WIN?"powershell.exe":(process.env.SHELL||(fs.existsSync("/bin/sh")?"/bin/sh":(process.env.PREFIX?process.env.PREFIX+"/bin/sh":"/system/bin/sh")));
+function killJobProc(proc,sig){
+ if(!proc?.pid)return;
+ if(IS_WIN){try{cp.spawn("taskkill.exe",["/T","/F","/PID",String(proc.pid)],{windowsHide:true,stdio:"ignore"}).on("error",()=>{try{proc.kill();}catch{}});}catch{try{proc.kill();}catch{}}return;}
+ try{process.kill(-proc.pid,sig||"SIGTERM");}catch{try{proc.kill(sig||"SIGTERM");}catch{}}
+}
 function dialUpgrade(uStr,path,proto,hdrs){
  return new Promise((res,rej)=>{
   const u=new URL(uStr.split("#")[0]),isTls=u.protocol==="https:"||u.protocol==="wss:",port=Number(u.port)||(isTls?443:80);
@@ -17,9 +24,9 @@ function dialUpgrade(uStr,path,proto,hdrs){
 }
 function startError(msg){return Object.assign(Error(msg),{effect:"none"});}
 function launchArgs(a,pers){
- const argv=a.argv??(a.command?[SH,"-lc",a.command]:pers?[SH]:null);
+ const argv=a.argv??(IS_WIN?(a.command?[SH,"-NoLogo","-NoProfile","-NonInteractive","-Command",a.command]:pers?[SH,"-NoLogo","-NoProfile","-NoExit","-Command","-"]:null):(a.command?[SH,"-lc",a.command]:pers?[SH]:null));
  if(!Array.isArray(argv)||!argv.length||argv.some(x=>typeof x!=="string"||x.includes("\0"))||!argv[0]||(a.command&&a.argv))throw startError("invalid command or argv");
- const cwd=(a.cwd||HOME).replace(/^~(?=\/|$)/,HOME);
+ const cwd=(a.cwd||HOME).replace(/^~(?=[\\/]|$)/,HOME);
  if(a.workspace&&a.workspace!=="remote")throw startError("workspace not found");
  if(a.stdin&&a.stdin_base64)throw startError("choose stdin or stdin_base64");
  let input=Buffer.from(a.stdin||"","utf8");
@@ -76,7 +83,7 @@ function readCursor(a){const n=Number(a.cursor??0);if(!Number.isSafeInteger(n)||
 function startJob(a,pers,launch){
  const id=crypto.randomBytes(12).toString("hex"),{cwd,argv,input,env}=launch;
  let p;
- try{p=cp.spawn(argv[0],argv.slice(1),{cwd,env:{...process.env,...env},detached:true});}catch(e){throw startError(e.message);}
+ try{p=cp.spawn(argv[0],argv.slice(1),{cwd,env:{...process.env,...env},detached:!IS_WIN,windowsHide:true});}catch(e){throw startError(e.message);}
  const j={id,persistent:pers,state:"running",buf:new OutputBuffer(),code:null,proc:p,waiters:new Set()};
  const notify=()=>{for(const w of [...j.waiters])w();};
  p.stdout.on("data",d=>{j.buf.append(d);notify();});
@@ -111,14 +118,14 @@ async function handleTool(t,a,actor="owner",allowPTY=true){
   if(act==="open"){const j=startOnce(a,true,actor);return{text:"session="+j.id+" state="+j.state};}
   if(act==="list")return{text:[...JOBS.values()].filter(x=>(actor==="owner"||x.actor===actor)&&x.persistent&&x.state==="running").map(x=>"session="+x.id+" state="+x.state).join("\n")||"no active sessions"};
   const j=JOBS.get(a.id||"");if(!j||(actor!=="owner"&&j.actor!==actor))return{text:"session not found",is_error:true,effect:"none"};
-  if(act==="close"){try{process.kill(-j.proc.pid,"SIGTERM");}catch{}return{text:"session="+j.id+" closed"};}
+  if(act==="close"){killJobProc(j.proc,"SIGTERM");return{text:"session="+j.id+" closed"};}
   if(act==="exec"){const budget=waitBudget(a,1500),cur=j.buf.length;j.proc.stdin.write((a.command||"")+"\n");const[,,ch,nxt]=await waitJob(j,cur,budget,60);return{text:"session="+j.id+" next_cursor="+nxt+"\n"+ch.toString("utf8")};}
   return{text:"session="+j.id+" ok"};
  }
  if(t==="io"){
   const j=JOBS.get(a.id||"");if(!j||(actor!=="owner"&&j.actor!==actor))return{text:"job not found",is_error:true,effect:"none"};
   const cursor=readCursor(a),budget=waitBudget(a,2000);
-  if(a.signal){try{process.kill(-j.proc.pid,a.signal);}catch{}}
+  if(a.signal){killJobProc(j.proc,a.signal);}
   if(a.stdin)j.proc.stdin.write(a.stdin);
   if(a.eof)j.proc.stdin.end();
   const [st,ec,ch,nxt,more,cur]=await waitJob(j,cursor,budget);
@@ -170,7 +177,7 @@ function serveHTTP(ss){
     return;
    }
    let out={status:"ok"};
-   if(p==="/api/v1/runtime")out={hostname:os.hostname(),os:process.platform,arch:process.arch,cpus:os.cpus().length,shell:SH,version:"node-agent",max_active:32};
+   if(p==="/api/v1/runtime")out={hostname:os.hostname(),os:OS_NAME,arch:process.arch,cpus:os.cpus().length,shell:SH,version:"node-agent",max_active:32};
    else if(p==="/api/v1/workspaces")out=[{name:"remote",root:HOME}];
    else if(p.startsWith("/api/v1/tools/")||p.startsWith("/api/v1/delegated-tools/")){
     let args;
@@ -254,7 +261,7 @@ async function directListener(){
    direct=await directListener();
    s.setTimeout(65000,()=>s.destroy());
    let buf=rest.toString(),stage=compat?1:0;
-   const reg={node_id:CFG.id,name:CFG.n,hostname:os.hostname(),os:process.platform,arch:process.arch,ep_pub:CFG.ep,ticket:CFG.t,proof_sig:CFG.k,candidates:direct.candidates};
+   const reg={node_id:CFG.id,name:CFG.n,hostname:os.hostname(),os:OS_NAME,arch:process.arch,ep_pub:CFG.ep,ticket:CFG.t,proof_sig:CFG.k,candidates:direct.candidates};
    if(compat)s.write(JSON.stringify(reg)+"\n");
    const hb=setInterval(()=>{try{s.write('{"type":"ping"}\n');}catch{}},20000);
    await new Promise((res)=>{

@@ -472,15 +472,17 @@ $("push-test-btn").onclick = async () => {
 
 function workerStateText(w) {
   if (w.state === "running") return "● 执行中";
-  if (w.state === "listening") return "● 待命收信";
-  if (w.state === "active") return "● 在岗活跃";
+  if (w.state === "listening") return "● 监听中";
+  if (w.state === "active") return "● 近期活跃";
+  if (w.state === "offline") return "◌ 离线";
   return "○ 空闲";
 }
 
 function renderCollab(workers, messages) {
   const badge = $("collab-badge"), wBox = $("collab-workers"), sel = $("collab-target"), recBox = $("collab-recent");
   if (!badge || !wBox || !sel) return;
-  badge.textContent = workers.length ? (workers.length + " 在岗") : "待命";
+  const onlineCnt = workers.filter(w => w.state !== "offline").length;
+  badge.textContent = onlineCnt ? (onlineCnt + " 在岗") : (workers.length ? (workers.length + " 会话") : "待命");
 
   const prevTarget = sel.value || "*";
   if (document.activeElement !== sel) {
@@ -488,7 +490,7 @@ function renderCollab(workers, messages) {
     for (const w of workers) {
       const opt = document.createElement("option");
       opt.value = w.id;
-      opt.textContent = "捎给 " + (w.display_title || w.id);
+      opt.textContent = "捎给 " + (w.display_title || w.id) + (w.state === "offline" ? " (离线)" : "");
       sel.append(opt);
     }
     const allOpt = document.createElement("option");
@@ -505,6 +507,7 @@ function renderCollab(workers, messages) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "worker-pill" + (sel.value === w.id ? " active" : "");
+    if (w.state === "offline") btn.style.opacity = "0.72";
     const top = document.createElement("div");
     top.className = "worker-pill-top";
     const left = document.createElement("span");
@@ -516,7 +519,8 @@ function renderCollab(workers, messages) {
     top.append(left, right);
     const sub = document.createElement("div");
     sub.className = "worker-pill-sub";
-    const parts = [w.node === "local" ? "家里电脑" : w.node];
+    const idLabel = w.identity_kind === "native" ? "原生会话" : (w.handle_confirmed ? "会话票据" : "连接级");
+    const parts = [w.node === "local" ? "家里电脑" : w.node, idLabel];
     if (w.cwd) parts.push(w.cwd.split("/").slice(-2).join("/"));
     if (w.last_command) parts.push(w.last_command);
     sub.textContent = parts.filter(Boolean).join(" · ");
@@ -531,19 +535,26 @@ function renderCollab(workers, messages) {
 
   if (recBox) {
     recBox.replaceChildren();
-    const recent = (messages || []).slice(0, 3);
+    const recent = (messages || []).slice(0, 6);
     for (const m of recent) {
       const row = document.createElement("div");
       row.className = "collab-recent-item";
-      const txt = document.createElement("span");
-      const toLabel = m.to_worker || (m.to_actor === "*" ? "全部 AI" : m.to_actor);
+      const head = document.createElement("div");
+      head.className = "collab-recent-head";
+      const route = document.createElement("strong");
+      const toLabel = m.to_actor === "owner" ? "我" : (m.to_worker || (m.to_actor === "*" ? "全部 AI" : m.to_actor));
       const fromLabel = m.from_kind === "owner" ? "我" : (m.from_worker || m.from_actor);
-      txt.textContent = fromLabel + " → " + toLabel + "：" + m.body;
+      const timeStr = m.created_at ? new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+      route.textContent = fromLabel + " → " + toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : "");
       const st = document.createElement("span");
       st.style.flex = "none";
-      st.style.color = m.state === "delivered" ? "var(--green)" : "var(--amber)";
-      st.textContent = m.state === "delivered" ? "已收到 ✓" : (m.state === "inflight" ? "投递中" : "待领取");
-      row.append(txt, st);
+      st.style.color = (m.state === "replied" || m.state === "delivered") ? "var(--green)" : "var(--amber)";
+      st.textContent = m.state === "replied" ? "已回复 ↩" : (m.state === "delivered" ? "已投递" : (m.state === "expired" ? "已过期" : "待领取"));
+      head.append(route, st);
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "collab-recent-body";
+      bodyEl.textContent = m.body;
+      row.append(head, bodyEl);
       recBox.append(row);
     }
   }
@@ -560,7 +571,7 @@ if ($("collab-form")) {
       const r = await mapi("/collab/send", "POST", { to, kind: "steer", body });
       inp.value = "";
       const d = r.delivery_state;
-      toast(d === "woke_waiter" ? "已即时唤醒 AI 并送达口信！" : (d === "queued_active" ? "已塞入顺风信箱，下一条命令首行送达" : "口信已存好，AI 下次调用立即收到"));
+      toast(d === "woke_waiter" ? "已即时唤醒 AI 并送达口信！" : (d === "queued_active" ? "已放入该会话信箱，下一条命令首行送达" : "口信已存入该会话信箱，下次调用时送达"));
       await refreshStatus();
     } catch (err) {
       toast(err.message);

@@ -33,6 +33,7 @@ type MCPIngressManager struct {
 	handler    http.Handler
 	scopedPort int
 	embedded   *EmbeddedRelay
+	slotNotify chan struct{}
 
 	mu         sync.Mutex
 	rootCtx    context.Context
@@ -55,13 +56,28 @@ func NewMCPIngressManager(store *engine.Store, baseURL string, scopedPort int, e
 		store:      store,
 		scopedPort: scopedPort,
 		embedded:   embedded,
+		slotNotify: make(chan struct{}, 1),
 		ingressID:  id,
 	}
 	m.handler = NewScopedMCPHandlerWithHook(store, baseURL, m.Reconcile)
 	if embedded != nil {
 		embedded.BindScopedMCP(m.handler)
 	}
+	RegisterShortJoinHook(store.Dir, func() {
+		m.notifySlots()
+		m.Reconcile()
+	})
 	return m
+}
+
+func (m *MCPIngressManager) notifySlots() {
+	if m == nil || m.slotNotify == nil {
+		return
+	}
+	select {
+	case m.slotNotify <- struct{}{}:
+	default:
+	}
 }
 
 func (m *MCPIngressManager) Start(ctx context.Context) {
@@ -106,10 +122,14 @@ func (m *MCPIngressManager) Reconcile() {
 	}
 	count, _ := m.countRemoteClients()
 	mobileOn := ShouldKeepMobileIngressTunnel(m.store.Dir)
+	shortJoinOn := HasActiveShortJoinClaim(m.store.Dir)
+	shortJoinRelay := ActiveShortJoinRelay(m.store.Dir)
 	relayAddr := strings.TrimSpace(m.store.RelayAddress())
 	wantAddr := ""
-	if (count > 0 || mobileOn) && relayAddr != "" {
+	if (count > 0 || mobileOn || shortJoinOn) && relayAddr != "" {
 		wantAddr = relayAddr
+	} else if shortJoinRelay != "" && (m.embedded == nil || m.embedded.Status().URL != shortJoinRelay) {
+		wantAddr = shortJoinRelay
 	}
 
 	m.mu.Lock()
@@ -139,8 +159,11 @@ func (m *MCPIngressManager) Reconcile() {
 	runCtx, cancel := context.WithCancel(m.rootCtx)
 	m.cancelRun = cancel
 	addr := wantAddr
+	slotSrc := func() []relay.JoinSlotAnnouncement {
+		return ActiveShortJoinSlots(m.store.Dir)
+	}
 	go func() {
-		_ = relay.RunMCPIngressClient(runCtx, addr, fk, m.handler, func(online bool, id string, e error) {
+		_ = relay.RunMCPIngressClientWithSlots(runCtx, addr, fk, m.handler, slotSrc, m.slotNotify, func(online bool, id string, e error) {
 			m.mu.Lock()
 			if m.activeAddr == addr {
 				m.online = online
@@ -177,7 +200,7 @@ func (m *MCPIngressManager) Status() MCPIngressStatus {
 	if relayAddr != "" && id != "" {
 		pubBase := relay.PublicMCPBase(relayAddr)
 		msg := "等待启用远程 MCP 智能体后自动挂载"
-		if count > 0 {
+		if count > 0 || online {
 			if online {
 				msg = "公网中继反向通道已就绪"
 			} else if lastErr != "" {

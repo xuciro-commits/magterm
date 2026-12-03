@@ -27,12 +27,35 @@ type RelayHealthView = relay.HealthView
 
 func shellWord(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
 
+func resolveJumpNameFromCreate(v engine.NodeCreate) string {
+	if j := strings.TrimSpace(v.JumpHost); j != "" {
+		return j
+	}
+	for _, t := range v.Tags {
+		if after, ok := strings.CutPrefix(strings.TrimSpace(t), "via:"); ok && strings.TrimSpace(after) != "" {
+			return strings.TrimSpace(after)
+		}
+	}
+	return ""
+}
+
 func buildSSHCommand(ctx context.Context, v engine.NodeCreate, password, remoteCmd string) (*exec.Cmd, func(), error) {
+	return buildSSHCommandWithStore(ctx, nil, v, password, remoteCmd)
+}
+
+func buildSSHCommandWithStore(ctx context.Context, store *engine.Store, v engine.NodeCreate, password, remoteCmd string) (*exec.Cmd, func(), error) {
 	target := strings.TrimSpace(v.SSHTarget)
 	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, " \t\r\n\x00") {
 		return nil, func() {}, errors.New("SSH 地址无效")
 	}
 	args := []string{"-T", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
+	if store != nil && store.Mux != nil {
+		if jump := resolveJumpNameFromCreate(v); jump != "" {
+			if pc := store.Mux.ProxyCommandForJump(jump); pc != "" {
+				args = append(args, "-o", "ProxyCommand="+pc)
+			}
+		}
+	}
 	if password != "" {
 		args = append(args, "-o", "BatchMode=no", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1")
 	} else {
@@ -73,7 +96,11 @@ func buildSSHCommand(ctx context.Context, v engine.NodeCreate, password, remoteC
 }
 
 func sshRunScript(ctx context.Context, v engine.NodeCreate, password, script string) (string, error) {
-	cmd, cleanup, err := buildSSHCommand(ctx, v, password, "sh -s")
+	return sshRunScriptWithStore(ctx, nil, v, password, script)
+}
+
+func sshRunScriptWithStore(ctx context.Context, store *engine.Store, v engine.NodeCreate, password, script string) (string, error) {
+	cmd, cleanup, err := buildSSHCommandWithStore(ctx, store, v, password, "sh -s")
 	if err != nil {
 		return "", err
 	}
@@ -210,11 +237,11 @@ func fetchVerifiedReleaseTarball(ctx context.Context, storeDir, wantVer, goos, g
 	return cachedTar, nil
 }
 
-func enrollSSHKey(ctx context.Context, storeDir string, v *engine.NodeCreate, password string) error {
+func enrollSSHKey(ctx context.Context, store *engine.Store, v *engine.NodeCreate, password string) error {
 	if password == "" {
 		return nil
 	}
-	dir, err := os.MkdirTemp(storeDir, "ssh-device-")
+	dir, err := os.MkdirTemp(store.Dir, "ssh-device-")
 	if err != nil {
 		return err
 	}
@@ -232,9 +259,20 @@ func enrollSSHKey(ctx context.Context, storeDir string, v *engine.NodeCreate, pa
 	if err != nil {
 		return err
 	}
-	script := `set -eu; umask 077; mkdir -p "$HOME/.ssh"; touch "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"; key=` + shellWord(strings.TrimSpace(string(pub))) + `; grep -Fqx -- "$key" "$HOME/.ssh/authorized_keys" || printf '%s\n' "$key" >> "$HOME/.ssh/authorized_keys"`
-	if _, err = sshRunScript(ctx, *v, password, script); err != nil {
-		return err
+	pubLine := strings.TrimSpace(string(pub))
+	script := `set -eu; umask 077; mkdir -p "$HOME/.ssh"; touch "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"; key=` + shellWord(pubLine) + `; grep -Fqx -- "$key" "$HOME/.ssh/authorized_keys" || printf '%s\n' "$key" >> "$HOME/.ssh/authorized_keys"`
+	if _, err = sshRunScriptWithStore(ctx, store, *v, password, script); err != nil {
+		psKey := strings.ReplaceAll(pubLine, "'", "''")
+		psEnroll := fmt.Sprintf(`$ErrorActionPreference='Stop'; $k='%s'; $d=Join-Path $HOME '.ssh'; New-Item -ItemType Directory -Force -Path $d | Out-Null; $f=Join-Path $d 'authorized_keys'; if (-not (Test-Path $f) -or -not ((Get-Content $f -ErrorAction SilentlyContinue) -contains $k)) { Add-Content -Path $f -Value $k -Encoding Ascii }; if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $ad=Join-Path $env:ProgramData 'ssh'; if (Test-Path $ad) { $af=Join-Path $ad 'administrators_authorized_keys'; if (-not (Test-Path $af) -or -not ((Get-Content $af -ErrorAction SilentlyContinue) -contains $k)) { Add-Content -Path $af -Value $k -Encoding Ascii }; icacls.exe $af /inheritance:r /grant '*S-1-5-18:(F)' /grant '*S-1-5-32-544:(F)' | Out-Null } }`, psKey)
+		wCmd, cleanup, bErr := buildSSHCommandWithStore(ctx, store, *v, password, `powershell -NoLogo -NoProfile -NonInteractive -Command "`+strings.ReplaceAll(psEnroll, `"`, `\"`)+`"`)
+		if bErr != nil {
+			return err
+		}
+		_, wErr := wCmd.CombinedOutput()
+		cleanup()
+		if wErr != nil {
+			return err
+		}
 	}
 	v.SSHIdentity = keyPath
 	ok = true

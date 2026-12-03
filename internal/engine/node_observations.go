@@ -41,7 +41,7 @@ func (c *observationCache[K, T]) invalidate(name string, closeCache bool) {
 	}
 }
 func (c *observationCache[K, T]) get(ctx context.Context, name string, identity K, force bool, load func(context.Context) (T, time.Duration, error)) (T, error) {
-	return c.getWithTimeout(ctx, name, identity, force, 3500*time.Millisecond, load)
+	return c.getWithTimeout(ctx, name, identity, force, 5500*time.Millisecond, load)
 }
 func (c *observationCache[K, T]) getWithTimeout(ctx context.Context, name string, identity K, force bool, timeout time.Duration, load func(context.Context) (T, time.Duration, error)) (T, error) {
 	var zero T

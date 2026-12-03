@@ -1,29 +1,24 @@
-//go:build darwin || linux
-
 package engine
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -247,20 +242,6 @@ func resolveRemoteSSH(p Principal, w Workspace, n Node, s Spec) (Spec, error) {
 	return s, nil
 }
 
-func (s *Store) controlSocketPath(id string) (string, error) {
-	sum := sha256.Sum256([]byte(s.Dir))
-	sockDir := fmt.Sprintf("/tmp/qr-%d-%s", os.Getuid(), hex.EncodeToString(sum[:4]))
-	if err := os.MkdirAll(sockDir, 0700); err != nil {
-		return "", err
-	}
-	_ = os.Chmod(sockDir, 0700)
-	shortID := id
-	if len(shortID) > 16 {
-		shortID = shortID[:16]
-	}
-	return filepath.Join(sockDir, shortID+".s"), nil
-}
-
 func (s *Store) Start(p Principal, spec Spec) (Job, error) {
 	j, _, err := s.StartWithIdempotency(p, spec)
 	return j, err
@@ -453,7 +434,7 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, ret
 		go func() { _ = s.Worker(id) }()
 	} else {
 		cmd := exec.Command(exe, "worker", "--home", s.Dir, id)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		setDetachedSysProcAttr(cmd)
 		cmd.Env = cleanEnv()
 		err = cmd.Start()
 		if err == nil {
@@ -492,108 +473,6 @@ func (s *Store) finish(id, state string, code *int, sigName, detail string, trun
 	return err
 }
 
-func signalName(sig syscall.Signal) string {
-	switch sig {
-	case syscall.SIGINT:
-		return "SIGINT"
-	case syscall.SIGTERM:
-		return "SIGTERM"
-	case syscall.SIGKILL:
-		return "SIGKILL"
-	case syscall.SIGHUP:
-		return "SIGHUP"
-	case syscall.SIGQUIT:
-		return "SIGQUIT"
-	case syscall.SIGTSTP:
-		return "SIGTSTP"
-	case syscall.SIGCONT:
-		return "SIGCONT"
-	default:
-		return fmt.Sprintf("SIG(%d)", int(sig))
-	}
-}
-
-func parseSignal(name string) (syscall.Signal, bool) {
-	switch strings.ToUpper(strings.TrimSpace(name)) {
-	case "INT", "SIGINT":
-		return syscall.SIGINT, true
-	case "TSTP", "SIGTSTP":
-		return syscall.SIGTSTP, true
-	case "CONT", "SIGCONT":
-		return syscall.SIGCONT, true
-	case "TERM", "SIGTERM":
-		return syscall.SIGTERM, true
-	case "KILL", "SIGKILL":
-		return syscall.SIGKILL, true
-	case "HUP", "SIGHUP":
-		return syscall.SIGHUP, true
-	case "QUIT", "SIGQUIT":
-		return syscall.SIGQUIT, true
-	default:
-		return 0, false
-	}
-}
-
-func preparePersistentShellRC(rcDir, shellPath string) (args []string, extraEnv map[string]string, err error) {
-	if err = os.MkdirAll(rcDir, 0700); err != nil {
-		return nil, nil, err
-	}
-	base := filepath.Base(shellPath)
-	switch base {
-	case "zsh":
-		zshenv := "[[ -f \"$HOME/.zshenv\" ]] && source \"$HOME/.zshenv\"\n"
-		zprofile := "[[ -f \"$HOME/.zprofile\" ]] && source \"$HOME/.zprofile\"\n"
-		zshrc := `export ZDOTDIR="$HOME"
-unsetopt PROMPT_SP
-[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
-unsetopt PROMPT_SP
-__mt_precmd() {
-  local ec=$?
-  printf '\033]133;D;%d;%s\007' "$ec" "$PWD"
-}
-typeset -ga precmd_functions
-if (( ! ${precmd_functions[(I)__mt_precmd]} )); then
-  precmd_functions+=(__mt_precmd)
-fi
-`
-		if err = os.WriteFile(filepath.Join(rcDir, ".zshenv"), []byte(zshenv), 0600); err != nil {
-			return nil, nil, err
-		}
-		if err = os.WriteFile(filepath.Join(rcDir, ".zprofile"), []byte(zprofile), 0600); err != nil {
-			return nil, nil, err
-		}
-		if err = os.WriteFile(filepath.Join(rcDir, ".zshrc"), []byte(zshrc), 0600); err != nil {
-			return nil, nil, err
-		}
-		return []string{"-il"}, map[string]string{
-			"ZDOTDIR":                rcDir,
-			"SHELL_SESSIONS_DISABLE": "1",
-		}, nil
-	case "bash":
-		rcFile := filepath.Join(rcDir, "bashrc")
-		bashrc := `[[ -f /etc/profile ]] && source /etc/profile
-if [[ -f "$HOME/.bash_profile" ]]; then
-  source "$HOME/.bash_profile"
-elif [[ -f "$HOME/.bashrc" ]]; then
-  source "$HOME/.bashrc"
-fi
-__mt_pc() {
-  local ec=$?
-  printf '\033]133;D;%d;%s\007' "$ec" "$PWD"
-}
-PROMPT_COMMAND="__mt_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-`
-		if err = os.WriteFile(rcFile, []byte(bashrc), 0600); err != nil {
-			return nil, nil, err
-		}
-		return []string{"--rcfile", rcFile, "-i"}, map[string]string{
-			"SHELL_SESSIONS_DISABLE": "1",
-		}, nil
-	default:
-		return []string{"-i"}, nil, nil
-	}
-}
-
 func (s *Store) Worker(id string) error {
 	stdinTmpPath := filepath.Join(s.Dir, "run", id+".stdin")
 	initStdin, _ := os.ReadFile(stdinTmpPath)
@@ -626,39 +505,29 @@ func (s *Store) Worker(id string) error {
 	})
 	ws.fw = fw
 
-	sockPath, sockErr := s.controlSocketPath(id)
-	var sockLn net.Listener
+	sockLn, wrapCtrl, cleanupCtrl, sockErr := s.listenWorkerControl(id)
 	if sockErr == nil {
-		_ = os.Remove(sockPath)
-		sockLn, sockErr = net.Listen("unix", sockPath)
-		if sockErr == nil {
-			_ = os.Chmod(sockPath, 0600)
-			defer func() {
-				_ = sockLn.Close()
-				_ = os.Remove(sockPath)
-			}()
-		}
+		defer cleanupCtrl()
+	}
+	if wrapCtrl == nil {
+		wrapCtrl = func(h http.Handler) http.Handler { return h }
 	}
 	defer func() {
 		ws.finished.Store(true)
 		broker.Publish(id)
 	}()
 
-	targetNode := j.Node
-	if targetNode == "" {
-		targetNode = "local"
-	}
 	if j.Node != "" && j.Node != "local" {
 		n, nErr := s.Node(j.Node)
 		if nErr != nil {
 			return s.finish(id, "failed", nil, "", "未找到目标计算节点："+j.Node, false)
 		}
-		return s.workerSSH(id, j, n, initStdin, f, fw, sockLn, ws)
+		return s.workerSSH(id, j, n, initStdin, f, fw, sockLn, wrapCtrl, ws)
 	}
 
 	envBase := mergeEnv(LoginEnv(), j.Spec.Env)
 	localCmd := j.Spec.Command
-	if CommandUsesSudo(j.Spec) {
+	if runtime.GOOS != "windows" && CommandUsesSudo(j.Spec) {
 		if pw, ok := s.readSudoPassword("local"); ok && pw != "" {
 			if sudoDir, cleanup, err := PrepareLocalSudoShim(pw); err == nil {
 				defer cleanup()
@@ -672,19 +541,14 @@ func (s *Store) Worker(id string) error {
 
 	var (
 		cmd         *exec.Cmd
-		ptyMaster   *os.File
-		ptySlave    *os.File
+		ptySession  localPTY
 		stdinWriter io.WriteCloser
 		stdoutPipe  io.ReadCloser
 		stderrPipe  io.ReadCloser
-		rcDir       string
 	)
 	defer func() {
-		if rcDir != "" {
-			_ = os.RemoveAll(rcDir)
-		}
-		if ptyMaster != nil {
-			_ = ptyMaster.Close()
+		if ptySession != nil {
+			_ = ptySession.Close()
 		}
 		if stdinWriter != nil {
 			_ = stdinWriter.Close()
@@ -702,43 +566,28 @@ func (s *Store) Worker(id string) error {
 		broker.Publish(id)
 	}
 
+	var stdinMu sync.Mutex
+	stdinClosed := false
+	var procPID int
+
 	if j.Mode == "pty" {
-		ptyMaster, ptySlave, err = openPTY(j.Spec.Cols, j.Spec.Rows)
+		var dispatched bool
+		ptySession, dispatched, err = startLocalPTY(s, id, j, envBase, localCmd, func() (bool, error) {
+			return s.markDispatched(id)
+		})
 		if err != nil {
-			return s.finish(id, "failed", nil, "", "创建伪终端 PTY 失败："+err.Error(), false)
-		}
-		if j.Persistent {
-			sh := UserShell()
-			rcDir = filepath.Join(s.Dir, "run", "rc-"+id)
-			shArgs, rcEnv, rcErr := preparePersistentShellRC(rcDir, sh)
-			if rcErr != nil {
-				_ = ptySlave.Close()
-				return s.finish(id, "failed", nil, "", rcErr.Error(), false)
+			if dispatched {
+				return s.finishBeforeStart(id, "failed", err.Error())
 			}
-			cmd = exec.Command(sh, shArgs...)
-			envBase = mergeEnv(envBase, rcEnv)
-		} else if j.Spec.Command != "" {
-			cmd = exec.Command(UserShell(), "-lc", localCmd)
-		} else {
-			prog, e := lookupExecutableInEnv(j.Spec.Argv[0], envBase)
-			if e != nil {
-				_ = ptySlave.Close()
-				return s.finish(id, "failed", nil, "", e.Error(), false)
-			}
-			cmd = exec.Command(prog, j.Spec.Argv[1:]...)
+			return s.finish(id, "failed", nil, "", err.Error(), false)
 		}
-		envBase = mergeEnv(envBase, map[string]string{"TERM": "xterm-256color", "COLORTERM": "truecolor"})
-		cmd.Dir = j.Spec.Cwd
-		cmd.Env = envBase
-		cmd.Stdin = ptySlave
-		cmd.Stdout = ptySlave
-		cmd.Stderr = ptySlave
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+		if ptySession == nil {
+			return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+		}
+		procPID = ptySession.PID()
 	} else {
-		if j.Persistent {
-			cmd = exec.Command(UserShell(), "-l")
-		} else if j.Spec.Command != "" {
-			cmd = exec.Command(UserShell(), "-lc", localCmd)
+		if j.Persistent || j.Spec.Command != "" {
+			cmd = buildLocalShellCommand(UserShell(), localCmd, j.Persistent)
 		} else {
 			prog, e := lookupExecutableInEnv(j.Spec.Argv[0], envBase)
 			if e != nil {
@@ -748,7 +597,7 @@ func (s *Store) Worker(id string) error {
 		}
 		cmd.Dir = j.Spec.Cwd
 		cmd.Env = envBase
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		setPgidSysProcAttr(cmd)
 
 		var e1, e2 error
 		stdoutPipe, e1 = cmd.StdoutPipe()
@@ -764,39 +613,40 @@ func (s *Store) Worker(id string) error {
 		} else {
 			cmd.Stdin = nil
 		}
-	}
 
-	var stdinMu sync.Mutex
-	stdinClosed := false
-
-	ok, markErr := s.markDispatched(id)
-	if markErr != nil {
-		return markErr
-	}
-	if !ok {
-		return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
-	}
-	if err = cmd.Start(); err != nil {
-		if ptySlave != nil {
-			_ = ptySlave.Close()
+		ok, markErr := s.markDispatched(id)
+		if markErr != nil {
+			return markErr
 		}
-		return s.finishBeforeStart(id, "failed", err.Error())
-	}
-	if ptySlave != nil {
-		_ = ptySlave.Close()
+		if !ok {
+			return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
+		}
+		if err = cmd.Start(); err != nil {
+			return s.finishBeforeStart(id, "failed", err.Error())
+		}
+		procPID = cmd.Process.Pid
 	}
 
 	result, err := s.DB.Exec(
 		"UPDATE jobs SET state='running',pid=?,updated=? WHERE id=? AND state='starting' AND cancel_requested=0",
-		cmd.Process.Pid, time.Now().UnixMilli(), id,
+		procPID, time.Now().UnixMilli(), id,
 	)
 	if err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if ptySession != nil {
+			_ = ptySession.Signal("SIGKILL", false)
+		} else {
+			killProcessGroup(procPID)
+		}
 		return err
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
+		if ptySession != nil {
+			_ = ptySession.Signal("SIGKILL", false)
+			_, _, _ = ptySession.Wait()
+		} else {
+			killProcessGroup(procPID)
+			_ = cmd.Wait()
+		}
 		return s.finish(id, "cancelled", nil, "", "启动后收到取消", false)
 	}
 
@@ -809,12 +659,12 @@ func (s *Store) Worker(id string) error {
 			stdinMu.Lock()
 			defer stdinMu.Unlock()
 			var wErr error
-			if ptyMaster != nil {
+			if ptySession != nil {
 				if len(data) > 0 {
-					_, wErr = ptyMaster.Write(data)
+					_, wErr = ptySession.Write(data)
 				}
 				if closeEOF && wErr == nil {
-					_, wErr = ptyMaster.Write([]byte{0x04})
+					_, wErr = ptySession.Write([]byte{0x04})
 				}
 			} else if stdinWriter != nil && !stdinClosed {
 				if len(data) > 0 {
@@ -841,8 +691,8 @@ func (s *Store) Worker(id string) error {
 			sigUpper := strings.ToUpper(strings.TrimSpace(req.Signal))
 			if sigUpper == "EOF" {
 				stdinMu.Lock()
-				if ptyMaster != nil {
-					_, _ = ptyMaster.Write([]byte{0x04})
+				if ptySession != nil {
+					_, _ = ptySession.Write([]byte{0x04})
 				} else if stdinWriter != nil && !stdinClosed {
 					_ = stdinWriter.Close()
 					stdinClosed = true
@@ -851,39 +701,16 @@ func (s *Store) Worker(id string) error {
 				w.WriteHeader(200)
 				return
 			}
-			sig, ok := parseSignal(sigUpper)
-			if !ok {
-				http.Error(w, "不支持的信号："+req.Signal, 400)
+			var sErr error
+			if ptySession != nil {
+				sErr = ptySession.Signal(sigUpper, j.Persistent)
+			} else {
+				sErr = signalProcessGroup(procPID, sigUpper)
+			}
+			if sErr != nil {
+				http.Error(w, sErr.Error(), 400)
 				return
 			}
-			if ptyMaster != nil {
-				if j.Persistent && sig == syscall.SIGINT {
-					if fg, e := ptyForegroundPgrp(ptyMaster); e == nil && fg > 0 && fg != cmd.Process.Pid {
-						_ = syscall.Kill(-fg, syscall.SIGINT)
-					} else {
-						stdinMu.Lock()
-						_, _ = ptyMaster.Write([]byte{0x03})
-						stdinMu.Unlock()
-					}
-					w.WriteHeader(200)
-					return
-				}
-				if j.Persistent && sig == syscall.SIGTSTP {
-					if fg, e := ptyForegroundPgrp(ptyMaster); e == nil && fg > 0 && fg != cmd.Process.Pid {
-						_ = syscall.Kill(-fg, syscall.SIGTSTP)
-					} else {
-						stdinMu.Lock()
-						_, _ = ptyMaster.Write([]byte{0x1a})
-						stdinMu.Unlock()
-					}
-					w.WriteHeader(200)
-					return
-				}
-				if fg, e := ptyForegroundPgrp(ptyMaster); e == nil && fg > 0 && sig == syscall.SIGCONT {
-					_ = syscall.Kill(-fg, syscall.SIGCONT)
-				}
-			}
-			_ = syscall.Kill(-cmd.Process.Pid, sig)
 			w.WriteHeader(200)
 		})
 		mux.HandleFunc("POST /resize", func(w http.ResponseWriter, r *http.Request) {
@@ -894,8 +721,8 @@ func (s *Store) Worker(id string) error {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			req.Cols = min(max(req.Cols, 20), 500)
 			req.Rows = min(max(req.Rows, 5), 250)
-			if ptyMaster != nil {
-				if e := resizePTY(ptyMaster, req.Cols, req.Rows); e != nil {
+			if ptySession != nil {
+				if e := ptySession.Resize(req.Cols, req.Rows); e != nil {
 					http.Error(w, e.Error(), 400)
 					return
 				}
@@ -903,7 +730,7 @@ func (s *Store) Worker(id string) error {
 			_, _ = s.DB.Exec("UPDATE jobs SET cols=?,rows=?,updated=? WHERE id=?", int(req.Cols), int(req.Rows), time.Now().UnixMilli(), id)
 			w.WriteHeader(200)
 		})
-		ctrlSrv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+		ctrlSrv := &http.Server{Handler: wrapCtrl(mux), ReadHeaderTimeout: 3 * time.Second}
 		go func() { _ = ctrlSrv.Serve(sockLn) }()
 		defer ctrlSrv.Close()
 	}
@@ -912,10 +739,10 @@ func (s *Store) Worker(id string) error {
 		go func() {
 			stdinMu.Lock()
 			defer stdinMu.Unlock()
-			if ptyMaster != nil {
-				_, _ = ptyMaster.Write(initStdin)
+			if ptySession != nil {
+				_, _ = ptySession.Write(initStdin)
 				if j.Spec.StdinEOF {
-					_, _ = ptyMaster.Write([]byte{0x04})
+					_, _ = ptySession.Write([]byte{0x04})
 				}
 			} else if stdinWriter != nil && !stdinClosed {
 				_, _ = stdinWriter.Write(initStdin)
@@ -927,8 +754,12 @@ func (s *Store) Worker(id string) error {
 		}()
 	}
 
-	var ioWG sync.WaitGroup
-	if ptyMaster != nil {
+	var (
+		ioWG    sync.WaitGroup
+		ptyCode *int
+		ptySig  string
+	)
+	if ptySession != nil {
 		ioWG.Add(1)
 		go func() {
 			defer ioWG.Done()
@@ -938,7 +769,7 @@ func (s *Store) Worker(id string) error {
 			}
 			buf := make([]byte, 32768)
 			for {
-				nr, rErr := ptyMaster.Read(buf)
+				nr, rErr := ptySession.Read(buf)
 				if nr > 0 {
 					_, _ = dst.Write(buf[:nr])
 				}
@@ -965,23 +796,25 @@ func (s *Store) Worker(id string) error {
 
 	done := make(chan error, 1)
 	go func() {
-		if ptyMaster == nil {
+		if ptySession != nil {
+			var wErr error
+			ptyCode, ptySig, wErr = ptySession.Wait()
+			_ = ptySession.Close()
 			ioWG.Wait()
+			done <- wErr
+			return
 		}
-		wErr := cmd.Wait()
-		if ptyMaster != nil {
-			_ = ptyMaster.Close()
-			ioWG.Wait()
-		}
-		done <- wErr
+		ioWG.Wait()
+		done <- cmd.Wait()
 	}()
 
-	return s.superviseLoop(id, j, func() int { return cmd.Process.Pid }, done, func() (*int, string) {
-		if cmd.ProcessState != nil {
-			if wst, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && wst.Signaled() {
-				sigStr := signalName(wst.Signal())
-				c := 128 + int(wst.Signal())
-				return &c, sigStr
+	return s.superviseLoop(id, j, func() int { return procPID }, done, func() (*int, string) {
+		if ptySession != nil {
+			return ptyCode, ptySig
+		}
+		if cmd != nil && cmd.ProcessState != nil {
+			if code, sigStr, ok := waitStatusSignal(cmd.ProcessState); ok {
+				return code, sigStr
 			}
 			c := cmd.ProcessState.ExitCode()
 			return &c, ""
@@ -991,33 +824,17 @@ func (s *Store) Worker(id string) error {
 }
 
 func terminate(pid int, done <-chan error) error {
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	terminateProcessGroupTerm(pid)
 	t := time.NewTimer(2 * time.Second)
 	defer t.Stop()
 	select {
 	case err := <-done:
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		killProcessGroup(pid)
 		return err
 	case <-t.C:
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		killProcessGroup(pid)
 		return <-done
 	}
-}
-
-func (s *Store) controlClientWithTimeout(id string, timeout time.Duration) (*http.Client, error) {
-	sockPath, err := s.controlSocketPath(id)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(sockPath); err != nil {
-		return nil, errors.New("进程控制通道已关闭（任务可能已结束）")
-	}
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", sockPath)
-		},
-	}
-	return &http.Client{Transport: tr, Timeout: timeout}, nil
 }
 
 func (s *Store) controlClient(id string) (*http.Client, error) {
@@ -1326,7 +1143,20 @@ func (s *Store) SessionExec(ctx context.Context, p Principal, id, command string
 		payload += "\n"
 	}
 	if j.Persistent && j.Mode != "pty" {
-		payload += "printf '\\033]133;D;%d;%s\\007' \"$?\" \"$PWD\"\n"
+		shHint := UserShell()
+		isLocalWinPS := runtime.GOOS == "windows" && (j.Node == "" || j.Node == "local") && (strings.Contains(strings.ToLower(shHint), "powershell") || strings.Contains(strings.ToLower(shHint), "pwsh"))
+		if j.Node != "" && j.Node != "local" && s.Mux != nil {
+			isLocalWinPS = false
+			if _, _, rt, _, _ := s.Mux.Snapshot(j.Node); rt != nil && rt.OS == "windows" {
+				shHint = "powershell.exe"
+			} else {
+				shHint = "/bin/sh"
+			}
+		}
+		if isLocalWinPS {
+			payload = "[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=[System.Text.UTF8Encoding]::new($false)\n" + payload
+		}
+		payload += persistentPipePromptMarker(shHint)
 	}
 	if err := s.WriteInput(ctx, p, id, []byte(payload), false); err != nil {
 		return j, StreamSlice{}, err

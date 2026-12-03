@@ -214,24 +214,28 @@
         <button type="button" class="nav" data-panel="jobs" data-group="日常使用" data-crumb="正在运行与记录">正在运行与记录</button>
         <button type="button" class="nav" data-panel="routing" data-group="日常使用" data-crumb="调用走向图">调用走向图</button>
       </div>
+      <div id="collab-board-card" class="editor-card admin-only" hidden>
+        <div class="card-head">
+          <div>
+            <h3>在岗 AI 工牌 · 跨会话协作通信</h3>
+            <p>每个独立聊天会话拥有唯一工牌；捎句话会在目标会话下一条命令首行自动带上（挂起监听中的会话会立刻唤醒），工具写回记为「已投递」，引用回复后流转为「已回复」。</p>
+          </div>
+          <div class="cap-controls">
+            <span class="ag-ver" id="collab-board-summary"></span>
+            <button type="button" class="quiet" id="collab-prune-btn" hidden title="一键移除已断开离线或长期闲置的废弃工牌">清理闲置工牌</button>
+          </div>
+        </div>
+        <div id="collab-workers-list" class="collab-workers-grid"></div>
+        <form id="collab-send-form" class="collab-send-bar">
+          <select id="collab-send-target" class="std-select" aria-label="捎话给谁"></select>
+          <button type="button" id="collab-reply-chip" class="chip-btn" hidden title="点击取消引用回复"></button>
+          <input id="collab-send-body" type="text" maxlength="2000" placeholder="写一句要顺风捎给 AI 的话（按回车直接发）…" autocomplete="off" required>
+          <button type="submit" class="primary" id="collab-send-submit">捎句话</button>
+        </form>
+        <div id="collab-messages-list" class="collab-msg-list" hidden></div>
+      </div>
       <template data-slot="page"></template>
       <section id="jobs" class="panel" hidden>
-        <div id="collab-board-card" class="editor-card admin-only" hidden>
-          <div class="card-head">
-            <div>
-              <h3>在岗 AI 工牌 · 顺风捎话</h3>
-              <p>不用切回聊天框打断 AI 思考，也不用停掉它正在跑的命令；捎句话会在它下一条命令返回首行自动带上（挂起等待中的命令会立刻提前唤醒）。</p>
-            </div>
-            <span class="ag-ver" id="collab-board-summary"></span>
-          </div>
-          <div id="collab-workers-list" class="collab-workers-grid"></div>
-          <form id="collab-send-form" class="collab-send-bar">
-            <select id="collab-send-target" class="std-select" aria-label="捎话给谁"></select>
-            <input id="collab-send-body" type="text" maxlength="2000" placeholder="写一句要顺风捎给 AI 的话（按回车直接发）…" autocomplete="off" required>
-            <button type="submit" class="primary" id="collab-send-submit">捎句话</button>
-          </form>
-          <div id="collab-messages-list" class="collab-msg-list" hidden></div>
-        </div>
         <div class="ag-lead">
           <span>AI 执行过的命令与打开的终端窗口</span>
           <div class="ag-lead-acts">
@@ -291,8 +295,10 @@
           <div class="ag-lead">
             <div class="device-page-title"><h2>我的电脑</h2><span id="device-summary" class="ag-ver" role="status"></span></div>
             <div class="ag-lead-acts admin-only">
-              <button type="button" class="secondary" id="nearby-pair-open">附近电脑配对</button>
               <button type="button" class="quiet" id="refresh-nodes-btn">刷新状态</button>
+              <button type="button" class="secondary" id="nearby-pair-open">附近配对</button>
+              <button type="button" class="secondary" id="open-add-relay">＋ 新建网关</button>
+              <button type="button" class="secondary" id="open-add-server">＋ 新建服务器</button>
               <button type="button" class="primary" id="open-add-node">＋ 添加电脑</button>
             </div>
           </div>
@@ -326,186 +332,237 @@
 
           <dialog id="node-editor-card" class="device-wizard" aria-labelledby="node-editor-title">
             <header class="wizard-head">
-              <div><h3 id="node-editor-title">添加电脑或服务器</h3><p id="node-editor-hint"></p></div>
+              <div><h3 id="node-editor-title">添加电脑</h3><p id="node-editor-hint">纯执行终端：SSH 零安装直通，或仅启动零端口外连代理（不起服务台与本地端口）</p></div>
               <button type="button" class="quiet wizard-close" id="wizard-close" aria-label="关闭">×</button>
             </header>
-            <ol class="wizard-steps" id="wizard-steps" aria-label="添加步骤">
-              <li>选用途</li><li>选网络</li><li>选方式</li><li>填信息</li><li>完成</li>
-            </ol>
+
+            <div class="role-pill-bar" id="wizard-role-bar" role="tablist" aria-label="选择要添加的类型">
+              <button type="button" class="role-pill active" data-top-role="terminal" role="tab" aria-selected="true">
+                <b>添加电脑</b><small>纯执行终端 · 0 负担</small>
+              </button>
+              <button type="button" class="role-pill" data-top-role="relay" role="tab" aria-selected="false">
+                <b>新建网关</b><small>Relay 加密盲中转</small>
+              </button>
+              <button type="button" class="role-pill" data-top-role="server" role="tab" aria-selected="false">
+                <b>新建服务器</b><small>第二台多头主控</small>
+              </button>
+            </div>
+
             <div class="wizard-body" id="wizard-body">
-              <div id="device-add-choices">
-                <section data-wizard-step="1">
-                  <h4>你想把什么设备加进来？</h4>
-                  <div class="wizard-options">
-                    <button type="button" data-device-role="terminal" aria-pressed="true"><b>添加一台电脑或服务器（最常用）</b><small>让 AI 能在这台 Mac、Linux 服务器、路由器或容器里干活。</small></button>
-                    <button type="button" data-device-role="gateway" aria-pressed="false"><b>添加中转站或异地机房节点</b><small>用来中转跨网加密连接，或者统一管理另一处内网里的多台电脑。</small></button>
-                    <button type="button" id="wizard-nearby-shortcut"><b>同一 Wi-Fi 附近的电脑（配对码免密连接）</b><small>两台电脑都在身边或同一个路由器下时，输入一次性配对码直接连上。</small></button>
-                  </div>
-                  <div id="wizard-gateway-kind" hidden>
-                    <h4>这台中转节点的用途</h4>
-                    <div class="wizard-options">
-                      <button type="button" data-gateway-kind="execution" aria-pressed="true"><b>异地内网总管（执行网关）</b><small>放在公司或家里内网，统一连接那边的多台下属电脑。</small></button>
-                      <button type="button" data-gateway-kind="relay" aria-pressed="false"><b>公网中转服务器（只负责加密传话）</b><small>放在云服务器上帮你在外网连回家，中转站本身看不到任何明文内容。</small></button>
-                    </div>
-                  </div>
-                </section>
-
-                <section data-wizard-step="2" hidden>
-                  <h4 id="wizard-route-title">这两台电脑之间怎么互通？</h4>
-                  <div class="wizard-options">
-                    <button type="button" data-device-route="local" aria-pressed="true"><b>可以直接连上（同一内网，或对方有公网 IP）</b><small>最简单：直接用 SSH 账号密码/密钥连过去，或让对方直接连回我这台电脑。</small></button>
-                    <button type="button" data-device-route="relay" aria-pressed="false"><b>两头都在内网，需要走中转服务器</b><small>两边都没有公网 IP 时，通过公网中转服务器自动建立端到端加密连接。</small></button>
-                    <button type="button" data-device-route="gateway" aria-pressed="false"><b>挂在某台已连上的异地总管下面</b><small>通过已经在线的另一台网关电脑去连接它同内网里的机器。</small></button>
-                    <button type="button" data-device-route="embedded-relay" aria-pressed="false" hidden><b>直接用我这台电脑当公网入口（本机有公网 IP）</b><small>不需要额外买服务器或域名，本机直接开启加密连接端口。</small></button>
-                    <button type="button" data-device-route="deploy-relay" aria-pressed="false" hidden><b>一键安装到我的云服务器上（推荐）</b><small>填云服务器的 SSH 地址，自动帮你把加密中转服务装好并设成默认。</small></button>
-                    <button type="button" data-device-route="register-relay" aria-pressed="false" hidden><b>填入已经搭好的中转服务器网址</b><small>如果你已经有现成的中转服务器网址，填进去验证一下就能用。</small></button>
-                  </div>
-                  <div id="device-via-row" hidden>
-                    <label for="device-via">选择走哪台已在线的异地总管（必选）</label>
-                    <select id="device-via" class="std-select"><option value="">请选择在线网关</option></select>
-                  </div>
-                  <div id="wizard-relay-summary" class="wizard-context" hidden style="margin-top:12px"></div>
-                </section>
-
-                <section data-wizard-step="3" hidden>
-                  <h4>你手头有对方电脑的登录账号吗？</h4>
-                  <div class="wizard-options">
-                    <button type="button" data-device-method="direct" aria-pressed="true"><b>我有对方的 SSH 账号密码或密钥（主动连过去）</b><small>填好地址和账号后自动连上，不需要你去对方电脑前敲命令。</small></button>
-                    <button type="button" data-device-method="invite" aria-pressed="false"><b>没有账号，生成一条命令发给对方粘贴（邀请连回来）</b><small>生成一条专属连接命令，在对方电脑终端里粘贴回车就自动连上来了。</small></button>
-                  </div>
-                  <p id="wizard-method-note" class="ag-ver" style="margin-top:10px"></p>
-                </section>
+              <div id="connect-method-bar" class="wizard-subbar">
+                <div class="seg-tabs" id="connect-method-tabs">
+                  <button type="button" class="seg active" data-device-method="direct" id="tab-method-direct">SSH 秒连 / 路由器跳板（零安装）</button>
+                  <button type="button" class="seg" data-device-method="invite" id="tab-method-invite">无账号 · 8 位验证码连入</button>
+                </div>
+                <button type="button" class="quiet" id="wizard-nearby-shortcut">同 Wi-Fi 免密配对 ›</button>
               </div>
 
-              <section data-wizard-step="4" hidden>
-                <p id="wizard-context" class="wizard-context"></p>
-
-                <form id="wizard-embedded-form" hidden>
-                  <div class="form-row two-col">
-                    <div><label for="wizard-embedded-host">对外公网 IP 或域名</label><input id="wizard-embedded-host" placeholder="留空自动识别" autocomplete="off"></div>
-                    <div><label for="wizard-embedded-port">开放端口号</label><input id="wizard-embedded-port" type="number" min="1024" max="65535" value="18444" required></div>
-                  </div>
-                  <label class="wizard-check"><input id="wizard-embedded-default" type="checkbox" checked> <span>同时设为默认跨网连接入口</span></label>
-                  <p class="ag-ver" style="margin-top:8px">在路由器或云防火墙放行这个 TCP 端口即可，无需购买域名或手动配证书。</p>
-                </form>
-
-                <form id="wizard-relay-deploy-form" hidden>
-                  <label for="wizard-relay-node">选择目标云服务器</label>
-                  <select id="wizard-relay-node" class="std-select"></select>
-                  <div id="wizard-relay-new-host" style="margin-top:8px" hidden>
-                    <div class="form-row two-col">
-                      <div><label for="wizard-relay-ssh">云服务器 SSH 地址（必填）</label><input id="wizard-relay-ssh" placeholder="例如 root@1.2.3.4" autocomplete="off"></div>
-                      <div><label for="wizard-relay-password">SSH 登录密码（可选）</label><input id="wizard-relay-password" type="password" autocomplete="new-password" placeholder="已配好免密密钥可留空"></div>
-                    </div>
-                  </div>
-                  <details id="wizard-relay-advanced" class="device-advanced"><summary>更多选项：自定义端口与对外地址</summary>
-                    <div class="form-row two-col" style="margin-top:8px">
-                      <div><label for="wizard-relay-host">对外公网 IP / 域名（可选）</label><input id="wizard-relay-host" placeholder="留空自动识别云服务器公网 IP" autocomplete="off"></div>
-                      <div><label for="wizard-relay-port">中转服务端口</label><input id="wizard-relay-port" type="number" min="1024" max="65535" value="18444"></div>
-                    </div>
-                    <div id="wizard-relay-ssh-port-row" hidden style="margin-top:8px"><label for="wizard-relay-ssh-port">SSH 端口（0 表示默认 22）</label><input id="wizard-relay-ssh-port" type="number" min="0" max="65535" value="0"></div>
-                  </details>
-                </form>
-
-                <form id="wizard-relay-form" hidden>
-                  <label for="wizard-relay-url">中转服务器网址（https:// 开头）</label>
-                  <input id="wizard-relay-url" type="url" required placeholder="例如 https://mcp.msru.cn" autocomplete="off">
-                  <p class="ag-ver" style="margin-top:6px">填入你的中转服务器网址，系统会自动测试连通性并保存。</p>
-                </form>
-
-                <div id="device-direct-form" hidden>
-                  <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
-                    <div class="ag-ver" style="margin-bottom:5px">检测到你电脑里已保存的常用机器（点一下直接填入）：</div>
-                    <div id="ssh-hosts-list" class="chip-row"></div>
-                  </div>
-                  <form id="node-form">
-                    <input type="hidden" id="node-editing-id" value="">
-                    <input type="hidden" id="node-parent-gateway" value="">
-                    <div class="form-row two-col">
-                      <div><label for="node-label">给这台电脑起个名字</label><input id="node-label" required maxlength="80" placeholder="例如：家里 MacServer / 阿里云服务器"></div>
-                      <div><label for="node-name">英文代号（可留空自动生成）</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
-                    </div>
-                    <div id="node-ssh-fields">
-                      <div class="form-row two-col">
-                        <div><label for="node-ssh-target">电脑地址（IP 或用户名@地址）</label><input id="node-ssh-target" placeholder="例如 root@192.168.1.10" required></div>
-                        <div><label for="node-mode">连接方式</label><select id="node-mode" class="std-select"><option value="reliable_ssh">断网自动重连（推荐 · 任务不中断）</option><option value="ssh">普通 SSH 直连</option><option value="direct">连接另一台已装 Magterm 的网关</option></select></div>
-                      </div>
-                      <div id="node-password-row" class="form-row two-col">
-                        <div><label for="node-ssh-user">登录用户名（地址里已写可留空）</label><input id="node-ssh-user" autocomplete="off" placeholder="例如 root 或 ubuntu"></div>
-                        <div><label for="node-ssh-password">登录密码（仅首次配免密用，不保存密码）</label><input id="node-ssh-password" type="password" autocomplete="new-password" placeholder="已配好免密可留空"></div>
-                      </div>
-                      <details class="device-advanced"><summary>更多选项：非默认端口、默认文件夹与备注标签</summary>
-                        <div class="form-row two-col" style="margin-top:8px">
-                          <div><label for="node-ssh-port">SSH 端口（0 表示默认 22）</label><input id="node-ssh-port" type="number" value="0" min="0" max="65535"></div>
-                          <div><label for="node-default-cwd">默认进入的文件夹</label><input id="node-default-cwd" placeholder="~" value="~"></div>
-                        </div>
-                        <div style="margin-top:6px"><label for="node-tags">分组标签（用逗号隔开，可选）</label><input id="node-tags" placeholder="例如：家里, 服务器"></div>
-                      </details>
-                    </div>
-                    <div id="node-http-fields" hidden>
-                      <div class="form-row two-col">
-                        <div><label for="node-url">对方 Magterm 地址</label><input id="node-url" placeholder="http://192.168.1.10:18780"></div>
-                        <div><label for="node-token">对方管理口令</label><input id="node-token" type="password" autocomplete="off" placeholder="粘贴对方电脑的管理口令"></div>
-                      </div>
-                    </div>
-                  </form>
+              <div id="relay-method-bar" class="wizard-subbar" hidden>
+                <div class="seg-tabs" id="relay-method-tabs">
+                  <button type="button" class="seg active" data-relay-mode="register-relay">填入现成网关网址</button>
+                  <button type="button" class="seg" data-relay-mode="deploy-relay">SSH 一键部署到云服务器</button>
+                  <button type="button" class="seg" data-relay-mode="embedded-relay">开启本机直连端口</button>
                 </div>
+              </div>
 
-                <form id="device-invite-form" hidden>
-                  <div class="form-row two-col">
-                    <div><label for="invite-label">给这台电脑起个名字</label><input id="invite-label" required maxlength="80" placeholder="例如：办公笔记本 / 同事电脑"></div>
-                    <div><label for="invite-name">英文代号（可留空自动生成）</label><input id="invite-name" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="自动生成"></div>
-                  </div>
-                  <div id="invite-local-box" class="grant-box" hidden>
-                    <div class="ag-ver" style="margin-bottom:4px">对方连回我这台电脑时使用的地址：</div>
-                    <div class="form-row two-col">
-                      <div><label for="invite-embedded-host">对方能访问到的我方 IP 或域名</label><input id="invite-embedded-host" placeholder="同一内网填内网 IP，外网填公网 IP"></div>
-                      <div><label for="invite-embedded-port">连接端口</label><input id="invite-embedded-port" type="number" min="1024" max="65535" value="18444"></div>
+              <div id="device-direct-form">
+                <div id="ssh-hosts-wrap" style="margin-bottom:10px" hidden>
+                  <div class="ag-ver" style="margin-bottom:5px">检测到本机 SSH 配置中的机器（点一下直接填入）：</div>
+                  <div id="ssh-hosts-list" class="chip-row"></div>
+                </div>
+                <form id="node-form">
+                  <input type="hidden" id="node-editing-id" value="">
+                  <input type="hidden" id="node-parent-gateway" value="">
+                  <div class="form-row two-col" id="node-hop-row">
+                    <div>
+                      <label for="node-route-hop">连接路径</label>
+                      <select id="node-route-hop" class="std-select">
+                        <option value="">本机直接连接</option>
+                      </select>
+                    </div>
+                    <div id="node-target-col">
+                      <label for="node-ssh-target">目标电脑地址（IP 或 user@IP）</label>
+                      <input id="node-ssh-target" placeholder="如 192.168.31.88 或 root@1.2.3.4" required>
                     </div>
                   </div>
-                  <details id="invite-relay-override-wrap" class="device-advanced"><summary>更多选项：更换本次使用的中转服务器</summary>
-                    <div style="margin-top:6px"><label for="invite-relay-url">中转服务器网址</label><input id="invite-relay-url" type="url" placeholder="留空则使用默认中转服务器"></div>
+                  <div id="node-ssh-fields">
+                    <div id="node-password-row" class="form-row two-col">
+                      <div><label for="node-ssh-user">登录用户名（地址已含可留空）</label><input id="node-ssh-user" autocomplete="off" placeholder="如 root / ubuntu / Administrator"></div>
+                      <div><label for="node-ssh-password">密码（仅首次自动配免密，不保存）</label><input id="node-ssh-password" type="password" autocomplete="new-password" placeholder="已配免密密钥可留空"></div>
+                    </div>
+                  </div>
+                  <div id="node-http-fields" hidden>
+                    <div class="form-row two-col">
+                      <div><label for="node-url">对方 Magterm 服务地址</label><input id="node-url" placeholder="http://192.168.1.10:18780"></div>
+                      <div><label for="node-token">对方管理口令</label><input id="node-token" type="password" autocomplete="off" placeholder="粘贴对方管理口令"></div>
+                    </div>
+                  </div>
+                  <div class="form-row two-col">
+                    <div><label for="node-label">显示名称（可留空自动命名）</label><input id="node-label" maxlength="80" placeholder="例如：客厅 NAS / 深圳工作站"></div>
+                    <div><label for="node-default-cwd">默认工作文件夹</label><input id="node-default-cwd" placeholder="~" value="~"></div>
+                  </div>
+                  <details class="device-advanced"><summary>高级选项：SSH 端口、连接模式与自定义代号</summary>
+                    <div class="form-row two-col" style="margin-top:8px">
+                      <div><label for="node-ssh-port">SSH 端口（0 表示默认 22）</label><input id="node-ssh-port" type="number" value="0" min="0" max="65535"></div>
+                      <div><label for="node-mode">底层通道</label><select id="node-mode" class="std-select"><option value="reliable_ssh">断网自动续传（推荐）</option><option value="ssh">轻量原生 SSH</option><option value="direct">HTTP 远端主控</option></select></div>
+                    </div>
+                    <div class="form-row two-col" style="margin-top:6px">
+                      <div><label for="node-name">英文代号（留空自动生成）</label><input id="node-name" placeholder="自动生成" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
+                      <div><label for="node-tags">备注标签（逗号分隔）</label><input id="node-tags" placeholder="例如：内网, 办公"></div>
+                    </div>
                   </details>
-                  <p class="ag-ver" id="invite-mode-hint">不需要对方提供账号密码；生成专属连接命令后发给对方，在终端里粘贴回车就能连上。</p>
                 </form>
-              </section>
+              </div>
 
-              <section data-wizard-step="5" hidden>
+              <div id="device-invite-pane" hidden>
+                <form id="device-invite-form">
+                  <div class="invite-one-line">
+                    <div style="flex:1;min-width:180px">
+                      <label for="invite-label" id="invite-label-caption">给这台电脑起个名字</label>
+                      <input id="invite-label" required maxlength="80" placeholder="例如：深圳 Windows 笔记本">
+                    </div>
+                    <button type="submit" class="primary" id="create-invite-btn">生成 8 位连接码</button>
+                  </div>
+                  <div id="invite-via-row" hidden style="margin-top:8px">
+                    <label for="device-via">归属到哪台多头服务器</label>
+                    <select id="device-via" class="std-select"><option value="">归属当前主控（本机）</option></select>
+                  </div>
+                  <details id="invite-relay-override-wrap" class="device-advanced" style="margin-top:8px">
+                    <summary id="invite-carrier-summary">自动选用当前中继通道 · 点击可切换入口或端口</summary>
+                    <div class="grant-box" style="margin-top:8px">
+                      <label for="invite-carrier-mode">中继通道来源</label>
+                      <select id="invite-carrier-mode" class="std-select">
+                        <option value="cloud">通过公网中继网关穿透（双内网推荐）</option>
+                        <option value="local">直连本机内置加密端口（同局域网或本机有公网 IP）</option>
+                      </select>
+                      <div id="invite-cloud-box" style="margin-top:6px">
+                        <label for="invite-relay-url">中继网关网址</label>
+                        <input id="invite-relay-url" type="url" placeholder="例如 https://mcp.msru.cn">
+                      </div>
+                      <div id="invite-local-box" hidden style="margin-top:6px">
+                        <div class="form-row two-col">
+                          <div><label for="invite-embedded-host">本机可达 IP 或域名</label><input id="invite-embedded-host" placeholder="留空自动识别"></div>
+                          <div><label for="invite-embedded-port">本机回连端口</label><input id="invite-embedded-port" type="number" min="1024" max="65535" value="18444"></div>
+                        </div>
+                      </div>
+                      <input type="hidden" id="invite-name" value="">
+                    </div>
+                  </details>
+                </form>
+
+                <div id="invite-result" class="device-invite-result" hidden>
+                  <div id="short-join-card" class="short-join-card" hidden>
+                    <div class="short-join-head">
+                      <div>
+                        <b id="invite-result-title">在对方电脑打开网页输码，或复制一行短命令</b>
+                        <p class="ag-ver" id="invite-result-status" role="status">仅启动零端口纯外连终端代理，不开放本地端口、不安装主控台；输错 3 次或用过 1 次立即销毁。</p>
+                      </div>
+                      <div class="cap-controls">
+                        <span id="short-join-ttl" class="gate-pill ok">05:00 内有效</span>
+                        <button type="button" class="secondary" id="short-join-refresh">↻ 换一个码</button>
+                      </div>
+                    </div>
+                    <div class="short-join-grid">
+                      <div class="short-join-cell">
+                        <span class="ag-ver">1. 浏览器打开短网址</span>
+                        <div class="cap-controls" style="margin-top:4px">
+                          <code id="short-join-url" class="ag-code"></code>
+                          <button type="button" class="chip-btn" id="copy-short-url">复制网址</button>
+                        </div>
+                      </div>
+                      <div class="short-join-cell">
+                        <span class="ag-ver">2. 输入专属 8 位验证码</span>
+                        <div class="cap-controls" style="margin-top:4px">
+                          <span id="short-join-code" class="short-join-pin">---- ----</span>
+                          <button type="button" class="chip-btn" id="copy-short-code">复制验证码</button>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="short-join-cli">
+                      <div class="short-join-cli-row">
+                        <span class="ag-ver">Windows 一行直连：</span>
+                        <code id="short-join-irm" class="ag-code"></code>
+                        <button type="button" class="quiet" id="copy-short-irm">复制</button>
+                      </div>
+                      <div class="short-join-cli-row">
+                        <span class="ag-ver">Linux / macOS 一行直连：</span>
+                        <code id="short-join-curl" class="ag-code"></code>
+                        <button type="button" class="quiet" id="copy-short-curl">复制</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <details id="poly-offline-details" class="device-advanced" style="margin-top:10px">
+                    <summary>需要免网页离线完整命令？（展开 PowerShell / Python / Node 单行脚本）</summary>
+                    <div style="margin-top:8px">
+                      <div class="seg-tabs" id="poly-runtime-tabs" style="margin-bottom:8px;flex-wrap:wrap">
+                        <button type="button" class="seg active" data-rt="sh_cmd">macOS / Linux</button>
+                        <button type="button" class="seg" data-rt="ps1_cmd">Windows 一键连入</button>
+                        <button type="button" class="seg" data-rt="ps1_install_cmd">Windows 安装自启</button>
+                        <button type="button" class="seg" data-rt="install_cmd">Linux/Mac 安装自启</button>
+                        <button type="button" class="seg" data-rt="python_cmd">纯 Python 免装</button>
+                        <button type="button" class="seg" data-rt="node_cmd">纯 Node 免装</button>
+                      </div>
+                      <pre class="pg-pre" id="poly-cmd-box"></pre>
+                      <div class="cap-controls" style="margin-top:8px">
+                        <button type="button" class="secondary" id="copy-poly-cmd">复制此脚本</button>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              </div>
+
+              <form id="wizard-relay-form" hidden>
+                <label for="wizard-relay-url">中继网关网址（https:// 开头）</label>
+                <input id="wizard-relay-url" type="url" required placeholder="例如 https://mcp.msru.cn" autocomplete="off">
+                <p class="ag-ver" style="margin-top:6px">只负责加密盲中转，中继站无数据库、看不到任何明文；验证通过后将自动设为默认网关。</p>
+              </form>
+
+              <form id="wizard-relay-deploy-form" hidden>
+                <label for="wizard-relay-node">选择目标云服务器</label>
+                <select id="wizard-relay-node" class="std-select"></select>
+                <div id="wizard-relay-new-host" style="margin-top:8px" hidden>
+                  <div class="form-row two-col">
+                    <div><label for="wizard-relay-ssh">云服务器 SSH 地址（必填）</label><input id="wizard-relay-ssh" placeholder="例如 root@1.2.3.4" autocomplete="off"></div>
+                    <div><label for="wizard-relay-password">SSH 密码（已配免密可留空）</label><input id="wizard-relay-password" type="password" autocomplete="new-password" placeholder="仅本次安装使用"></div>
+                  </div>
+                </div>
+                <details id="wizard-relay-advanced" class="device-advanced"><summary>高级选项：自定义网关端口与公网域名</summary>
+                  <div class="form-row two-col" style="margin-top:8px">
+                    <div><label for="wizard-relay-host">对外公网 IP / 域名（可选）</label><input id="wizard-relay-host" placeholder="留空自动识别公网 IP" autocomplete="off"></div>
+                    <div><label for="wizard-relay-port">中继监听端口</label><input id="wizard-relay-port" type="number" min="1024" max="65535" value="18444"></div>
+                  </div>
+                  <div id="wizard-relay-ssh-port-row" hidden style="margin-top:8px"><label for="wizard-relay-ssh-port">SSH 端口（0 表示默认 22）</label><input id="wizard-relay-ssh-port" type="number" min="0" max="65535" value="0"></div>
+                </details>
+              </form>
+
+              <form id="wizard-embedded-form" hidden>
+                <div class="form-row two-col">
+                  <div><label for="wizard-embedded-host">本机对外 IP 或域名</label><input id="wizard-embedded-host" placeholder="留空自动识别" autocomplete="off"></div>
+                  <div><label for="wizard-embedded-port">开放端口号</label><input id="wizard-embedded-port" type="number" min="1024" max="65535" value="18444" required></div>
+                </div>
+                <label class="wizard-check"><input id="wizard-embedded-default" type="checkbox" checked> <span>同时设为默认跨网连接入口</span></label>
+                <p class="ag-ver" style="margin-top:8px">自动签发 #pk_ 公钥钉扎，无需购买域名或手动申请证书。</p>
+              </form>
+
+              <div id="wizard-status-box" hidden style="margin-top:12px">
                 <ol id="wizard-relay-log" class="wizard-relay-log" aria-live="polite" hidden></ol>
                 <div id="wizard-progress" class="wizard-progress" role="status">
                   <span class="wizard-spinner" id="wizard-spinner"></span>
                   <b id="wizard-progress-title">正在连接…</b>
                   <p id="wizard-progress-note"></p>
                 </div>
-                <div id="invite-result" class="device-invite-result" hidden>
-                  <div class="card-head" style="margin-bottom:8px">
-                    <div><b id="invite-result-title">等待对方电脑执行连接命令…</b><p class="ag-ver" id="invite-result-status" role="status">复制下面这条命令，去对方电脑的终端里粘贴并按回车，连上后这里会自动提示成功。</p></div>
-                  </div>
-                  <div class="seg-tabs" id="poly-runtime-tabs" style="margin-bottom:8px">
-                    <button type="button" class="seg active" data-rt="sh_cmd">通用一键命令（推荐）</button>
-                    <button type="button" class="seg" data-rt="install_cmd">安装并开机自启</button>
-                    <button type="button" class="seg" data-rt="python_cmd">免安装（用 Python 运行）</button>
-                    <button type="button" class="seg" data-rt="node_cmd">免安装（用 Node 运行）</button>
-                    <button type="button" class="seg" data-rt="native_cmd">对方已装 Magterm</button>
-                  </div>
-                  <pre class="pg-pre" id="poly-cmd-box"></pre>
-                  <div class="cap-controls" style="margin-top:8px">
-                    <button type="button" class="primary" id="copy-poly-cmd">复制连接命令</button>
-                  </div>
-                </div>
-              </section>
+              </div>
             </div>
+
             <div id="wizard-error" class="wizard-error" role="alert" hidden></div>
             <footer class="wizard-footer">
-              <button type="button" class="quiet" id="cancel-node-edit">取消</button>
+              <button type="button" class="quiet" id="cancel-node-edit">关闭</button>
               <div>
-                <button type="button" class="secondary" id="wizard-back" hidden>上一步</button>
-                <button type="button" class="primary" id="wizard-next">下一步</button>
-                <button type="submit" class="primary" form="node-form" id="node-submit-btn" hidden>立即连接</button>
-                <button type="submit" class="primary" form="device-invite-form" id="create-invite-btn" hidden>生成连接命令</button>
-                <button type="submit" class="primary" form="wizard-embedded-form" id="wizard-embedded-submit" hidden>开启公网连接入口</button>
-                <button type="submit" class="primary" form="wizard-relay-deploy-form" id="wizard-relay-deploy-submit" hidden>一键安装并连接</button>
-                <button type="submit" class="primary" form="wizard-relay-form" id="wizard-relay-submit" hidden>测试并保存</button>
+                <button type="submit" class="primary" form="node-form" id="node-submit-btn">立即连入（零安装）</button>
+                <button type="submit" class="primary" form="wizard-relay-form" id="wizard-relay-submit" hidden>测试并设为默认网关</button>
+                <button type="submit" class="primary" form="wizard-relay-deploy-form" id="wizard-relay-deploy-submit" hidden>一键部署中继网关</button>
+                <button type="submit" class="primary" form="wizard-embedded-form" id="wizard-embedded-submit" hidden>开启本机连接端口</button>
                 <button type="button" class="secondary" id="wizard-relay-retry" hidden>返回修改</button>
                 <button type="button" class="primary" id="wizard-done" hidden>完成</button>
               </div>
@@ -718,6 +775,20 @@
               <button type="button" class="secondary" id="refresh-env-btn">重新读取电脑环境变量</button>
               <button type="button" class="secondary" id="copy-scoped-endpoint">复制本机 MCP 接口地址 <code id="scoped-mcp-url">127.0.0.1:18781/mcp</code></button>
               <button type="button" class="primary" id="system-check-update-btn">检查软件更新</button>
+            </div>
+          </div>
+          <div class="editor-card admin-only" id="storage-card">
+            <div class="card-head">
+              <div>
+                <h3>本机存储占用与历史升级包清理</h3>
+                <p class="cap-hint">统计数据库、运行日志与历史升级安装包体积；一键清理仅移除已过期的旧版本安装包缓存，绝不删除任何配置、口令或执行记录。</p>
+              </div>
+              <span class="ag-ver" id="storage-summary">正在统计…</span>
+            </div>
+            <div id="storage-items-list" class="list cap-list"></div>
+            <div class="cap-controls" style="margin-top:10px">
+              <button type="button" class="primary" id="storage-prune-btn" disabled>一键清理旧版升级缓存</button>
+              <button type="button" class="secondary" id="storage-refresh-btn">重新统计</button>
             </div>
           </div>
         </div>

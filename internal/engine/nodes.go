@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package engine
 
 import (
@@ -88,6 +86,14 @@ func (n Node) IsRelay() bool     { return n.Mode == "relay" }
 func (n Node) IsGateway() bool {
 	return n.Mode == "direct" || n.Mode == "tailscale" || slices.Contains(n.Tags, "role:gateway")
 }
+func (n Node) JumpNode() string {
+	for _, t := range n.Tags {
+		if after, ok := strings.CutPrefix(strings.TrimSpace(t), "via:"); ok && validRouteSeg(after) && after != n.Name {
+			return after
+		}
+	}
+	return ""
+}
 
 func (n Node) RemoteWorkspaces(probedHome string) []Workspace {
 	root := strings.TrimSpace(n.DefaultCwd)
@@ -113,6 +119,7 @@ type NodeCreate struct {
 	SSHPort     int      `json:"ssh_port,omitempty"`
 	SSHIdentity string   `json:"ssh_identity,omitempty"`
 	SSHConfig   string   `json:"ssh_config,omitempty"`
+	JumpHost    string   `json:"jump_host,omitempty"`
 	DefaultCwd  string   `json:"default_cwd,omitempty"`
 	RemotePort  int      `json:"remote_port,omitempty"`
 	Token       string   `json:"token,omitempty"`
@@ -121,6 +128,7 @@ type NodeCreate struct {
 
 type NodeView struct {
 	Node
+	JumpHost    string          `json:"jump_host,omitempty"`
 	ObservedAt  int64           `json:"observed_at,omitempty"`
 	Stale       bool            `json:"stale,omitempty"`
 	IsLocal     bool            `json:"is_local"`
@@ -215,12 +223,25 @@ func normalizeNodeInput(v NodeCreate, requireToken bool) (Node, string, error) {
 	if requireToken && len(tok) < 8 {
 		return Node{}, "", errors.New("请提供远端节点的访问令牌")
 	}
-	tags := make([]string, 0, len(v.Tags))
+	jump := strings.TrimSpace(v.JumpHost)
+	tags := make([]string, 0, len(v.Tags)+1)
 	for _, t := range v.Tags {
 		t = strings.TrimSpace(t)
-		if t != "" && !slices.Contains(tags, t) && len(tags) < 12 {
+		if after, ok := strings.CutPrefix(t, "via:"); ok {
+			if jump == "" {
+				jump = strings.TrimSpace(after)
+			}
+			continue
+		}
+		if t != "" && !slices.Contains(tags, t) && len(tags) < 11 {
 			tags = append(tags, t)
 		}
+	}
+	if jump != "" {
+		if (mode != "ssh" && mode != "reliable_ssh") || !validRouteSeg(jump) || jump == name {
+			return Node{}, "", errors.New("跳板机须为有效的已接入 SSH 节点，且不能指向自身")
+		}
+		tags = append(tags, "via:"+jump)
 	}
 	return Node{
 		Name:        name,
@@ -496,7 +517,7 @@ func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {
 
 func (s *Store) probeOneNode(ctx context.Context, n Node) NodeView {
 	sudoEn := s.NodeSudoEnabled(n.Name)
-	view := NodeView{Node: n, State: "offline", ConnState: ConnStateOffline, SudoEnabled: sudoEn}
+	view := NodeView{Node: n, JumpHost: n.JumpNode(), State: "offline", ConnState: ConnStateOffline, SudoEnabled: sudoEn}
 	if n.IsNativeSSH() {
 		rtt, rt, rHome, connState, err := s.Mux.EnsureReady(ctx, n)
 		view.ConnState = connState
@@ -516,7 +537,11 @@ func (s *Store) probeOneNode(ctx context.Context, n Node) NodeView {
 		if n.Mode == "reliable_ssh" {
 			modeTag = "Reliable SSH"
 		}
-		view.Message = fmt.Sprintf("%s · %dms", modeTag, rtt)
+		if view.JumpHost != "" {
+			view.Message = fmt.Sprintf("%s · 经 %s · %dms", modeTag, view.JumpHost, rtt)
+		} else {
+			view.Message = fmt.Sprintf("%s · %dms", modeTag, rtt)
+		}
 		return view
 	}
 
@@ -526,7 +551,7 @@ func (s *Store) probeOneNode(ctx context.Context, n Node) NodeView {
 		view.Message = err.Error()
 		return view
 	}
-	client := s.NodeHTTPClient(n, 2500*time.Millisecond)
+	client := s.NodeHTTPClient(n, 5000*time.Millisecond)
 	var pathMu sync.Mutex
 	var runtimePath relay.PathInfo
 	doGet := func(path string, target any) (int, error) {
@@ -557,6 +582,12 @@ func (s *Store) probeOneNode(ctx context.Context, n Node) NodeView {
 	}
 	var rt RuntimeSummary
 	code, err := doGet("/api/v1/runtime", &rt)
+	if err != nil && code == 0 && n.IsRelay() && ctx.Err() == nil {
+		s.relayConnections.invalidate(n.Name)
+		t0 = time.Now()
+		client = s.NodeHTTPClient(n, 5000*time.Millisecond)
+		code, err = doGet("/api/v1/runtime", &rt)
+	}
 	view.LatencyMs = time.Since(t0).Milliseconds()
 	if n.IsRelay() {
 		pathMu.Lock()

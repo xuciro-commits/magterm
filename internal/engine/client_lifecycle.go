@@ -25,7 +25,7 @@ func ReadRemoteIngressToken(home, name string) (string, error) {
 		return "", e
 	}
 	st, e := os.Lstat(path)
-	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if e != nil || !st.Mode().IsRegular() || hasInsecurePerm(st.Mode()) {
 		return "", errors.New("远程客户端令牌不存在")
 	}
 	b, e := os.ReadFile(path)

@@ -316,6 +316,10 @@ func Open(dir string) (*Store, error) {
 		Broker:           NewStreamBroker(),
 		ownsMux:          true,
 	}
+	s.Mux.SetNodeResolver(func(name string) (Node, bool) {
+		n, e := s.Node(name)
+		return n, e == nil
+	})
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workspaces(name TEXT PRIMARY KEY, root TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS clients(name TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(name), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS client_metadata(name TEXT PRIMARY KEY REFERENCES clients(name), label TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
@@ -467,13 +471,18 @@ func OpenWorker(dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	return &Store{
+	s := &Store{
 		observationSlots: make(chan struct{}, 8),
 		DB:               db,
 		Dir:              dir,
 		Mux:              NewSSHControlPool(dir),
 		Broker:           NewStreamBroker(),
-	}, nil
+	}
+	s.Mux.SetNodeResolver(func(name string) (Node, bool) {
+		n, e := s.Node(name)
+		return n, e == nil
+	})
+	return s, nil
 }
 
 func (s *Store) Close() error {
@@ -509,7 +518,7 @@ func (s *Store) AdminToken() (string, error) {
 		return "", err
 	}
 	st, err := os.Stat(p)
-	if err != nil || st.Mode().Perm()&0077 != 0 {
+	if err != nil || hasInsecurePerm(st.Mode()) {
 		return "", errors.New("管理员令牌文件权限必须为 0600")
 	}
 	t := strings.TrimSpace(string(data))
@@ -572,7 +581,8 @@ func normalizeWorkspace(w Workspace) (Workspace, error) {
 	if err != nil || !st.IsDir() {
 		return w, errors.New("工作区根路径必须是目录")
 	}
-	if root == string(filepath.Separator) {
+	vol := filepath.VolumeName(root)
+	if root == string(filepath.Separator) || (vol != "" && strings.EqualFold(filepath.Clean(root), vol+string(filepath.Separator))) {
 		return w, errors.New("不能将整个文件系统根目录设为工作区")
 	}
 	w.Root = root
@@ -984,6 +994,7 @@ func (s *Store) Sweep() error {
 	if err != nil {
 		return err
 	}
+	s.SweepCollab(now)
 	return s.pruneLocalSessions(now)
 }
 

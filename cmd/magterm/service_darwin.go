@@ -64,21 +64,31 @@ func preferredServiceExecutable() (string, error) {
 }
 
 func renderServicePlist(exe, home string) string {
+	return renderServicePlistMode(exe, home, "serve")
+}
+
+func renderServicePlistMode(exe, home, mode string) string {
+	if mode != "agent" {
+		mode = "serve"
+	}
 	assoc := ""
 	if exe == macAppExecutable {
 		assoc = fmt.Sprintf("\n<key>AssociatedBundleIdentifiers</key><array><string>%s</string></array>", bundleID)
+	}
+	sockBlock := ""
+	if mode == "serve" {
+		sockBlock = "\n<key>Sockets</key><dict><key>Listeners</key><dict><key>SockNodeName</key><string>127.0.0.1</string><key>SockServiceName</key><string>18780</string><key>SockType</key><string>stream</string></dict></dict>"
 	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>%s</string>%s
-<key>ProgramArguments</key><array><string>%s</string><string>serve</string></array>
+<key>ProgramArguments</key><array><string>%s</string><string>%s</string></array>
 <key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>AbandonProcessGroup</key><true/>
-<key>Sockets</key><dict><key>Listeners</key><dict><key>SockNodeName</key><string>127.0.0.1</string><key>SockServiceName</key><string>18780</string><key>SockType</key><string>stream</string></dict></dict>
+<key>AbandonProcessGroup</key><true/>%s
 <key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>
-</dict></plist>`, label, assoc, escaped(exe), escaped(home), escaped(filepath.Join(home, "service.log")), escaped(filepath.Join(home, "service.log")))
+</dict></plist>`, label, assoc, escaped(exe), escaped(mode), escaped(home), sockBlock, escaped(filepath.Join(home, "service.log")), escaped(filepath.Join(home, "service.log")))
 }
 
 func install() error {
@@ -89,6 +99,9 @@ func install() error {
 	return installServiceExecutable(exe, false)
 }
 func installJoinedService() error {
+	return installJoinedServiceMode("agent")
+}
+func installJoinedServiceMode(mode string) error {
 	exe, e := os.Executable()
 	if e != nil {
 		return e
@@ -97,9 +110,15 @@ func installJoinedService() error {
 	if e != nil {
 		return e
 	}
-	return installServiceExecutable(exe, true)
+	return installServiceExecutableMode(exe, true, mode)
 }
 func installServiceExecutable(exe string, strict bool) error {
+	return installServiceExecutableMode(exe, strict, "serve")
+}
+func installServiceExecutableMode(exe string, strict bool, mode string) error {
+	if mode != "agent" {
+		mode = "serve"
+	}
 	p, e := servicePath()
 	if e != nil {
 		return e
@@ -115,17 +134,27 @@ func installServiceExecutable(exe string, strict bool) error {
 		return e
 	}
 	if _, e = os.Stat(p); e == nil {
+		raw, rErr := os.ReadFile(p)
+		if rErr == nil && strings.Contains(string(raw), "<string>serve</string>") && mode == "agent" {
+			return reload()
+		}
 		if strict {
-			raw, e := os.ReadFile(p)
-			if e != nil || string(raw) != renderServicePlist(exe, home) {
+			if rErr != nil || string(raw) != renderServicePlistMode(exe, home, mode) {
 				return errors.New("已有不同的 Magterm 服务配置；不自动覆盖")
 			}
+		}
+		if mode == "agent" {
+			target := domain() + "/" + label
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			_ = exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target).Run()
+			return nil
 		}
 		return reload()
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
-	raw := renderServicePlist(exe, home)
+	raw := renderServicePlistMode(exe, home, mode)
 	if e = os.WriteFile(p, []byte(raw), 0600); e != nil {
 		return e
 	}
@@ -135,7 +164,7 @@ func installServiceExecutable(exe string, strict bool) error {
 		_ = os.Remove(p)
 		return e
 	}
-	fmt.Println("installed", label, "->", exe)
+	fmt.Println("installed", label, "->", exe, mode)
 	return nil
 }
 
@@ -396,8 +425,34 @@ func reload() error {
 	if err = waitGatewayVersion(ctx, defaultURL); err != nil {
 		return err
 	}
+	refreshDesktopTrayAfterReload()
 	fmt.Printf("reloaded %s | product %s | Protocol %s | %s\n", label, engine.Version, gateway.ProtocolVersion, gateway.ProtocolCatalogHash())
 	return nil
+}
+
+func refreshDesktopTrayAfterReload() {
+	oldPID := desktopTrayPID()
+	if oldPID <= 0 {
+		return
+	}
+	exe, err := preferredServiceExecutable()
+	if err != nil || exe == "" {
+		return
+	}
+	_ = syscall.Kill(oldPID, syscall.SIGTERM)
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if desktopTrayPID() == 0 {
+			break
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	cmd := exec.Command(exe, "desktop", "--tray")
+	cmd.Env = append(os.Environ(), "MAGTERM_HOME="+engine.DefaultDir())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if cmd.Start() == nil {
+		go func() { _ = cmd.Wait() }()
+	}
 }
 
 func waitGatewayVersion(ctx context.Context, base string) error {

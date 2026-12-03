@@ -6,11 +6,9 @@ import (
 	"errors"
 	"flag"
 	"net/http"
-	"os"
 	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"magterm/internal/engine"
@@ -70,7 +68,7 @@ func namedMCP(args []string) error {
 	}
 	remote.WorkerSession = "stdio_" + id[:16]
 	body, _ := json.Marshal(map[string]string{"id": id})
-	life, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	life, stop := signal.NotifyContext(context.Background(), daemonNotifySignals()...)
 	defer stop()
 	activated := make(chan struct{})
 	done := make(chan struct{})

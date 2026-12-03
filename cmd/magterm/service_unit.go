@@ -27,6 +27,13 @@ func unitQuote(s string, exec bool) (string, error) {
 	return "\"" + s + "\"", nil
 }
 func renderUserUnit(exe, home string) (string, error) {
+	return renderUserUnitMode(exe, home, "serve")
+}
+
+func renderUserUnitMode(exe, home, mode string) (string, error) {
+	if mode != "agent" {
+		mode = "serve"
+	}
 	x, e := unitQuote(exe, true)
 	if e != nil {
 		return "", e
@@ -35,9 +42,13 @@ func renderUserUnit(exe, home string) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	desc := "Magterm user gateway"
+	if mode == "agent" {
+		desc = "Magterm execution endpoint"
+	}
 	// Environment= accepts a quoted whole KEY=VALUE argument.
 	h = "\"MAGTERM_HOME=" + strings.TrimPrefix(h, "\"")
-	return fmt.Sprintf("%s[Unit]\nDescription=Magterm user gateway\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=%s serve\nEnvironment=%s\nRestart=always\nRestartSec=3\nUMask=0077\n\n[Install]\nWantedBy=default.target\n", userUnitMarker, x, h), nil
+	return fmt.Sprintf("%s[Unit]\nDescription=%s\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=%s %s\nEnvironment=%s\nRestart=always\nRestartSec=3\nUMask=0077\n\n[Install]\nWantedBy=default.target\n", userUnitMarker, desc, x, mode, h), nil
 }
 
 func healthzOK(ctx context.Context, base, expectVersion string) bool {

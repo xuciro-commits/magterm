@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package engine
 
 import (
@@ -20,7 +18,7 @@ import (
 // Keep authenticated HTTP connections in the Store, not in the callers.
 // The two lanes isolate ordinary RPC from long IO. Raw upgrades (preview)
 // always take their own stream and never enter this pool.
-const relayPoolLifetime = 15 * time.Second
+const relayPoolLifetime = 10 * time.Minute
 const relayPoolDevices = 64
 
 type relayConnectionKey struct {
@@ -159,9 +157,9 @@ func (s *Store) relayTransport(n Node, long bool) (*http.Transport, error) {
 		expired = true
 	}
 	if entry == nil || entry.key != k || expired {
-		relayRefresh := time.Second
+		relayRefresh := 2500 * time.Millisecond
 		if entry != nil && entry.key == k {
-			relayRefresh = 5 * time.Second
+			relayRefresh = 6 * time.Second
 		}
 		if entry != nil {
 			entry.closeIdle()
@@ -191,7 +189,7 @@ func (s *Store) relayTransport(n Node, long bool) (*http.Transport, error) {
 		}
 		makeTransport := func(limit int) *http.Transport {
 			return &http.Transport{
-				MaxIdleConns: 2, MaxIdleConnsPerHost: 2, MaxConnsPerHost: limit, IdleConnTimeout: 8 * time.Second,
+				MaxIdleConns: 4, MaxIdleConnsPerHost: 4, MaxConnsPerHost: limit, IdleConnTimeout: 60 * time.Second,
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return s.dialRelay(ctx, n, k) },
 			}
 		}

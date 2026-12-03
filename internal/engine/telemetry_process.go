@@ -85,3 +85,7 @@ func processDelta(a, b processSnapshot) *ProcessTelemetry {
 	}
 	return p
 }
+
+func sampleLocalPlatformTelemetry(_ context.Context) (NodeTelemetry, bool) {
+	return NodeTelemetry{}, false
+}

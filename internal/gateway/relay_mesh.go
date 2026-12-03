@@ -28,6 +28,7 @@ const JoinBundlePrefix = "mtjoin1_"
 type JoinBundle struct {
 	Name       string `json:"n"`
 	NodeID     string `json:"id"`
+	Role       string `json:"r,omitempty"`
 	Ticket     string `json:"t"`
 	EPPub      string `json:"ep,omitempty"`
 	ProofSig   string `json:"ps,omitempty"`
@@ -37,6 +38,10 @@ type JoinBundle struct {
 	CertPEM    string `json:"ec"`
 	KeyPEM     string `json:"ek"`
 	NearbyPass bool   `json:"nearby_pass,omitempty"`
+}
+
+func (b JoinBundle) IsGatewayRole() bool {
+	return strings.TrimSpace(b.Role) == "gateway"
 }
 
 func EncodeJoinBundle(b JoinBundle) string {
@@ -185,7 +190,18 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 	}
 	ensureRemoteWorkspace(store)
 	host, _ := os.Hostname()
-	var handler http.Handler = Server{Store: store, AdminToken: "e2ee", AllowRemote: true}.Handler()
+	baseHandler := Server{Store: store, AdminToken: "e2ee", AllowRemote: true}.Handler()
+	var handler http.Handler = baseHandler
+	if !jb.IsGatewayRole() {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Path
+			if p == "/" || p == "/mcp" || strings.HasPrefix(p, "/api/v1/topology") || strings.HasPrefix(p, "/api/v1/relay") || strings.HasPrefix(p, "/api/v1/clients") || strings.HasPrefix(p, "/api/v1/routed-tools/") || strings.HasPrefix(p, "/api/v1/delegated-routed-tools/") {
+				write(w, http.StatusForbidden, map[string]string{"error": "纯执行终端不开放主控与网关管理接口"})
+				return
+			}
+			baseHandler.ServeHTTP(w, r)
+		})
+	}
 	if jb.NearbyPass {
 		original := handler
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +229,7 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 	}
 	return relay.RunUniversalAgent(ctx, jb.NodeID, jb.EPPub, proofOrTok, epTLS, jb.CtrlFP, jb.Ticket, jb.Name, host, runtime.GOOS, runtime.GOARCH, func(sctx context.Context, conn net.Conn) error {
 		ln := &singleConnListener{conn: conn, done: make(chan struct{})}
-		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 20 * time.Second}
+		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 		go func() {
 			select {
 			case <-sctx.Done():
@@ -290,7 +306,7 @@ func RunJoinedRelayAgent(ctx context.Context, store *engine.Store) {
 }
 
 func buildInstallAndJoinCmd(encodedBundle string) string {
-	return `set -eu; if command -v magterm >/dev/null 2>&1; then magterm join ` + encodedBundle + ` --autostart; else OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; curl -fsSL "https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz"; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name magterm | head -n 1)" "$HOME/.local/bin/magterm"; chmod 0755 "$HOME/.local/bin/magterm"; "$HOME/.local/bin/magterm" join ` + encodedBundle + ` --autostart; fi`
+	return `set -eu; if command -v magterm >/dev/null 2>&1; then magterm join --autostart ` + encodedBundle + `; else OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; curl -fsSL "https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz"; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name magterm | head -n 1)" "$HOME/.local/bin/magterm"; chmod 0755 "$HOME/.local/bin/magterm"; "$HOME/.local/bin/magterm" join --autostart ` + encodedBundle + `; fi`
 }
 
 func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, defaultCwd string) (map[string]any, error) {
@@ -372,9 +388,14 @@ func (s Server) MintRelayJoinWithRole(p engine.Principal, name, label, role, rel
 	if err != nil {
 		return nil, err
 	}
+	normRole := strings.TrimSpace(role)
+	if normRole == "" {
+		normRole = "terminal"
+	}
 	jb := JoinBundle{
 		Name:     node.Name,
 		NodeID:   nodeID,
+		Role:     normRole,
 		Ticket:   ticket,
 		EPPub:    epKey.PubHex,
 		ProofSig: proofSig,
@@ -384,19 +405,135 @@ func (s Server) MintRelayJoinWithRole(p engine.Principal, name, label, role, rel
 		KeyPEM:   string(keyPEM),
 	}
 	bundle := EncodeJoinBundle(jb)
+	nativeCmd := "magterm join --autostart " + bundle
+	installCmd := buildInstallAndJoinCmd(bundle)
+	cmds := map[string]string{
+		"native_cmd":  nativeCmd,
+		"install_cmd": installCmd,
+	}
+	for k, v := range buildPolyJoinScripts(jb, normRelay, bundle, s.Store.NearbyEnabled()) {
+		cmds[k] = v
+	}
 	out := map[string]any{
-		"name":        node.Name,
-		"label":       node.Label,
-		"node_id":     nodeID,
-		"relay":       normRelay,
-		"bundle":      bundle,
-		"role":        strings.TrimSpace(role),
-		"native_cmd":  "magterm join " + bundle + " --autostart",
+		"name":    node.Name,
+		"label":   node.Label,
+		"node_id": nodeID,
+		"relay":   normRelay,
+		"bundle":  bundle,
+		"role":    strings.TrimSpace(role),
+	}
+	for k, v := range cmds {
+		out[k] = v
+	}
+	fmtCode, rawCode, expAt := MintShortJoin(s.Store.Dir, node.Name, node.Label, role, normRelay, cmds)
+	if s.MCPIngress != nil {
+		s.MCPIngress.Reconcile()
+	}
+	claimURL, irmCmd, curlCmd := s.buildShortJoinEndpoints(context.Background(), normRelay, rawCode)
+	out["short_code"] = fmtCode
+	out["short_code_raw"] = rawCode
+	out["short_expires_at"] = expAt
+	out["claim_url"] = claimURL
+	out["irm_cmd"] = irmCmd
+	out["curl_cmd"] = curlCmd
+	return out, nil
+}
+
+func (s Server) reissueRelayJoinForExistingNode(p engine.Principal, name string) (map[string]any, error) {
+	if !p.Admin {
+		return nil, engine.ErrDenied
+	}
+	existing, err := s.Store.Node(strings.TrimSpace(name))
+	if err != nil || !existing.IsRelay() {
+		return nil, errors.New("当前邀请会话已失效，请关闭后重新生成邀请")
+	}
+	normRelay, err := relay.ValidateAddress(existing.URL)
+	if err != nil {
+		return nil, err
+	}
+	ctrlKey, err := s.Store.FabricKey()
+	if err != nil {
+		return nil, err
+	}
+	ctrlTLS, err := s.Store.ControllerTLS()
+	if err != nil {
+		return nil, err
+	}
+	ctrlPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ctrlTLS.Cert.Certificate[0]}))
+	epKey, err := relay.LoadOrCreateFabricKey("")
+	if err != nil {
+		return nil, err
+	}
+	nodeID := epKey.NodeID
+	certPEM, keyPEM, epFP, _, err := relay.GenerateP256PEM("magterm-endpoint-" + nodeID)
+	if err != nil {
+		return nil, err
+	}
+	ticket, ticketObj, err := relay.SignCompatJoinTicket(ctrlKey, normRelay, "", "owned", 0, 365*24*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	proofSig := hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte("mpagent-v1|"+ctrlKey.PubHex+"|"+nodeID+"|"+ticketObj.Sig)))
+
+	node, err := s.Store.AddNode(p, engine.NodeCreate{
+		Name:        existing.Name,
+		Label:       existing.Label,
+		Mode:        "relay",
+		URL:         normRelay,
+		SSHIdentity: epFP,
+		SSHConfig:   nodeID,
+		DefaultCwd:  existing.DefaultCwd,
+		Tags:        existing.Tags,
+	})
+	if err != nil {
+		return nil, err
+	}
+	role := "terminal"
+	if node.IsGateway() {
+		role = "gateway"
+	}
+	jb := JoinBundle{
+		Name:     node.Name,
+		NodeID:   nodeID,
+		Role:     role,
+		Ticket:   ticket,
+		EPPub:    epKey.PubHex,
+		ProofSig: proofSig,
+		CtrlPEM:  ctrlPEM,
+		CtrlFP:   ctrlTLS.Fingerprint,
+		CertPEM:  string(certPEM),
+		KeyPEM:   string(keyPEM),
+	}
+	bundle := EncodeJoinBundle(jb)
+	cmds := map[string]string{
+		"native_cmd":  "magterm join --autostart " + bundle,
 		"install_cmd": buildInstallAndJoinCmd(bundle),
 	}
 	for k, v := range buildPolyJoinScripts(jb, normRelay, bundle, s.Store.NearbyEnabled()) {
+		cmds[k] = v
+	}
+	out := map[string]any{
+		"name":    node.Name,
+		"label":   node.Label,
+		"node_id": nodeID,
+		"relay":   normRelay,
+		"bundle":  bundle,
+		"role":    role,
+	}
+	for k, v := range cmds {
 		out[k] = v
 	}
+	fmtCode, rawCode, expAt := MintShortJoin(s.Store.Dir, node.Name, node.Label, role, normRelay, cmds)
+	if s.MCPIngress != nil {
+		s.MCPIngress.Reconcile()
+	}
+	claimURL, irmCmd, curlCmd := s.buildShortJoinEndpoints(context.Background(), normRelay, rawCode)
+	out["short_code"] = fmtCode
+	out["short_code_raw"] = rawCode
+	out["short_expires_at"] = expAt
+	out["claim_url"] = claimURL
+	out["irm_cmd"] = irmCmd
+	out["curl_cmd"] = curlCmd
 	return out, nil
 }
 
@@ -440,6 +577,42 @@ func (s Server) registerRelayMesh(mux *http.ServeMux) {
 		}
 		res, err := s.MintRelayJoinWithRole(p, req.Name, req.Label, req.Role, req.Relay, req.DefaultCwd)
 		respond(w, res, err)
+	}))
+	mux.HandleFunc("POST /api/v1/relay/join/refresh", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		fmtCode, rawCode, expAt, normRelay, err := RefreshShortJoin(s.Store.Dir, req.Name)
+		if err != nil {
+			res, rErr := s.reissueRelayJoinForExistingNode(p, req.Name)
+			if rErr != nil {
+				fail(w, err)
+				return
+			}
+			write(w, 200, res)
+			return
+		}
+		if s.MCPIngress != nil {
+			s.MCPIngress.Reconcile()
+		}
+		claimURL, irmCmd, curlCmd := s.buildShortJoinEndpoints(r.Context(), normRelay, rawCode)
+		write(w, 200, map[string]any{
+			"name":             req.Name,
+			"short_code":       fmtCode,
+			"short_code_raw":   rawCode,
+			"short_expires_at": expAt,
+			"claim_url":        claimURL,
+			"irm_cmd":          irmCmd,
+			"curl_cmd":         curlCmd,
+		})
 	}))
 	mux.HandleFunc("POST /api/v1/relay/probe", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {

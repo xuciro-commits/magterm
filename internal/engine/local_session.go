@@ -35,7 +35,11 @@ func (s *Store) LocalHeartbeat(p Principal, id string) error {
 	if _, e = tx.Exec("UPDATE local_clients SET last_seen=? WHERE name=?", now, p.Name); e != nil {
 		return e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	s.CollabConnHeartbeat(p.Name, "stdio_"+id[:16])
+	return nil
 }
 
 func (s *Store) LocalDisconnect(p Principal, id string) error {
@@ -47,6 +51,7 @@ func (s *Store) LocalDisconnect(p Principal, id string) error {
 	_, e := s.DB.Exec(`INSERT INTO local_sessions(name,id,last_seen,closed_at)
  SELECT l.name,?,0,? FROM local_clients l JOIN clients c ON c.name=l.name WHERE l.name=? AND c.revoked=0
  ON CONFLICT(name,id) DO UPDATE SET closed_at=excluded.closed_at WHERE local_sessions.closed_at=0`, id, time.Now().UnixMilli(), p.Name)
+	s.CollabConnDisconnect(p.Name, "stdio_"+id[:16])
 	return e
 }
 

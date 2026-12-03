@@ -57,32 +57,53 @@ try {
   await page.locator(".device-metrics-details summary").click();
   await page.locator(".telemetry-scope").filter({ hasText: "Magterm 后台自身占用" }).waitFor();
 
-  await page.locator("#open-add-node").click();
-  await page.locator('[data-device-role="gateway"]').click();
-  await page.locator('[data-gateway-kind="relay"]').click();
-  await page.locator("#wizard-next").click();
-  await page.locator('[data-device-route="embedded-relay"]').click();
-  await page.locator("#wizard-next").click();
+  // 1b. One-Screen Role-First Add Relay -> Enable Embedded Relay directly (zero multi-step wizard!)
+  await page.locator("#open-add-relay").click();
+  await page.locator('[data-relay-mode="embedded-relay"]').click();
   await page.locator("#wizard-embedded-host").fill("127.0.0.1");
   await page.locator("#wizard-embedded-port").fill(String(embPort));
   await page.locator("#wizard-embedded-submit").click();
   await page.locator('[data-device="__embedded_relay__"]').waitFor();
   await page.locator("#node-editor-card").waitFor({state:"hidden"});
 
-  // 2. 5-Step Wizard: Terminal -> Local -> No-SSH Invite -> Polymorphic Commands -> Cancel Invite
+  // 2. One-Screen Role-First Add Terminal -> 8-Char Short-Code Invite + Folded Offline Scripts -> Cancel Invite
   await page.locator("#open-add-node").click();
-  await page.locator('[data-device-role="terminal"]').click();
-  await page.locator("#wizard-next").click();
-  await page.locator('[data-device-route="local"]').click();
-  await page.locator("#wizard-next").click();
   await page.locator('[data-device-method="invite"]').click();
-  await page.locator("#wizard-next").click();
   await page.locator("#invite-label").fill("Edge Box");
   assert.equal(Number(await page.locator("#invite-embedded-port").inputValue()),embPort,"invite must preserve the isolated embedded relay port");
   await page.locator("#create-invite-btn").click();
   try { await page.locator('#invite-result:not([hidden])').waitFor(); }
   catch(e) { throw new Error("invite failed: "+await page.locator("#wizard-error").textContent(),{cause:e}); }
+  await page.locator('#short-join-card:not([hidden])').waitFor();
+  const initialCode = (await page.locator("#short-join-code").textContent()).trim();
+  assert.match(initialCode, /^[2-9A-HJ-KM-NP-Z]{4}-[2-9A-HJ-KM-NP-Z]{4}$/);
+  const claimUrl = (await page.locator("#short-join-url").textContent()).trim();
+  assert.match(claimUrl, /\/j$/);
+  await page.locator("#short-join-refresh").click();
+  await page.waitForFunction(prev => {
+    const cur = document.querySelector("#short-join-code")?.textContent?.trim() || "";
+    return cur && cur !== prev;
+  }, initialCode);
+  const refreshedCode = (await page.locator("#short-join-code").textContent()).trim();
+  assert.match(refreshedCode, /^[2-9A-HJ-KM-NP-Z]{4}-[2-9A-HJ-KM-NP-Z]{4}$/);
+  const winCtx = await browser.newContext({
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+    ignoreHTTPSErrors: true,
+  });
+  const winPage = await winCtx.newPage();
+  winPage.on("pageerror", e => errors.push("win-claim: " + e.message));
+  await winPage.goto(claimUrl);
+  await winPage.locator("#code-input").fill(refreshedCode.toLowerCase());
+  await winPage.locator("#claim-btn").click();
+  await winPage.locator('#result-box:not([hidden])').waitFor();
+  assert.match(await winPage.locator("#cmd-pre").textContent(), /FromBase64String/);
+  await winCtx.close();
+  await page.locator("#poly-offline-details summary").click();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /mtjoin1_/);
+  await page.locator('[data-rt="ps1_cmd"]').click();
+  assert.match(await page.locator("#poly-cmd-box").textContent(), /FromBase64String/);
+  await page.locator('[data-rt="ps1_install_cmd"]').click();
+  assert.match(await page.locator("#poly-cmd-box").textContent(), /magterm-windows-\$arch\.zip/);
   await page.locator('[data-rt="python_cmd"]').click();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
   await page.locator("#cancel-node-edit").click();
@@ -217,9 +238,10 @@ try {
   await page.waitForFunction(()=>document.querySelector("#output").textContent==="O11_STREAM_STARTO11_STREAM_END");
   console.log("✔ O12 completed process: zero idle output reads; explicit filter reload is lossless");
 
-  // Execution timeline: real process, actual handle, two tool calls, exact
-  // request/response, stdout/stderr, retained accordion state after completion.
+  // Execution timeline: #activity-nav opens #jobs by default; sub-tab opens #routing.
   await page.locator('#activity-nav').click();
+  await page.locator('#jobs:not([hidden])').waitFor();
+  await page.locator('#activity-tabs [data-panel="routing"]').click();
   await page.locator('#routing:not([hidden])').waitFor();
   const activityExec=await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_SMOKE_OUT; sleep 2; printf TRACE_SMOKE_ERR >&2",yield_ms:10,timeout_s:10});
   const activityID=activityExec.text.match(/job=([a-f0-9]{32})/)?.[1];
@@ -292,7 +314,7 @@ try {
 
   // Desktop: switch to 待办与运行 -> verify 2 workers rendered -> click 捎句话 -> send owner mail
   await page.locator("#activity-nav").click();
-  if (await page.locator("#activity-tabs [data-panel=jobs]").isVisible()) await page.locator("#activity-tabs [data-panel=jobs]").click();
+  await page.locator('#jobs:not([hidden])').waitFor();
   await page.locator('#collab-board-card:not([hidden])').waitFor();
   const wChip1 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#1 · 前端联调" });
   await wChip1.waitFor();
@@ -311,12 +333,23 @@ try {
   await mobPage.locator("#collab-submit").click();
   await mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" }).waitFor();
 
-  // Agent Tab 1 executes next command -> receives BOTH desktop & mobile owner mails -> next call ACKs to 已收到 ✓
+  // Agent Tab 1 executes next command -> receives BOTH desktop & mobile owner mails & immediately transitions to 已投递!
   const claimRep = await agentTool("smoke_tab_1", "exec", { command: "printf GOT_PIGGYBACK" });
   assert.match(claimRep.text, /来自电脑面板的顺风口信/);
   assert.match(claimRep.text, /来自手机遥控的顺风口信/);
-  await agentTool("smoke_tab_1", "exec", { command: "printf ACK_PIGGYBACK" });
-  await page.locator(".collab-msg-row", { hasText: "已收到 ✓" }).first().waitFor({ timeout: 5000 });
+  const msgIdMatch = claimRep.text.match(/\[magterm\.mail id=(cm_[a-f0-9]+)/);
+  assert.ok(msgIdMatch, "expected cm_ message ID in envelope");
+  await page.locator(".collab-msg-row", { hasText: "已投递" }).first().waitFor({ timeout: 5000 });
+
+  // Agent Tab 1 piggybacks reply_to + reply_body -> original transitions to 已回复 ↩ and owner reply appears!
+  await agentTool("smoke_tab_1", "exec", { command: "printf REPLIED_OK", reply_to: msgIdMatch[1], reply_body: "收到主人口信，前端联调已完成" });
+  await page.locator(".collab-msg-row", { hasText: "已回复 ↩" }).first().waitFor({ timeout: 5000 });
+  await page.locator(".collab-msg-row", { hasText: "收到主人口信，前端联调已完成" }).waitFor({ timeout: 5000 });
+
+  // Dismiss abandoned worker badge remote-mcp#2 via × button
+  const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" });
+  await wChip2.locator(".collab-dismiss-btn").click();
+  await wChip2.waitFor({ state: "detached" });
 
   // Desktop 我的 AI: toggle Allow Collab off -> verify 仅收主人口信 pill -> toggle back on
   await page.locator('.nav[data-panel="clients"]').click();
@@ -325,7 +358,15 @@ try {
   await page.locator('#agents-wired .ag-acc', { hasText: "仅收主人口信" }).waitFor();
   await collabToggle.check();
   await page.locator('#agents-wired .ag-acc', { hasText: "仅收主人口信" }).waitFor({ state: "detached" });
-  console.log("✔ C11 Collab UI real browser: multi-tab worker badges, Desktop & iPhone piggyback send, SSE implicit ACK, and client collab grant toggle");
+
+  // System storage & Desktop Glass sidecar visibility check
+  await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
+  await page.locator('#resource-tabs [data-view="system"]').click();
+  await page.locator('#storage-card:not([hidden])').waitFor();
+  assert.match(await page.locator('#storage-summary').textContent(), /总计/);
+  await page.locator('#resource-tabs [data-panel="desktop"]').click();
+  await page.locator('#desktop-list .row', { hasText: "远程桌面画面临时接管" }).waitFor();
+  console.log("✔ C11 Collab UI real browser: 4-layer badges, immediate 已投递 -> 已回复 ↩, badge dismiss, storage & Glass cards");
 
   if (process.env.MAGTERM_SCREENSHOT_DIR) {
     await page.waitForTimeout(250);

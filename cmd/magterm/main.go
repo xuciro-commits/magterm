@@ -14,9 +14,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
-	"syscall"
 	"time"
 
 	"magterm/internal/engine"
@@ -33,7 +33,10 @@ const defaultURL = "http://" + defaultAddr
 
 // An explicitly requested background join starts the existing service binary
 // in a separate session. No invitation secret appears in its process arguments.
-func startJoinedDaemon(ctx context.Context) error {
+func startJoinedDaemonMode(ctx context.Context, mode string) error {
+	if mode != "agent" {
+		mode = "serve"
+	}
 	exe, e := os.Executable()
 	if e != nil {
 		return e
@@ -47,14 +50,33 @@ func startJoinedDaemon(ctx context.Context) error {
 		return e
 	}
 	defer f.Close()
-	cmd := exec.Command(exe, "serve")
+	cmd := exec.Command(exe, mode)
 	cmd.Stdout = f
 	cmd.Stderr = f
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	setDetachedDaemonCmd(cmd)
 	if e = cmd.Start(); e != nil {
 		return e
 	}
+	startedPID := cmd.Process.Pid
 	defer cmd.Process.Release()
+	if mode == "agent" {
+		lockPath := filepath.Join(dir, "run", "daemon.lock")
+		for i := 0; i < 30; i++ {
+			if raw, err := os.ReadFile(lockPath); err == nil {
+				fields := strings.Fields(string(raw))
+				if len(fields) >= 2 && fields[0] == fmt.Sprint(startedPID) && fields[1] == "agent" {
+					fmt.Println("已启动零端口超轻执行终端代理（不监听本地端口、不开启主控台）")
+					return nil
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(120 * time.Millisecond):
+			}
+		}
+		return errors.New("设备已登记，但后台终端代理未就绪，请检查 service.log")
+	}
 	c := &http.Client{Timeout: time.Second}
 	for i := 0; i < 40; i++ {
 		req, _ := http.NewRequestWithContext(ctx, "GET", defaultURL+"/healthz", nil)
@@ -93,6 +115,7 @@ func usage() {
   magterm storage [--offline | --prune-updates]
   magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
+  magterm agent
   magterm relay [--addr 127.0.0.1:18443] [--cert FILE --key FILE | --tls-state DIR] [--dl-dir DIR]
   magterm join BUNDLE [--background] [--autostart]
   magterm leave
@@ -137,7 +160,7 @@ func localRemote(mcpMode bool) (gateway.Remote, error) {
 	if mcpMode && os.Getenv("MAGTERM_TOKEN_FILE") != "" {
 		p := os.Getenv("MAGTERM_TOKEN_FILE")
 		st, e := os.Stat(p)
-		if e != nil || st.Mode().Perm()&0077 != 0 {
+		if e != nil || (runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0) {
 			return gateway.Remote{}, errors.New("客户端令牌文件缺失或权限不安全")
 		}
 		b, e := os.ReadFile(p)
@@ -199,6 +222,10 @@ func run(args []string) error {
 			return e
 		}
 		return serve(*addr, *allowRemote, *mcpAddr, *webAddr, *webEnabled, *relayAddr)
+	case "agent":
+		debug.SetGCPercent(35)
+		debug.SetMemoryLimit(14 << 20)
+		return runAgent()
 	case "relay":
 		if len(args) == 2 && args[1] == "--capabilities" {
 			fmt.Println("managed-tls-v1")
@@ -244,7 +271,24 @@ func run(args []string) error {
 		background := f.Bool("background", false, "登记后启动后台服务")
 		autostart := f.Bool("autostart", false, "注册为用户级自启动服务")
 		invite := f.String("invite", "", "跨网接入凭证")
-		if e := f.Parse(args[1:]); e != nil {
+		var flagPart, posPart []string
+		for i := 0; i < len(args[1:]); i++ {
+			a := args[1+i]
+			if a == "--" {
+				posPart = append(posPart, args[1+i+1:]...)
+				break
+			}
+			if strings.HasPrefix(a, "-") {
+				flagPart = append(flagPart, a)
+				if (a == "-invite" || a == "--invite") && 1+i+1 < len(args) {
+					i++
+					flagPart = append(flagPart, args[1+i])
+				}
+				continue
+			}
+			posPart = append(posPart, a)
+		}
+		if e := f.Parse(append(flagPart, posPart...)); e != nil {
 			return e
 		}
 		raw := strings.TrimSpace(*invite)
@@ -252,27 +296,34 @@ func run(args []string) error {
 			raw = strings.TrimSpace(f.Arg(0))
 		}
 		if raw == "" {
-			return errors.New("用法：magterm join mtjoin1_... [--background] [--autostart]")
+			return errors.New("用法：magterm join [--background] [--autostart] mtjoin1_...")
 		}
 		jb, e := gateway.SaveJoinedBundle(engine.DefaultDir(), raw)
 		if e != nil {
 			return e
 		}
+		mode := "agent"
+		if jb.IsGatewayRole() {
+			mode = "serve"
+		}
+		if healthzOK(context.Background(), defaultURL, "") {
+			fmt.Println("已绑定节点 " + jb.Name + "，本机运行中的 Magterm 已自动接管连接")
+			return nil
+		}
 		if *autostart {
-			if e = installJoinedService(); e != nil {
+			if e = installJoinedServiceMode(mode); e != nil {
 				return e
 			}
-			fmt.Println("已绑定节点 " + jb.Name + " 并注册系统自启动服务")
+			fmt.Println("已绑定节点 " + jb.Name + " 并注册自启动服务（模式：" + mode + "）")
 			return nil
 		}
 		if *background {
-			return startJoinedDaemon(context.Background())
+			return startJoinedDaemonMode(context.Background(), mode)
 		}
-		if healthzOK(context.Background(), defaultURL, "") {
-			fmt.Println("已保存接入凭证，本机运行中的 Magterm 将自动建立连接")
-			return nil
+		if mode == "serve" {
+			return serve(defaultAddr, false, "", "", false, "")
 		}
-		return serve(defaultAddr, false, "", "", false, "")
+		return runAgent()
 	case "leave":
 		return gateway.LeaveJoinedBundle(engine.DefaultDir())
 	case "permissions":
@@ -323,7 +374,7 @@ func run(args []string) error {
 				u += "#token=" + url.PathEscape(tok)
 			}
 		}
-		return exec.Command("open", u).Run()
+		return openBrowserURL(u)
 	case "status":
 		u, e := parseBase()
 		if e != nil {
@@ -360,15 +411,51 @@ func run(args []string) error {
 			return e
 		}
 		if sid, rErr := engine.Random(8); rErr == nil {
-			remote.WorkerSession = "stdio_" + sid
+			remote.WorkerSession = "mux_" + sid
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, e = remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
+		rawMe, e := remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
 		cancel()
 		if e != nil {
 			return e
 		}
-		return gateway.ObserveMCP(gateway.NewMCPWithOptions(remote.Dispatch, gateway.ObservedMCPOptions(nil, remote.ObserveMCP)), remote.ObserveMCP).Run(context.Background(), &mcp.StdioTransport{})
+		var me struct {
+			WallSignboard string `json:"wall_signboard"`
+		}
+		_ = json.Unmarshal(rawMe, &me)
+
+		life, stop := signal.NotifyContext(context.Background(), daemonNotifySignals()...)
+		defer stop()
+		connBody := fmt.Sprintf(`{"conn_id":%q}`, remote.WorkerSession)
+		sendConn := func(c context.Context, action string) {
+			if remote.WorkerSession == "" {
+				return
+			}
+			cctx, ccancel := context.WithTimeout(c, 2*time.Second)
+			defer ccancel()
+			_, _ = remote.Request(cctx, http.MethodPost, "/api/v1/collab/conn/"+action, strings.NewReader(connBody))
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			sendConn(life, "heartbeat")
+			ticker := time.NewTicker(engine.LocalHeartbeatInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-life.Done():
+					return
+				case <-ticker.C:
+					sendConn(life, "heartbeat")
+				}
+			}
+		}()
+		defer func() {
+			stop()
+			<-done
+			sendConn(context.Background(), "close")
+		}()
+		return gateway.ObserveMCP(gateway.NewMCPWithWall(remote.Dispatch, gateway.ObservedMCPOptions(nil, remote.ObserveMCP), me.WallSignboard), remote.ObserveMCP).Run(life, &mcp.StdioTransport{})
 	}
 
 	remote, e := localRemote(false)
@@ -565,6 +652,47 @@ func run(args []string) error {
 	}
 }
 
+func runAgent() error {
+	store, e := engine.Open(engine.DefaultDir())
+	if e != nil {
+		return e
+	}
+	defer store.Close()
+	lock, e := os.OpenFile(filepath.Join(store.Dir, "run", "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e = engine.TryLockFile(lock); e != nil {
+		return errors.New("另一个终端代理或服务实例已占用此数据目录")
+	}
+	defer engine.UnlockFile(lock)
+	_ = lock.Truncate(0)
+	_, _ = lock.Seek(0, 0)
+	_, _ = fmt.Fprintf(lock, "%d agent\n", os.Getpid())
+	if e = store.RecoverTasks(); e != nil {
+		return e
+	}
+	go func() { _ = engine.LoginEnv() }()
+	ctx, cancel := signal.NotifyContext(context.Background(), daemonNotifySignals()...)
+	defer cancel()
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = store.Sweep()
+			}
+		}
+	}()
+	fmt.Fprintln(os.Stderr, "Magterm", engine.Version, "零端口执行终端代理已启动（纯外连 E2EE 模式）")
+	gateway.RunJoinedRelayAgent(ctx, store)
+	return nil
+}
+
 func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bool, relayAddr string) error {
 	host, _, e := net.SplitHostPort(addr)
 	if e != nil {
@@ -602,10 +730,13 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		return e
 	}
 	defer lock.Close()
-	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+	if e = engine.TryLockFile(lock); e != nil {
 		return errors.New("另一个服务实例已占用此数据目录")
 	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer engine.UnlockFile(lock)
+	_ = lock.Truncate(0)
+	_, _ = lock.Seek(0, 0)
+	_, _ = fmt.Fprint(lock, os.Getpid())
 	if e = store.RecoverTasks(); e != nil {
 		return e
 	}
@@ -648,7 +779,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		}
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(context.Background(), daemonNotifySignals()...)
 	defer cancel()
 
 	targetPath, isAppBundle := detectUpgradeTarget()
@@ -795,6 +926,12 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if runtime.GOOS == "windows" && *target != "" {
+		time.Sleep(350 * time.Millisecond)
+		sctx, scancel := context.WithTimeout(ctx, 4*time.Second)
+		_ = ensureLocalDaemon(sctx, *base)
+		scancel()
+	}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {

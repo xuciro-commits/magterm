@@ -275,7 +275,7 @@ func (s Server) setupDirectDevice(ctx context.Context, p engine.Principal, req d
 		}
 		nodeName, _ := minted["name"].(string)
 		installCmd, _ := minted["install_cmd"].(string)
-		if _, err := sshRunScript(ctx, req.NodeCreate, req.Password, installCmd); err != nil {
+		if _, err := sshRunScriptWithStore(ctx, s.Store, req.NodeCreate, req.Password, installCmd); err != nil {
 			_ = s.Store.DeleteNode(p, nodeName)
 			return engine.NodeView{}, err
 		}
@@ -301,7 +301,7 @@ func (s Server) setupDirectDevice(ctx context.Context, p engine.Principal, req d
 		req.Tags = append(req.Tags, "role:gateway")
 	}
 	if req.Password != "" && (req.Mode == "ssh" || req.Mode == "reliable_ssh") {
-		if err := enrollSSHKey(ctx, s.Store.Dir, &req.NodeCreate, req.Password); err != nil {
+		if err := enrollSSHKey(ctx, s.Store, &req.NodeCreate, req.Password); err != nil {
 			return engine.NodeView{}, err
 		}
 	}
@@ -488,6 +488,30 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 		}
 		payload, _ := json.Marshal(req)
 		raw, err := rem.Request(r.Context(), http.MethodPost, "/api/v1/relay/join", bytes.NewReader(payload))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		_, _ = w.Write(raw)
+	}))
+
+	mux.HandleFunc("POST /api/v1/nodes/{name}/relay/join/refresh", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		rem, err := s.childGateway(p, r.PathValue("name"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		payload, _ := json.Marshal(req)
+		raw, err := rem.Request(r.Context(), http.MethodPost, "/api/v1/relay/join/refresh", bytes.NewReader(payload))
 		if err != nil {
 			fail(w, err)
 			return

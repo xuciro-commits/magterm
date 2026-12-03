@@ -212,7 +212,11 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("DELETE /api/v1/nodes/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		err := s.Store.DeleteNode(p, r.PathValue("name"))
+		name := r.PathValue("name")
+		err := s.Store.DeleteNode(p, name)
+		if err == nil {
+			RevokeShortJoinForNode(s.Store.Dir, name)
+		}
 		respond(w, map[string]bool{"deleted": err == nil}, err)
 	}))
 
@@ -371,9 +375,21 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 		if sessKey == "" {
 			sessKey = r.Header.Get(workerSessionHeader)
 		}
+		hdrMeta := decodeMCPCallMetaFromHTTP(r)
 		disp := LocalWithBase(store, p, baseURL)
 		return StoreMCP(store, p, func(ctx context.Context, tool string, raw json.RawMessage) (ToolReply, error) {
-			return disp(engine.WithCollabSession(ctx, sessKey), tool, raw)
+			ctx = engine.WithCollabSession(ctx, sessKey)
+			if len(hdrMeta) > 0 {
+				merged := make(map[string]any, len(hdrMeta)+len(engine.CollabCallMetaFromContext(ctx)))
+				for k, v := range hdrMeta {
+					merged[k] = v
+				}
+				for k, v := range engine.CollabCallMetaFromContext(ctx) {
+					merged[k] = v
+				}
+				ctx = engine.WithCollabCallMeta(ctx, merged)
+			}
+			return disp(ctx, tool, raw)
 		})
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
@@ -398,6 +414,10 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 	}
 
 	serveMCP := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("j") || r.URL.Query().Has("dl") {
+			serveShortJoinOverMCPQuery(w, r, store.Dir)
+			return
+		}
 		writeScopedMCPHeaders(w)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -427,5 +447,6 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 	mux.HandleFunc("/mcp", serveMCP)
 	mux.HandleFunc("/mcp/{token}", serveMCP)
 	mountMobileCompanionRoutes(mux, store, baseURL)
+	mountShortJoinHTTPRoutes(mux, store.Dir, "", "/m")
 	return mux
 }

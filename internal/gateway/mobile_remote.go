@@ -925,7 +925,7 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		if tasks, err := store.Tasks(engine.Admin, engine.TaskQuery{Active: true, Limit: 50}); err == nil {
 			activeTasks = len(tasks)
 		}
-		collabBoard, _ := store.CollabBoard(engine.Admin, false, 8)
+		collabBoard, _ := store.CollabBoard(engine.Admin, true, 12)
 		if collabBoard.Workers == nil {
 			collabBoard.Workers = []engine.CollabWorker{}
 		}
@@ -953,24 +953,26 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 
 	mux.HandleFunc("POST /m/api/collab/send", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
 		var req struct {
-			To   string `json:"to"`
-			Kind string `json:"kind"`
-			Body string `json:"body"`
+			To      string `json:"to"`
+			ReplyTo string `json:"reply_to"`
+			Kind    string `json:"kind"`
+			Body    string `json:"body"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
 			return
 		}
 		msg, dState, err := store.SendCollabMessage(engine.Admin, "mobile:"+dev.Label, engine.CollabSendSpec{
-			To:   req.To,
-			Kind: req.Kind,
-			Body: req.Body,
+			To:      req.To,
+			ReplyTo: req.ReplyTo,
+			Kind:    req.Kind,
+			Body:    req.Body,
 		})
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		_ = store.Audit("mobile:"+dev.ID, "mobile.collab.send", msg.ID+"->"+req.To)
+		_ = store.Audit("mobile:"+dev.ID, "mobile.collab.send", msg.ID+"->"+firstNonEmpty(msg.ToWorker, msg.ToActor))
 		write(w, 200, map[string]any{
 			"ok":             true,
 			"message":        msg,

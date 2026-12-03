@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -102,7 +103,7 @@ func OpenManagedTLS(dir string) (*ManagedTLS, error) {
 	if e != nil {
 		return nil, e
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
 		return nil, errors.New("中继密钥目录权限不安全")
 	}
 	file := filepath.Join(dir, "seed")
@@ -136,7 +137,7 @@ func OpenManagedTLS(dir string) (*ManagedTLS, error) {
 	if e != nil {
 		return nil, e
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
 		return nil, errors.New("不安全的中继密钥文件权限")
 	}
 	b, e := os.ReadFile(file)

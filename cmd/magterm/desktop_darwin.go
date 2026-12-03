@@ -50,14 +50,14 @@ func cls(s string) objc.ID  { return objc.ID(objc.GetClass(s)) }
 func str(s string) objc.ID  { return cls("NSString").Send(sel("stringWithUTF8String:"), s) }
 
 type desktopHost struct {
-	app, target, item, button, menu, panel, label, window, web objc.ID
-	gateLabel, pauseBtn, stopBtn, pauseMenuItem                objc.ID
-	dragViewClass                                              objc.Class
-	dragViews                                                  []objc.ID
-	container                                                  objc.ID
-	windowOnly                                                 bool
-	hiddenSeq                                                  atomic.Uint64
-	hiddenTimer                                                *time.Timer
+	app, target, item, button, menu, panel, titleLabel, label, window, web objc.ID
+	gateLabel, pauseBtn, stopBtn, pauseMenuItem                            objc.ID
+	dragViewClass                                                          objc.Class
+	dragViews                                                              []objc.ID
+	container                                                              objc.ID
+	windowOnly                                                             bool
+	hiddenSeq                                                              atomic.Uint64
+	hiddenTimer                                                            *time.Timer
 }
 
 // The desktop shell only trusts a loopback gateway with its local admin token.
@@ -154,14 +154,64 @@ func pendingHumanAsksCount() int {
 	return len(payload.Asks)
 }
 
-func daemonReady() bool {
+func daemonHealth() (bool, string) {
 	c := http.Client{Timeout: 450 * time.Millisecond}
 	r, e := c.Get(desktopBase() + "/healthz")
 	if e != nil {
-		return false
+		return false, ""
 	}
 	defer r.Body.Close()
-	return r.StatusCode == http.StatusOK
+	if r.StatusCode != http.StatusOK {
+		return false, ""
+	}
+	var h struct {
+		Version string `json:"version"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&h)
+	return true, strings.TrimSpace(h.Version)
+}
+func daemonReady() bool {
+	ok, _ := daemonHealth()
+	return ok
+}
+func activeWorkersCount() int {
+	b, err := os.ReadFile(filepath.Join(engine.DefaultDir(), "admin.token"))
+	if err != nil {
+		return 0
+	}
+	tok := strings.TrimSpace(string(b))
+	if tok == "" {
+		return 0
+	}
+	req, err := http.NewRequest(http.MethodGet, desktopBase()+"/api/v1/collab/board?limit=1", nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	c := http.Client{Timeout: 500 * time.Millisecond}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	var snap struct {
+		Workers []struct {
+			State string `json:"state"`
+		} `json:"workers"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&snap) != nil {
+		return 0
+	}
+	n := 0
+	for _, w := range snap.Workers {
+		if w.State != "offline" {
+			n++
+		}
+	}
+	return n
 }
 func ensureDesktopDaemon() {
 	if daemonReady() || desktopBase() != defaultURL {
@@ -226,11 +276,9 @@ func desktopLaunch(args []string) error {
 		return nil
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	if windowOnly {
-		_ = lock.Truncate(0)
-		_, _ = lock.Seek(0, 0)
-		_, _ = fmt.Fprint(lock, os.Getpid())
-	}
+	_ = lock.Truncate(0)
+	_, _ = lock.Seek(0, 0)
+	_, _ = fmt.Fprint(lock, os.Getpid())
 	frameworks := []string{"/System/Library/Frameworks/AppKit.framework/AppKit"}
 	if windowOnly {
 		frameworks = append(frameworks, "/System/Library/Frameworks/WebKit.framework/WebKit")
@@ -464,14 +512,26 @@ func (h *desktopHost) refresh() {
 	if h.gateLabel != 0 {
 		h.gateLabel.Send(sel("setStringValue:"), str(gateText))
 	}
+	ready, daemonVer := daemonHealth()
+	if h.titleLabel != 0 {
+		v := daemonVer
+		if v == "" {
+			v = engine.Version
+		}
+		h.titleLabel.Send(sel("setStringValue:"), str("Magterm v"+v+" · 个人 AI 助手管家"))
+	}
 	if h.label == 0 {
 		return
 	}
 	text := "●  后台服务未启动"
-	if daemonReady() {
-		text = "●  本机服务运行正常"
+	if ready {
+		wCnt := activeWorkersCount()
 		if n := pendingHumanAsksCount(); n > 0 {
 			text = fmt.Sprintf("🔔  有 %d 件事正在等你确认（点击打开）", n)
+		} else if wCnt > 0 {
+			text = fmt.Sprintf("●  本机服务运行正常 · %d 个 AI 会话在岗", wCnt)
+		} else {
+			text = "●  本机服务运行正常"
 		}
 	}
 	h.label.Send(sel("setStringValue:"), str(text))
@@ -482,10 +542,10 @@ func (h *desktopHost) createPanel() {
 	h.panel.Send(sel("setContentSize:"), nativeSize{W: 340, H: 232})
 	vc := cls("NSViewController").Send(sel("new"))
 	view := cls("NSView").Send(sel("alloc")).Send(sel("initWithFrame:"), rect(0, 0, 340, 232))
-	title := cls("NSTextField").Send(sel("labelWithString:"), str("Magterm · 个人 AI 助手管家"))
-	title.Send(sel("setFrame:"), rect(20, 188, 300, 24))
-	title.Send(sel("setFont:"), cls("NSFont").Send(sel("boldSystemFontOfSize:"), float64(16)))
-	view.Send(sel("addSubview:"), title)
+	h.titleLabel = cls("NSTextField").Send(sel("labelWithString:"), str("Magterm v"+engine.Version+" · 个人 AI 助手管家"))
+	h.titleLabel.Send(sel("setFrame:"), rect(20, 188, 300, 24))
+	h.titleLabel.Send(sel("setFont:"), cls("NSFont").Send(sel("boldSystemFontOfSize:"), float64(15)))
+	view.Send(sel("addSubview:"), h.titleLabel)
 	h.label = cls("NSTextField").Send(sel("labelWithString:"), str("正在检查…"))
 	h.label.Send(sel("setFrame:"), rect(20, 156, 300, 22))
 	view.Send(sel("addSubview:"), h.label)
@@ -587,9 +647,9 @@ func (h *desktopHost) openWindow() {
 	}
 }
 
-// A locked PID file identifies a live renderer without probing unrelated apps.
-func desktopWindowPID() int {
-	f, err := os.OpenFile(filepath.Join(engine.DefaultDir(), "desktop-window.lock"), os.O_CREATE|os.O_RDWR, 0600)
+// A locked PID file identifies a live tray or renderer without probing unrelated apps.
+func lockedDesktopPID(lockFile string) int {
+	f, err := os.OpenFile(filepath.Join(engine.DefaultDir(), lockFile), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return 0
 	}
@@ -608,10 +668,17 @@ func desktopWindowPID() int {
 	}
 	return pid
 }
+func desktopTrayPID() int   { return lockedDesktopPID("desktop.lock") }
+func desktopWindowPID() int { return lockedDesktopPID("desktop-window.lock") }
 func launchDesktopWindow() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if strings.Contains(exe, ".app.bak/") {
+		if st, sErr := os.Stat(macAppExecutable); sErr == nil && !st.IsDir() {
+			exe = macAppExecutable
+		}
 	}
 	if desktopWindowPID() > 0 {
 		return nil

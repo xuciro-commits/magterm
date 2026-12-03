@@ -397,12 +397,24 @@ func (s *Server) baseHandler(ctx context.Context, method string, req Request) (R
 
 func (s *Server) decodeRequest(ss *ServerSession, method string, raw json.RawMessage) (Request, error) {
 	switch method {
+	case "server/discover":
+		var p ParamsBase
+		if len(raw) > 0 && string(raw) != "null" {
+			_ = json.Unmarshal(raw, &p)
+		}
+		if ss != nil && len(p.Meta) > 0 {
+			ss.setInitMeta(p.Meta)
+		}
+		return serverRequest{params: raw, session: ss}, nil
 	case "initialize":
 		p := &InitializeParams{}
 		if len(raw) > 0 && string(raw) != "null" {
 			if err := json.Unmarshal(raw, p); err != nil {
 				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
 			}
+		}
+		if ss != nil && len(p.Meta) > 0 {
+			ss.setInitMeta(p.Meta)
 		}
 		return serverRequest{params: p, session: ss}, nil
 	case "tools/list":
@@ -517,6 +529,38 @@ type ServerSession struct {
 	toolsChanged chan struct{}
 	requestMu    sync.Mutex
 	requests     map[string]context.CancelFunc
+	metaMu       sync.RWMutex
+	initMeta     Meta
+}
+
+func (ss *ServerSession) setInitMeta(m Meta) {
+	if len(m) == 0 {
+		return
+	}
+	ss.metaMu.Lock()
+	defer ss.metaMu.Unlock()
+	if ss.initMeta == nil {
+		ss.initMeta = make(Meta, len(m))
+	}
+	for k, v := range m {
+		ss.initMeta[k] = v
+	}
+}
+
+func (ss *ServerSession) InitMeta() Meta {
+	if ss == nil {
+		return nil
+	}
+	ss.metaMu.RLock()
+	defer ss.metaMu.RUnlock()
+	if len(ss.initMeta) == 0 {
+		return nil
+	}
+	out := make(Meta, len(ss.initMeta))
+	for k, v := range ss.initMeta {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *Server) Connect(ctx context.Context, t Transport, _ *ServerSessionOptions) (*ServerSession, error) {

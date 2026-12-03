@@ -726,7 +726,7 @@ func resourceDiscoverySummary(ctx context.Context, s *engine.Store, p engine.Pri
 			case "glass":
 				lines = append(lines, fmt.Sprintf("visual_takeover node=%s state=%s: exec(node=%q,capability=\"glass\",operation=\"request_takeover\",arguments={\"prompt\":\"...\"}) sends a private one-time browser takeover link to the owner.", c.Node, c.State, c.Node))
 			case "collab":
-				lines = append(lines, fmt.Sprintf("collab node=%s state=%s: exec(capability=\"collab\",operation=\"board\"|\"checkin\"|\"send\"|\"inbox\"|\"wait\",arguments={...}) inspects peer workers and exchanges out-of-band messages.", c.Node, c.State))
+				lines = append(lines, fmt.Sprintf("collab node=%s state=%s: exec(capability=\"collab\",operation=\"board\"|\"checkin\"|\"send\"|\"reply\"|\"inbox\"|\"wait\",arguments={...}) inspects peer workers and exchanges out-of-band messages (From auto-derived; quote-reply via reply_to).", c.Node, c.State))
 			}
 			if len(lines) >= maxEntries {
 				break
@@ -830,17 +830,19 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 		schema := map[string]any{
 			"type": "object",
 			"properties": map[string]any{
+				"handle":    map[string]any{"type": "string", "description": "Conversation handle (ch_...) echoed on prior call in this chat"},
 				"role":      map[string]any{"type": "string", "description": "Short role label for checkin (e.g. 前端开发 / 后端审计)"},
 				"summary":   map[string]any{"type": "string", "description": "Brief status summary for checkin"},
 				"claims":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Advisory file paths currently being edited"},
-				"to":        map[string]any{"type": "string", "description": "Target worker (e.g. chatgpt#1, chatgpt, *, or cwd:/path)"},
+				"to":        map[string]any{"type": "string", "description": "Target worker (e.g. chatgpt#1), unambiguous client (chatgpt), owner, *, or cwd:/path; omit when reply_to is set"},
+				"reply_to":  map[string]any{"type": "string", "description": "Message ID (cm_...) being replied to; auto-resolves recipient & links thread_id"},
 				"kind":      map[string]any{"type": "string", "description": "Message kind: task, question, review, contract, reply, note"},
-				"body":      map[string]any{"type": "string", "description": "Message content"},
-				"thread_id": map[string]any{"type": "string", "description": "Optional thread identifier for replies"},
+				"body":      map[string]any{"type": "string", "description": "Message content (From is strictly gateway-derived; never pass from)"},
+				"thread_id": map[string]any{"type": "string", "description": "Optional thread identifier"},
 				"timeout_s": map[string]any{"type": "integer", "description": "Optional standby wait seconds for wait operation"},
 			},
 		}
-		out["operations"] = []string{"checkin", "board", "send", "inbox", "wait"}
+		out["operations"] = []string{"checkin", "board", "send", "reply", "inbox", "wait"}
 		out["input_schema"] = schema
 		out["broker_schema"] = schema
 		return ToolReply{Text: text, Structured: out}, nil

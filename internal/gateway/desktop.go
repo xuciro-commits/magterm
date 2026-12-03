@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
 	"magterm/internal/engine"
@@ -163,7 +162,7 @@ func (s Server) registerDesktop(mux *http.ServeMux) {
 			return
 		}
 		cmd := exec.Command(bin, "permissions", "grant")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		setDetachedGatewayCmd(cmd)
 		if err := cmd.Start(); err != nil {
 			fail(w, err)
 			return

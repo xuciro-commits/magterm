@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package engine
 
 import (
@@ -209,13 +207,16 @@ func (s *Store) sampleNodeTelemetry(ctx context.Context, node string, selected N
 	pctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 
+	if node == "local" {
+		if winTel, ok := sampleLocalPlatformTelemetry(pctx); ok {
+			return winTel
+		}
+	}
 	var out []byte
 	var err error
 	var before processSnapshot
 	if node == "local" {
 		before = sampleProcess(pctx)
-	}
-	if node == "local" {
 		cmd := exec.CommandContext(pctx, "/bin/sh", "-c", telemetryProbeScript)
 		if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 			cmd.Env = append(os.Environ(), "MAGTERM_NATIVE_REGISTRY=1")
@@ -226,13 +227,23 @@ func (s *Store) sampleNodeTelemetry(ctx context.Context, node string, selected N
 		if !n.IsNativeSSH() {
 			return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: "暂不支持此接入模式的遥测"}
 		}
-		sshBin, lErr := exec.LookPath("ssh")
+		sshBin, lErr := executable("ssh")
 		if lErr != nil {
 			return NodeTelemetry{Node: node, SampledAt: time.Now().UnixMilli(), Error: "未找到 ssh 客户端"}
 		}
+		_, _, rt, _, _ := s.Mux.Snapshot(n.Name)
+		if rt == nil {
+			_, rt, _, _, _ = s.Mux.EnsureReady(pctx, n)
+		}
 		args := append([]string{"-T", "-n"}, s.Mux.MuxArgs(n, true)...)
-		args = append(args, n.SSHTarget, "sh -c "+shellQuote(telemetryProbeScript))
+		if rt != nil && rt.OS == "windows" {
+			psProbe := `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $os=Get-CimInstance Win32_OperatingSystem; $cpu=Get-CimInstance Win32_Processor | Select-Object -First 1; $d=Get-PSDrive -Name ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue; Write-Output "OS=Windows"; Write-Output "OS_VER=$($os.Caption) ($($os.Version))"; Write-Output "CPU_MODEL=$($cpu.Name)"; Write-Output "CPU_CORES=$([Environment]::ProcessorCount)"; if ($cpu.LoadPercentage -ne $null) { Write-Output "CPU_PCT=$($cpu.LoadPercentage)" }; $tot=[int64]$os.TotalVisibleMemorySize; $used=$tot-[int64]$os.FreePhysicalMemory; Write-Output "MEM_KB=$tot $used"; if ($d) { $dt=[int64](($d.Used+$d.Free)/1024); $du=[int64]($d.Used/1024); Write-Output "DISK_KB=$dt $du" }`
+			args = append(args, n.SSHTarget, "powershell -NoLogo -NoProfile -NonInteractive -EncodedCommand "+encodePowerShellCommand(psProbe))
+		} else {
+			args = append(args, n.SSHTarget, "sh -c "+shellQuote(telemetryProbeScript))
+		}
 		cmd := exec.CommandContext(pctx, sshBin, args...)
+		setDetachedSysProcAttr(cmd)
 		cmd.Env = cleanEnv()
 		out, err = cmd.Output()
 	}

@@ -131,6 +131,14 @@ jobs:
             tar -C dist -czf "dist/magterm-${os}-${arch}.tar.gz" "magterm-${os}-${arch}"
             rm -rf "$stage"
           done
+          for arch in amd64 arm64; do
+            stage="dist/magterm-windows-${arch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o "$stage/magterm.exe" ./cmd/magterm
+            cp LICENSE README.md "$stage/"
+            (cd dist && zip -rq "magterm-windows-${arch}.zip" "magterm-windows-${arch}")
+            rm -rf "$stage"
+          done
           node scripts/release.mjs manifest "$TAG" dist "$PREVIOUS"
           (cd dist && shasum -a 256 *.zip *.tar.gz release-notes.md release-manifest.json > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
       - name: Sign and verify the release manifest

@@ -31,8 +31,12 @@ func systemdUser(args ...string) error {
 	}
 	return nil
 }
-func install() error { return installJoinedService() }
-func installJoinedService() error {
+func install() error              { return installJoinedServiceMode("serve") }
+func installJoinedService() error { return installJoinedServiceMode("agent") }
+func installJoinedServiceMode(mode string) error {
+	if mode != "agent" {
+		mode = "serve"
+	}
 	p, e := linuxUnitPath()
 	if e != nil {
 		return e
@@ -49,7 +53,7 @@ func installJoinedService() error {
 	if e != nil {
 		return e
 	}
-	unit, e := renderUserUnit(exe, home)
+	unit, e := renderUserUnitMode(exe, home, mode)
 	if e != nil {
 		return e
 	}
@@ -58,7 +62,12 @@ func installJoinedService() error {
 	}
 	if b, err := os.ReadFile(p); err == nil {
 		if string(b) != unit {
-			return errors.New("已有不同的 Magterm 用户服务配置；不自动覆盖")
+			if !strings.HasPrefix(string(b), userUnitMarker) {
+				return errors.New("已有不同的非 Magterm 用户服务配置；不自动覆盖")
+			}
+			if wErr := os.WriteFile(p, []byte(unit), 0600); wErr != nil {
+				return wErr
+			}
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -82,7 +91,12 @@ func installJoinedService() error {
 	if e = systemdUser("enable", "--now", linuxUnit); e != nil {
 		return e
 	}
-	fmt.Println("已安装 Magterm 用户服务；无人登录时是否随系统启动取决于管理员配置的 systemd linger")
+	_ = systemdUser("restart", linuxUnit)
+	if mode == "agent" {
+		fmt.Println("已安装并启动 Magterm 零端口超轻执行终端服务")
+	} else {
+		fmt.Println("已安装 Magterm 用户服务；无人登录时是否随系统启动取决于管理员配置的 systemd linger")
+	}
 	return nil
 }
 func ownedLinuxUnit() (string, error) {

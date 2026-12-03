@@ -1,10 +1,36 @@
-import base64,fcntl,hashlib,ipaddress,re,json,os,platform,pty,select,signal,socket,ssl,struct,subprocess,sys,tempfile,termios,threading,time,urllib.parse
+import base64,hashlib,ipaddress,re,json,os,platform,select,signal,socket,ssl,struct,subprocess,sys,tempfile,threading,time,urllib.parse
+IS_WIN=os.name=="nt"
+OS_NAME="windows" if IS_WIN else sys.platform
+try:
+ import fcntl,pty,termios
+ HAS_PTY=not IS_WIN
+except ImportError:
+ fcntl=pty=termios=None
+ HAS_PTY=False
 
 CFG=json.loads(CFG_JSON)
 JOBS,LOCK={},threading.Lock()
 REQUESTS,START_LOCK={},threading.Lock()
-HOME=os.path.expanduser("~") or "/tmp"
-SHELL=os.environ.get("SHELL") or "/bin/sh"
+HOME=os.path.expanduser("~") or tempfile.gettempdir()
+if IS_WIN:
+ SHELL="powershell.exe"
+else:
+ SHELL=os.environ.get("SHELL") or ("/bin/sh" if os.path.exists("/bin/sh") else ((os.environ.get("PREFIX","")+"/bin/sh") if os.environ.get("PREFIX") else "/system/bin/sh"))
+WIN_FLAGS=(getattr(subprocess,"CREATE_NO_WINDOW",0x08000000)|getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0x00000200)) if IS_WIN else 0
+
+def kill_job_proc(proc,sig_name="SIGTERM"):
+ if not proc or not proc.pid: return
+ if IS_WIN:
+  try: subprocess.run(["taskkill","/T","/F","/PID",str(proc.pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+  except Exception:
+   try: proc.kill()
+   except Exception: pass
+  return
+ sig_val=getattr(signal,sig_name,signal.SIGTERM) if isinstance(sig_name,str) else sig_name
+ try: os.killpg(proc.pid,sig_val)
+ except Exception:
+  try: proc.terminate()
+  except Exception: pass
 
 def dial_upgrade(url_str,path,proto,hdrs):
  u=urllib.parse.urlparse(url_str.split("#")[0])
@@ -52,19 +78,19 @@ class Job:
   with self.cond: self.exit_code=code; self.state="succeeded" if code==0 else "failed"; self.cond.notify_all()
 
 def set_winsz(fd,rows,cols):
- if rows and cols:
+ if rows and cols and HAS_PTY:
   try: fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,0,0))
   except Exception: pass
 
 def launch_args(args,persistent):
  cwd=args.get("cwd") or HOME
- if cwd.startswith("~/"): cwd=os.path.join(HOME,cwd[2:])
+ if cwd.startswith("~/") or cwd.startswith("~\\"): cwd=os.path.join(HOME,cwd[2:])
  elif cwd=="~": cwd=HOME
- use_pty=bool(args.get("pty",persistent))
+ use_pty=bool(args.get("pty",persistent)) and HAS_PTY
  env=args.get("env") or {}
  cmd=args.get("command") or ""
  argv=args.get("argv")
- if argv is None: argv=[SHELL,"-lc",cmd] if cmd else ([SHELL,"-i"] if persistent else None)
+ if argv is None: argv=(["powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",cmd] if cmd else (["powershell.exe","-NoLogo","-NoProfile","-NoExit","-Command","-"] if persistent else None)) if IS_WIN else ([SHELL,"-lc",cmd] if cmd else ([SHELL,"-i"] if persistent else None))
  if not isinstance(argv,list) or not argv or not argv[0] or any(not isinstance(x,str) or "\0" in x for x in argv) or (cmd and args.get("argv") is not None): raise StartError("invalid command or argv","none")
  if not isinstance(env,dict) or any(not isinstance(k,str) or not isinstance(v,str) or "\0" in k or "\0" in v for k,v in env.items()): raise StartError("invalid env","none")
  inp=args.get("stdin") or ""
@@ -97,7 +123,7 @@ def start_job(args,persistent,launch,actor):
    code=p.wait(); os.close(m); j.finish(code)
   threading.Thread(target=rdr,daemon=True).start()
  else:
-  try: p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,cwd=cwd,env=env,start_new_session=True)
+  try: p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,cwd=cwd,env=env,**({"creationflags":WIN_FLAGS} if IS_WIN else {"start_new_session":True}))
   except (OSError,ValueError,TypeError) as e: raise StartError(str(e),"none")
   j.proc=p
   with LOCK: JOBS[jid]=j
@@ -202,13 +228,15 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
    if j.master: set_winsz(j.master,args.get("rows") or 36,args.get("cols") or 120)
    return {"text":f"session={j.id} resized"}
   if act=="close":
-   try: os.killpg(j.proc.pid,signal.SIGTERM)
-   except Exception: pass
+   kill_job_proc(j.proc,"SIGTERM")
    return {"text":f"session={j.id} closed"}
   if act=="exec":
    budget=wait_budget(args,1500)
    cur=len(j.buf); cmd=(args.get("command") or "")+"\n"
    if j.master: os.write(j.master,cmd.encode())
+   elif j.proc and j.proc.stdin:
+    try: j.proc.stdin.write(cmd.encode()); j.proc.stdin.flush()
+    except Exception: pass
    _,_,chunk,nxt,_=wait_job(j,cur,budget,0.08)
    return {"text":f"session={j.id} next_cursor={nxt}\n"+chunk.decode("utf-8","replace")}
  if tool=="io":
@@ -216,9 +244,8 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
   if not j or (actor!="owner" and j.actor!=actor): return {"text":"job not found","is_error":True,"effect":"none"}
   cur=read_cursor(args); budget=wait_budget(args,2000)
   sig=args.get("signal")
-  if sig and hasattr(signal,sig):
-   try: os.killpg(j.proc.pid,getattr(signal,sig))
-   except Exception: pass
+  if sig:
+   kill_job_proc(j.proc,sig)
   inp=args.get("stdin")
   if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"])
   elif inp is not None: inp=inp.encode()
@@ -315,7 +342,7 @@ def serve_http(ss):
    finally: target.close()
    return
   if path=="/api/v1/runtime":
-   out={"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"cpus":os.cpu_count() or 1,"shell":SHELL,"version":"py-agent","max_active":32}
+   out={"hostname":platform.node(),"os":OS_NAME,"arch":platform.machine(),"cpus":os.cpu_count() or 1,"shell":SHELL,"version":"py-agent","max_active":32}
   elif path=="/api/v1/workspaces":
    out=[{"name":"remote","root":HOME}]
   elif path.startswith("/api/v1/tools/") or path.startswith("/api/v1/delegated-tools/"):
@@ -354,11 +381,17 @@ def local_addresses():
    s.connect(("192.0.2.1",9)); ips.add(s.getsockname()[0])
  except OSError: pass
  # System-provided interface tools include VPN addresses; no install is required.
- for cmd in (["ifconfig"],["ip","-4","addr"]):
+ if IS_WIN:
   try:
-   out=subprocess.check_output(cmd,stderr=subprocess.DEVNULL,timeout=2).decode("utf-8","replace")
-   ips.update(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)",out))
+   out=subprocess.check_output(["ipconfig"],stderr=subprocess.DEVNULL,timeout=2,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)).decode("utf-8","replace")
+   ips.update(re.findall(r"IPv4[^:\r\n]*:\s*(\d+\.\d+\.\d+\.\d+)",out))
   except (OSError,subprocess.SubprocessError): pass
+ else:
+  for cmd in (["ifconfig"],["ip","-4","addr"]):
+   try:
+    out=subprocess.check_output(cmd,stderr=subprocess.DEVNULL,timeout=2).decode("utf-8","replace")
+    ips.update(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)",out))
+   except (OSError,subprocess.SubprocessError): pass
  return sorted(a for a in ips if private_address(a))
 
 # Legacy-unicast DNS-SD for a known enrolled identity only. The query
@@ -383,9 +416,13 @@ def signed_hint(addresses):
  payload=("mt-direct-v1\n"+CFG["id"]+"\n"+"\n".join(addresses)).encode()
  # Python ssl has no signing API. OpenSSL is optional; failure leaves
  # the old relay path available and does not open an unverified listener.
- with tempfile.NamedTemporaryFile(mode="w") as key:
-  key.write(CFG["ek"]); key.flush()
-  sig=subprocess.check_output(["openssl","dgst","-sha256","-sign",key.name],input=payload,stderr=subprocess.DEVNULL,timeout=3)
+ kd=tempfile.mkdtemp(prefix="mtk_"); kp=os.path.join(kd,"k.pem")
+ try:
+  with open(kp,"w") as kf: kf.write(CFG["ek"])
+  sig=subprocess.check_output(["openssl","dgst","-sha256","-sign",kp],input=payload,stderr=subprocess.DEVNULL,timeout=3,**({"creationflags":getattr(subprocess,"CREATE_NO_WINDOW",0)} if IS_WIN else {}))
+ finally:
+  try: os.remove(kp); os.rmdir(kd)
+  except OSError: pass
  return {"addresses":addresses,"cert":base64.b64encode(ssl.PEM_cert_to_DER_cert(CFG["ec"])).decode(),"signature":sig.hex()}
 
 class DirectListener:
@@ -482,7 +519,7 @@ while True:
   s=bridge_sock(rs,rest); rest=b""
   s.settimeout(65); f=s.makefile("rb")
   if not compat: _ch=json.loads(rest.split(b"\n",1)[0] if b"\n" in rest else f.readline())
-  reg={"node_id":CFG["id"],"name":CFG["n"],"hostname":platform.node(),"os":sys.platform,"arch":platform.machine(),"ep_pub":CFG.get("ep",""),"ticket":CFG["t"],"proof_sig":CFG["k"]}
+  reg={"node_id":CFG["id"],"name":CFG["n"],"hostname":platform.node(),"os":OS_NAME,"arch":platform.machine(),"ep_pub":CFG.get("ep",""),"ticket":CFG["t"],"proof_sig":CFG["k"]}
   direct=DirectListener()
   if direct.candidates: reg["candidates"]=direct.candidates
   s.sendall((json.dumps(reg)+"\n").encode())

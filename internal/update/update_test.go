@@ -208,3 +208,23 @@ func TestAdHocSignatureClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectAssetWindows(t *testing.T) {
+	rel := &Release{
+		Tag:     "v1.2.8",
+		Version: "1.2.8",
+		Assets: []Asset{
+			{Name: "Magterm-macos-arm64.zip", URL: "https://example.invalid/mac.zip"},
+			{Name: "magterm-windows-amd64.zip", URL: "https://example.invalid/win-amd64.zip"},
+			{Name: "magterm-windows-arm64.zip", URL: "https://example.invalid/win-arm64.zip"},
+		},
+	}
+	a, ok := SelectAsset(rel, "windows", "amd64", false)
+	if !ok || a.Name != "magterm-windows-amd64.zip" {
+		t.Fatalf("expected magterm-windows-amd64.zip, got %+v ok=%v", a, ok)
+	}
+	a2, ok2 := SelectAsset(rel, "windows", "arm64", false)
+	if !ok2 || a2.Name != "magterm-windows-arm64.zip" {
+		t.Fatalf("expected magterm-windows-arm64.zip, got %+v ok=%v", a2, ok2)
+	}
+}

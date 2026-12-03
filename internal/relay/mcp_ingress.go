@@ -45,9 +45,11 @@ func PublicMCPBase(relayAddr string) string {
 }
 
 type mcpControlMsg struct {
-	Type      string `json:"type"` // "ack" | "ping" | "pong" | "open_mcp" | "bye"
+	Type      string `json:"type"` // "ack" | "ping" | "pong" | "open_mcp" | "join_slot" | "bye"
 	IngressID string `json:"ingress_id,omitempty"`
 	StreamID  string `json:"stream_id,omitempty"`
+	SlotHash  string `json:"slot_hash,omitempty"`
+	TTLS      int    `json:"ttl_s,omitempty"`
 	Ts        int64  `json:"ts,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
@@ -182,8 +184,8 @@ func (h *Hub) resolveSingleOrResourceIngress(r *http.Request) (ingressID, prefix
 }
 
 func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID, targetPath, ingressPrefix string) {
-	isMobileApp := strings.HasPrefix(targetPath, "/m/") || targetPath == "/m"
-	if !isMobileApp {
+	isBrowserPage := strings.HasPrefix(targetPath, "/m/") || targetPath == "/m" || targetPath == "/j" || strings.HasPrefix(targetPath, "/j/")
+	if !isBrowserPage {
 		writeRelayMCPHeaders(w)
 	}
 	if r.Method == http.MethodOptions {
@@ -281,6 +283,9 @@ func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID
 			hdrs[k] = v
 		}
 	}
+	if xff := clientRemoteIP(r); xff != "" {
+		hdrs["X-Forwarded-For"] = xff
+	}
 	var legacyTok string
 	if after, ok := strings.CutPrefix(targetPath, "/mcp/mt_"); ok && !strings.Contains(after, "/") {
 		legacyTok = "mt_" + after
@@ -311,7 +316,7 @@ func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID
 	for k, v := range reply.Headers {
 		w.Header().Set(k, v)
 	}
-	if !isMobileApp {
+	if !isBrowserPage {
 		writeRelayMCPHeaders(w)
 	}
 	status := reply.Status
@@ -384,6 +389,14 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 			switch msg.Type {
 			case "ping":
 				_ = entry.send(mcpControlMsg{Type: "pong", Ts: msg.Ts})
+			case "join_slot":
+				ttl := msg.TTLS
+				if ttl <= 0 {
+					ttl = 300
+				} else if ttl > 900 {
+					ttl = 900
+				}
+				h.registerJoinSlot(msg.SlotHash, ingressID, time.Duration(ttl)*time.Second)
 			case "bye":
 				return
 			}
@@ -490,6 +503,12 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 // RunMCPIngressClient maintains a persistent outbound MCP reverse-ingress session
 // from a Magterm Controller to a public Relay, serving incoming MCP and OAuth 2.1 requests via handler.
 func RunMCPIngressClient(ctx context.Context, relayAddr string, ctrlKey FabricKey, handler http.Handler, onState func(online bool, ingressID string, err error)) error {
+	return RunMCPIngressClientWithSlots(ctx, relayAddr, ctrlKey, handler, nil, nil, onState)
+}
+
+// RunMCPIngressClientWithSlots extends RunMCPIngressClient by pushing zero-plaintext
+// short-join slot hashes upon connect and whenever slotSignal fires.
+func RunMCPIngressClientWithSlots(ctx context.Context, relayAddr string, ctrlKey FabricKey, handler http.Handler, slotSource func() []JoinSlotAnnouncement, slotSignal <-chan struct{}, onState func(online bool, ingressID string, err error)) error {
 	backoff := time.Second
 	expectedID := MCPIngressID(ctrlKey.PubHex)
 	for {
@@ -557,6 +576,26 @@ func RunMCPIngressClient(ctx context.Context, relayAddr string, ctrlKey FabricKe
 		done := make(chan struct{})
 		var writeMu sync.Mutex
 		enc := json.NewEncoder(conn)
+		pushSlots := func() {
+			if slotSource == nil {
+				return
+			}
+			slots := slotSource()
+			if len(slots) == 0 {
+				return
+			}
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			for _, s := range slots {
+				if s.SlotHash == "" || s.TTLS <= 0 {
+					continue
+				}
+				_ = enc.Encode(mcpControlMsg{Type: "join_slot", SlotHash: s.SlotHash, TTLS: s.TTLS, Ts: time.Now().UnixMilli()})
+			}
+			_ = conn.SetWriteDeadline(time.Time{})
+		}
+		pushSlots()
 		go func() {
 			ticker := time.NewTicker(20 * time.Second)
 			defer ticker.Stop()
@@ -571,6 +610,8 @@ func RunMCPIngressClient(ctx context.Context, relayAddr string, ctrlKey FabricKe
 					return
 				case <-done:
 					return
+				case <-slotSignal:
+					pushSlots()
 				case <-ticker.C:
 					writeMu.Lock()
 					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -667,10 +708,10 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 		"Cache-Control",
 		"Service-Worker-Allowed",
 		"Content-Security-Policy",
-		"Cache-Control",
 		"Pragma",
 		"X-Frame-Options",
-		"Content-Security-Policy",
+		"X-Content-Type-Options",
+		"Retry-After",
 	} {
 		if v := res.Header.Get(k); v != "" {
 			outHdrs[k] = v
