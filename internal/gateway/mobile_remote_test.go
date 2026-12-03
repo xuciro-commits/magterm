@@ -231,6 +231,44 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("create human ask: %v", err)
 	}
 
+	// Verify direct-relay instant notice-wait wakes immediately when Mac triggers POST /api/v1/web-push/test (even with 0 FCM subscriptions!)
+	waitCh := make(chan string, 1)
+	go func() {
+		wReq, _ := http.NewRequest("GET", baseURL+"api/notice-wait?seq=0", nil)
+		wReq.Header.Set("Authorization", "Bearer "+bootData.Token)
+		wResp, wErr := http.DefaultClient.Do(wReq)
+		if wErr != nil {
+			waitCh <- "err:" + wErr.Error()
+			return
+		}
+		defer wResp.Body.Close()
+		var wData struct {
+			Seq    uint64       `json:"seq"`
+			Notice MobileNotice `json:"notice"`
+		}
+		_ = json.NewDecoder(wResp.Body).Decode(&wData)
+		waitCh <- wData.Notice.Title
+	}()
+	time.Sleep(40 * time.Millisecond)
+	tReq, _ := http.NewRequest("POST", adminHTTP.URL+"/api/v1/web-push/test", nil)
+	tReq.Header.Set("Authorization", "Bearer "+adminTok)
+	tResp, err := http.DefaultClient.Do(tReq)
+	if err != nil {
+		t.Fatalf("POST web-push/test: %v", err)
+	}
+	_ = tResp.Body.Close()
+	if tResp.StatusCode != 200 {
+		t.Fatalf("expected 200 on web-push/test with paired mobile device, got %d", tResp.StatusCode)
+	}
+	select {
+	case gotTitle := <-waitCh:
+		if !strings.Contains(gotTitle, "手机通知测试成功") {
+			t.Fatalf("unexpected direct notice title: %q", gotTitle)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for direct-relay mobile notice")
+	}
+
 	// Pause gate from phone
 	gateReq, _ := http.NewRequest("POST", baseURL+"api/gate", bytes.NewBufferString(`{"op":"pause"}`))
 	gateReq.Header.Set("Authorization", "Bearer "+bootData.Token)

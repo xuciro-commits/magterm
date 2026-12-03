@@ -36,6 +36,7 @@ type MobileDeviceView struct {
 	CreatedAt      int64  `json:"created_at"`
 	LastSeenAt     int64  `json:"last_seen_at"`
 	PushSubscribed bool   `json:"push_subscribed"`
+	PushChannel    string `json:"push_channel,omitempty"`
 }
 
 type mobileRemoteStateFile struct {
@@ -61,7 +62,96 @@ var (
 	mobilePairByDir   = map[string]*mobilePairWindow{}
 	mobileBootTickets = map[string]mobileBootTicket{}
 	mobileEventCh     = make(chan struct{})
+	mobileNoticeSeq   = map[string]uint64{}
+	mobileLastNotice  = map[string]MobileNotice{}
+	mobileNoticeWake  = map[string]chan struct{}{}
 )
+
+type MobileNotice struct {
+	Seq       uint64 `json:"seq"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	JobID     string `json:"job_id,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func RecordMobileNotice(dir, kind, title, body, jobID string) MobileNotice {
+	dir = strings.TrimSpace(dir)
+	mobileMu.Lock()
+	seq := mobileNoticeSeq[dir] + 1
+	mobileNoticeSeq[dir] = seq
+	id := jobID
+	if id == "" {
+		id = "mn_" + mobileRandHex(6)
+	}
+	n := MobileNotice{
+		Seq:       seq,
+		ID:        id,
+		Kind:      kind,
+		Title:     title,
+		Body:      body,
+		JobID:     jobID,
+		CreatedAt: time.Now().UnixMilli(),
+	}
+	mobileLastNotice[dir] = n
+	if ch, ok := mobileNoticeWake[dir]; ok {
+		close(ch)
+		delete(mobileNoticeWake, dir)
+	}
+	mobileMu.Unlock()
+	return n
+}
+
+func currentMobileNotice(dir string) (uint64, *MobileNotice) {
+	mobileMu.Lock()
+	defer mobileMu.Unlock()
+	seq := mobileNoticeSeq[dir]
+	if seq == 0 {
+		return 0, nil
+	}
+	n := mobileLastNotice[dir]
+	return seq, &n
+}
+
+func waitMobileNotice(ctx context.Context, dir string, sinceSeq uint64, maxWait time.Duration) (uint64, *MobileNotice) {
+	mobileMu.Lock()
+	if cur := mobileNoticeSeq[dir]; cur > sinceSeq {
+		n := mobileLastNotice[dir]
+		mobileMu.Unlock()
+		return cur, &n
+	}
+	ch, ok := mobileNoticeWake[dir]
+	if !ok {
+		ch = make(chan struct{})
+		mobileNoticeWake[dir] = ch
+	}
+	mobileMu.Unlock()
+
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return currentMobileNotice(dir)
+}
+
+func classifyPushEndpoint(ep string) string {
+	ep = strings.ToLower(strings.TrimSpace(ep))
+	switch {
+	case ep == "":
+		return ""
+	case strings.Contains(ep, "apple.com"):
+		return "apns"
+	case strings.Contains(ep, "googleapis.com"), strings.Contains(ep, "google.com"):
+		return "fcm"
+	default:
+		return "webpush"
+	}
+}
 
 func mobileWatch() <-chan struct{} {
 	mobileMu.Lock()
@@ -206,6 +296,8 @@ func inferMobileDeviceLabel(ua, custom string) string {
 		return "iPad"
 	case strings.Contains(low, "iphone"):
 		return "iPhone"
+	case strings.Contains(low, "openharmony"), strings.Contains(low, "harmonyos"):
+		return "鸿蒙手机"
 	case strings.Contains(low, "android"):
 		return "Android 手机"
 	case strings.Contains(low, "macintosh"):
@@ -263,10 +355,16 @@ func redeemMobilePairCode(dir, code, ua, customLabel string) (rawToken string, d
 
 func mintBootTicketLocked(dir, deviceID string) string {
 	now := time.Now().UnixMilli()
+	var reusable string
 	for k, v := range mobileBootTickets {
 		if v.ExpiresAt <= now {
 			delete(mobileBootTickets, k)
+		} else if v.Dir == dir && v.DeviceID == deviceID && v.ExpiresAt > now+10*60*1000 {
+			reusable = k
 		}
+	}
+	if reusable != "" {
+		return reusable
 	}
 	tk := "mboot_" + mobileRandHex(16)
 	mobileBootTickets[tk] = mobileBootTicket{
@@ -390,9 +488,9 @@ func revokeMobileDevice(dir, deviceID string) error {
 
 func listMobileDeviceViews(dir string) []MobileDeviceView {
 	subs := ListWebPushSubscriptions(dir)
-	subSet := map[string]bool{}
+	subMap := map[string]string{}
 	for _, s := range subs {
-		subSet[s.ID] = true
+		subMap[s.ID] = classifyPushEndpoint(s.Endpoint)
 	}
 	mobileMu.Lock()
 	st := loadMobileStateLocked(dir)
@@ -404,7 +502,8 @@ func listMobileDeviceViews(dir string) []MobileDeviceView {
 			Label:          d.Label,
 			CreatedAt:      d.CreatedAt,
 			LastSeenAt:     d.LastSeenAt,
-			PushSubscribed: d.PushSubID != "" && subSet[d.PushSubID],
+			PushSubscribed: d.PushSubID != "" && subMap[d.PushSubID] != "",
+			PushChannel:    subMap[d.PushSubID],
 		})
 	}
 	return views
@@ -685,14 +784,16 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			return
 		}
 		var req struct {
-			Code  string `json:"code"`
-			Label string `json:"label"`
+			Code     string `json:"code"`
+			Label    string `json:"label"`
+			Platform string `json:"platform"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
 			return
 		}
-		tok, dev, boot, err := redeemMobilePairCode(store.Dir, req.Code, r.UserAgent(), req.Label)
+		uaCombined := r.UserAgent() + " " + req.Platform
+		tok, dev, boot, err := redeemMobilePairCode(store.Dir, req.Code, uaCombined, req.Label)
 		if err != nil {
 			write(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -755,12 +856,15 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		_, pubKey, _ := loadOrCreateVAPID(store.Dir)
 		subs := ListWebPushSubscriptions(store.Dir)
 		pushActive := false
+		pushChannel := ""
 		for _, sub := range subs {
 			if sub.ID == dev.PushSubID {
 				pushActive = true
+				pushChannel = classifyPushEndpoint(sub.Endpoint)
 				break
 			}
 		}
+		nSeq, latestNotice := currentMobileNotice(store.Dir)
 		mobileMu.Lock()
 		boot := mintBootTicketLocked(store.Dir, dev.ID)
 		mobileMu.Unlock()
@@ -827,8 +931,11 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 				"id":              dev.ID,
 				"label":           dev.Label,
 				"push_subscribed": pushActive,
+				"push_channel":    pushChannel,
 				"boot_ticket":     boot,
 			},
+			"notice_seq":      nSeq,
+			"latest_notice":   latestNotice,
 			"gate":            InspectHumanGate(store),
 			"asks":            asks,
 			"nodes":           nodeCards,
@@ -891,7 +998,17 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		write(w, 200, map[string]any{"ok": true, "subscription": view})
 	}))
 
+	mux.HandleFunc("GET /m/api/notice-wait", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		var since uint64
+		if raw := strings.TrimSpace(r.URL.Query().Get("seq")); raw != "" {
+			_, _ = fmt.Sscanf(raw, "%d", &since)
+		}
+		seq, notice := waitMobileNotice(r.Context(), store.Dir, since, 18*time.Second)
+		write(w, 200, map[string]any{"seq": seq, "notice": notice})
+	}))
+
 	mux.HandleFunc("POST /m/api/push/test", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		notice := RecordMobileNotice(store.Dir, "test", "Magterm · 手机通知测试成功", "以后 AI 遇到验证码、扫码或需要确认时，你的手机会第一时间弹出提醒。", "")
 		webPushMu.Lock()
 		subs := append([]WebPushSubscription(nil), loadSubscriptionsLocked(store.Dir)...)
 		webPushMu.Unlock()
@@ -902,14 +1019,15 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			}
 			code, _, err := sendEncryptedPush(r.Context(), store.Dir, sub, map[string]any{
 				"kind":  "test",
-				"title": "Magterm · 手机锁屏通知已开启",
-				"body":  "以后 AI 遇到验证码、扫码或需要确认时，你的手机锁屏会直接弹出加密提醒。",
+				"tag":   notice.ID,
+				"title": notice.Title,
+				"body":  notice.Body,
 			})
 			if err == nil && code >= 200 && code < 300 {
 				delivered++
 			}
 		}
-		write(w, 200, map[string]any{"ok": delivered > 0, "delivered": delivered})
+		write(w, 200, map[string]any{"ok": true, "delivered": delivered, "notice": notice})
 	}))
 
 	mux.HandleFunc("POST /m/api/push-reply", func(w http.ResponseWriter, r *http.Request) {

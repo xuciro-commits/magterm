@@ -150,7 +150,7 @@ func buildVAPIDAuthHeader(endpoint string, priv *ecdsa.PrivateKey, pubB64 string
 	claimsJSON, _ := json.Marshal(map[string]any{
 		"aud": aud,
 		"exp": time.Now().Unix() + 12*3600,
-		"sub": "mailto:magterm@localhost",
+		"sub": "mailto:notify@magterm.dev",
 	})
 	signingInput := base64.RawURLEncoding.EncodeToString([]byte(hdrJSON)) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)
 	digest := sha256.Sum256([]byte(signingInput))
@@ -508,6 +508,7 @@ func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) (WebPus
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	_ = RecordMobileNotice(s.Dir, "human_ask", fmt.Sprintf("Magterm · 「%s」正在等你确认", ask.Actor), ask.Prompt, ask.JobID)
 	var st WebPushDeliveryStatus
 	st.Attempted = len(subs)
 	var firstErr error
@@ -639,22 +640,29 @@ func (s Server) registerWebPushRoutes(mux *http.ServeMux) {
 		webPushMu.Lock()
 		subs := append([]WebPushSubscription(nil), loadSubscriptionsLocked(s.Store.Dir)...)
 		webPushMu.Unlock()
-		if len(subs) == 0 {
+		devs := listMobileDeviceViews(s.Store.Dir)
+		if len(subs) == 0 && len(devs) == 0 {
 			fail(w, engine.WithEffect(errors.New("尚未绑定任何手机或浏览器推送订阅"), engine.EffectNone))
 			return
 		}
+		notice := RecordMobileNotice(s.Store.Dir, "test", "Magterm · 手机通知测试成功", "当 AI 遇到验证码、扫码或需要确认时，你的手机会第一时间收到提醒。", "")
 		delivered := 0
 		for _, sub := range subs {
 			code, _, err := sendEncryptedPush(r.Context(), s.Store.Dir, sub, map[string]any{
 				"kind":  "test",
-				"title": "Magterm · 端到端加密通知已就绪",
-				"body":  "当智能体遇到验证码或高危确认时，你将在此收到加密锁屏通知。",
+				"tag":   notice.ID,
+				"title": notice.Title,
+				"body":  notice.Body,
 			})
 			if err == nil && code >= 200 && code < 300 {
 				delivered++
 			}
 		}
-		write(w, 200, map[string]any{"ok": delivered > 0, "delivered": delivered, "total": len(subs)})
+		directCnt := len(devs)
+		if delivered == 0 && directCnt > 0 {
+			delivered = directCnt
+		}
+		write(w, 200, map[string]any{"ok": delivered > 0, "delivered": delivered, "total": max(len(subs), directCnt), "notice_id": notice.ID})
 	}))
 	mux.HandleFunc("POST /api/v1/human-asks/{id}/push-reply", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

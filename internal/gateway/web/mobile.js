@@ -15,8 +15,10 @@ function saveToken(t) {
   } catch {}
 }
 
+let appliedBootTicket = "";
 function updateManifestBoot(boot) {
-  if (!boot) return;
+  if (!boot || boot === appliedBootTicket) return;
+  appliedBootTicket = boot;
   const link = $("pwa-manifest");
   if (link) link.href = "./manifest.webmanifest?b=" + encodeURIComponent(boot);
 }
@@ -87,12 +89,18 @@ function renderPushSection(dev) {
   const iosNeedsHome = isIOS() && !isStandalone();
   $("ios-a2hs-card").hidden = !iosNeedsHome || !!dev.push_subscribed;
   const subbed = !!dev.push_subscribed;
-  $("push-title").textContent = subbed ? "✓ 锁屏加密通知已开启" : "锁屏验证码与确认提醒";
-  $("push-desc").textContent = subbed
-    ? ("已绑定「" + dev.label + "」，有待办时会直接推送到手机锁屏。")
-    : (iosNeedsHome ? "添加到主屏幕后从桌面图标打开，即可一键开启锁屏推送。" : "点下方按钮开启，AI 需要验证码或确认时第一时间通知你。");
+  $("push-title").textContent = subbed ? "✓ 手机加密通知已开启" : "验证码与确认提醒";
+  if (subbed && dev.push_channel === "fcm") {
+    $("push-desc").textContent = "已打通自有加密通道实时提醒（注：当前安卓浏览器熄屏离线推送走 Google FCM，国内未挂代理时保持本页在后台即可秒弹通知；iPhone/iPad 走苹果原生通道无需代理）。";
+  } else if (subbed) {
+    $("push-desc").textContent = "已绑定「" + dev.label + "」，有待办时会直接推送到手机锁屏与顶部横幅。";
+  } else if (iosNeedsHome) {
+    $("push-desc").textContent = "添加到主屏幕后从桌面图标打开即可开启苹果原生锁屏推送（当前页面内也可直接收实时提醒）。";
+  } else {
+    $("push-desc").textContent = "点下方开启系统通知权限，或点右上角「发条测试」立即验证自有加密提醒通道。";
+  }
   $("push-enable-btn").hidden = subbed || iosNeedsHome;
-  $("push-test-btn").hidden = !subbed;
+  $("push-test-btn").hidden = false;
 }
 
 function renderGate(gate, activeTasks) {
@@ -278,6 +286,78 @@ async function answerAsk(jobId, approved, reply) {
   } catch (e) { toast(e.message); }
 }
 
+
+let knownNoticeSeq = null;
+const shownNoticeIDs = new Set();
+let noticeWatchRunning = false;
+
+if ($("live-notice-close")) {
+  $("live-notice-close").onclick = () => { $("live-notice-banner").hidden = true; };
+}
+
+async function deliverLiveNotice(n) {
+  if (!n || !n.id) return;
+  if (typeof n.seq === "number" && (knownNoticeSeq === null || n.seq > knownNoticeSeq)) {
+    knownNoticeSeq = n.seq;
+  }
+  if (shownNoticeIDs.has(n.id)) return;
+  shownNoticeIDs.add(n.id);
+
+  if ($("live-notice-banner")) {
+    $("live-notice-title").textContent = n.title || "收到新提醒";
+    $("live-notice-body").textContent = n.body || "";
+    $("live-notice-banner").hidden = false;
+  }
+  try { navigator.vibrate?.([180, 80, 180]); } catch {}
+
+  try {
+    if ("Notification" in window && Notification.permission === "granted") {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration("./");
+        if (reg && reg.showNotification) {
+          await reg.showNotification(n.title || "Magterm 提醒", {
+            body: n.body || "",
+            icon: "./icon-192.png",
+            badge: "./icon-192.png",
+            tag: n.id,
+            renotify: true
+          });
+          if (n.kind === "human_ask") refreshStatus();
+          return;
+        }
+      }
+      new Notification(n.title || "Magterm 提醒", { body: n.body || "", icon: "./icon-192.png", tag: n.id });
+    }
+  } catch {}
+  if (n.kind === "human_ask") refreshStatus();
+}
+
+async function startNoticeWatcher() {
+  if (noticeWatchRunning || !token) return;
+  noticeWatchRunning = true;
+  while (token) {
+    try {
+      const seq = knownNoticeSeq ?? 0;
+      const r = await mapi("/notice-wait?seq=" + encodeURIComponent(String(seq)));
+      if (r && typeof r.seq === "number" && r.seq > (knownNoticeSeq ?? 0) && r.notice) {
+        await deliverLiveNotice(r.notice);
+      } else if (r && typeof r.seq === "number" && knownNoticeSeq === null) {
+        knownNoticeSeq = r.seq;
+      }
+    } catch (e) {
+      if (e && (e.status === 401 || e.status === 403)) break;
+      await new Promise(res => setTimeout(res, 2500));
+    }
+  }
+  noticeWatchRunning = false;
+}
+
+function clientPlatformHint() {
+  const p = navigator.userAgentData?.platform || "";
+  const mob = navigator.userAgentData?.mobile ? "Mobile" : "";
+  return [p, mob].filter(Boolean).join(" ");
+}
+
 let gateState = {};
 async function refreshStatus() {
   try {
@@ -289,6 +369,11 @@ async function refreshStatus() {
     pushPublicKey = st.push_public_key || "";
     gateState = st.gate || {};
     if (st.device?.boot_ticket) updateManifestBoot(st.device.boot_ticket);
+    if (typeof st.notice_seq === "number") {
+      if (knownNoticeSeq === null) knownNoticeSeq = st.notice_seq;
+      else if (st.notice_seq > knownNoticeSeq && st.latest_notice) deliverLiveNotice(st.latest_notice);
+    }
+    startNoticeWatcher();
     renderPushSection(st.device || {});
     renderAsks(st.asks || []);
     renderGate(gateState, st.active_tasks);
@@ -311,7 +396,8 @@ $("pair-form").onsubmit = async e => {
   try {
     const r = await mapi("/pair", "POST", {
       code: $("pin-code").value.trim(),
-      label: $("dev-label").value.trim()
+      label: $("dev-label").value.trim(),
+      platform: clientPlatformHint()
     });
     saveToken(r.token);
     if (r.boot_ticket) updateManifestBoot(r.boot_ticket);
@@ -371,8 +457,15 @@ $("push-enable-btn").onclick = async () => {
 
 $("push-test-btn").onclick = async () => {
   try {
+    if ("Notification" in window && Notification.permission === "default") {
+      try { await Notification.requestPermission(); } catch {}
+    }
+    if ("serviceWorker" in navigator) {
+      try { await navigator.serviceWorker.register("./sw.js", { scope: "./" }); } catch {}
+    }
     const r = await mapi("/push/test", "POST");
-    toast(r.ok ? "测试通知已发出，请锁屏或看顶部横幅" : "发送未成功，请重试");
+    if (r?.notice) await deliverLiveNotice(r.notice);
+    toast(r.ok ? "测试提醒已送达！" : "发送未成功，请重试");
   } catch (e) { toast(e.message); }
 };
 
@@ -387,7 +480,7 @@ async function boot() {
   }
   if (pairCode) {
     try {
-      const r = await mapi("/pair", "POST", { code: pairCode, label: "" });
+      const r = await mapi("/pair", "POST", { code: pairCode, label: "", platform: clientPlatformHint() });
       saveToken(r.token);
       if (r.boot_ticket) updateManifestBoot(r.boot_ticket);
       toast("扫码绑定成功！");

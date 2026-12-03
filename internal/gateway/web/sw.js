@@ -44,7 +44,7 @@ self.addEventListener("push", event => {
       body: data.body || "",
       icon,
       badge: icon,
-      tag: data.job_id || "magterm-push",
+      tag: data.tag || data.job_id || "magterm-push",
       renotify: true,
       data,
       actions

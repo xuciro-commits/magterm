@@ -71,6 +71,8 @@
     .bar.mem > i { background: var(--green); }
     .bar.disk > i { background: var(--violet); }
     .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px #0006; z-index: 99; }
+    .notice-banner { border-color: var(--green); background: color-mix(in srgb, var(--green) 12%, var(--card)); animation: popIn .22s ease-out; }
+    @keyframes popIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
     [hidden] { display: none !important; }
   </style>
   <script src="./mobile.js" defer></script>
@@ -96,6 +98,14 @@
 
     <!-- AUTHENTICATED REMOTE CONTROL VIEW -->
     <div id="app-view" hidden style="display:flex;flex-direction:column;gap:14px">
+      <!-- Instant Direct-Relay Notification Banner -->
+      <section id="live-notice-banner" class="card notice-banner" hidden>
+        <div class="row">
+          <h2 id="live-notice-title">收到新提醒</h2>
+          <button type="button" class="quiet" id="live-notice-close">知道了</button>
+        </div>
+        <p id="live-notice-body" style="color:var(--fg)"></p>
+      </section>
       <!-- iOS Add-to-Home-Screen Guide -->
       <section id="ios-a2hs-card" class="card guide" hidden>
         <h2>添加到主屏幕以开启锁屏通知</h2>

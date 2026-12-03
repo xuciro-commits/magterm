@@ -4035,7 +4035,8 @@ function renderMobileRemote() {
     for (const d of devs) {
       const row = node("div", undefined, "cap-row");
       const who = node("div", undefined, "cap-who");
-      const statusText = (d.push_subscribed ? "● 锁屏通知已开启" : "○ 已扫码登录 · 待在手机桌面开启锁屏通知") + (d.last_seen_at ? (" · " + formatRelativeTime(d.last_seen_at)) : "");
+      const chNote = d.push_channel === "fcm" ? "（自有直连实时提醒已就绪；熄屏离线走 Google FCM）" : (d.push_channel === "apns" ? "（苹果 APNs 锁屏直推已就绪）" : "");
+      const statusText = (d.push_subscribed ? ("● 手机通知已开启" + chNote) : "● 已扫码连接（自有直连实时提醒已就绪）") + (d.last_seen_at ? (" · " + formatRelativeTime(d.last_seen_at)) : "");
       who.append(node("strong", d.label || "手机设备"), node("div", statusText, "cap-muted"));
       const del = node("button", "解除绑定", "quiet");
       del.type = "button";
@@ -4065,7 +4066,7 @@ function syncMobileBadges() {
     else badge.textContent = "暂未绑定手机";
   }
   if (mobBadge) mobBadge.textContent = totalBound ? String(totalBound) : "";
-  if (tbtn) tbtn.disabled = subs.length === 0;
+  if (tbtn) tbtn.disabled = (devs.length === 0 && subs.length === 0);
 }
 
 async function refreshMobileRemote(forceNewPair = false) {
