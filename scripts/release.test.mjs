@@ -7,7 +7,7 @@ test("stable release version ordering and invalid refs",()=>{
  assert.equal(compare("v0.8.10","v0.8.9"),1);
  assert.equal(compare("v0.8.9","v0.8.10"),-1);
  assert.equal(compare("v1.0.0","v1.0.0"),0);
- assert.equal(new Set(artifacts).size,7);
+ assert.equal(new Set(artifacts).size,15);
 });
 test("reviewed product notes are mandatory",()=>{
  assert.doesNotThrow(()=>validateNotes("## 新增功能\n- 支持资源回退。"));

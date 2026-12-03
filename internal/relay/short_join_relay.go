@@ -84,9 +84,9 @@ func clientRemoteIP(r *http.Request) string {
 	return strings.TrimSpace(r.RemoteAddr)
 }
 
-func (h *Hub) registerJoinSlot(slotHash, ingressID string, ttl time.Duration) {
+func (h *Hub) registerJoinSlot(slotHash, ingressID string, ttl time.Duration) bool {
 	if len(slotHash) != 64 || ingressID == "" {
-		return
+		return false
 	}
 	now := time.Now().UnixMilli()
 	exp := now + ttl.Milliseconds()
@@ -100,13 +100,26 @@ func (h *Hub) registerJoinSlot(slotHash, ingressID string, ttl time.Duration) {
 			delete(h.joinSlots, k)
 		}
 	}
-	if len(h.joinSlots) >= 4096 {
-		for k := range h.joinSlots {
-			delete(h.joinSlots, k)
-			break
+	if existing, ok := h.joinSlots[slotHash]; ok && existing.ingressID != ingressID && existing.expiresAt > now {
+		if len(h.mcpIngresses[existing.ingressID]) > 0 {
+			return false
+		}
+	}
+	if _, exists := h.joinSlots[slotHash]; !exists && len(h.joinSlots) >= 4096 {
+		var oldestKey string
+		var oldestExp int64
+		for k, v := range h.joinSlots {
+			if oldestKey == "" || v.expiresAt < oldestExp {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(h.joinSlots, oldestKey)
 		}
 	}
 	h.joinSlots[slotHash] = joinSlotLease{ingressID: ingressID, expiresAt: exp}
+	return true
 }
 
 func (h *Hub) resolveJoinSlotIngress(slotHash string) string {
@@ -142,6 +155,34 @@ func ServeShortJoinLandingHTML(w http.ResponseWriter) {
 	_, _ = io.WriteString(w, shortJoinLandingDocument)
 }
 
+type slotRegisteringWriter struct {
+	http.ResponseWriter
+	hub       *Hub
+	ingressID string
+	done      bool
+}
+
+func (w *slotRegisteringWriter) captureSlot() {
+	if w.done {
+		return
+	}
+	w.done = true
+	if sh := strings.TrimSpace(w.Header().Get("X-Magterm-Join-Slot")); len(sh) == 64 {
+		w.hub.registerJoinSlot(sh, w.ingressID, 5*time.Minute+5*time.Second)
+	}
+	w.Header().Del("X-Magterm-Join-Slot")
+}
+
+func (w *slotRegisteringWriter) WriteHeader(code int) {
+	w.captureSlot()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *slotRegisteringWriter) Write(b []byte) (int, error) {
+	w.captureSlot()
+	return w.ResponseWriter.Write(b)
+}
+
 func (h *Hub) mountShortJoinRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /j", func(w http.ResponseWriter, r *http.Request) {
 		ServeShortJoinLandingHTML(w)
@@ -173,7 +214,8 @@ func (h *Hub) mountShortJoinRoutes(mux *http.ServeMux) {
 			return
 		}
 		r.Body = io.NopCloser(strings.NewReader(string(raw)))
-		h.forwardToIngress(w, r, ingressID, "/j/claim", "")
+		sw := &slotRegisteringWriter{ResponseWriter: w, hub: h, ingressID: ingressID}
+		h.forwardToIngress(sw, r, ingressID, "/j/claim", "")
 	})
 	mux.HandleFunc("GET /j/{code}", func(w http.ResponseWriter, r *http.Request) {
 		rawCode := strings.TrimSpace(r.PathValue("code"))
@@ -232,34 +274,44 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .tabs{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 10px}
 .tab{padding:7px 11px;font-size:12.5px;border-radius:9px;background:var(--code-bg);border-color:transparent}
 .tab.active{background:var(--accent);color:var(--accent-fg)}
-pre{margin:0;padding:14px;border-radius:12px;background:var(--code-bg);border:1px solid var(--line);font:12.5px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:210px}
+pre{margin:0;padding:14px 16px;border-radius:12px;background:var(--code-bg);border:1px solid var(--line);font:600 14px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:210px}
 .act-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;flex-wrap:wrap}
 .ok-note{font-size:13px;color:var(--ok);font-weight:600}
+details.offline-fold{margin-top:16px;padding-top:12px;border-top:1px dashed var(--line)}
+details.offline-fold summary{cursor:pointer;font-size:12.5px;color:var(--muted);user-select:none}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <main class="card">
   <div class="brand">MAGTERM · 零信任短码取令</div>
-  <h1 id="page-title">输入一次性验证码提取接入命令</h1>
-  <p class="sub" id="page-sub">在另一台电脑的「添加电脑 → 邀请连入」界面查看 8 位验证码（5 分钟内一次有效，无需输入横杠）。</p>
+  <h1 id="page-title">输入一次性验证码提取一行连接命令</h1>
+  <p class="sub" id="page-sub">在主控端的「添加电脑 → 无账号验证码连入」查看 8 位验证码（5 分钟内一次有效，无需输入横杠）。</p>
 
   <form id="claim-form">
     <div class="pin-row">
       <input id="code-input" type="text" maxlength="11" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-YYYY" required autofocus>
-      <button type="submit" class="primary" id="claim-btn">提取命令</button>
+      <button type="submit" class="primary" id="claim-btn">提取短命令</button>
     </div>
     <p id="err-msg" role="alert"></p>
   </form>
 
   <section id="result-box" hidden>
-    <div class="ok-note" id="device-note">✓ 验证通过（服务端短码已自动销毁，请直接复制下方命令到终端运行）</div>
+    <div class="ok-note" id="device-note">✓ 已生成一次性短命令（仅约 40 字符，执行 1 次后自动作废）</div>
     <div class="tabs" id="rt-tabs"></div>
     <pre id="cmd-pre"></pre>
     <div class="act-row">
-      <button type="button" class="primary" id="copy-btn">一键复制连接命令</button>
+      <button type="button" class="primary" id="copy-btn">一键复制短命令</button>
       <span class="sub" style="margin:0" id="paste-hint">打开 PowerShell 粘贴并按回车即可连上</span>
     </div>
+    <details class="offline-fold" id="offline-fold" hidden>
+      <summary>目标机器无法直接访问此网址？展开离线备用脚本</summary>
+      <div class="tabs" id="offline-tabs"></div>
+      <pre id="offline-pre" style="font-weight:400;font-size:12px"></pre>
+      <div class="act-row">
+        <button type="button" id="copy-offline-btn">复制离线脚本</button>
+      </div>
+    </details>
   </section>
 </main>
 <script>
@@ -274,6 +326,10 @@ pre{margin:0;padding:14px;border-radius:12px;background:var(--code-bg);border:1p
   const copyBtn = document.getElementById("copy-btn");
   const noteEl = document.getElementById("device-note");
   const hintEl = document.getElementById("paste-hint");
+  const offFold = document.getElementById("offline-fold");
+  const offTabsEl = document.getElementById("offline-tabs");
+  const offPreEl = document.getElementById("offline-pre");
+  const copyOffBtn = document.getElementById("copy-offline-btn");
 
   const ua = navigator.userAgent || "";
   const isWin = /Windows/i.test(ua);
@@ -290,23 +346,36 @@ pre{margin:0;padding:14px;border-radius:12px;background:var(--code-bg);border:1p
     return u.pathname.replace(/\/+$/, "") + "/claim";
   };
 
-  let unlocked = null, activeKey = "";
-  const tabDefs = [
-    ["ps1_cmd", "Windows PowerShell（推荐）", "打开 Windows PowerShell，右键粘贴并按回车即可连上"],
-    ["ps1_install_cmd", "Windows 安装并自启", "打开 Windows PowerShell，粘贴回车将自动安装并设为登录自启"],
-    ["sh_cmd", "macOS / Linux / Termux", "打开终端 (Terminal)，粘贴并按回车即可连上"],
-    ["install_cmd", "macOS / Linux 安装自启", "打开终端，粘贴回车将自动安装并注册后台自启"],
-    ["python_cmd", "纯 Python 免装", "在已安装 Python 3 的终端粘贴回车"],
-    ["node_cmd", "纯 Node 免装", "在已安装 Node.js 的终端粘贴回车"]
+  const buildExecURL = tok => {
+    const u = new URL(location.href);
+    if (u.searchParams.has("j")) return u.origin + u.pathname + "?j=" + tok;
+    return u.origin + u.pathname.replace(/\/+$/, "") + "/" + tok;
+  };
+
+  let primaryMap = {}, offlineMap = {};
+  const primaryDefs = [
+    ["irm_one", "Windows PowerShell（推荐）", "打开 Windows PowerShell，右键粘贴并按回车即可连上"],
+    ["curl_one", "macOS / Linux / Termux", "打开终端 (Terminal)，粘贴并按回车即可连上"]
+  ];
+  const offlineDefs = [
+    ["ps1_install_cmd", "Windows 离线安装"],
+    ["install_cmd", "macOS / Linux 离线安装"],
+    ["python_cmd", "纯 Python 免装"],
+    ["node_cmd", "纯 Node 免装"]
   ];
 
-  function selectTab(k) {
-    activeKey = k;
+  function selectPrimary(k) {
     for (const b of tabsEl.querySelectorAll("button")) b.classList.toggle("active", b.dataset.k === k);
-    preEl.textContent = (unlocked && unlocked[k]) || "";
-    const found = tabDefs.find(d => d[0] === k);
+    preEl.textContent = primaryMap[k] || "";
+    const found = primaryDefs.find(d => d[0] === k);
     if (found) hintEl.textContent = found[2];
-    copyBtn.textContent = "一键复制连接命令";
+    copyBtn.textContent = "一键复制短命令";
+  }
+
+  function selectOffline(k) {
+    for (const b of offTabsEl.querySelectorAll("button")) b.classList.toggle("active", b.dataset.k === k);
+    offPreEl.textContent = offlineMap[k] || "";
+    copyOffBtn.textContent = "复制离线脚本";
   }
 
   form.addEventListener("submit", async e => {
@@ -324,42 +393,64 @@ pre{margin:0;padding:14px;border-radius:12px;background:var(--code-bg);border:1p
       if (!r.ok || !data.commands) {
         throw new Error(data.error || ("验证失败 (HTTP " + r.status + ")"));
       }
-      unlocked = data.commands;
+      offlineMap = data.commands || {};
+      if (data.exec_token) {
+        const execURL = buildExecURL(data.exec_token);
+        primaryMap = {
+          irm_one: "irm " + execURL + " | iex",
+          curl_one: "curl -fsSL " + execURL + " | sh"
+        };
+      } else {
+        primaryMap = {
+          irm_one: offlineMap.ps1_install_cmd || offlineMap.ps1_cmd || "",
+          curl_one: offlineMap.install_cmd || offlineMap.sh_cmd || ""
+        };
+      }
       form.hidden = true;
       resBox.hidden = false;
-      if (data.label) noteEl.textContent = "✓ 已解锁「" + data.label + "」专属命令（验证码已销毁，二次输入无效）";
+      if (data.label) noteEl.textContent = "✓ 已解锁「" + data.label + "」一次性短命令（执行 1 次后自动作废）";
       tabsEl.replaceChildren();
-      const avail = tabDefs.filter(([k]) => Boolean(unlocked[k]) && !(data.role === "gateway" && ["ps1_cmd", "sh_cmd", "python_cmd", "node_cmd"].includes(k)));
-      for (const [k, label] of avail) {
+      for (const [k, label] of primaryDefs) {
+        if (!primaryMap[k]) continue;
         const b = document.createElement("button");
         b.type = "button"; b.className = "tab"; b.dataset.k = k; b.textContent = label;
-        b.onclick = () => selectTab(k);
+        b.onclick = () => selectPrimary(k);
         tabsEl.append(b);
       }
-      const defKey = data.role === "gateway"
-        ? (isWin ? "ps1_install_cmd" : "install_cmd")
-        : (isWin ? "ps1_cmd" : "sh_cmd");
-      selectTab(unlocked[defKey] ? defKey : (avail[0]?.[0] || "sh_cmd"));
+      selectPrimary(isWin ? "irm_one" : "curl_one");
+
+      const availOff = offlineDefs.filter(([k]) => Boolean(offlineMap[k]) && !(data.role === "gateway" && ["python_cmd", "node_cmd"].includes(k)));
+      if (availOff.length) {
+        offFold.hidden = false;
+        offTabsEl.replaceChildren();
+        for (const [k, label] of availOff) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "tab"; b.dataset.k = k; b.textContent = label;
+          b.onclick = () => selectOffline(k);
+          offTabsEl.append(b);
+        }
+        selectOffline(isWin ? (offlineMap.ps1_install_cmd ? "ps1_install_cmd" : availOff[0][0]) : (offlineMap.install_cmd ? "install_cmd" : availOff[0][0]));
+      }
     } catch (err) {
       errEl.textContent = err.message || String(err);
     } finally {
-      btn.disabled = false; btn.textContent = "提取命令";
+      btn.disabled = false; btn.textContent = "提取短命令";
     }
   });
 
-  copyBtn.addEventListener("click", async () => {
-    const text = preEl.textContent || "";
+  async function copyText(text, btnEl, okText) {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      copyBtn.textContent = "✓ 已复制！现在去终端粘贴回车";
     } catch {
       const ta = document.createElement("textarea");
       ta.value = text; document.body.append(ta); ta.select();
       document.execCommand("copy"); ta.remove();
-      copyBtn.textContent = "✓ 已复制！现在去终端粘贴回车";
     }
-  });
+    btnEl.textContent = okText;
+  }
+  copyBtn.addEventListener("click", () => copyText(preEl.textContent || "", copyBtn, "✓ 已复制！去终端粘贴回车"));
+  copyOffBtn.addEventListener("click", () => copyText(offPreEl.textContent || "", copyOffBtn, "✓ 已复制离线脚本"));
 })();
 </script>
 </body>

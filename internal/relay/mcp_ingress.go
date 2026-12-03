@@ -712,6 +712,7 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 		"X-Frame-Options",
 		"X-Content-Type-Options",
 		"Retry-After",
+		"X-Magterm-Join-Slot",
 	} {
 		if v := res.Header.Get(k); v != "" {
 			outHdrs[k] = v

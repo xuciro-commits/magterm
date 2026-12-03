@@ -16,7 +16,10 @@ import (
 	"magterm/internal/engine"
 )
 
-const winScheduledTaskName = "Magterm"
+const (
+	winScheduledTaskName = "Magterm"
+	winRunRegistryKey    = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+)
 
 func schtasks(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -30,49 +33,102 @@ func schtasks(args ...string) error {
 	return nil
 }
 
-func readDaemonLockPID(dir string) (int, string) {
-	lockPath := filepath.Join(dir, "run", "daemon.lock")
-	raw, err := os.ReadFile(lockPath)
+func registerUserRunRegistry(runCmd string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "reg.exe", "add", winRunRegistryKey, "/v", winScheduledTaskName, "/t", "REG_SZ", "/d", runCmd, "/f")
+	setDetachedDaemonCmd(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return 0, ""
+		return fmt.Errorf("reg add: %s: %w", strings.TrimSpace(string(out)), err)
 	}
-	fields := strings.Fields(string(raw))
-	if len(fields) == 0 {
-		return 0, ""
+	return nil
+}
+
+func removeUserRunRegistry() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "reg.exe", "delete", winRunRegistryKey, "/v", winScheduledTaskName, "/f")
+	setDetachedDaemonCmd(cmd)
+	_ = cmd.Run()
+}
+
+func isWindowsDaemonLockHeld(dir string) bool {
+	lockPath := filepath.Join(dir, "run", "daemon.lock")
+	lf, err := os.OpenFile(lockPath, os.O_RDWR, 0600)
+	if err != nil {
+		return false
 	}
-	pid, _ := strconv.Atoi(fields[0])
-	mode := "serve"
-	if len(fields) >= 2 {
-		mode = fields[1]
+	defer lf.Close()
+	if engine.TryLockFile(lf) == nil {
+		_ = engine.UnlockFile(lf)
+		return false
 	}
-	return pid, mode
+	return true
+}
+
+// readDaemonLockPID reads daemon.info first because Windows LockFileEx places a
+// mandatory byte-range lock on byte 0 of daemon.lock, causing os.ReadFile on
+// daemon.lock to fail with ERROR_LOCK_VIOLATION while the daemon is running.
+func readDaemonLockPID(dir string) (int, string) {
+	for _, name := range []string{"daemon.info", "daemon.lock"} {
+		raw, err := os.ReadFile(filepath.Join(dir, "run", name))
+		if err != nil {
+			continue
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) == 0 {
+			continue
+		}
+		pid, _ := strconv.Atoi(fields[0])
+		mode := "serve"
+		if len(fields) >= 2 {
+			mode = fields[1]
+		}
+		if pid > 0 {
+			return pid, mode
+		}
+	}
+	return 0, ""
+}
+
+func isMagtermProcessPID(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "tasklist.exe", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH")
+	setDetachedDaemonCmd(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(string(out)))
+	return strings.HasPrefix(low, `"magterm`)
 }
 
 func stopWindowsDaemon() {
 	dir := engine.DefaultDir()
+	lockHeld := isWindowsDaemonLockHeld(dir)
+	pctx, pcancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	httpAlive := healthzOK(pctx, defaultURL, "")
+	pcancel()
+	if !lockHeld && !httpAlive {
+		return
+	}
 	pid, _ := readDaemonLockPID(dir)
-	if pid > 0 && pid != os.Getpid() {
+	if pid > 0 && pid != os.Getpid() && isMagtermProcessPID(pid) {
 		if p, fErr := os.FindProcess(pid); fErr == nil {
 			_ = p.Kill()
 		}
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	lockPath := filepath.Join(dir, "run", "daemon.lock")
+	deadline := time.Now().Add(2500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 		alive := healthzOK(ctx, defaultURL, "")
 		cancel()
-		lockFree := false
-		if lf, err := os.OpenFile(lockPath, os.O_RDWR, 0600); err == nil {
-			if engine.TryLockFile(lf) == nil {
-				engine.UnlockFile(lf)
-				lockFree = true
-			}
-			_ = lf.Close()
-		} else {
-			lockFree = true
-		}
-		if !alive && lockFree {
+		if !alive && !isWindowsDaemonLockHeld(dir) {
 			break
 		}
 		time.Sleep(80 * time.Millisecond)
@@ -108,8 +164,11 @@ func startWindowsBackgroundMode(ctx context.Context, exeOverride, mode string) e
 		}
 	}
 	dir := engine.DefaultDir()
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "run"), 0700); err != nil {
 		return err
+	}
+	if !isWindowsDaemonLockHeld(dir) {
+		_ = os.Remove(filepath.Join(dir, "run", "daemon.info"))
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "service.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
@@ -127,8 +186,9 @@ func startWindowsBackgroundMode(ctx context.Context, exeOverride, mode string) e
 	startedPID := cmd.Process.Pid
 	_ = cmd.Process.Release()
 	if mode == "agent" {
-		for range 30 {
-			if lockPID, lockMode := readDaemonLockPID(dir); lockPID == startedPID && lockMode == "agent" {
+		for range 80 {
+			lockPID, lockMode := readDaemonLockPID(dir)
+			if lockPID == startedPID && lockMode == "agent" && isWindowsDaemonLockHeld(dir) {
 				return nil
 			}
 			select {
@@ -139,7 +199,7 @@ func startWindowsBackgroundMode(ctx context.Context, exeOverride, mode string) e
 		}
 		return errors.New("Windows 执行终端代理未在预期时间内就绪，请检查 service.log")
 	}
-	for range 40 {
+	for range 60 {
 		if healthzOK(ctx, defaultURL, "") {
 			return nil
 		}
@@ -167,16 +227,22 @@ func installJoinedServiceMode(mode string) error {
 		exe = resolved
 	}
 	runCmd := fmt.Sprintf(`"%s" %s`, exe, mode)
-	if err := schtasks("/Create", "/F", "/TN", winScheduledTaskName, "/SC", "ONLOGON", "/TR", runCmd); err != nil {
-		// Non-fatal fallback if GPO blocks schtasks: still start background daemon immediately.
-		fmt.Fprintf(os.Stderr, "提示：注册计划任务未成功（%v），已改为启动当前登录会话后台进程\n", err)
+	backend := ""
+	if err := schtasks("/Create", "/F", "/TN", winScheduledTaskName, "/SC", "ONLOGON", "/TR", runCmd); err == nil {
+		backend = "task"
+		removeUserRunRegistry()
+	} else if rErr := registerUserRunRegistry(runCmd); rErr == nil {
+		backend = "registry"
 	} else {
+		fmt.Fprintf(os.Stderr, "提示：注册开机自启未成功（%v），已直接启动当前会话后台进程\n", rErr)
+	}
+	if backend != "" {
 		marker := filepath.Join(engine.DefaultDir(), "run", "windows-task.owned")
 		_ = os.MkdirAll(filepath.Dir(marker), 0700)
-		_ = os.WriteFile(marker, []byte(exe+"\n"+mode+"\n"), 0600)
+		_ = os.WriteFile(marker, []byte(exe+"\n"+mode+"\n"+backend+"\n"), 0600)
 	}
 	stopWindowsDaemon()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := startWindowsBackgroundMode(ctx, exe, mode); err != nil {
 		return err
@@ -198,8 +264,24 @@ func runUninstall(args []string) error {
 
 func uninstall() error {
 	marker := filepath.Join(engine.DefaultDir(), "run", "windows-task.owned")
+	raw, mErr := os.ReadFile(marker)
 	_ = os.Remove(marker)
-	_ = schtasks("/Delete", "/F", "/TN", winScheduledTaskName)
+	backend := ""
+	if mErr == nil {
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) >= 3 {
+			backend = strings.TrimSpace(lines[2])
+		}
+	}
+	switch backend {
+	case "task":
+		_ = schtasks("/Delete", "/F", "/TN", winScheduledTaskName)
+	case "registry":
+		removeUserRunRegistry()
+	default:
+		_ = schtasks("/Delete", "/F", "/TN", winScheduledTaskName)
+		removeUserRunRegistry()
+	}
 	stopWindowsDaemon()
 	fmt.Println("已停止并移除 Magterm Windows 后台服务")
 	return nil
@@ -207,7 +289,7 @@ func uninstall() error {
 
 func reload() error {
 	stopWindowsDaemon()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return startWindowsBackgroundDaemon(ctx, "")
 }

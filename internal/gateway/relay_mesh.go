@@ -320,7 +320,7 @@ func RunJoinedRelayAgentWithMode(ctx context.Context, store *engine.Store, agent
 }
 
 func buildInstallAndJoinCmd(encodedBundle string) string {
-	return `set -eu; if command -v magterm >/dev/null 2>&1; then magterm join --autostart ` + encodedBundle + `; else OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; curl -fsSL "https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz"; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name magterm | head -n 1)" "$HOME/.local/bin/magterm"; chmod 0755 "$HOME/.local/bin/magterm"; "$HOME/.local/bin/magterm" join --autostart ` + encodedBundle + `; fi`
+	return `set -eu; B='` + encodedBundle + `'; if command -v magterm >/dev/null 2>&1; then magterm join --autostart "$B"; else OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; curl -fsSL "https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz"; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name magterm | head -n 1)" "$HOME/.local/bin/magterm"; chmod 0755 "$HOME/.local/bin/magterm"; "$HOME/.local/bin/magterm" join --autostart "$B"; fi`
 }
 
 func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, defaultCwd string) (map[string]any, error) {
