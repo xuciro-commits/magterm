@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import net from "node:net";
+import { verifyActivityStability } from "./activity-stability.mjs";
 
 const req = createRequire(process.env.MAGTERM_PLAYWRIGHT || import.meta.url);
 const { chromium } = (() => { try { return req("@playwright/test"); } catch { return req("playwright"); } })();
@@ -250,6 +251,7 @@ try {
   await activityCard.locator(".rt-call-select").selectOption({label:await activityCard.locator(".rt-call-select option").last().textContent()});
   await activityCard.locator(".rt-payload").filter({hasText:activityID}).waitFor();
   console.log("✔ Execution timeline real browser: one Job card, exec/io trace, request/response, separate stdout/stderr, completed state");
+  await verifyActivityStability(page,call,activityCard,activityID);
 
   assert.deepEqual(errors, [], "unexpected browser JS errors: " + errors.join("; "));
   console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, nearby pairing controls, 0 JS errors)");
