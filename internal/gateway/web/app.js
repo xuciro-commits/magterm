@@ -4498,6 +4498,10 @@ if ($("collab-reply-chip")) {
 }
 
 function collabStateInfo(w) {
+  if (w.wake_pending) return { dot:"remote",tagCls:"",text:"待人工激活" };
+  if (w.reception_state === "inflight_opportunity" && !w.executing) return {dot:"online",tagCls:"active",text:"工具调用中"};
+  if (w.reception_state === "dormant_queued" && !w.executing && (w.queued_count || w.pending_ack_count)) return {dot:"remote",tagCls:"",text:"待激活"};
+
   if (w.state === "running") return { dot: "online", tagCls: "running", text: w.active_waiter ? "执行中 · 监听中" : "执行中" };
   if (w.state === "listening") return { dot: "online", tagCls: "active", text: "监听中" };
   if (w.state === "active") return { dot: "online", tagCls: "active", text: "近期活跃" };
@@ -4533,11 +4537,11 @@ function renderCollabBoard() {
     return;
   }
   card.hidden = false;
-  const onlineCount = workers.filter(w => w.state !== "offline").length;
-  const prunableCount = workers.filter(w => w.state === "offline" || w.state === "idle").length;
+  const onlineCount = workers.filter(w => w.active_waiter || w.inflight > 0).length;
+  const prunableCount = workers.filter(w => !w.wake_pending && !w.queued_count && !w.pending_ack_count && !w.inflight && (w.state === "offline" || w.state === "idle")).length;
   if (sum) {
     if (workers.length) {
-      sum.textContent = onlineCount + " 个近期可见会话" + (workers.length > onlineCount ? (" · " + (workers.length - onlineCount) + " 个离线") : "");
+      sum.textContent = workers.length + " 个会话 · " + onlineCount + " 个可接收通道";
     } else {
       sum.textContent = "暂未检测到会话工牌 · 可提前留口信";
     }
@@ -4610,10 +4614,27 @@ function renderCollabBoard() {
         await refreshCollabBoard();
       } catch (e) { showError(e); }
     };
-    acts.append(aliasBtn, pickBtn, disBtn);
+    acts.append(aliasBtn, pickBtn);
+    const bindBtn = node("button",w.locator_verified ? "定位" : "绑定", "quiet");
+    bindBtn.type="button";
+    bindBtn.onclick=async()=>{
+      const value=prompt("确认此工牌的真实会话定位符（ChatGPT 对话 URL 或 Gemini sidebar.conversation.c_...）",w.host_locator||"");
+      if(value===null||!value.trim())return;
+      const locator=value.trim(), kind=locator.startsWith("https://chatgpt.com/c/")?"chatgpt-web":"gemini-macos";
+      try {await api("/collab/workers/"+encodeURIComponent(w.id)+"/locator","PUT",{host_kind:kind,host_locator:locator});await refreshCollabBoard();}catch(e){showError(e);}
+    };
+    acts.append(bindBtn);
+    if(w.locator_verified && w.host_kind==="chatgpt-web" && /^https:\/\/chatgpt\.com\/c\/[0-9a-f-]{36}$/i.test(w.host_locator||"")){
+      const openBtn=node("button","打开对话","quiet");openBtn.type="button";
+      openBtn.onclick=()=>window.open(w.host_locator,"_blank","noopener,noreferrer");
+      acts.append(openBtn);
+    }
+    acts.append(disBtn);
     top.append(titleWrap, acts);
 
     const metaParts = [friendlyNodeName(w.node || "local"), collabIdentityTag(w), w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知"];
+    if (w.host_kind) metaParts.push(w.host_kind + (w.locator_verified ? " 已确认" : " 待确认"));
+    if (w.reception_state==="dormant_queued") metaParts.push("暂无即时接收通道");
     if (w.last_seen_at) metaParts.push("最后调用 " + new Date(w.last_seen_at).toLocaleTimeString());
     if (w.cwd) metaParts.push(w.cwd);
     if (w.last_command) metaParts.push("$ " + w.last_command);
@@ -4654,6 +4675,14 @@ function renderCollabBoard() {
         $("collab-send-body")?.focus();
       };
       right.append(rBtn);
+    }
+    if(m.to_worker && (m.state==="queued" || m.state==="inflight" || m.state==="delivered"&&m.ack_required)){
+      const wakeBtn=node("button","请求激活","quiet");wakeBtn.type="button";
+      wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(r.wake?.state==="manual_notified"?"已登记待人工激活":"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
+      right.append(wakeBtn);
+      const copyWake=node("button","复制续接语","quiet");copyWake.type="button";
+      copyWake.onclick=()=>navigator.clipboard.writeText("请调用 collab/inbox 查收 "+m.id).then(()=>toast("已复制续接语")).catch(showError);
+      right.append(copyWake);
     }
     const stMeta = collabMsgStateInfo(m);
     const pill = node("span", stMeta.text, "tag " + stMeta.cls);
@@ -4703,7 +4732,7 @@ if ($("collab-send-form")) {
       inp.value = "";
       setCollabReplyTo("", "");
       const d = r.delivery_state;
-      toast(d === "woke_waiter" ? "已即时唤醒目标会话并送达口信！" : (d === "queued_active" ? "已放入该会话信箱，下一条命令返回首行自动带上" : "口信已存入该会话专属信箱，下次调用立即送达"));
+      toast(d === "woke_waiter" ? "已通知等待通道，等待确认" : (d === "inflight_opportunity" ? "消息已入队，有在途接收机会" : "消息已入队，暂无即时接收通道"));
       await refreshCollabBoard();
     } catch (err) { showError(err); } finally { btn.disabled = false; }
   };

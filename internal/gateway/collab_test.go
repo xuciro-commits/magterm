@@ -620,7 +620,7 @@ func TestC09_PeerLoopBreakerAndOwnerReset(t *testing.T) {
 	pA := engine.Principal{Name: "agent-a", Workspace: "main", Grants: engine.DefaultClientGrants()}
 	pB := engine.Principal{Name: "agent-b", Workspace: "main", Grants: engine.DefaultClientGrants()}
 
-	// 8 consecutive peer hops succeed
+	// The configured idle-hop budget succeeds without new execution evidence
 	for i := 1; i <= engine.CollabMaxPeerHops; i++ {
 		sender, target := pA, "agent-b"
 		if i%2 == 0 {
@@ -639,7 +639,7 @@ func TestC09_PeerLoopBreakerAndOwnerReset(t *testing.T) {
 		}
 	}
 
-	// 9th consecutive peer hop MUST be blocked by loop breaker!
+	// The next idle hop MUST be blocked by the loop breaker!
 	if _, _, err := st.SendCollabMessage(pA, "", engine.CollabSendSpec{
 		To:   "agent-b",
 		Kind: "reply",

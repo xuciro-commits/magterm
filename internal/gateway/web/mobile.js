@@ -471,6 +471,9 @@ $("push-test-btn").onclick = async () => {
 };
 
 function workerStateText(w) {
+  if(w.wake_pending)return "○ 待人工激活";
+  if(w.reception_state==="inflight_opportunity"&&!w.executing)return "● 工具调用中";
+  if(w.reception_state==="dormant_queued"&&!w.executing&&(w.queued_count||w.pending_ack_count))return "○ 待激活";
   if (w.state === "running") return w.active_waiter ? "● 执行中 · 监听中" : "● 执行中";
   if (w.state === "listening") return "● 监听中";
   if (w.state === "active") return "● 近期活跃";
@@ -481,8 +484,8 @@ function workerStateText(w) {
 function renderCollab(workers, messages) {
   const badge = $("collab-badge"), wBox = $("collab-workers"), sel = $("collab-target"), recBox = $("collab-recent");
   if (!badge || !wBox || !sel) return;
-  const onlineCnt = workers.filter(w => w.state !== "offline").length;
-  badge.textContent = onlineCnt ? (onlineCnt + " 在岗") : (workers.length ? (workers.length + " 会话") : "待命");
+  const onlineCnt = workers.filter(w => w.active_waiter || w.inflight>0).length;
+  badge.textContent = workers.length ? (workers.length + " 会话 · " + onlineCnt + " 可接收") : "待命";
 
   const prevTarget = sel.value || "*";
   if (document.activeElement !== sel) {
@@ -521,6 +524,8 @@ function renderCollab(workers, messages) {
     sub.className = "worker-pill-sub";
     const idLabel = w.identity_kind === "native" ? "原生会话" : (w.handle_confirmed ? "会话票据" : "连接级");
     const parts = [w.node === "local" ? "家里电脑" : w.node, idLabel];
+    if(w.reception_state==="dormant_queued") parts.push("暂无即时接收通道");
+    if(w.host_kind) parts.push(w.host_kind+(w.locator_verified?" 已确认":" 待确认"));
     if (w.cwd) parts.push(w.cwd.split("/").slice(-2).join("/"));
     if (w.last_command) parts.push(w.last_command);
     sub.textContent = parts.filter(Boolean).join(" · ");
@@ -571,7 +576,7 @@ if ($("collab-form")) {
       const r = await mapi("/collab/send", "POST", { to, kind: "steer", body });
       inp.value = "";
       const d = r.delivery_state;
-      toast(d === "woke_waiter" ? "已即时唤醒 AI 并送达口信！" : (d === "queued_active" ? "已放入该会话信箱，下一条命令首行送达" : "口信已存入该会话信箱，下次调用时送达"));
+      toast(d === "woke_waiter" ? "已通知等待通道，等待确认" : (d === "inflight_opportunity" ? "已入队，有在途接收机会" : "已入队，暂无即时接收通道"));
       await refreshStatus();
     } catch (err) {
       toast(err.message);

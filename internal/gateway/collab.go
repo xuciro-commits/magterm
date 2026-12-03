@@ -24,7 +24,7 @@ const collabSessionInstructions = `Session Identity & Multi-Agent Collaboration:
 1. Own Identity Continuity: Every conversation has a unique worker badge (<client>#<n>). When a tool status line includes handle=ch_..., pass handle="ch_..." in subsequent exec/session/io calls within THIS chat conversation so your identity and mailbox stay stable across MCP reconnects; omit handle on the first call of a brand-new conversation.
 2. Peer & Owner Messaging (no extra MCP tools needed):
    -Piggyback mail arrives above the status line as [magterm.mail id=cm_...]. Reply inline on your next command via reply_to="cm_...", reply_body="..." on exec/session/io, OR call exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}).
-   -Proactive ops: exec(capability="collab", operation="board"|"checkin"|"send"|"reply"|"ack"|"inbox"|"wait", arguments={...}). From is strictly derived by the gateway (never specify from); to accepts an exact worker ("chatgpt#1"), unambiguous client ("chatgpt"), "owner", "*", or "cwd:/path".
+   -Proactive ops: exec(capability="collab", operation="board"|"checkin"|"send"|"reply"|"ack"|"inbox"|"wait"|"wake", arguments={...}). From is strictly derived by the gateway (never specify from); to accepts an exact worker ("chatgpt#1"), unambiguous client ("chatgpt"), "owner", "*", or "cwd:/path".
    -Listening Lifecycle: While working, keep one bounded collab/wait outstanding when your host supports independent parallel results. Renew on receive/timeout; on failure use normal calls as fallback. Acknowledge received message IDs with collab/ack, ack_ids on the next ordinary tool call, or reply_to. Do not start an infinite blocking loop on hosts that wait for a whole tool batch. On finishing, stop renewal and checkin(listen=false) if needed. Messages remain queued when no call is active.`
 
 const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra MCP tools needed):
@@ -35,7 +35,8 @@ const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra M
 - exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}) -> quote-reply to original sender & auto-link thread (or pass reply_to + reply_body directly on exec/session/io)
 - exec(capability="collab", operation="ack", arguments={"message_ids":["cm_..."]}) -> explicitly acknowledge received IDs; reply_to also acknowledges
 - exec(capability="collab", operation="inbox") -> claim pending messages explicitly
-- exec(capability="collab", operation="wait", yield_ms=20000) -> stand by in listening state (~20s tail window); returns state=received immediately on mail, or state=timeout (exiting listening) when window ends; messages arriving after your turn ends remain queued`
+- exec(capability="collab", operation="wake", arguments={"worker":"chatgpt#1","message_id":"cm_..."}) -> request delivery of an existing pending message; owner notification if no verified host adapter is installed
+- exec(capability="collab", operation="wait", yield_ms=12000) -> stand by in listening state (12s default tail window); returns state=received immediately on mail, or state=timeout (exiting listening) when window ends; messages arriving after your turn ends remain queued`
 
 func extractRequestCallMeta(req *mcp.CallToolRequest) map[string]any {
 	if req == nil {
@@ -467,6 +468,14 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if err != nil {
 			return ToolReply{}, err
 		}
+		if kind, _ := args["host_kind"].(string); kind != "" {
+			locator, _ := args["host_locator"].(string)
+			l, e := s.SetCollabLocator(p, w.ID, kind, locator, false)
+			if e != nil {
+				return ToolReply{}, e
+			}
+			w.HostKind, w.HostLocator, w.LocatorVerified = l.Kind, l.Locator, l.Verified
+		}
 		if want, ok := args["listen"].(bool); ok {
 			s.SetCollabListenIntent(w.ID, want)
 		}
@@ -508,7 +517,10 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				Tool:           "collab/board",
 			})
 		}
-		includeIdle, _ := args["include_idle"].(bool)
+		includeIdle := true
+		if v, ok := args["include_idle"].(bool); ok {
+			includeIdle = v
+		}
 		limit := toInt(args["limit"])
 		if limit <= 0 {
 			limit = 10
@@ -601,8 +613,10 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			note = "回复已实时呈现在主人的管理面板与随身手机端。"
 		case "woke_waiter":
 			note = "已实时唤醒对方等待通道，口信正在送达。"
-		case "queued_active":
-			note = "对方近期在线活跃，口信将在其下一条工具返回首行捎带送达。"
+		case "inflight_opportunity":
+			note = "对方有在途文本工具调用，存在捎带机会；尚未确认送达。"
+		case "dormant_queued":
+			note = "当前没有已知即时接收通道，消息已持久保存；必要时可调用 wake 请求激活。"
 		default:
 			note = "对方当前未在执行命令或挂起监听，口信已存入该会话专属信箱，将在其下次调用时送达。"
 		}
@@ -620,7 +634,29 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			Structured: map[string]any{
 				"message":        msg,
 				"delivery_state": dState,
+				"idle_hop":       msg.Hop,
 			},
+		}
+		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
+		return rep, nil
+
+	case "wake":
+		var self engine.CollabWorker
+		if !p.Admin && !p.Delegated {
+			self = s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, Tool: "collab/wake"})
+		}
+		target, _ := args["worker"].(string)
+		message, _ := args["message_id"].(string)
+		result, e := s.RequestCollabWake(p, self.ID, strings.TrimSpace(target), strings.TrimSpace(message))
+		if e != nil {
+			return ToolReply{}, e
+		}
+		if result.New {
+			RecordMobileNotice(s.Dir, "collab_wake", "会话待激活", result.Worker+" 有待领取消息 "+result.MessageID, "")
+		}
+		rep := ToolReply{Text: fmt.Sprintf("state=%s worker=%s message_id=%s new_request=%t", result.State, result.Worker, result.MessageID, result.New), Structured: map[string]any{"wake": result}}
+		if result.State == "manual_notified" {
+			rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主。请主人打开已绑定的原会话并续接。"
 		}
 		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
 		return rep, nil
@@ -716,7 +752,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			return mkWaitReply("received", claimed, banner, ""), nil
 		}
 
-		defaultWait := MaxMCPYieldMs
+		defaultWait := min(12000, MaxMCPYieldMs)
 		if ts := toInt(args["timeout_s"]); ts > 0 {
 			defaultWait = min(ts*1000, MaxMCPYieldMs)
 		}
@@ -762,7 +798,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 
 	default:
-		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，支持 checkin、board、send、reply、ack、inbox、wait", op), engine.EffectNone)
+		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，支持 checkin、board、send、reply、ack、inbox、wait、wake", op), engine.EffectNone)
 	}
 }
 
@@ -814,7 +850,7 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 	}
 
 	mux.HandleFunc("GET /api/v1/collab/board", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
-		includeIdle := r.URL.Query().Get("include_idle") == "1"
+		includeIdle := r.URL.Query().Get("include_idle") != "0"
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		if limit <= 0 {
 			limit = 20
@@ -867,6 +903,34 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 		respond(w, map[string]any{"worker": worker}, err)
 	}))
 
+	mux.HandleFunc("PUT /api/v1/collab/workers/{id}/locator", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var req struct {
+			Kind    string `json:"host_kind"`
+			Locator string `json:"host_locator"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		l, err := s.Store.SetCollabLocator(p, r.PathValue("id"), req.Kind, req.Locator, true)
+		respond(w, map[string]any{"locator": l}, err)
+	}))
+	mux.HandleFunc("POST /api/v1/collab/wake", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var req struct {
+			Worker  string `json:"worker"`
+			Message string `json:"message_id"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		result, err := s.Store.RequestCollabWake(p, "", req.Worker, req.Message)
+		if err == nil && result.New {
+			RecordMobileNotice(s.Store.Dir, "collab_wake", "会话待激活", result.Worker+" 有待领取消息 "+result.MessageID, "")
+		}
+		respond(w, map[string]any{"wake": result}, err)
+	}))
+
 	mux.HandleFunc("DELETE /api/v1/collab/workers/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		err := s.Store.DismissWorker(r.PathValue("id"))
 		respond(w, map[string]bool{"ok": err == nil}, err)
@@ -890,4 +954,36 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 		err := s.Store.ResetCollabState()
 		respond(w, map[string]bool{"ok": err == nil}, err)
 	}))
+}
+
+// Count new execution evidence only after a successful dispatch. The engine
+// verifies the actual job binding and deduplicates terminal/cursor evidence.
+func recordCollabExecutionProgress(s *engine.Store, p engine.Principal, w engine.CollabWorker, tool string, raw json.RawMessage, rep ToolReply) {
+	if w.ID == "" || rep.IsError || (tool != "exec" && tool != "session" && tool != "io") {
+		return
+	}
+	var a struct {
+		Capability string `json:"capability"`
+		Action     string `json:"action"`
+		Command    string `json:"command"`
+	}
+	if json.Unmarshal(raw, &a) != nil || a.Capability != "" {
+		return
+	}
+	if tool == "session" && (a.Action == "list" || a.Action == "resize" || a.Action == "close" || a.Command == "") {
+		return
+	}
+	id := traceReplyHandle(tool, raw, rep)
+	if id == "" {
+		return
+	}
+	state, _ := traceReplyOutcome(tool, rep)
+	cursor := int64(0)
+	for _, f := range strings.Fields(statusHeaderLine(rep.Text)) {
+		k, v, ok := strings.Cut(f, "=")
+		if ok && k == "next_cursor" {
+			cursor, _ = strconv.ParseInt(v, 10, 64)
+		}
+	}
+	s.RecordCollabProgress(p, w.ID, id, cursor, state == "succeeded")
 }

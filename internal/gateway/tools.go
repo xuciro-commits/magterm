@@ -293,6 +293,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		var collabWorker engine.CollabWorker
 		var collabAllowPiggyback, collabIncludeRadar bool
 		var collabReplyBanner string
+		finishCollabInvocation := func() {}
 		if traceID != 0 {
 			defer func() {
 				// Record only authorized routes, and preserve explicit local bindings.
@@ -323,8 +324,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}()
 		}
 		callerCtx := ctx
+		defer func() { finishCollabInvocation() }()
 		defer func() {
 			if retErr == nil {
+				recordCollabExecutionProgress(s, p, collabWorker, name, raw, reply)
 				applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply)
 			}
 		}()
@@ -335,6 +338,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, collabPrepErr = prepareDispatchCollab(ctx, s, p, node, name, raw)
 		if collabPrepErr != nil {
 			return ToolReply{}, collabPrepErr
+		}
+		if collabAllowPiggyback {
+			finishCollabInvocation = s.BeginCollabInvocation(collabWorker.ID)
 		}
 		var finishInFlight func()
 		ctx, finishInFlight = RegisterInFlightDispatch(ctx, s)
@@ -1007,7 +1013,7 @@ func NewMCPWithWall(d Dispatch, opts *mcp.ServerOptions, wallSignboard string) *
 	copyOpts.Capabilities.Tools = &mcp.ToolCapabilities{ListChanged: true}
 	copyOpts.Capabilities.AddExtension(SkillsExtensionID, map[string]any{})
 	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, &copyOpts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)执行原生 Shell(command)、程序(argv)或内置/共享能力(capability=collab|human|glass|cua-driver|mcp-<id>)。若返回首行含 handle=ch_...，同会话后续调用原样传入 handle 保持工牌稳定；收到 [magterm.mail] 可带 reply_to+reply_body 顺风回复或调 capability=collab(board|checkin|send|reply|inbox|wait)。默认 15s 自动让出返回 job 与 next_cursor 供 io 续读。", false, false)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)执行原生 Shell(command)、程序(argv)或内置/共享能力(capability=collab|human|glass|cua-driver|mcp-<id>)。若返回首行含 handle=ch_...，同会话后续调用原样传入 handle 保持工牌稳定；收到 [magterm.mail] 可带 reply_to+reply_body 顺风回复或调 capability=collab(board|checkin|send|reply|ack|inbox|wait|wake)。默认 15s 自动让出返回 job 与 next_cursor 供 io 续读。", false, false)
 	addPrimitive[SessionArgs](s, d, "session", "管理本机或远端节点的持久化交互式 PTY 会话(open / exec / resize / list / close)，支持传 handle 保持会话工牌与 reply_to+reply_body 顺风回复，默认 15s 自动让出。", false, false)
 	addPrimitive[IOArgs](s, d, "io", "按 cursor 续读任务或会话输出、写入 stdin/EOF、发送信号，支持传 handle 保持会话工牌与 reply_to+reply_body 顺风回复。", false, false)
 	addPrimitive[JobsArgs](s, d, "jobs", "列出活跃或近期的任务与持久会话状态。", true, false)
