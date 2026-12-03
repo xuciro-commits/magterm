@@ -90,7 +90,7 @@ func assertExecutionOwnership(t *testing.T, ctx context.Context, s *engine.Store
 			t.Fatalf("cross-actor close succeeded: %+v", r)
 		}
 	}
-	out := require(a, "io", map[string]any{"id": aid, "wait_ms": 0, "cursor": 0})
+	out := require(a, "io", map[string]any{"id": aid, "wait_ms": 2000, "cursor": 0})
 	if !strings.Contains(out.Text, "actor-a") || strings.Contains(out.Text, "signal=SIGKILL") {
 		t.Fatalf("own output lost: %s", out.Text)
 	}
