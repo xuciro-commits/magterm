@@ -253,6 +253,35 @@ try {
   console.log("✔ Execution timeline real browser: one Job card, exec/io trace, request/response, separate stdout/stderr, completed state");
   await verifyActivityStability(page,call,activityCard,activityID);
 
+  await page.locator('.nav[data-panel="gateway"]').click();
+  await page.locator('#mobile-qr-ready:not([hidden])').waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector("#mobile-qr-box img");
+    return Boolean(img && img.complete && img.naturalWidth > 0);
+  });
+  assert.match(await page.locator("#mobile-pin-code").textContent(), /^\d{3} \d{3}$/);
+  const mobStatus = await (await fetch(`${base}/api/v1/mobile-remote`, { headers: { Authorization: `Bearer ${admin}` } })).json();
+  assert.ok(mobStatus.pair_url && mobStatus.pair_url.includes("?p=mp_"), "expected live mobile pair_url");
+  const mobCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
+    ignoreHTTPSErrors: true,
+  });
+  const mobPage = await mobCtx.newPage();
+  mobPage.on("pageerror", e => errors.push("mobile: " + e.message));
+  await mobPage.goto(mobStatus.pair_url);
+  await mobPage.locator('#app-view:not([hidden])').waitFor({ timeout: 8000 });
+  await mobPage.locator(".bar.cpu").first().waitFor({ timeout: 8000 });
+  assert.equal(await mobPage.locator("#ios-a2hs-card").isVisible(), true, "iPhone Safari should display Add-to-Home-Screen guide");
+  await page.locator("#web-push-badge", { hasText: "已绑定 1 台手机/iPad" }).waitFor({ timeout: 5000 });
+  if (process.env.MAGTERM_SCREENSHOT_DIR) {
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: `${process.env.MAGTERM_SCREENSHOT_DIR}/magterm-desktop-qr.png` });
+    await mobPage.screenshot({ path: `${process.env.MAGTERM_SCREENSHOT_DIR}/magterm-iphone-pwa.png`, fullPage: true });
+  }
+  await mobCtx.close();
+  console.log("✔ Mobile Remote real browser: QR SVG rendered, iPhone TLS tokenless pairing succeeded, desktop SSE updated");
+
   assert.deepEqual(errors, [], "unexpected browser JS errors: " + errors.join("; "));
   console.log("✔ browser UI smoke passed (5-step wizard, #pk_ embedded relay, no-SSH polymorphic invite, topology tree, nearby pairing controls, 0 JS errors)");
 } finally {

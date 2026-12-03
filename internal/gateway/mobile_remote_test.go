@@ -1,0 +1,326 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"magterm/internal/engine"
+	"magterm/internal/relay"
+)
+
+func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
+	// 1. Start a real blind Relay Hub (simulating https://mcp.msru.cn)
+	hub := relay.NewHub()
+	relaySrv := httptest.NewServer(hub.HTTPHandler("1.2.3-test"))
+	defer relaySrv.Close()
+
+	// 2. Start local Gateway Store + EmbeddedRelay + MCPIngressManager (with 0 remote MCP clients!)
+	dir := t.TempDir()
+	store, err := engine.Open(dir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.SetRelayAddress(relaySrv.URL); err != nil {
+		t.Fatalf("set relay address: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	emb := NewEmbeddedRelay(dir)
+	defer emb.Close()
+	mgr := NewMCPIngressManager(store, "http://127.0.0.1:18780", 18781, emb)
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	adminTok, _ := store.AdminToken()
+	gwSrv := Server{
+		Store:         store,
+		AdminToken:    adminTok,
+		BaseURL:       "http://127.0.0.1:18780",
+		EmbeddedRelay: emb,
+		MCPIngress:    mgr,
+	}
+	adminHTTP := httptest.NewServer(gwSrv.Handler())
+	defer adminHTTP.Close()
+	// Wait up to 3s for outbound tunnel to come online (even with 0 remote MCP clients!)
+	var adminStatus map[string]any
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest("GET", adminHTTP.URL+"/api/v1/mobile-remote", nil)
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = json.NewDecoder(resp.Body).Decode(&adminStatus)
+			_ = resp.Body.Close()
+			if ok, _ := adminStatus["online"].(bool); ok {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if ok, _ := adminStatus["online"].(bool); !ok {
+		t.Fatalf("expected outbound mobile relay tunnel online with 0 MCP clients, got: %+v", adminStatus)
+	}
+
+	pairURL, _ := adminStatus["pair_url"].(string)
+	baseURL, _ := adminStatus["base_url"].(string)
+	pinCode, _ := adminStatus["pin_code"].(string)
+	qrSVG, _ := adminStatus["qr_svg"].(string)
+	if !strings.HasPrefix(pairURL, relaySrv.URL+"/m/in_") || !strings.Contains(pairURL, "?p=mp_") {
+		t.Fatalf("unexpected pair_url: %q", pairURL)
+	}
+	if len(pinCode) != 6 || !strings.Contains(qrSVG, "<svg") {
+		t.Fatalf("expected 6-digit pin and SVG QR, got pin=%q svgLen=%d", pinCode, len(qrSVG))
+	}
+
+	u, err := url.Parse(pairURL)
+	if err != nil {
+		t.Fatalf("parse pair_url: %v", err)
+	}
+	pairSecret := u.Query().Get("p")
+
+	// 3. Verify /m/{ingress} without trailing slash preserves ?p=... on 302 redirect
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	noSlashURL := strings.TrimSuffix(baseURL, "/") + "?p=" + pairSecret
+	redirResp, err := noRedirectClient.Get(noSlashURL)
+	if err != nil {
+		t.Fatalf("GET no-slash URL: %v", err)
+	}
+	_ = redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusFound || !strings.HasSuffix(redirResp.Header.Get("Location"), "/?p="+pairSecret) {
+		t.Fatalf("expected 302 preserving query, got %d Location=%q", redirResp.StatusCode, redirResp.Header.Get("Location"))
+	}
+
+	// 4. Verify PWA static assets over public relay (/m/{ingress}/, mobile.js, sw.js, icon-192.png)
+	for _, subPath := range []string{"", "mobile.js", "sw.js", "icon-192.png"} {
+		r, err := http.Get(baseURL + subPath)
+		if err != nil {
+			t.Fatalf("GET %s: %v", subPath, err)
+		}
+		_, _ = io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if r.StatusCode != 200 {
+			t.Fatalf("expected 200 for %q over relay, got %d", subPath, r.StatusCode)
+		}
+		if subPath == "sw.js" && r.Header.Get("Service-Worker-Allowed") != "./" {
+			t.Fatalf("expected Service-Worker-Allowed=./ on sw.js, got %q", r.Header.Get("Service-Worker-Allowed"))
+		}
+	}
+
+	// Counterexample 1: Unauthenticated status request over relay MUST return 401
+	unauthResp, err := http.Get(baseURL + "api/status?lite=1")
+	if err != nil {
+		t.Fatalf("unauth status: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 before pairing, got %d", unauthResp.StatusCode)
+	}
+
+	// 5. Simulated iPhone redeems QR code secret over public relay
+	pairBody, _ := json.Marshal(map[string]string{"code": pairSecret})
+	pairReq, _ := http.NewRequest("POST", baseURL+"api/pair", bytes.NewReader(pairBody))
+	pairReq.Header.Set("Content-Type", "application/json")
+	pairReq.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Version/18.2 Mobile/15E148 Safari/604.1")
+	pairResp, err := http.DefaultClient.Do(pairReq)
+	if err != nil {
+		t.Fatalf("POST api/pair: %v", err)
+	}
+	var pairData struct {
+		Token      string `json:"token"`
+		DeviceID   string `json:"device_id"`
+		Label      string `json:"label"`
+		BootTicket string `json:"boot_ticket"`
+	}
+	_ = json.NewDecoder(pairResp.Body).Decode(&pairData)
+	_ = pairResp.Body.Close()
+	if pairResp.StatusCode != 200 || !strings.HasPrefix(pairData.Token, "mdev_") || pairData.Label != "iPhone" {
+		t.Fatalf("unexpected pair response (%d): %+v", pairResp.StatusCode, pairData)
+	}
+	if !strings.Contains(pairResp.Header.Get("Set-Cookie"), "magterm_mdev=") {
+		t.Fatalf("expected HttpOnly session cookie to survive relay stream, got Set-Cookie=%q", pairResp.Header.Get("Set-Cookie"))
+	}
+
+	// Counterexample 2: Single-use QR code secret CANNOT be replayed a second time!
+	replayResp, err := http.Post(baseURL+"api/pair", "application/json", bytes.NewReader(pairBody))
+	if err != nil {
+		t.Fatalf("replay pair: %v", err)
+	}
+	_ = replayResp.Body.Close()
+	if replayResp.StatusCode == 200 {
+		t.Fatalf("SECURITY FAILURE: single-use QR secret was accepted a second time!")
+	}
+
+	// 6. iOS Home Screen Standalone Partition Transfer:
+	// Safari fetches manifest.webmanifest -> gets ./?b=mboot_... -> Home Screen redeems /api/boot
+	mfReq, _ := http.NewRequest("GET", baseURL+"manifest.webmanifest", nil)
+	mfReq.Header.Set("Authorization", "Bearer "+pairData.Token)
+	mfResp, err := http.DefaultClient.Do(mfReq)
+	if err != nil {
+		t.Fatalf("GET manifest: %v", err)
+	}
+	var mf struct {
+		StartURL string `json:"start_url"`
+	}
+	_ = json.NewDecoder(mfResp.Body).Decode(&mf)
+	_ = mfResp.Body.Close()
+	if !strings.HasPrefix(mf.StartURL, "./?b=mboot_") {
+		t.Fatalf("expected dynamic bootstrap ticket in manifest start_url, got %q", mf.StartURL)
+	}
+	bootCode := strings.TrimPrefix(mf.StartURL, "./?b=")
+
+	bootBody, _ := json.Marshal(map[string]string{"boot": bootCode})
+	bootResp, err := http.Post(baseURL+"api/boot", "application/json", bytes.NewReader(bootBody))
+	if err != nil {
+		t.Fatalf("POST api/boot: %v", err)
+	}
+	var bootData struct {
+		Token    string `json:"token"`
+		DeviceID string `json:"device_id"`
+	}
+	_ = json.NewDecoder(bootResp.Body).Decode(&bootData)
+	_ = bootResp.Body.Close()
+	if bootResp.StatusCode != 200 || bootData.DeviceID != pairData.DeviceID || bootData.Token == pairData.Token {
+		t.Fatalf("expected distinct secondary session token for same device, got (%d) %+v", bootResp.StatusCode, bootData)
+	}
+	// Replaying the single-use boot ticket MUST fail
+	bootReplay, _ := http.Post(baseURL+"api/boot", "application/json", bytes.NewReader(bootBody))
+	_ = bootReplay.Body.Close()
+	if bootReplay.StatusCode == 200 {
+		t.Fatalf("SECURITY FAILURE: single-use mboot_ ticket accepted twice!")
+	}
+
+	// Counterexample 3: Paired mobile token CANNOT call arbitrary shell exec on Gateway or Relay!
+	execBody := bytes.NewBufferString(`{"command":"id"}`)
+	execReq, _ := http.NewRequest("POST", adminHTTP.URL+"/api/v1/tools/exec", execBody)
+	execReq.Header.Set("Authorization", "Bearer "+pairData.Token)
+	execReq.Header.Set("Content-Type", "application/json")
+	execResp, err := http.DefaultClient.Do(execReq)
+	if err != nil {
+		t.Fatalf("exec attempt: %v", err)
+	}
+	_ = execResp.Body.Close()
+	if execResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("SECURITY FAILURE: mobile token was not rejected on /api/v1/tools/exec (got %d)", execResp.StatusCode)
+	}
+
+	// 7. Create a live waiting_for_human SMS ask, pause gate from iPhone, and answer SMS code from Home Screen session!
+	_, askRec, _, err := store.StartHumanAsk(engine.Admin, engine.HumanAskSpec{
+		Node:       "local",
+		Kind:       "ask",
+		Prompt:     "请输入银行登录短信验证码",
+		AllowInput: true,
+		TTLS:       60,
+	})
+	if err != nil {
+		t.Fatalf("create human ask: %v", err)
+	}
+
+	// Pause gate from phone
+	gateReq, _ := http.NewRequest("POST", baseURL+"api/gate", bytes.NewBufferString(`{"op":"pause"}`))
+	gateReq.Header.Set("Authorization", "Bearer "+bootData.Token)
+	gateReq.Header.Set("Content-Type", "application/json")
+	gateResp, err := http.DefaultClient.Do(gateReq)
+	if err != nil {
+		t.Fatalf("POST api/gate: %v", err)
+	}
+	_ = gateResp.Body.Close()
+	if gateResp.StatusCode != 200 || !InspectHumanGate(store).Paused {
+		t.Fatalf("expected gate paused via mobile, got code=%d gate=%+v", gateResp.StatusCode, InspectHumanGate(store))
+	}
+
+	// Answer SMS verification code from phone
+	ansReq, _ := http.NewRequest("POST", baseURL+"api/asks/"+askRec.JobID+"/answer", bytes.NewBufferString(`{"approved":true,"reply":"882910"}`))
+	ansReq.Header.Set("Authorization", "Bearer "+bootData.Token)
+	ansReq.Header.Set("Content-Type", "application/json")
+	ansResp, err := http.DefaultClient.Do(ansReq)
+	if err != nil {
+		t.Fatalf("POST answer: %v", err)
+	}
+	_ = ansResp.Body.Close()
+	if ansResp.StatusCode != 200 {
+		t.Fatalf("expected 200 answering human ask from phone, got %d", ansResp.StatusCode)
+	}
+	gotAsk, err := store.GetHumanAsk(askRec.JobID)
+	if err != nil || !gotAsk.Approved || gotAsk.ReplyText != "882910" {
+		t.Fatalf("expected human ask approved with reply 882910, got %+v err=%v", gotAsk, err)
+	}
+
+	// 8. Master Switch OFF immediately blocks paired phone (403), and Device Revoke invalidates BOTH Safari & Home Screen sessions (401)!
+	offReq, _ := http.NewRequest("PUT", adminHTTP.URL+"/api/v1/mobile-remote", bytes.NewBufferString(`{"enabled":false}`))
+	offReq.Header.Set("Authorization", "Bearer "+adminTok)
+	offReq.Header.Set("Content-Type", "application/json")
+	offResp, _ := http.DefaultClient.Do(offReq)
+	_ = offResp.Body.Close()
+
+	stOffReq, _ := http.NewRequest("GET", baseURL+"api/status?lite=1", nil)
+	stOffReq.Header.Set("Authorization", "Bearer "+bootData.Token)
+	stOffResp, err := http.DefaultClient.Do(stOffReq)
+	if err != nil {
+		t.Fatalf("status while disabled: %v", err)
+	}
+	_ = stOffResp.Body.Close()
+	if stOffResp.StatusCode != http.StatusForbidden && stOffResp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 403/502 when mobile remote disabled, got %d", stOffResp.StatusCode)
+	}
+
+	// Turn back ON, then revoke the specific device
+	onReq, _ := http.NewRequest("PUT", adminHTTP.URL+"/api/v1/mobile-remote", bytes.NewBufferString(`{"enabled":true}`))
+	onReq.Header.Set("Authorization", "Bearer "+adminTok)
+	onReq.Header.Set("Content-Type", "application/json")
+	onResp, _ := http.DefaultClient.Do(onReq)
+	_ = onResp.Body.Close()
+
+	// Wait briefly for tunnel reconnect
+	for i := 0; i < 30; i++ {
+		stOnReq, _ := http.NewRequest("GET", baseURL+"api/status?lite=1", nil)
+		stOnReq.Header.Set("Authorization", "Bearer "+bootData.Token)
+		r, e := http.DefaultClient.Do(stOnReq)
+		if e == nil {
+			_ = r.Body.Close()
+			if r.StatusCode == 200 {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	delReq, _ := http.NewRequest("DELETE", adminHTTP.URL+"/api/v1/mobile-remote/devices/"+pairData.DeviceID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+adminTok)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE device: %v", err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != 200 {
+		t.Fatalf("expected 200 deleting mobile device, got %d", delResp.StatusCode)
+	}
+
+	for _, tok := range []string{pairData.Token, bootData.Token} {
+		chkReq, _ := http.NewRequest("GET", baseURL+"api/status?lite=1", nil)
+		chkReq.Header.Set("Authorization", "Bearer "+tok)
+		chkResp, err := http.DefaultClient.Do(chkReq)
+		if err != nil {
+			t.Fatalf("check revoked token: %v", err)
+		}
+		_ = chkResp.Body.Close()
+		if chkResp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("SECURITY FAILURE: revoked device token still returned %d", chkResp.StatusCode)
+		}
+	}
+}

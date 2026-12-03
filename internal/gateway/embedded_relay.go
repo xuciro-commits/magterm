@@ -64,7 +64,7 @@ func (er *EmbeddedRelay) combinedHandler() http.Handler {
 		scoped := er.scopedMCP
 		er.mu.Unlock()
 		p := r.URL.Path
-		if scoped != nil && !strings.Contains(p, "/mcp/in_") && (p == "/mcp" ||
+		if scoped != nil && !strings.Contains(p, "/mcp/in_") && !strings.Contains(p, "/m/in_") && (p == "/m" || strings.HasPrefix(p, "/m/") || p == "/mcp" ||
 			strings.HasPrefix(p, "/mcp/mt_") ||
 			strings.HasPrefix(p, "/mcp/oauth/") ||
 			strings.HasPrefix(p, "/mcp/.well-known/") ||

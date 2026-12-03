@@ -167,7 +167,7 @@ function panel(name, view = "") {
   if ($("node-switcher-wrap")) $("node-switcher-wrap").hidden = name !== "jobs";
   $("resource-tabs").hidden = !(name === "desktop" || name === "capabilities");
   $("activity-tabs").hidden = !(me?.admin && (name === "routing" || name === "jobs") && document.getElementById("routing"));
-  if (name === "gateway") { refreshRelaySettings().catch(showError); refreshWebPushConfig().catch(() => {}); }
+  if (name === "gateway") { refreshRelaySettings().catch(showError); refreshWebPushConfig().catch(() => {}); refreshMobileRemote().catch(() => {}); }
   syncNavigation();
   clearError();
   if (name === "workspaces" || name === "gateway") {
@@ -329,7 +329,7 @@ async function loginWith(value, restoring = false) {
   }
   try {
     await refresh(true);
-    if (me?.admin) { refreshCapabilities().catch(() => {}); refreshDesktop().catch(() => {}); refreshWebPushConfig().catch(() => {}); }
+    if (me?.admin) { refreshCapabilities().catch(() => {}); refreshDesktop().catch(() => {}); refreshWebPushConfig().catch(() => {}); refreshMobileRemote().catch(() => {}); }
   } catch (err) { showError(err); }
 }
 
@@ -743,7 +743,7 @@ function renderRoutedDetail(v, box) {
 
 function renderNodesMatrix(force=true) {
   if(!force&&(currentPanel!=="workspaces"||currentView==="directories"))return;
-  const projection=[deviceProjection(fleetNodes),deviceProjection(routedDevices),relayGroups,topologyErrors,configuredRelay,embeddedRelay,deviceSelection,activeNode,nodeTelemetry,[...nodeTelemetryLoading],[...sudoRequests],me?.admin,fmtSampleAge(nodeTelemetry[deviceSelection]?.sampled_at)];
+  const projection=[deviceProjection(fleetNodes),deviceProjection(routedDevices),relayGroups,topologyErrors,configuredRelay,embeddedRelay,deviceSelection,activeNode,nodeTelemetry,[...nodeTelemetryLoading],[...sudoRequests],me?.admin];
   const changed=paints.changed("nodes",projection);
   if(!force&&!changed)return;
   const listEl = $("node-cards"), gwEl = $("gateway-cards"), routedEl = $("routed-device-detail");
@@ -1014,6 +1014,7 @@ $("embedded-setting-form").onsubmit = async e => {
     embeddedRelay = await api("/embedded-relay", "PUT", { enabled: nextEn, port, public_host: host, set_default: nextEn && !configuredRelay });
     renderEmbeddedRelaySettings();
     await refreshFleet(false);
+    refreshMobileRemote().catch(() => {});
     toast(embeddedRelay.enabled ? ("内置公网回连已开启：" + embeddedRelay.url.split("#")[0]) : "已关闭本机内置回连");
   } catch (err) { showError(err); }
 };
@@ -1043,6 +1044,7 @@ $("relay-setting-form").onsubmit = async e => {
     if (addr) await api("/relay/probe", "POST", { address: addr, save: true });
     else await api("/relay-settings", "PUT", { address: "" });
     await refreshFleet(false);
+    await refreshMobileRemote().catch(() => {});
     toast(addr ? "公网中继验证通过并已保存" : "已清空中继配置");
   } catch (err) { showError(err); }
 };
@@ -1051,6 +1053,7 @@ $("relay-setting-clear").onclick = async () => {
     await api("/relay-settings", "PUT", { address: "" });
     $("relay-setting-url").value = "";
     await refreshFleet(false);
+    await refreshMobileRemote().catch(() => {});
     toast("已清空中继配置");
   } catch (err) { showError(err); }
 };
@@ -2926,6 +2929,7 @@ function startConnectionEvents(){
         if(!localStale)locals=snap.locals;
         observations=snap.observations||{};protocols=snap.protocols||{};
         if(snap.relay_seq&&snap.relay_seq!==lastRelaySeq){const prev=lastRelaySeq;lastRelaySeq=snap.relay_seq;if(prev!==0)refreshFleet(false).catch(()=>{});}
+        if((snap.mobile_stamp||"")!==lastMobileStamp){const prevM=lastMobileStamp;lastMobileStamp=snap.mobile_stamp||"";if(prevM!==null){refreshMobileRemote().catch(()=>{});refreshWebPushConfig().catch(()=>{});}}
         document.dispatchEvent(new CustomEvent("magterm:connection-snapshot",{detail:snap}));
         paintConnections();
       }
@@ -3972,8 +3976,138 @@ async function refreshHumanAsks() {
 }
 
 
-/* ==================== HOST-DIRECT E2EE WEB PUSH ==================== */
+/* ==================== MOBILE REMOTE & HOST-DIRECT E2EE WEB PUSH ==================== */
 let webPushConfig = { public_key: "", subscriptions: [] };
+let mobileRemoteState = null;
+let lastMobileStamp = null;
+
+function formatRelativeTime(ms) {
+  if (!ms) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 60) return "刚刚活跃";
+  if (sec < 3600) return Math.floor(sec / 60) + " 分钟前活跃";
+  if (sec < 86400) return Math.floor(sec / 3600) + " 小时前活跃";
+  return Math.floor(sec / 86400) + " 天前活跃";
+}
+
+function renderMobileRemote() {
+  const st = mobileRemoteState;
+  if (!st) return;
+  const sw = $("mobile-remote-switch"), pill = $("mobile-remote-pill"), msg = $("mobile-remote-msg");
+  const hero = $("mobile-qr-ready"), needRelay = $("mobile-need-relay"), disHint = $("mobile-disabled-hint");
+  const en = Boolean(st.enabled);
+  const hasChannel = Boolean(st.base_url);
+  if (sw) {
+    sw.className = "lib-switch" + (en ? " on" : "");
+    sw.setAttribute("aria-checked", String(en));
+  }
+  if (pill) {
+    if (!en) { pill.textContent = "已关闭"; pill.className = "gate-pill"; }
+    else if (st.online) { pill.textContent = "外网已就绪"; pill.className = "gate-pill ok"; }
+    else if (hasChannel) { pill.textContent = "正在连接中转站"; pill.className = "gate-pill"; }
+    else { pill.textContent = "待配置中转站"; pill.className = "gate-pill"; }
+  }
+  if (msg) msg.textContent = st.message || "";
+  if (disHint) disHint.hidden = en;
+  if (needRelay) needRelay.hidden = !en || hasChannel;
+  if (hero) hero.hidden = !en || !hasChannel;
+
+  if (en && hasChannel) {
+    const qrBox = $("mobile-qr-box");
+    if (qrBox && st.qr_svg) {
+      qrBox.replaceChildren();
+      const img = document.createElement("img");
+      img.alt = "手机扫码免密登录";
+      img.src = "data:image/svg+xml;utf8," + encodeURIComponent(st.qr_svg);
+      qrBox.append(img);
+    }
+    if ($("mobile-base-url")) $("mobile-base-url").textContent = st.base_url;
+    if ($("mobile-pin-code")) {
+      const p = String(st.pin_code || "");
+      $("mobile-pin-code").textContent = p.length === 6 ? (p.slice(0, 3) + " " + p.slice(3)) : (p || "------");
+    }
+  }
+
+  const devBox = $("mobile-devices-list");
+  const devs = st.devices || [];
+  if (devBox) {
+    devBox.replaceChildren();
+    for (const d of devs) {
+      const row = node("div", undefined, "cap-row");
+      const who = node("div", undefined, "cap-who");
+      const statusText = (d.push_subscribed ? "● 锁屏通知已开启" : "○ 已扫码登录 · 待在手机桌面开启锁屏通知") + (d.last_seen_at ? (" · " + formatRelativeTime(d.last_seen_at)) : "");
+      who.append(node("strong", d.label || "手机设备"), node("div", statusText, "cap-muted"));
+      const del = node("button", "解除绑定", "quiet");
+      del.type = "button";
+      del.onclick = async () => {
+        try {
+          mobileRemoteState = await api("/mobile-remote/devices/" + encodeURIComponent(d.id), "DELETE");
+          renderMobileRemote();
+          await refreshWebPushConfig();
+          toast("已解除该手机绑定并收回访问权限");
+        } catch (e) { showError(e); }
+      };
+      row.append(who, del);
+      devBox.append(row);
+    }
+  }
+  syncMobileBadges();
+}
+
+function syncMobileBadges() {
+  const badge = $("web-push-badge"), mobBadge = $("badge-mobile"), tbtn = $("web-push-test-btn");
+  const devs = mobileRemoteState?.devices || [];
+  const subs = webPushConfig.subscriptions || [];
+  const totalBound = Math.max(devs.length, subs.length);
+  if (badge) {
+    if (devs.length > 0) badge.textContent = "已绑定 " + devs.length + " 台手机/iPad";
+    else if (subs.length > 0) badge.textContent = "已开启 " + subs.length + " 个通知订阅";
+    else badge.textContent = "暂未绑定手机";
+  }
+  if (mobBadge) mobBadge.textContent = totalBound ? String(totalBound) : "";
+  if (tbtn) tbtn.disabled = subs.length === 0;
+}
+
+async function refreshMobileRemote(forceNewPair = false) {
+  if (!me?.admin) return;
+  mobileRemoteState = forceNewPair ? await api("/mobile-remote/pair", "POST", {}) : await api("/mobile-remote");
+  renderMobileRemote();
+}
+
+if ($("mobile-remote-switch")) {
+  $("mobile-remote-switch").onclick = async () => {
+    const btn = $("mobile-remote-switch");
+    btn.disabled = true;
+    try {
+      const next = !(mobileRemoteState?.enabled);
+      mobileRemoteState = await api("/mobile-remote", "PUT", { enabled: next });
+      renderMobileRemote();
+      toast(next ? "已开启手机远程访问并生成新配对二维码" : "已关闭手机远程访问");
+    } catch (e) { showError(e); } finally { btn.disabled = false; }
+  };
+}
+if ($("mobile-qr-refresh")) {
+  $("mobile-qr-refresh").onclick = async () => {
+    try {
+      await refreshMobileRemote(true);
+      toast("已刷新二维码与 6 位配对码");
+    } catch (e) { showError(e); }
+  };
+}
+if ($("mobile-copy-pair-url")) {
+  $("mobile-copy-pair-url").onclick = () => {
+    if (mobileRemoteState?.pair_url) {
+      navigator.clipboard.writeText(mobileRemoteState.pair_url).then(() => toast("已复制一次性免密绑定链接（发给自己的手机点开即可登录）")).catch(() => {});
+    }
+  };
+}
+if ($("mobile-copy-base-url")) {
+  $("mobile-copy-base-url").onclick = () => {
+    if (mobileRemoteState?.base_url) {
+      navigator.clipboard.writeText(mobileRemoteState.base_url).then(() => toast("已复制手机控制台网址")).catch(() => {});
+    }
+  };
+}
 
 function urlBase64ToUint8Array(b64) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
@@ -3984,14 +4118,14 @@ function urlBase64ToUint8Array(b64) {
 }
 
 function renderWebPushConfig() {
-  const badge = $("web-push-badge"), mobBadge = $("badge-mobile"), list = $("web-push-subs-list"), tbtn = $("web-push-test-btn");
+  const list = $("web-push-subs-list");
   const subs = webPushConfig.subscriptions || [];
-  if (badge) badge.textContent = subs.length ? ("已绑定 " + subs.length + " 台手机/设备") : "暂未绑定手机";
-  if (mobBadge) mobBadge.textContent = subs.length ? String(subs.length) : "";
-  if (tbtn) tbtn.disabled = !subs.length;
+  syncMobileBadges();
   if (!list) return;
   list.replaceChildren();
+  const devLabels = new Set((mobileRemoteState?.devices || []).filter(d => d.push_subscribed).map(d => d.label));
   for (const s of subs) {
+    if (devLabels.has(s.label)) continue;
     const row = node("div", undefined, "cap-row");
     const who = node("div", undefined, "cap-who");
     let host = s.endpoint;

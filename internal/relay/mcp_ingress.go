@@ -182,7 +182,10 @@ func (h *Hub) resolveSingleOrResourceIngress(r *http.Request) (ingressID, prefix
 }
 
 func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID, targetPath, ingressPrefix string) {
-	writeRelayMCPHeaders(w)
+	isMobileApp := strings.HasPrefix(targetPath, "/m/") || targetPath == "/m"
+	if !isMobileApp {
+		writeRelayMCPHeaders(w)
+	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -273,7 +276,7 @@ func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID
 	}()
 
 	hdrs := map[string]string{}
-	for _, k := range []string{"Authorization", "Content-Type", "Accept", "Mcp-Session-Id", "MCP-Protocol-Version"} {
+	for _, k := range []string{"Authorization", "Cookie", "Content-Type", "Accept", "User-Agent", "Mcp-Session-Id", "MCP-Protocol-Version"} {
 		if v := strings.TrimSpace(r.Header.Get(k)); v != "" {
 			hdrs[k] = v
 		}
@@ -308,7 +311,9 @@ func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID
 	for k, v := range reply.Headers {
 		w.Header().Set(k, v)
 	}
-	writeRelayMCPHeaders(w)
+	if !isMobileApp {
+		writeRelayMCPHeaders(w)
+	}
 	status := reply.Status
 	if status < 100 || status > 599 {
 		status = http.StatusOK
@@ -422,6 +427,21 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		id := strings.TrimSpace(r.PathValue("ingress"))
 		rest := strings.TrimLeft(r.PathValue("rest"), "/")
 		h.forwardToIngress(w, r, id, "/mcp/"+rest, "/mcp/"+id)
+	})
+
+	// 1b. Path-scoped Mobile Remote Companion endpoints: /m/{ingress}/...
+	mux.HandleFunc("/m/{ingress}", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.PathValue("ingress"))
+		dst := "/m/" + id + "/"
+		if r.URL.RawQuery != "" {
+			dst += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, dst, http.StatusFound)
+	})
+	mux.HandleFunc("/m/{ingress}/{rest...}", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.PathValue("ingress"))
+		rest := strings.TrimLeft(r.PathValue("rest"), "/")
+		h.forwardToIngress(w, r, id, "/m/"+rest, "/m/"+id)
 	})
 
 	// 2. RFC 9728 & RFC 8414 well-known discovery (both /mcp/{ingress}-scoped and single-gateway root fallback)
@@ -643,6 +663,10 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 		"Allow",
 		"Location",
 		"WWW-Authenticate",
+		"Set-Cookie",
+		"Cache-Control",
+		"Service-Worker-Allowed",
+		"Content-Security-Policy",
 		"Cache-Control",
 		"Pragma",
 		"X-Frame-Options",

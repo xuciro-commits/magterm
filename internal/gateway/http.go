@@ -493,6 +493,8 @@ func (s Server) Handler() http.Handler {
 	s.registerNodes(mux)
 	s.registerDesktop(mux)
 	s.registerHumanGate(mux)
+	s.registerMobileRemoteAdminRoutes(mux)
+	mountMobileCompanionRoutes(mux, s.Store, s.BaseURL)
 
 	mux.HandleFunc("GET /api/v1/sessions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")

@@ -535,20 +535,75 @@
 
       <!-- VIEW 4: MOBILE & REMOTE ACCESS -->
       <section id="gateway" class="panel" hidden>
-        <p class="page-intro">人不在电脑前时，你可以用 iPhone、iPad 或安卓手机随时查看运行状态、一键叫停 AI，或者在锁屏上直接收验证码与确认提醒。</p>
+        <p class="page-intro">不用在手机上装软件，也不用填长串密码。拿 iPhone、iPad 或安卓手机扫下方二维码就能直接连回家里电脑，在外面随时看状态、收锁屏验证码提醒、一键暂停或停止 AI。</p>
 
-        <div class="editor-card admin-only">
-          <div class="card-head"><h3>用手机或 iPad 接收通知与随身控制</h3><span id="web-push-badge" class="ag-ver" role="status">暂未绑定手机</span></div>
-          <div class="mobile-steps">
-            <div class="mobile-step"><strong>第 1 步：手机打开管理面板</strong>在 iPhone / iPad（Safari）或安卓浏览器打开本面板的安全访问地址（HTTPS）。</div>
-            <div class="mobile-step"><strong>第 2 步：添加到手机主屏幕</strong>点浏览器菜单里的「添加到主屏幕」，像普通 App 一样从手机桌面打开 Magterm。</div>
-            <div class="mobile-step"><strong>第 3 步：点下方开启锁屏通知</strong>开启后，AI 遇到需要验证码、扫码或重要操作时，你的手机锁屏会直接弹出加密提醒。</div>
+        <div class="editor-card admin-only" id="mobile-remote-card">
+          <div class="card-head">
+            <div>
+              <h3>扫码连接手机 / iPad（免输口令 · 随身遥控）</h3>
+              <p class="ag-ver" id="mobile-remote-msg" style="margin-top:3px">正在准备手机加密通道…</p>
+            </div>
+            <div class="cap-controls" style="gap:8px">
+              <span id="mobile-remote-pill" class="gate-pill ok" role="status">外网已就绪</span>
+              <button type="button" class="lib-switch on" id="mobile-remote-switch" role="switch" aria-checked="true" aria-label="允许手机与 iPad 远程访问"><i></i></button>
+            </div>
           </div>
-          <div class="cap-controls" style="margin-top:8px">
-            <button type="button" class="primary" id="web-push-subscribe-btn">在这台设备上开启锁屏通知</button>
-            <button type="button" class="secondary" id="web-push-test-btn">发一条测试通知试试</button>
+
+          <div id="mobile-qr-ready" class="mobile-pair-hero">
+            <div class="mobile-qr-col">
+              <div class="mobile-qr-frame" id="mobile-qr-box" aria-label="手机扫码绑定二维码"></div>
+              <button type="button" class="quiet" id="mobile-qr-refresh" style="font-size:12px">↻ 换一张新二维码</button>
+            </div>
+            <div class="mobile-guide-col">
+              <div class="mobile-guide-steps">
+                <div class="mobile-guide-item">
+                  <span class="mobile-step-num">1</span>
+                  <div><strong>拿手机相机扫左边二维码</strong><span>打开 iPhone / iPad 系统相机对准二维码，点弹出的链接即可自动免密登录（5 分钟内有效，扫一次自动作废换新）。</span></div>
+                </div>
+                <div class="mobile-guide-item">
+                  <span class="mobile-step-num">2</span>
+                  <div><strong>添加到主屏幕并开启锁屏通知</strong><span>在 Safari 点底部「分享 → 添加到主屏幕」，从手机桌面打开后点一下「开启锁屏通知」，以后验证码与确认会直接弹在锁屏上。</span></div>
+                </div>
+              </div>
+              <div class="mobile-pin-bar">
+                <div class="mobile-pin-meta">
+                  <span class="ag-ver">不方便扫码？手机浏览器打开 <code id="mobile-base-url"></code> 输入 6 位配对码：</span>
+                  <div class="cap-controls" style="margin-top:6px;gap:8px;flex-wrap:wrap">
+                    <span id="mobile-pin-code" class="mobile-pin-pill">------</span>
+                    <button type="button" class="secondary" id="mobile-copy-pair-url">复制直达免密链接</button>
+                    <button type="button" class="quiet" id="mobile-copy-base-url">仅复制网址</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
-          <div id="web-push-subs-list" style="margin-top:10px;display:flex;flex-direction:column;gap:6px"></div>
+
+          <div id="mobile-need-relay" class="grant-box" style="margin-top:10px" hidden>
+            <strong>还差一步：先填好公网中转站网址</strong>
+            <p class="ag-ver" style="margin-top:4px">手机在外面（5G / 4G）连回家里电脑需要经过 HTTPS 安全通道。请在下方「跨网连接中转站」填入中转服务器网址（例如 <code>https://mcp.msru.cn</code>）并点「测试并保存」，这里就会自动出现配对二维码。</p>
+          </div>
+
+          <div id="mobile-disabled-hint" class="grant-box" style="margin-top:10px" hidden>
+            <strong>手机远程访问已关闭</strong>
+            <p class="ag-ver" style="margin-top:4px">当前所有外网手机入口均已锁死。需要用手机或 iPad 遥控时，打开右上角开关即可生成新的配对二维码。</p>
+          </div>
+
+          <div class="mobile-devices-wrap">
+            <div class="card-head" style="margin-bottom:6px">
+              <div><strong>已绑定的手机 / 设备</strong> <span id="web-push-badge" class="ag-ver" role="status" style="margin-left:6px">暂未绑定手机</span></div>
+              <div class="cap-controls">
+                <button type="button" class="secondary" id="web-push-test-btn" disabled>发一条测试通知试试</button>
+              </div>
+            </div>
+            <div id="mobile-devices-list" style="display:flex;flex-direction:column;gap:6px"></div>
+            <div id="web-push-subs-list" style="margin-top:6px;display:flex;flex-direction:column;gap:6px"></div>
+            <details class="device-advanced" style="margin-top:8px">
+              <summary>也在当前电脑浏览器上接收系统通知（可选）</summary>
+              <div class="cap-controls" style="margin-top:8px">
+                <button type="button" class="secondary" id="web-push-subscribe-btn">在当前浏览器开启通知</button>
+              </div>
+            </details>
+          </div>
         </div>
 
         <div class="editor-card admin-only">

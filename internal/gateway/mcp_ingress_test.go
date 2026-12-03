@@ -190,7 +190,8 @@ func TestPublicRelayMCPIngressMultiGatewayAndEmbedded(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgrA.Reconcile()
-	for time.Now().Before(time.Now().Add(2 * time.Second)) {
+	revokeDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(revokeDeadline) {
 		if hub.OnlineMCPIngresses() == 1 {
 			break
 		}

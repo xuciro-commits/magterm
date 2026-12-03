@@ -414,5 +414,6 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 	}
 	mux.HandleFunc("/mcp", serveMCP)
 	mux.HandleFunc("/mcp/{token}", serveMCP)
+	mountMobileCompanionRoutes(mux, store, baseURL)
 	return mux
 }

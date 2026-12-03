@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Magterm">
+  <meta name="color-scheme" content="dark light">
+  <title>Magterm 随身遥控</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link id="pwa-manifest" rel="manifest" href="./manifest.webmanifest">
+  <style>
+    :root {
+      --bg: #0b0d12; --card: #131720; --line: #232a38; --fg: #f1f5f9; --fg2: #cbd5e1; --muted: #8b98ae;
+      --blue: #3b82f6; --green: #10b981; --violet: #8b5cf6; --amber: #f59e0b; --red: #ef4444;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { --bg: #f4f6fa; --card: #ffffff; --line: #e2e8f0; --fg: #0f172a; --fg2: #334155; --muted: #64748b; }
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      background: var(--bg); color: var(--fg); line-height: 1.45;
+      padding: max(14px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+    }
+    .shell { max-width: 540px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .top { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; letter-spacing: -0.02em; }
+    .brand img { width: 22px; height: 22px; border-radius: 5px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--fg2); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.on { background: var(--green); }
+    .dot.warn { background: var(--amber); }
+    .dot.bad { background: var(--red); }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .card.highlight { border-color: color-mix(in srgb, var(--amber) 55%, var(--line)); background: color-mix(in srgb, var(--amber) 7%, var(--card)); }
+    .card.guide { border-color: color-mix(in srgb, var(--blue) 50%, var(--line)); }
+    h2 { margin: 0; font-size: 15.5px; font-weight: 700; }
+    p { margin: 0; font-size: 13px; color: var(--muted); }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    button, .link-btn {
+      appearance: none; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+      font-size: 14.5px; font-weight: 650; cursor: pointer; background: var(--bg); color: var(--fg);
+      text-align: center; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    button:active { transform: scale(0.985); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+    button.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); background: color-mix(in srgb, var(--red) 8%, transparent); }
+    button.quiet { padding: 7px 12px; font-size: 12.5px; font-weight: 600; border-radius: 9px; }
+    input {
+      width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+      background: var(--bg); color: var(--fg); font-size: 16px; outline: none;
+    }
+    .pin-input { font-size: 28px; font-weight: 700; letter-spacing: 0.25em; text-align: center; font-variant-numeric: tabular-nums; }
+    .ask-box { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+    .ask-box:first-of-type { border-top: 0; padding-top: 0; }
+    .ask-prompt { font-size: 14.5px; color: var(--fg); font-weight: 500; word-break: break-word; }
+    .node-item { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+    .node-item:first-of-type { border-top: 0; padding-top: 0; }
+    .metrics { display: grid; grid-template-columns: 1fr; gap: 8px; }
+    .m-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--fg2); font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+    .m-top b { color: var(--fg); }
+    .bar { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--line) 90%, transparent); overflow: hidden; }
+    .bar > i { display: block; height: 100%; border-radius: 999px; }
+    .bar.cpu > i { background: var(--blue); }
+    .bar.mem > i { background: var(--green); }
+    .bar.disk > i { background: var(--violet); }
+    .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px #0006; z-index: 99; }
+    [hidden] { display: none !important; }
+  </style>
+  <script src="./mobile.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="top">
+      <div class="brand"><img src="./icon-192.png" alt=""><span>Magterm 随身遥控</span></div>
+      <span class="pill"><i class="dot" id="conn-dot"></i><span id="conn-text">正在连接…</span></span>
+    </header>
+
+    <!-- PAIRING VIEW -->
+    <section id="pair-view" class="card" hidden>
+      <h2>连接你的电脑</h2>
+      <p>直接用手机相机扫描电脑「手机与远程」页面的二维码，或在下方输入电脑屏幕上显示的 6 位数字配对码：</p>
+      <form id="pair-form" style="display:flex;flex-direction:column;gap:10px">
+        <input id="pin-code" class="pin-input" type="text" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="000000" autocomplete="one-time-code" required>
+        <input id="dev-label" type="text" maxlength="40" placeholder="给这台手机起个名字（可选，如我的 iPhone）">
+        <button type="submit" class="primary" id="pair-submit">确认连接</button>
+      </form>
+      <p id="pair-err" style="color:var(--red)" hidden></p>
+    </section>
+
+    <!-- AUTHENTICATED REMOTE CONTROL VIEW -->
+    <div id="app-view" hidden style="display:flex;flex-direction:column;gap:14px">
+      <!-- iOS Add-to-Home-Screen Guide -->
+      <section id="ios-a2hs-card" class="card guide" hidden>
+        <h2>添加到主屏幕以开启锁屏通知</h2>
+        <p style="color:var(--fg2)">苹果规定网页添加到桌面后才能发锁屏提醒：<br><b>①</b> 点屏幕最下方 Safari 的<b>「分享图标 ↑」</b><br><b>②</b> 往下滑点击<b>「添加到主屏幕」</b><br><b>③</b> 从手机桌面的 Magterm 图标打开（自动保持登录，不用重扫二维码）</p>
+      </section>
+
+      <!-- Push Subscription Card -->
+      <section id="push-card" class="card">
+        <div class="row">
+          <div>
+            <h2 id="push-title">锁屏验证码与确认提醒</h2>
+            <p id="push-desc">开启后，AI 遇到验证码或需要拍板时会直接弹到手机锁屏。</p>
+          </div>
+          <button type="button" class="quiet" id="push-test-btn" hidden>发条测试</button>
+        </div>
+        <button type="button" class="primary" id="push-enable-btn">开启这台手机的锁屏通知</button>
+      </section>
+
+      <!-- Pending Human Confirmations -->
+      <section id="asks-card" class="card">
+        <div class="row">
+          <h2>待你处理的事项</h2>
+          <span id="asks-badge" class="pill">0 项</span>
+        </div>
+        <div id="asks-list"></div>
+      </section>
+
+      <!-- Master AI Switch -->
+      <section class="card">
+        <div class="row">
+          <div>
+            <h2>AI 操作总开关</h2>
+            <p id="gate-desc">正在读取电脑状态…</p>
+          </div>
+        </div>
+        <div class="btns">
+          <button type="button" id="gate-pause-btn">暂停 AI 操作</button>
+          <button type="button" class="danger" id="gate-stop-btn">停止所有任务</button>
+        </div>
+      </section>
+
+      <!-- Computers Status -->
+      <section class="card">
+        <div class="row">
+          <h2>我的电脑状态</h2>
+          <button type="button" class="quiet" id="refresh-btn">刷新</button>
+        </div>
+        <div id="nodes-list"></div>
+      </section>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>

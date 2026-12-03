@@ -3,8 +3,7 @@ import {node} from "./dom.js";
 export function fmtSampleAge(ts) {
   if (!ts) return "未采样";
   const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (sec < 15) return "刚刚";
-  if (sec < 60) return sec + " 秒前";
+  if (sec < 60) return "刚刚";
   const min = Math.floor(sec / 60);
   return min < 60 ? (min + " 分钟前") : (Math.floor(min / 60) + " 小时前");
 }

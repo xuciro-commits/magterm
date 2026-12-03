@@ -22,6 +22,7 @@ type ConnectionSnapshot struct {
 	Observations map[string]engine.MCPObservation `json:"observations"`
 	TunnelError  bool                             `json:"tunnel_error"`
 	LocalError   bool                             `json:"local_error"`
+	MobileStamp  string                           `json:"mobile_stamp,omitempty"`
 }
 
 func (s Server) relayWatchURLs() []string {
@@ -48,7 +49,7 @@ func (s Server) relayWatchURLs() []string {
 }
 
 func (s Server) connections(r *http.Request, p engine.Principal, relaySeq uint64) ConnectionSnapshot {
-	v := ConnectionSnapshot{At: time.Now().UnixMilli(), RelaySeq: relaySeq, Tunnels: []tunnel.View{}, Locals: []LocalView{}, Observations: map[string]engine.MCPObservation{}, Protocols: map[string]ProtocolStatus{}}
+	v := ConnectionSnapshot{At: time.Now().UnixMilli(), RelaySeq: relaySeq, MobileStamp: MobileSnapshotStamp(s.Store.Dir), Tunnels: []tunnel.View{}, Locals: []LocalView{}, Observations: map[string]engine.MCPObservation{}, Protocols: map[string]ProtocolStatus{}}
 	if s.Tunnels != nil {
 		v.Available = s.Tunnels.Available()
 		ts, e := s.Tunnels.List(p)
@@ -134,6 +135,7 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 				return
 			}
 			relaySeq, relayWake := s.Store.RelayEvents.Snapshot()
+			mobWake := mobileWatch()
 			watch := s.Store.MCP.Watch()
 			if refreshConnections {
 				sub.Update(s.relayWatchURLs())
@@ -196,6 +198,7 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 			case <-deadline:
 				return
 			case <-relayWake:
+			case <-mobWake:
 			case <-ticker.C:
 			case <-consoleWake:
 				refreshConnections = false

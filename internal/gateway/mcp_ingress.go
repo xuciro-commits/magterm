@@ -105,9 +105,10 @@ func (m *MCPIngressManager) Reconcile() {
 		return
 	}
 	count, _ := m.countRemoteClients()
+	mobileOn := ShouldKeepMobileIngressTunnel(m.store.Dir)
 	relayAddr := strings.TrimSpace(m.store.RelayAddress())
 	wantAddr := ""
-	if count > 0 && relayAddr != "" {
+	if (count > 0 || mobileOn) && relayAddr != "" {
 		wantAddr = relayAddr
 	}
 
