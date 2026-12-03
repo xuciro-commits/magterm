@@ -762,12 +762,13 @@ function renderRoutedDetail(v, box) {
     const delBtn = node("button", "移除子设备", "quiet");
     delBtn.type = "button"; delBtn.style.color = "var(--red)";
     delBtn.onclick = async () => {
-      if (!confirm("确定从网关「" + (g.label || g.name) + "」移除下属设备「" + (n.label || n.name) + "」吗？")) return;
+      if (!confirm("确定从服务器「" + (g.label || g.name) + "」移除下属电脑「" + (n.label || n.name) + "」吗？\n\n若为跨网代理节点，将同步触发对方电脑上的自动卸载清理。")) return;
       try {
-        await api("/nodes/" + encodeURIComponent(g.name) + "/nodes/" + encodeURIComponent(n.name), "DELETE");
+        const res = await api("/nodes/" + encodeURIComponent(g.name) + "/nodes/" + encodeURIComponent(n.name), "DELETE");
         deviceSelection = g.name;
         await refreshFleet(false);
-        toast("已移除子设备：" + n.name);
+        const st = res?.remote_uninstall;
+        toast(st === "started" ? ("已移除并触发远端自动卸载：" + (n.label || n.name)) : st === "queued_on_relay" ? ("已移除并登记网关吊销（对方下次联网自动卸载）：" + (n.label || n.name)) : ("已移除下属电脑：" + (n.label || n.name)));
       } catch (e) { showError(e); }
     };
     acts.append(delBtn);
@@ -933,13 +934,26 @@ function renderNodesMatrix(force=true) {
       const delBtn = node("button", isGw ? "移除服务器" : "移除电脑", "ag-link");
       delBtn.type = "button"; delBtn.style.color = "var(--red)";
       delBtn.onclick = async () => {
-        if (!confirm("确定移除" + (isGw ? "多头服务器" : "电脑") + "「" + (n.label || n.name) + "」吗？")) return;
+        const promptText = isGw
+          ? ("确定移除多头服务器「" + (n.label || n.name) + "」吗？\n\n将解除双方并网关系（保留对方独立主控数据）。")
+          : n.mode === "relay"
+          ? ("确定移除电脑「" + (n.label || n.name) + "」吗？\n\n若对方在线，将立即在对方电脑启动卸载程序（停止进程、清除自启动并删除受控端文件）；若当前离线，网关将在其下次联网时自动触发卸载。")
+          : ("确定移除电脑「" + (n.label || n.name) + "」吗？（SSH 零安装节点，断开后对端无残留）");
+        if (!confirm(promptText)) return;
         try {
-          await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
+          const res = await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
           if (activeNode === n.name || activeNode.startsWith(n.name + "/")) await switchActiveNode("local");
           deviceSelection = "local";
           await refreshFleet(false);
-          toast("已移除：" + n.name);
+          const st = res?.remote_uninstall;
+          const msg = st === "started"
+            ? ("已移除并在对方电脑启动自动卸载：" + (n.label || n.name))
+            : st === "queued_on_relay"
+            ? ("已移除并向网关下发吊销令（对方下次联网自动卸载）：" + (n.label || n.name))
+            : st === "unbind_only"
+            ? ("已解除并网关系（保留对方独立主控）：" + (n.label || n.name))
+            : ("已断开并移除：" + (n.label || n.name));
+          toast(msg);
         } catch (e) { showError(e); }
       };
       acts.append(delBtn);

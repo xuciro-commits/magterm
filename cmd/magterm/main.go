@@ -688,8 +688,9 @@ func runAgent() error {
 			}
 		}
 	}()
+	gateway.EnableProductionSelfUninstall()
 	fmt.Fprintln(os.Stderr, "Magterm", engine.Version, "零端口执行终端代理已启动（纯外连 E2EE 模式）")
-	gateway.RunJoinedRelayAgent(ctx, store)
+	gateway.RunJoinedRelayAgentWithMode(ctx, store, true)
 	return nil
 }
 
@@ -740,6 +741,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	if e = store.RecoverTasks(); e != nil {
 		return e
 	}
+	gateway.EnableProductionSelfUninstall()
 	token, e := store.AdminToken()
 	if e != nil {
 		return e

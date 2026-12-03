@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"magterm/internal/engine"
@@ -243,6 +244,10 @@ func ServeRelayBundle(ctx context.Context, store *engine.Store, jb JoinBundle, o
 }
 
 func RunJoinedRelayAgent(ctx context.Context, store *engine.Store) {
+	RunJoinedRelayAgentWithMode(ctx, store, false)
+}
+
+func RunJoinedRelayAgentWithMode(ctx context.Context, store *engine.Store, agentOnly bool) {
 	for {
 		if ctx.Err() != nil {
 			return
@@ -287,16 +292,25 @@ func RunJoinedRelayAgent(ctx context.Context, store *engine.Store) {
 				}
 			}
 		}()
+		var wasRevoked atomic.Bool
 		_ = ServeRelayBundle(sessionCtx, store, jb, func() {
+			wasRevoked.Store(true)
 			if jb.NearbyPass {
 				_ = store.RevokeNearbyPass(jb.Ticket)
+				if current, e := os.ReadFile(joinedStatePath(store.Dir)); e == nil && bytes.Equal(current, raw) {
+					_ = RemoveJoinedBundle(store.Dir)
+				}
+				return
 			}
 			if current, e := os.ReadFile(joinedStatePath(store.Dir)); e == nil && bytes.Equal(current, raw) {
-				_ = RemoveJoinedBundle(store.Dir)
+				_ = TriggerEndpointSelfUninstall(store, agentOnly || !jb.IsGatewayRole())
 			}
 		})
 		stop()
 		<-watchDone
+		if wasRevoked.Load() && agentOnly {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return

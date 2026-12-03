@@ -16,6 +16,12 @@ func setDetachedGatewayCmd(cmd *exec.Cmd) {
 	}
 }
 
+func setFullyDetachedCleanerCmd(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS | windows.CREATE_NO_WINDOW,
+	}
+}
+
 func defaultSignalTermProcess(pid int) error {
 	p, err := os.FindProcess(pid)
 	if err != nil {

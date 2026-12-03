@@ -410,11 +410,9 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	}
 	if existing.IsRelay() && existing.URL != "" && !slices.Contains(existing.Tags, "nearby:paired") {
 		if ctrlKey, kErr := s.FabricKey(); kErr == nil {
-			go func(relayURL, nodeID string) {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = relay.RevokeGatewayAgent(ctx, relayURL, ctrlKey, nodeID)
-			}(existing.URL, existing.SSHConfig)
+			ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+			_ = relay.RevokeGatewayAgent(ctx, existing.URL, ctrlKey, existing.SSHConfig)
+			cancel()
 		}
 	}
 	_ = os.RemoveAll(filepath.Dir(s.nodeTokenPath(name)))

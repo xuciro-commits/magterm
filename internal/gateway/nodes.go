@@ -211,13 +211,23 @@ func (s Server) registerNodes(mux *http.ServeMux) {
 		write(w, 200, s.Store.ProbeOneNode(ctx, n))
 	}))
 
+	s.registerSelfUninstallRoute(mux)
 	mux.HandleFunc("DELETE /api/v1/nodes/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		name := r.PathValue("name")
+		var remoteUninstall string
+		if p.Admin {
+			if existing, nErr := s.Store.Node(name); nErr == nil {
+				remoteUninstall = s.remoteUninstallBeforeDelete(r.Context(), existing)
+			}
+		}
 		err := s.Store.DeleteNode(p, name)
 		if err == nil {
 			RevokeShortJoinForNode(s.Store.Dir, name)
 		}
-		respond(w, map[string]bool{"deleted": err == nil}, err)
+		respond(w, map[string]any{
+			"deleted":          err == nil,
+			"remote_uninstall": remoteUninstall,
+		}, err)
 	}))
 
 	mux.HandleFunc("POST /api/v1/nodes/{name}/ping", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
