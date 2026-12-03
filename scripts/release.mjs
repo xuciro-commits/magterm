@@ -36,7 +36,12 @@ function requireDistributionIdentity(){
   catch{throw Error("缺少已提交的社区公钥证书 scripts/signing/community.pem");}
  }
 }
-export const artifacts=["Magterm-macos-arm64.zip","magterm-darwin-arm64.tar.gz","magterm-darwin-amd64.tar.gz","magterm-linux-arm64.tar.gz","magterm-linux-amd64.tar.gz","magterm-windows-amd64.zip","magterm-windows-arm64.zip"];
+export const artifacts=[
+ "Magterm-macos-arm64.zip",
+ "magterm-darwin-arm64.tar.gz","magterm-darwin-amd64.tar.gz","magterm-linux-arm64.tar.gz","magterm-linux-amd64.tar.gz","magterm-windows-amd64.zip","magterm-windows-arm64.zip",
+ "magterm-agent-darwin-arm64.tar.gz","magterm-agent-darwin-amd64.tar.gz","magterm-agent-linux-arm64.tar.gz","magterm-agent-linux-amd64.tar.gz","magterm-agent-windows-amd64.zip","magterm-agent-windows-arm64.zip",
+ "magterm-relay-linux-arm64.tar.gz","magterm-relay-linux-amd64.tar.gz"
+];
 const run=(cmd,args)=>execFileSync(cmd,args,{encoding:"utf8",maxBuffer:16<<20}).trim();
 const git=(...args)=>run("git",args);
 const gh=(...args)=>run("gh",args);

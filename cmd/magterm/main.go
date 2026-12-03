@@ -60,9 +60,9 @@ func startJoinedDaemonMode(ctx context.Context, mode string) error {
 	startedPID := cmd.Process.Pid
 	defer cmd.Process.Release()
 	if mode == "agent" {
-		lockPath := filepath.Join(dir, "run", "daemon.lock")
-		for i := 0; i < 30; i++ {
-			if raw, err := os.ReadFile(lockPath); err == nil {
+		infoPath := filepath.Join(dir, "run", "daemon.info")
+		for i := 0; i < 60; i++ {
+			if raw, err := os.ReadFile(infoPath); err == nil {
 				fields := strings.Fields(string(raw))
 				if len(fields) >= 2 && fields[0] == fmt.Sprint(startedPID) && fields[1] == "agent" {
 					fmt.Println("已启动零端口超轻执行终端代理（不监听本地端口、不开启主控台）")
@@ -670,6 +670,9 @@ func runAgent() error {
 	_ = lock.Truncate(0)
 	_, _ = lock.Seek(0, 0)
 	_, _ = fmt.Fprintf(lock, "%d agent\n", os.Getpid())
+	infoPath := filepath.Join(store.Dir, "run", "daemon.info")
+	_ = os.WriteFile(infoPath, []byte(fmt.Sprintf("%d agent\n", os.Getpid())), 0600)
+	defer os.Remove(infoPath)
 	if e = store.RecoverTasks(); e != nil {
 		return e
 	}
@@ -738,6 +741,9 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	_ = lock.Truncate(0)
 	_, _ = lock.Seek(0, 0)
 	_, _ = fmt.Fprint(lock, os.Getpid())
+	infoPath := filepath.Join(store.Dir, "run", "daemon.info")
+	_ = os.WriteFile(infoPath, []byte(fmt.Sprintf("%d serve\n", os.Getpid())), 0600)
+	defer os.Remove(infoPath)
 	if e = store.RecoverTasks(); e != nil {
 		return e
 	}

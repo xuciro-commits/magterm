@@ -78,6 +78,9 @@ func unregisterEndpointAutostart() {
 		c := exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/F", "/TN", "Magterm")
 		setDetachedGatewayCmd(c)
 		_ = c.Run()
+		r := exec.CommandContext(ctx, "reg.exe", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Magterm", "/f")
+		setDetachedGatewayCmd(r)
+		_ = r.Run()
 	case "linux":
 		home, _ := os.UserHomeDir()
 		c := exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", "magterm.service")
@@ -274,7 +277,8 @@ func (s Server) legacyRemoteUninstallOverExec(ctx context.Context, rem Remote) b
 	if rt.OS == "windows" {
 		cmdStr = `$ErrorActionPreference = 'SilentlyContinue'
 schtasks.exe /Delete /F /TN Magterm >$null 2>&1
-$cmdline = 'cmd.exe /d /c ping 127.0.0.1 -n 2 >nul & schtasks /Delete /F /TN Magterm >nul 2>&1 & taskkill /F /IM magterm.exe >nul 2>&1 & ping 127.0.0.1 -n 2 >nul & rmdir /s /q "%LOCALAPPDATA%\Magterm" >nul 2>&1 & rmdir /s /q "%APPDATA%\Magterm" >nul 2>&1'
+reg.exe delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v Magterm /f >$null 2>&1
+$cmdline = 'cmd.exe /d /c ping 127.0.0.1 -n 2 >nul & schtasks /Delete /F /TN Magterm >nul 2>&1 & reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v Magterm /f >nul 2>&1 & taskkill /F /IM magterm.exe >nul 2>&1 & ping 127.0.0.1 -n 2 >nul & rmdir /s /q "%LOCALAPPDATA%\Magterm" >nul 2>&1 & rmdir /s /q "%APPDATA%\Magterm" >nul 2>&1'
 $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdline }
 if (-not $wmi -or $wmi.ReturnValue -ne 0) {
   Start-Process -FilePath 'cmd.exe' -WindowStyle Hidden -WorkingDirectory $env:TEMP -ArgumentList '/d','/c','ping 127.0.0.1 -n 2 >nul & taskkill /F /IM magterm.exe >nul 2>&1 & ping 127.0.0.1 -n 2 >nul & rmdir /s /q "%LOCALAPPDATA%\Magterm" >nul 2>&1 & rmdir /s /q "%APPDATA%\Magterm" >nul 2>&1'

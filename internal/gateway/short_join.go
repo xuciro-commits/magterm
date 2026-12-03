@@ -42,7 +42,7 @@ type shortJoinEntry struct {
 	ExpiresAt      int64
 	Failures       int
 	Consumed       bool
-	ConsumedReason string // "used" | "locked"
+	ConsumedReason string // "used" | "locked" | "expired"
 }
 
 type shortJoinTemplate struct {
@@ -101,7 +101,6 @@ func cloneStringMap(in map[string]string) map[string]string {
 }
 
 func gcShortJoinBucketLocked(b *shortJoinBucket, now int64) {
-	// Keep expired/consumed tombstones briefly (2 min grace) for friendly 410 messages, then purge.
 	grace := int64(2 * 60 * 1000)
 	for slot, e := range b.bySlot {
 		if now > e.ExpiresAt+grace {
@@ -135,7 +134,7 @@ func gcShortJoinBucketLocked(b *shortJoinBucket, now int64) {
 
 func randomShortJoinCodeLocked(b *shortJoinBucket) (full, slot, secret string) {
 	const alpha = relay.ShortJoinAlphabet
-	const alphaLen = byte(len(alpha)) // 31; 248 is largest multiple <= 255
+	const alphaLen = byte(len(alpha))
 	const maxAccept = byte(248 - 1)
 
 	pickChar := func() byte {
@@ -166,8 +165,6 @@ func randomShortJoinCodeLocked(b *shortJoinBucket) (full, slot, secret string) {
 	return f, f[:4], f[4:]
 }
 
-// RegisterShortJoinHook registers a callback invoked whenever short-join slots
-// are minted, refreshed, revoked, or expire for dir.
 func RegisterShortJoinHook(dir string, fn func()) {
 	if fn == nil {
 		return
@@ -186,8 +183,6 @@ func fireShortJoinHooks(hooks []func()) {
 	}
 }
 
-// MintShortJoin issues a brand-new 5-minute 8-char split verification code (XXXX-YYYY)
-// for nodeName, invalidating any prior code for the same node.
 func MintShortJoin(dir, nodeName, label, role, relayURL string, commands map[string]string) (formatted string, rawCode string, expiresAt int64) {
 	now := time.Now().UnixMilli()
 	exp := now + ShortJoinTTL.Milliseconds()
@@ -197,8 +192,12 @@ func MintShortJoin(dir, nodeName, label, role, relayURL string, commands map[str
 	b := getShortJoinBucketLocked(dir)
 	gcShortJoinBucketLocked(b, now)
 
-	if prevSlot, ok := b.slotByNode[nodeName]; ok {
-		delete(b.bySlot, prevSlot)
+	if nodeName != "" {
+		for sl, ex := range b.bySlot {
+			if ex.NodeName == nodeName {
+				delete(b.bySlot, sl)
+			}
+		}
 		delete(b.slotByNode, nodeName)
 	}
 	full, slot, secret := randomShortJoinCodeLocked(b)
@@ -241,8 +240,6 @@ func MintShortJoin(dir, nodeName, label, role, relayURL string, commands map[str
 	return formatted, full, exp
 }
 
-// RefreshShortJoin invalidates any old short code for nodeName and mints a fresh 5-minute
-// code without re-enrolling or duplicating the node in SQLite.
 func RefreshShortJoin(dir, nodeName string) (formatted string, rawCode string, expiresAt int64, relayURL string, err error) {
 	nodeName = strings.TrimSpace(nodeName)
 	if nodeName == "" {
@@ -259,7 +256,6 @@ func RefreshShortJoin(dir, nodeName string) (formatted string, rawCode string, e
 	return fmtCode, full, exp, tpl.RelayURL, nil
 }
 
-// RevokeShortJoinForNode immediately invalidates any active short code and cached template for nodeName.
 func RevokeShortJoinForNode(dir, nodeName string) {
 	nodeName = strings.TrimSpace(nodeName)
 	if nodeName == "" {
@@ -267,19 +263,18 @@ func RevokeShortJoinForNode(dir, nodeName string) {
 	}
 	shortJoinMu.Lock()
 	b := getShortJoinBucketLocked(dir)
-	if slot, ok := b.slotByNode[nodeName]; ok {
-		delete(b.bySlot, slot)
-		delete(b.slotByNode, nodeName)
+	for sl, ex := range b.bySlot {
+		if ex.NodeName == nodeName {
+			delete(b.bySlot, sl)
+		}
 	}
+	delete(b.slotByNode, nodeName)
 	delete(b.templates, nodeName)
 	hooks := append(([]func())(nil), b.hooks...)
 	shortJoinMu.Unlock()
 	fireShortJoinHooks(hooks)
 }
 
-// HasActiveShortJoinClaim reports whether dir currently has an active 5-minute short-join lease
-// (including recently burned/locked tombstones until their 5-min window ends or the node is deleted,
-// so 2nd-use / 3-strike requests receive an immediate 410 diagnostic without tunnel flapping).
 func HasActiveShortJoinClaim(dir string) bool {
 	now := time.Now().UnixMilli()
 	shortJoinMu.Lock()
@@ -293,7 +288,6 @@ func HasActiveShortJoinClaim(dir string) bool {
 	return false
 }
 
-// ActiveShortJoinRelay returns the relay URL of an active short-join lease if any exists.
 func ActiveShortJoinRelay(dir string) string {
 	now := time.Now().UnixMilli()
 	shortJoinMu.Lock()
@@ -307,7 +301,6 @@ func ActiveShortJoinRelay(dir string) string {
 	return ""
 }
 
-// ActiveShortJoinSlots returns zero-plaintext SHA-256 slot announcements for public relays.
 func ActiveShortJoinSlots(dir string) []relay.JoinSlotAnnouncement {
 	now := time.Now().UnixMilli()
 	shortJoinMu.Lock()
@@ -375,9 +368,17 @@ func recordIPFailureLocked(b *shortJoinBucket, ip string, now int64) {
 }
 
 func claimShortJoinCore(dir, rawCode, clientIP string) (status int, entryCopy shortJoinEntry, errMsg string) {
+	st, ent, _, _, msg := claimShortJoinAtomic(dir, rawCode, clientIP, false)
+	return st, ent, msg
+}
+
+// claimShortJoinAtomic validates and consumes rawCode—and optionally mints a single-use
+// 8-char execution token—within ONE shortJoinMu critical section so concurrent Refresh/Revoke
+// can never race between human PIN verification and execution token creation.
+func claimShortJoinAtomic(dir, rawCode, clientIP string, mintExec bool) (status int, entryCopy shortJoinEntry, execCode string, slotHash string, errMsg string) {
 	full, slot, ok := relay.NormalizeShortJoinCode(rawCode)
 	if !ok {
-		return http.StatusBadRequest, shortJoinEntry{}, "请输入完整的 8 位有效验证码（不含 0/O/1/I/L）"
+		return http.StatusBadRequest, shortJoinEntry{}, "", "", "请输入完整的 8 位有效验证码（不含 0/O/1/I/L）"
 	}
 	secret := full[4:]
 	now := time.Now().UnixMilli()
@@ -389,30 +390,30 @@ func claimShortJoinCore(dir, rawCode, clientIP string) (status int, entryCopy sh
 
 	if ipRateLimitedLocked(b, clientIP, now) {
 		shortJoinMu.Unlock()
-		return http.StatusTooManyRequests, shortJoinEntry{}, "验证尝试过于频繁，请 1 分钟后再试"
+		return http.StatusTooManyRequests, shortJoinEntry{}, "", "", "验证尝试过于频繁，请 1 分钟后再试"
 	}
 
 	e, exists := b.bySlot[slot]
 	if !exists {
 		recordIPFailureLocked(b, clientIP, now)
 		shortJoinMu.Unlock()
-		return http.StatusNotFound, shortJoinEntry{}, "验证码无效或已过期，请在主控端核对或点击「换一个码」"
+		return http.StatusNotFound, shortJoinEntry{}, "", "", "验证码无效或已过期，请在主控端核对或点击「换一个码」"
 	}
 	if now >= e.ExpiresAt {
 		e.Consumed = true
 		e.ConsumedReason = "expired"
 		recordIPFailureLocked(b, clientIP, now)
 		shortJoinMu.Unlock()
-		return http.StatusGone, shortJoinEntry{}, "验证码已超过 5 分钟有效期，请在主控端点击「换一个码」"
+		return http.StatusGone, shortJoinEntry{}, "", "", "验证码已超过 5 分钟有效期，请在主控端点击「换一个码」"
 	}
 	if e.Consumed {
 		recordIPFailureLocked(b, clientIP, now)
 		reason := e.ConsumedReason
 		shortJoinMu.Unlock()
 		if reason == "locked" {
-			return http.StatusGone, shortJoinEntry{}, "验证码连续输错满 3 次已熔断销毁，请在主控端点击「换一个码」"
+			return http.StatusGone, shortJoinEntry{}, "", "", "验证码连续输错满 3 次已熔断销毁，请在主控端点击「换一个码」"
 		}
-		return http.StatusGone, shortJoinEntry{}, "该一次性验证码已被提取并自动销毁，如需再次获取请点「换一个码」"
+		return http.StatusGone, shortJoinEntry{}, "", "", "该一次性验证码已被提取并自动销毁，如需再次获取请点「换一个码」"
 	}
 
 	if subtle.ConstantTimeCompare([]byte(e.Secret), []byte(secret)) != 1 {
@@ -424,22 +425,49 @@ func claimShortJoinCore(dir, rawCode, clientIP string) (status int, entryCopy sh
 			hooks = append(([]func())(nil), b.hooks...)
 			shortJoinMu.Unlock()
 			fireShortJoinHooks(hooks)
-			return http.StatusGone, shortJoinEntry{}, "连续输入错误满 3 次，验证码已自动熔断销毁，请在主控端点击「换一个码」"
+			return http.StatusGone, shortJoinEntry{}, "", "", "连续输入错误满 3 次，验证码已自动熔断销毁，请在主控端点击「换一个码」"
 		}
 		rem := ShortJoinMaxWrongAttempts - e.Failures
 		shortJoinMu.Unlock()
-		return http.StatusUnauthorized, shortJoinEntry{}, fmt.Sprintf("验证码不正确（还可重试 %d 次，满 3 次自动销毁）", rem)
+		return http.StatusUnauthorized, shortJoinEntry{}, "", "", fmt.Sprintf("验证码不正确（还可重试 %d 次，满 3 次自动销毁）", rem)
 	}
 
 	e.Consumed = true
 	e.ConsumedReason = "used"
 	entryCopy = *e
 	entryCopy.Commands = cloneStringMap(e.Commands)
+
+	if mintExec {
+		exp := now + ShortJoinTTL.Milliseconds()
+		exFull, exSlot, exSecret := randomShortJoinCodeLocked(b)
+		b.bySlot[exSlot] = &shortJoinEntry{
+			FullCode:  exFull,
+			Formatted: relay.FormatShortJoinCode(exFull),
+			Slot:      exSlot,
+			Secret:    exSecret,
+			NodeName:  entryCopy.NodeName,
+			Label:     entryCopy.Label,
+			Role:      entryCopy.Role,
+			RelayURL:  entryCopy.RelayURL,
+			Commands:  cloneStringMap(entryCopy.Commands),
+			ExpiresAt: exp,
+		}
+		execCode = exFull
+		slotHash = relay.JoinSlotHash(exSlot)
+		time.AfterFunc(ShortJoinTTL+750*time.Millisecond, func() {
+			shortJoinMu.Lock()
+			b2 := getShortJoinBucketLocked(dir)
+			hk := append(([]func())(nil), b2.hooks...)
+			shortJoinMu.Unlock()
+			fireShortJoinHooks(hk)
+		})
+	}
+
 	hooks = append(([]func())(nil), b.hooks...)
 	shortJoinMu.Unlock()
 
 	fireShortJoinHooks(hooks)
-	return http.StatusOK, entryCopy, ""
+	return http.StatusOK, entryCopy, execCode, slotHash, ""
 }
 
 func isPowerShellClient(ua string) bool {
@@ -460,7 +488,7 @@ func handleShortJoinClaimHTTP(w http.ResponseWriter, r *http.Request, dir string
 		writeShortJoinResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求格式无效"})
 		return
 	}
-	status, entry, errMsg := claimShortJoinCore(dir, req.Code, shortJoinClientIP(r))
+	status, entry, execCode, slotHash, errMsg := claimShortJoinAtomic(dir, req.Code, shortJoinClientIP(r), true)
 	if status != http.StatusOK {
 		if status == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", "60")
@@ -468,12 +496,16 @@ func handleShortJoinClaimHTTP(w http.ResponseWriter, r *http.Request, dir string
 		writeShortJoinResp(w, status, map[string]any{"ok": false, "error": errMsg})
 		return
 	}
+	if slotHash != "" {
+		w.Header().Set("X-Magterm-Join-Slot", slotHash)
+	}
 	writeShortJoinResp(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"node":     entry.NodeName,
-		"label":    entry.Label,
-		"role":     entry.Role,
-		"commands": entry.Commands,
+		"ok":         true,
+		"node":       entry.NodeName,
+		"label":      entry.Label,
+		"role":       entry.Role,
+		"exec_token": execCode,
+		"commands":   entry.Commands,
 	})
 }
 
@@ -502,17 +534,22 @@ func handleShortJoinScriptHTTP(w http.ResponseWriter, r *http.Request, dir, rawC
 	}
 
 	var script string
-	if entry.Role == "gateway" {
-		if wantPS1 {
-			script = entry.Commands["ps1_install_cmd"]
-		} else {
-			script = entry.Commands["install_cmd"]
-		}
-	} else {
-		if wantPS1 {
+	if wantPS1 {
+		script = entry.Commands["ps1_install_cmd"]
+		if script == "" {
 			script = entry.Commands["ps1_cmd"]
+		}
+	} else if entry.Role == "gateway" {
+		script = entry.Commands["install_cmd"]
+	} else {
+		inst := entry.Commands["install_cmd"]
+		sh := entry.Commands["sh_cmd"]
+		if inst != "" && sh != "" {
+			script = `if [ -n "${TERMUX_VERSION:-}" ] || [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then ` + sh + `; else ` + inst + `; fi`
+		} else if inst != "" {
+			script = inst
 		} else {
-			script = entry.Commands["sh_cmd"]
+			script = sh
 		}
 	}
 	if script == "" {
@@ -530,7 +567,6 @@ func writeShortJoinResp(w http.ResponseWriter, status int, payload map[string]an
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-// mountShortJoinHTTPRoutes mounts /j, /j/claim, /j/{code} (and optional prefix /m) on mux.
 func mountShortJoinHTTPRoutes(mux *http.ServeMux, dir string, prefixes ...string) {
 	if len(prefixes) == 0 {
 		prefixes = []string{""}
@@ -565,7 +601,11 @@ func serveAllowedBootstrapArtifact(w http.ResponseWriter, r *http.Request, dir, 
 	switch name {
 	case "magterm-windows-amd64.zip", "magterm-windows-arm64.zip",
 		"magterm-linux-amd64.tar.gz", "magterm-linux-arm64.tar.gz",
-		"magterm-darwin-amd64.tar.gz", "magterm-darwin-arm64.tar.gz":
+		"magterm-darwin-amd64.tar.gz", "magterm-darwin-arm64.tar.gz",
+		"magterm-agent-windows-amd64.zip", "magterm-agent-windows-arm64.zip",
+		"magterm-agent-linux-amd64.tar.gz", "magterm-agent-linux-arm64.tar.gz",
+		"magterm-agent-darwin-amd64.tar.gz", "magterm-agent-darwin-arm64.tar.gz",
+		"magterm-relay-linux-amd64.tar.gz", "magterm-relay-linux-arm64.tar.gz":
 	default:
 		http.NotFound(w, r)
 		return
@@ -580,8 +620,6 @@ func serveAllowedBootstrapArtifact(w http.ResponseWriter, r *http.Request, dir, 
 	http.ServeFile(w, r, p)
 }
 
-// serveShortJoinOverMCPQuery provides zero-upgrade compatibility with v1.2.7 public relays
-// that forward /mcp?j, POST /mcp?j=claim, GET /mcp?j=<code>, and GET /mcp?dl=<file> to the single gateway ingress.
 func serveShortJoinOverMCPQuery(w http.ResponseWriter, r *http.Request, dir string) {
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
