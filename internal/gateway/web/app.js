@@ -4573,19 +4573,18 @@ if ($("storage-prune-btn")) {
 let collabBoard = { workers: [], messages: [], observed_meta: [] };
 let lastCollabSeq = null;
 const collabDrafts = new Map();
-const collabComposeOpen = new Set();
 const collabReplyOpen = new Set();
 const collabRowsOpen = new Set();
+const collabDetailOpen = new Set();
 let collabFocusKey = "";
 
-function collabOpenComposer(id) {
-  collabComposeOpen.add(id);
+function collabFocusWorker(id) {
   collabFocusKey = "w:" + id;
   renderCollabBoard();
 }
 
 // 卡内与消息内共用的输入框：草稿按 key 保存，刷新重建后内容和焦点都不丢。
-function collabComposer({key, placeholder, submit, onClose}) {
+function collabComposer({key, placeholder, submit, onClose, label = "发送"}) {
   const form = node("form", undefined, "collab-composer");
   const inp = document.createElement("input");
   inp.type = "text"; inp.maxLength = 8000; inp.autocomplete = "off"; inp.required = true;
@@ -4593,12 +4592,15 @@ function collabComposer({key, placeholder, submit, onClose}) {
   inp.dataset.composerKey = key;
   inp.value = collabDrafts.get(key) || "";
   inp.oninput = () => collabDrafts.set(key, inp.value);
-  const btn = node("button", "发送", "primary");
+  const btn = node("button", label, "primary");
   btn.type = "submit";
-  const cancel = node("button", "取消", "quiet");
-  cancel.type = "button";
-  cancel.onclick = onClose;
-  form.append(inp, btn, cancel);
+  form.append(inp, btn);
+  if (onClose) {
+    const cancel = node("button", "取消", "quiet");
+    cancel.type = "button";
+    cancel.onclick = onClose;
+    form.append(cancel);
+  }
   form.onsubmit = async e => {
     e.preventDefault();
     const body = inp.value.trim();
@@ -4609,7 +4611,7 @@ function collabComposer({key, placeholder, submit, onClose}) {
       const r = await api("/collab/send", "POST", { ...submit, body });
       collabDrafts.delete(key);
       toast(collabSendResultNotice(r));
-      onClose();
+      onClose?.();
       await refreshCollabBoard();
     } catch (err) { showError(err); } finally { btn.disabled = false; }
   };
@@ -4674,11 +4676,11 @@ function collabPopSections(w) {
   const sec = (title, rows) => {
     const rs = rows.filter(r => r[1] !== "" && r[1] != null && r[1] !== false);
     if (!rs.length) return null;
-    const s = node("div", undefined, "collab-pop-sec");
-    s.append(node("div", title, "collab-pop-h"));
+    const s = node("div", undefined, "collab-detail-sec");
+    s.append(node("div", title, "collab-detail-h"));
     for (const [k, v] of rs) {
-      const r = node("div", undefined, "collab-pop-row");
-      r.append(node("span", k, "collab-pop-k"), node("span", String(v), "collab-pop-v"));
+      const r = node("div", undefined, "collab-detail-row");
+      r.append(node("span", k, "collab-detail-k"), node("span", String(v), "collab-detail-v"));
       s.append(r);
     }
     return s;
@@ -4694,57 +4696,6 @@ function collabPopSections(w) {
     sec("其他", [["创建时间", collabClock(w.created_at)], ["调用序号", w.call_seq]]),
   ].filter(Boolean);
 }
-
-const collabPop = (() => {
-  let el = null, anchor = null, timer = 0, pinned = false;
-  const hide = () => { clearTimeout(timer); pinned = false; anchor = null; if (el) { el.hidden = true; el.replaceChildren(); } };
-  const schedHide = () => { clearTimeout(timer); timer = setTimeout(hide, 180); };
-  const ensure = () => {
-    if (el) return el;
-    el = document.createElement("div");
-    el.className = "collab-pop";
-    el.hidden = true;
-    el.setAttribute("role", "dialog");
-    document.body.append(el);
-    el.addEventListener("mouseenter", () => clearTimeout(timer));
-    el.addEventListener("mouseleave", () => { if (!pinned) schedHide(); });
-    document.addEventListener("click", e => { if (el.hidden) return; if (el.contains(e.target) || (anchor && anchor.contains(e.target))) return; hide(); });
-    document.addEventListener("keydown", e => { if (e.key === "Escape") hide(); });
-    window.addEventListener("scroll", e => { if (!el.hidden && !el.contains(e.target)) hide(); }, true);
-    return el;
-  };
-  const place = (a, p) => {
-    const r = a.getBoundingClientRect();
-    p.style.left = "0px"; p.style.top = "0px";
-    const pw = p.offsetWidth, ph = p.offsetHeight;
-    const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - pw - 8));
-    let top = r.bottom + 4;
-    if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 4);
-    p.style.left = left + "px"; p.style.top = top + "px";
-  };
-  const show = (a, build, pin) => {
-    const p = ensure();
-    clearTimeout(timer);
-    if (anchor === a && !p.hidden) {
-      if (pin) { if (pinned) hide(); else pinned = true; }
-      return;
-    }
-    anchor = a; pinned = !!pin;
-    p.replaceChildren(build());
-    p.hidden = false;
-    place(a, p);
-  };
-  const attach = (target, build) => {
-    target.tabIndex = 0;
-    target.setAttribute("role", "button");
-    target.addEventListener("mouseenter", () => { if (window.matchMedia("(hover: none)").matches) return; clearTimeout(timer); timer = setTimeout(() => show(target, build, false), 260); });
-    target.addEventListener("mouseleave", () => { clearTimeout(timer); if (!pinned) schedHide(); });
-    target.addEventListener("click", () => show(target, build, true));
-    target.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(target, build, true); } });
-  };
-  const sync = () => { if (anchor && !anchor.isConnected && !pinned) hide(); };
-  return { attach, hide, sync };
-})();
 
 const collabSeenMsgs = new Set();
 let collabSeenReady = false;
@@ -4783,7 +4734,7 @@ function renderCollabOutstanding(workers, messages) {
         if (card) { card.open = true; card.scrollIntoView({behavior: "smooth", block: "center"}); }
         return;
       }
-      collabOpenComposer(it.worker.id);
+      collabFocusWorker(it.worker.id);
     };
     row.append(btn);
     box.append(row);
@@ -4850,8 +4801,7 @@ function renderCollabBoard() {
     const client = w.actor_label || w.actor || "AI";
     const name = client + (w.slot ? " #" + w.slot : "");
     const offline = w.state === "offline" || w.lifecycle === "disconnected";
-    const composing = collabComposeOpen.has(w.id);
-    const chip = node("div", undefined, "collab-worker-chip" + (composing ? " selected" : "") + (offline ? " offline" : ""));
+    const chip = node("div", undefined, "collab-worker-chip" + (offline ? " offline" : ""));
 
     const aliasAction = async () => {
       const next = prompt("给会话工牌「" + w.id + "」起个好认的备注名（留空恢复默认）：", w.owner_alias || w.role || "");
@@ -4870,15 +4820,15 @@ function renderCollabBoard() {
     };
 
     const popBody = () => {
-      const box = node("div", undefined, "collab-pop-body");
+      const box = node("div", undefined, "collab-detail-body");
       box.append(...collabPopSections(w));
-      const acts = node("div", undefined, "collab-pop-acts");
+      const acts = node("div", undefined, "collab-detail-acts");
       const aliasBtn = node("button", w.owner_alias ? "改备注" : "备注", "chip-btn");
       aliasBtn.type = "button";
-      aliasBtn.onclick = () => { collabPop.hide(); aliasAction(); };
+      aliasBtn.onclick = () => aliasAction();
       const bindBtn = node("button", w.locator_verified ? "重新定位" : "绑定会话", "chip-btn");
       bindBtn.type = "button";
-      bindBtn.onclick = () => { collabPop.hide(); bindAction(); };
+      bindBtn.onclick = () => bindAction();
       acts.append(aliasBtn, bindBtn);
       if (w.locator_verified && w.host_kind === "chatgpt-web" && /^https:\/\/chatgpt\.com\/c\/[0-9a-f-]{36}$/i.test(w.host_locator || "")) {
         const openBtn = node("button", "打开对话", "chip-btn");
@@ -4902,7 +4852,6 @@ function renderCollabBoard() {
     if (w.owner_alias) nameRow.append(node("span", w.owner_alias, "collab-alias"));
     who.append(nameRow, node("div", friendlyNodeName(w.node || "local") + (w.cwd ? " · " + collabShortDir(w.cwd) : ""), "collab-w-sub"));
     idwrap.append(avatar, who);
-    collabPop.attach(idwrap, popBody);
     const disBtn = node("button", "×", "collab-dismiss-btn");
     disBtn.type = "button";
     disBtn.title = "移除此工牌（会话已结束或上下文已满不再使用时点此清理）";
@@ -4925,7 +4874,6 @@ function renderCollabBoard() {
     chip.dataset.tone = statusBadge.dataset.statusTone || "neutral";
     const state = node("div", undefined, "collab-w-state");
     state.append(statusBadge, node("span", collabConnText(w) + " · " + collabReceptionText(w), "collab-w-comm"));
-    collabPop.attach(state, popBody);
     chip.append(state);
 
     // 折叠行：一行一项，左灰标签、中间截断内容、右侧箭头，点开才看完整内容。
@@ -4949,27 +4897,21 @@ function renderCollabBoard() {
       chip.append(rows);
     }
 
-    const foot = node("div", undefined, "collab-w-foot");
-    const pickBtn = node("button", "捎句话", "primary");
-    pickBtn.type = "button";
-    pickBtn.onclick = () => {
-      if (collabComposeOpen.has(w.id)) collabComposeOpen.delete(w.id);
-      else { collabComposeOpen.add(w.id); collabFocusKey = "w:" + w.id; }
+    const detailBtn = node("button", collabDetailOpen.has(w.id) ? "收起详情" : "详情", "quiet");
+    detailBtn.type = "button";
+    detailBtn.onclick = () => {
+      if (collabDetailOpen.has(w.id)) collabDetailOpen.delete(w.id); else collabDetailOpen.add(w.id);
       renderCollabBoard();
     };
-    const detailBtn = node("button", "详情", "quiet");
-    detailBtn.type = "button";
-    collabPop.attach(detailBtn, popBody);
-    foot.append(pickBtn, detailBtn);
+    if (collabDetailOpen.has(w.id)) chip.append(popBody());
+    const foot = node("div", undefined, "collab-w-foot");
+    foot.append(collabComposer({
+      key: "w:" + w.id,
+      label: "捎句话",
+      placeholder: "对 " + name + " 说一句话…",
+      submit: { to: w.id, kind: "steer" },
+    }), detailBtn);
     chip.append(foot);
-    if (composing) {
-      chip.append(collabComposer({
-        key: "w:" + w.id,
-        placeholder: "对 " + name + " 说一句话（回车发送）…",
-        submit: { to: w.id, kind: "steer" },
-        onClose: () => { collabComposeOpen.delete(w.id); renderCollabBoard(); },
-      }));
-    }
     return chip;
   };
 
@@ -4988,7 +4930,6 @@ function renderCollabBoard() {
     wBox.append(fold);
   }
 
-  collabPop.sync();
   const recent = messages.slice(0, 12);
   mBox.hidden = recent.length === 0;
   mBox.replaceChildren();
@@ -5104,6 +5045,114 @@ async function refreshCollabBoard() {
   ownerInboxPanel.refreshIfOpen();
 }
 
+const collabMentions = [];
+const collabMentionState = { items: [], index: 0, open: false };
+
+function collabWorkerLabel(w) {
+  return (w.actor_label || w.actor || "AI") + (w.slot ? " #" + w.slot : "");
+}
+
+function renderCollabMentionChips() {
+  const box = $("collab-to-chips");
+  if (!box) return;
+  box.replaceChildren();
+  for (const id of collabMentions) {
+    const w = (collabBoard.workers || []).find(x => x.id === id);
+    const chip = node("span", undefined, "collab-mention-chip");
+    chip.append(node("span", w ? collabWorkerLabel(w) : id));
+    const x = node("button", "×", "quiet");
+    x.type = "button";
+    x.title = "取消 @";
+    x.onclick = () => {
+      collabMentions.splice(collabMentions.indexOf(id), 1);
+      renderCollabMentionChips();
+      $("collab-send-body")?.focus();
+    };
+    chip.append(x);
+    box.append(chip);
+  }
+  const inp = $("collab-send-body");
+  if (inp) inp.placeholder = collabMentions.length ? "写给这 " + collabMentions.length + " 个会话的话（回车发送）…" : "输入 @ 选择会话；不选就发给所有在岗 AI（回车发送）…";
+}
+
+function collabMentionQuery(inp) {
+  const upto = inp.value.slice(0, inp.selectionStart ?? inp.value.length);
+  const m = /(^|\s)@([^\s@]*)$/.exec(upto);
+  return m ? { query: m[2], start: upto.length - m[2].length - 1 } : null;
+}
+
+function closeCollabMention() {
+  collabMentionState.open = false;
+  const list = $("collab-mention");
+  if (list) { list.hidden = true; list.replaceChildren(); }
+}
+
+function renderCollabMention() {
+  const inp = $("collab-send-body"), list = $("collab-mention");
+  if (!inp || !list) return;
+  const q = collabMentionQuery(inp);
+  if (!q) { closeCollabMention(); return; }
+  const needle = q.query.toLowerCase();
+  const items = (collabBoard.workers || []).filter(w =>
+    /^.+#[1-9]\d*$/.test(w.id) && !collabMentions.includes(w.id) &&
+    (!needle || [w.id, w.actor_label, w.actor, w.owner_alias, w.summary, w.cwd].some(v => String(v || "").toLowerCase().includes(needle)))
+  ).slice(0, 8);
+  collabMentionState.items = items;
+  collabMentionState.index = Math.min(collabMentionState.index, Math.max(items.length - 1, 0));
+  collabMentionState.open = true;
+  list.replaceChildren();
+  list.hidden = false;
+  if (!items.length) { list.append(node("div", "没有匹配的在岗会话", "collab-mention-empty")); return; }
+  items.forEach((w, i) => {
+    const row = node("div", undefined, "collab-mention-item" + (i === collabMentionState.index ? " active" : ""));
+    row.append(
+      node("span", collabWorkerLabel(w) + (w.owner_alias ? " · " + w.owner_alias : "")),
+      node("small", friendlyNodeName(w.node || "local") + (w.cwd ? " · " + collabShortDir(w.cwd) : "") + (w.state === "offline" ? " · 离线" : ""))
+    );
+    row.onmousedown = e => { e.preventDefault(); pickCollabMention(w.id); };
+    list.append(row);
+  });
+}
+
+function pickCollabMention(id) {
+  const inp = $("collab-send-body");
+  const q = collabMentionQuery(inp);
+  if (q) {
+    const caret = inp.selectionStart;
+    inp.value = inp.value.slice(0, q.start) + inp.value.slice(caret);
+    inp.setSelectionRange(q.start, q.start);
+  }
+  if (!collabMentions.includes(id)) collabMentions.push(id);
+  collabMentionState.index = 0;
+  renderCollabMentionChips();
+  closeCollabMention();
+  inp.focus();
+}
+
+const collabBodyInput = $("collab-send-body");
+if (collabBodyInput) {
+  collabBodyInput.addEventListener("input", () => { collabMentionState.index = 0; renderCollabMention(); });
+  collabBodyInput.addEventListener("click", renderCollabMention);
+  collabBodyInput.addEventListener("blur", closeCollabMention);
+  collabBodyInput.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    const st = collabMentionState;
+    if (st.open && st.items.length) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const n = st.items.length;
+        st.index = (st.index + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+        renderCollabMention();
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickCollabMention(st.items[st.index].id); return; }
+    }
+    if (e.key === "Escape" && st.open) { e.preventDefault(); closeCollabMention(); return; }
+    if (e.key === "Backspace" && !collabBodyInput.value && collabMentions.length) { collabMentions.pop(); renderCollabMentionChips(); }
+  });
+}
+renderCollabMentionChips();
+
 if ($("collab-send-form")) {
   $("collab-send-form").onsubmit = async e => {
     e.preventDefault();
@@ -5111,10 +5160,16 @@ if ($("collab-send-form")) {
     const body = inp.value.trim();
     if (!body) return;
     if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
+    const live = new Set((collabBoard.workers || []).map(w => w.id));
+    if (collabMentions.some(id => !live.has(id))) { toast("所 @ 的会话已不在岗，请重新选择"); return; }
+    const payload = collabMentions.length === 0 ? { to: "*" } : collabMentions.length === 1 ? { to: collabMentions[0] } : { to_workers: [...collabMentions] };
     btn.disabled = true;
     try {
-      const r = await api("/collab/send", "POST", { to: "*", kind: "steer", body });
+      const r = await api("/collab/send", "POST", { ...payload, kind: "steer", body });
       inp.value = "";
+      collabMentions.length = 0;
+      renderCollabMentionChips();
+      closeCollabMention();
       toast(collabSendResultNotice(r));
       await refreshCollabBoard();
     } catch (err) { showError(err); } finally { btn.disabled = false; }
