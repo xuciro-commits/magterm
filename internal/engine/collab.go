@@ -309,6 +309,7 @@ type collabConnLease struct {
 
 type CollabRuntime struct {
 	mu            sync.Mutex
+	taskMu        sync.Mutex // serialize BindTaskWorker and CompleteWorkerTask active-task checks
 	deliveryMu    sync.Mutex // serialize listener registration, notification and mailbox claim
 	sendMu        sync.Mutex // serialize send idempotency and thread sequencing
 	loaded        bool
@@ -326,6 +327,7 @@ type CollabRuntime struct {
 	adapters      map[string]CollabResumeAdapter
 	listenIntent  map[string]int64
 	controlSent   map[string]int64
+	axEdgeSent    map[string]int64
 	causalSeq     atomic.Uint64
 	nextWaiterSeq uint64
 	boardSeq      uint64
@@ -358,6 +360,7 @@ func (r *CollabRuntime) initLocked() {
 		r.adapters = map[string]CollabResumeAdapter{}
 		r.listenIntent = map[string]int64{}
 		r.controlSent = map[string]int64{}
+		r.axEdgeSent = map[string]int64{}
 		r.boardWake = make(chan struct{})
 	}
 }
@@ -1021,9 +1024,11 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string) {
 	taskID = strings.TrimSpace(taskID)
-	if workerID == "" || taskID == "" {
+	if s == nil || s.DB == nil || workerID == "" || taskID == "" {
 		return
 	}
+	s.Collab.taskMu.Lock()
+	defer s.Collab.taskMu.Unlock()
 	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO collab_task_bindings(task_id,worker_id,created_at) VALUES(?,?,?)`, taskID, workerID, time.Now().UnixMilli()); err != nil {
 		return
 	}
@@ -1250,6 +1255,7 @@ func (s *Store) ResetCollabState() error {
 	s.Collab.radarSent = map[string]int64{}
 	s.Collab.listenIntent = map[string]int64{}
 	s.Collab.controlSent = map[string]int64{}
+	s.Collab.axEdgeSent = map[string]int64{}
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
 

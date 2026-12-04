@@ -334,11 +334,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		callerCtx := ctx
 		defer func() { finishCollabInvocation() }()
 		defer func() {
-			if retErr == nil {
-				recordCollabExecutionProgress(s, p, collabWorker, name, raw, reply)
-				completeCollabDoneIfRequested(s, p, &collabWorker, name, traceRaw, &reply)
-				applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply)
+			if retErr != nil {
+				retErr = AnnotateAXDispatchError(name, traceRaw, retErr)
+				return
 			}
+			if reply.IsError {
+				AnnotateAXToolReplyError(name, traceRaw, &reply)
+				return
+			}
+			recordCollabExecutionProgress(s, p, collabWorker, name, raw, reply)
+			completeCollabDoneIfRequested(s, p, &collabWorker, name, traceRaw, &reply)
+			applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply)
 		}()
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 			return ToolReply{}, err

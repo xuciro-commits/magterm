@@ -112,12 +112,17 @@ func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) 
 // premature handoff while a non-persistent background job is still running.
 func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (CollabWorker, error) {
 	workerID = strings.TrimSpace(workerID)
-	if workerID == "" {
+	if s == nil || s.DB == nil || workerID == "" {
 		return CollabWorker{}, ErrNotFound
 	}
 	if p.Delegated {
 		return CollabWorker{}, ErrDenied
 	}
+
+	// Serialize against BindTaskWorker so no new job/session/RPC task can bind
+	// between the active-task verification and claim release.
+	s.Collab.taskMu.Lock()
+	defer s.Collab.taskMu.Unlock()
 
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
@@ -130,17 +135,47 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 		s.Collab.mu.Unlock()
 		return CollabWorker{}, ErrDenied
 	}
+	memActiveJob := wCheck.ActiveJob
+	inflightCnt := s.Collab.inflight[workerID]
 	s.Collab.mu.Unlock()
 
-	if s.DB != nil {
-		var runningJob string
-		err := s.DB.QueryRow(`SELECT j.id FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE b.worker_id=? AND j.state IN ('starting','running') AND j.persistent=0 ORDER BY j.created DESC LIMIT 1`, workerID).Scan(&runningJob)
-		if err == nil && runningJob != "" {
-			return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有运行中的后台任务 %s，请等待其完成或停止后再标记已完工（以免提前释放文件声明）", runningJob), EffectNone)
+	// Concurrent sibling invocation on the same worker (e.g., remote relay exec) cannot prove idle.
+	if inflightCnt > 1 {
+		return CollabWorker{}, WithEffect(errors.New("当前会话仍有并行执行中的工具调用，无法确认全部任务已结束，保留文件声明"), EffectNone)
+	}
+
+	// Fail-closed check across local/SSH jobs, open persistent PTY sessions, and RPC/human mcp_jobs.
+	var activeID string
+	var isPersistent int
+	err := s.DB.QueryRow(`SELECT id, persistent FROM (
+		SELECT j.id AS id, j.persistent AS persistent, j.created AS created
+		FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id
+		WHERE b.worker_id=? AND j.state IN ('starting','running','waiting_for_human') AND (j.persistent=0 OR j.cancel_requested=0)
+		UNION ALL
+		SELECT m.id AS id, 0 AS persistent, m.created AS created
+		FROM collab_task_bindings b JOIN mcp_jobs m ON m.id=b.task_id
+		WHERE b.worker_id=? AND m.state IN ('starting','running','waiting_for_human')
+	) ORDER BY created DESC LIMIT 1`, workerID, workerID).Scan(&activeID, &isPersistent)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return CollabWorker{}, err
+	}
+	if err == nil && activeID != "" {
+		if isPersistent != 0 {
+			return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有未关闭的持久终端会话 %s（可能正在运行命令），请先关闭会话后再交班释放声明", activeID), EffectNone)
+		}
+		return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有运行中的后台任务 %s，请等待完成或停止后再标记已完工（保留文件声明）", activeID), EffectNone)
+	}
+	// If w.ActiveJob was set by a non-SQLite/remote binding, verify whether it is a terminal local job;
+	// if unknown (remote task), fail closed and preserve claims!
+	if memActiveJob != "" {
+		var jState string
+		jErr := s.DB.QueryRow(`SELECT state FROM jobs WHERE id=? UNION ALL SELECT state FROM mcp_jobs WHERE id=? LIMIT 1`, memActiveJob, memActiveJob).Scan(&jState)
+		if jErr != nil || jState == "starting" || jState == "running" || jState == "waiting_for_human" {
+			return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有未确认结束的活跃任务 %s，暂不释放文件声明", memActiveJob), EffectNone)
 		}
 	}
 
-	// Stop dedicated listener only AFTER ownership and active-job checks pass.
+	// Stop dedicated listener only AFTER ownership and all active-job checks pass.
 	s.SetCollabListenIntent(workerID, false)
 
 	now := time.Now().UnixMilli()
@@ -159,6 +194,10 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 	if !p.Admin && w.Actor != p.Name {
 		s.Collab.mu.Unlock()
 		return CollabWorker{}, ErrDenied
+	}
+	if s.Collab.inflight[workerID] > 1 {
+		s.Collab.mu.Unlock()
+		return CollabWorker{}, WithEffect(errors.New("当前会话仍有并行执行中的工具调用，保留文件声明"), EffectNone)
 	}
 	w.DoneAt = now
 	w.DoneSummary = sum

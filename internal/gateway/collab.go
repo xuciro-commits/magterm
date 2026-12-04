@@ -132,6 +132,7 @@ func statusHeaderLine(text string) string {
 			strings.HasPrefix(trimmed, "[magterm.radar]") ||
 			strings.HasPrefix(trimmed, "[magterm.control]") ||
 			strings.HasPrefix(trimmed, "[magterm.lifecycle]") ||
+			strings.HasPrefix(trimmed, "[ax.hud]") ||
 			strings.HasPrefix(trimmed, "[magterm.reply ") {
 			if !hasNL {
 				return ""
@@ -315,19 +316,31 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	if len(rep.Contents) > 0 || rep.Native != nil {
 		// No mail claims or changes to the native result's content/structured data.
 		// MCP metadata provides an advisory; clients may not render it to the model.
-		if s.HasPendingCollabMail(p, worker) {
-			hint := "未读消息待领取；请调用 collab/inbox"
+		hud := s.ComputeWorkerHUD(p, worker, nil, "")
+		hasUnread := hud.Unread > 0 || s.HasPendingCollabMail(p, worker)
+		if hasUnread || !hud.Empty() {
+			unreadHint := `未读消息待领取: exec(capability="collab",operation="inbox",arguments={})`
 			if rep.Native != nil {
 				cp := *rep.Native
 				meta := mcp.Meta{}
 				for k, v := range cp.Meta {
 					meta[k] = v
 				}
-				meta["magterm/collab_unread"] = hint
+				if hasUnread {
+					meta["magterm/collab_unread"] = unreadHint
+				}
+				if !hud.Empty() {
+					meta["magterm/ax_hud"] = hud
+				}
 				cp.Meta = meta
 				rep.Native = &cp
 			} else if rep.Structured != nil {
-				rep.Structured["collab_unread"] = hint
+				if hasUnread {
+					rep.Structured["collab_unread"] = unreadHint
+				}
+				if !hud.Empty() {
+					rep.Structured["ax_hud"] = hud
+				}
 			}
 		}
 		return
@@ -342,14 +355,18 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	claimed, banner := s.ClaimPiggybackEnvelope(p, worker, includeRadar)
 	finalizeClaimedDelivery(ctx, s, worker.ID, claimed)
 
+	claimedIDs := make([]string, 0, len(claimed))
+	for _, m := range claimed {
+		claimedIDs = append(claimedIDs, m.ID)
+	}
+	execEdgeHints, currentJobID := computeAXExecutionEdgeHints(s, worker, *rep)
+	hud := s.ComputeWorkerHUD(p, worker, claimedIDs, currentJobID)
+	hudStr := hud.Format()
+
 	var prefixes []string
 	if replyBanner != "" {
 		if strings.HasPrefix(replyBanner, "[magterm.control]") && !strings.Contains(replyBanner, "\n") && banner == "" && rep.Text != "" {
-			head, rest, hasNL := strings.Cut(rep.Text, "\n")
-			rep.Text = head + " " + replyBanner
-			if hasNL {
-				rep.Text += "\n" + rest
-			}
+			rep.Text = appendHeaderControlTail(rep.Text, replyBanner)
 		} else {
 			prefixes = append(prefixes, replyBanner)
 		}
@@ -357,30 +374,45 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	if banner != "" {
 		prefixes = append(prefixes, banner)
 	}
-	if len(claimed) > 0 {
-		lastID := claimed[len(claimed)-1].ID
-		prefixes = append(prefixes, fmt.Sprintf(`[magterm.control] receipt=ack_required reply_example=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"..."}); action=collab/ack args.message_ids=received_message_ids; next_call_auto_confirms_delivery`, lastID))
+	if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
+		prefixes = append(prefixes, mailCtrl)
 	}
-	if worker.LastTool == "exec" || strings.HasPrefix(worker.LastTool, "session") {
+	var controlTail []string
+	controlTail = append(controlTail, execEdgeHints...)
+	if p.AllowsCollab() && (worker.LastTool == "exec" || strings.HasPrefix(worker.LastTool, "session")) {
 		if _, onboardMsg := s.NextOnboardingPrompt(worker.ID); onboardMsg != "" {
-			prefixes = append(prefixes, "[magterm.control] "+onboardMsg)
+			controlTail = append(controlTail, onboardMsg)
 		}
 	}
 	if hint := s.CollabControlHint(worker, p.AllowsCollab()); hint != "" {
-		// A control-only hint belongs to the extensible status header, never in
-		// front of job= / exit=, and never inside raw stdout/stderr.
+		controlTail = append(controlTail, strings.TrimPrefix(hint, "[magterm.control] "))
+	}
+	if hud.Unread > 0 && len(claimed) == 0 {
+		controlTail = append(controlTail, `inbox=exec(capability="collab",operation="inbox",arguments={})`)
+	}
+	var tailBlocks []string
+	if len(controlTail) > 0 {
+		mergedHint := "[magterm.control] " + strings.Join(controlTail, "; ")
+		tailBlocks = append(tailBlocks, mergedHint)
+		if rep.Structured != nil {
+			rep.Structured["collab_control"] = mergedHint
+		}
+	}
+	if hudStr != "" {
+		tailBlocks = append(tailBlocks, hudStr)
+		if rep.Structured != nil {
+			rep.Structured["ax_hud"] = hud
+		}
+	}
+	if len(tailBlocks) > 0 {
+		// Control-only hints and level HUD belong to the extensible status header
+		// when no envelope block precedes rep.Text, preserving exit=/state= prefixes
+		// and byte-exact stdout/stderr lines.
 		if len(prefixes) == 0 && rep.Text != "" {
-			head, rest, hasNL := strings.Cut(rep.Text, "\n")
-			rep.Text = head + " " + hint
-			if hasNL {
-				rep.Text += "\n" + rest
-			}
-			if rep.Structured != nil {
-				rep.Structured["collab_control"] = hint
-			}
+			rep.Text = appendHeaderControlTail(rep.Text, strings.Join(tailBlocks, " "))
 			return
 		}
-		prefixes = append(prefixes, hint)
+		prefixes = append(prefixes, tailBlocks...)
 	}
 	if len(prefixes) == 0 {
 		return
@@ -465,7 +497,13 @@ func stringSliceArg(v any) []string {
 	return nil
 }
 
-func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs, dispatchStart time.Time) (ToolReply, error) {
+func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs, dispatchStart time.Time) (rep ToolReply, retErr error) {
+	defer func() {
+		if retErr != nil {
+			rawArgs, _ := json.Marshal(v)
+			retErr = AnnotateAXDispatchError("exec", rawArgs, retErr)
+		}
+	}()
 	if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Encoding != "" || len(v.Env) > 0 || v.Stdin != "" || v.StdinBase64 != "" {
 		return ToolReply{}, engine.WithEffect(errors.New("collab capability cannot be combined with shell or stdin options"), engine.EffectNone)
 	}
@@ -845,9 +883,20 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if claimed == nil {
 			claimed = []engine.CollabMessage{}
 		}
+		claimedIDs := make([]string, 0, len(claimed))
+		for _, m := range claimed {
+			claimedIDs = append(claimedIDs, m.ID)
+		}
+		hud := s.ComputeWorkerHUD(p, self, claimedIDs, "")
 		hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=ok messages=%d", len(claimed)), self)
+		if hudStr := hud.Format(); hudStr != "" {
+			hdr = appendHeaderControlTail(hdr, hudStr)
+		}
 		if banner != "" {
-			hdr += "\n" + banner + "\n[magterm.control] receipt=ack_required action=collab/ack args.message_ids=received_message_ids"
+			hdr += "\n" + banner
+			if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
+				hdr += "\n" + mailCtrl
+			}
 		}
 		st := map[string]any{
 			"worker":   self.ID,
@@ -880,9 +929,20 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			if claimed == nil {
 				claimed = []engine.CollabMessage{}
 			}
+			claimedIDs := make([]string, 0, len(claimed))
+			for _, m := range claimed {
+				claimedIDs = append(claimedIDs, m.ID)
+			}
+			hud := s.ComputeWorkerHUD(p, self, claimedIDs, "")
 			hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=%s count=%d", stateName, len(claimed)), self)
+			if hudStr := hud.Format(); hudStr != "" {
+				hdr = appendHeaderControlTail(hdr, hudStr)
+			}
 			if banner != "" {
-				hdr += "\n" + banner + "\n[magterm.control] receipt=ack_required action=collab/ack args.message_ids=received_message_ids"
+				hdr += "\n" + banner
+				if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
+					hdr += "\n" + mailCtrl
+				}
 			} else if tail != "" {
 				hdr += "\n" + tail
 			}
@@ -1180,8 +1240,23 @@ func recordCollabExecutionProgress(s *engine.Store, p engine.Principal, w engine
 	s.RecordCollabProgress(p, w.ID, id, cursor, state == "succeeded")
 }
 
+func appendHeaderControlTail(text, note string) string {
+	if note == "" {
+		return text
+	}
+	if text == "" {
+		return note
+	}
+	head, rest, hasNL := strings.Cut(text, "\n")
+	out := head + " " + note
+	if hasNL {
+		out += "\n" + rest
+	}
+	return out
+}
+
 func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engine.CollabWorker, tool string, raw json.RawMessage, rep *ToolReply) {
-	if s == nil || w == nil || w.ID == "" || rep == nil || rep.IsError || (tool != "exec" && tool != "session") {
+	if s == nil || w == nil || w.ID == "" || rep == nil || (tool != "exec" && tool != "session") {
 		return
 	}
 	var a struct {
@@ -1197,23 +1272,24 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 	if tool == "exec" && strings.TrimSpace(a.Command) == "" && len(a.Argv) == 0 {
 		return
 	}
-	hdr := statusHeaderLine(rep.Text)
-	// Only finalize handoff when the command reached a clean terminal exit=0;
-	// background/yielded jobs (state=running) or non-zero exits must NEVER prematurely release claims!
-	if strings.HasPrefix(hdr, "state=running ") || strings.Contains(hdr, " state=running ") ||
-		(strings.HasPrefix(hdr, "exit=") && !strings.HasPrefix(hdr, "exit=0 ")) {
-		deferNote := `[magterm.control] done=deferred reason=job_still_running action=wait_until_exit_then_call_collab_done`
-		if rep.Text != "" {
-			rep.Text = deferNote + "\n" + rep.Text
-		} else {
-			rep.Text = deferNote
+	if rep.IsError || len(rep.Contents) > 0 || rep.Native != nil {
+		return
+	}
+	// Use trusted traceReplyOutcome: ONLY an explicit terminal succeeded outcome
+	// (with exit == 0 when exit is present) may finalize handoff and release claims.
+	outcome, exitCode := traceReplyOutcome(tool, *rep)
+	if outcome != "succeeded" || (exitCode != nil && *exitCode != 0) {
+		reason := outcome
+		if reason == "" {
+			reason = "unverified_outcome"
 		}
+		rep.Text = appendHeaderControlTail(rep.Text, fmt.Sprintf("[magterm.control] done=deferred reason=%s action=verify_task_finished_then_call_collab_done", reason))
 		return
 	}
 	if wDone, err := s.CompleteWorkerTask(p, w.ID, a.Done); err == nil {
 		*w = wDone
+		rep.Text = appendHeaderControlTail(rep.Text, "[magterm.lifecycle] state=done claims_released=true")
 	} else {
-		deferNote := fmt.Sprintf("[magterm.control] done=deferred reason=%q", err.Error())
-		rep.Text = deferNote + "\n" + rep.Text
+		rep.Text = appendHeaderControlTail(rep.Text, fmt.Sprintf("[magterm.control] done=deferred reason=%q", err.Error()))
 	}
 }
