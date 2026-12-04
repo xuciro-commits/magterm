@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -105,5 +106,51 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 	}
 	if snap2.Counts.OwnerAwaitingReply != 0 || len(snap2.Messages) != 0 {
 		t.Fatalf("expected OwnerAwaitingReply=0 after dismiss, got %+v", snap2)
+	}
+}
+
+func TestOwnerInboxStablePagination(t *testing.T) {
+	s, _, p, _ := setupAXTestStore(t)
+	w := s.TouchWorker(p, CollabTouchInput{SessionKey: "mux_pagination", Task: "paging"})
+	for i := 0; i < 105; i++ {
+		_, _, e := s.SendCollabMessage(p, "", CollabSendSpec{FromWorker: w.ID, To: "owner", Kind: "note", Body: fmt.Sprintf("history-%d", i)})
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e := s.DB.Exec("UPDATE collab_messages SET created_at=12345"); e != nil {
+		t.Fatal(e)
+	}
+	seen := map[string]bool{}
+	before := ""
+	for page := 0; page < 3; page++ {
+		snap, e := s.InspectOwnerInbox(Admin, OwnerInboxFilter{View: "all", Limit: 50, Before: before})
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, m := range snap.Messages {
+			if seen[m.ID] {
+				t.Fatalf("duplicate %s", m.ID)
+			}
+			seen[m.ID] = true
+		}
+		if page < 2 && (!snap.HasMore || snap.NextCursor == "") {
+			t.Fatal("missing continuation")
+		}
+		before = snap.NextCursor
+		if page == 0 {
+			if _, _, e = s.SendCollabMessage(p, "", CollabSendSpec{FromWorker: w.ID, To: "owner", Kind: "note", Body: "new message"}); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if page == 2 && (snap.HasMore || len(snap.Messages) != 5) {
+			t.Fatal("bad last page", snap)
+		}
+	}
+	if len(seen) != 105 {
+		t.Fatal(len(seen))
+	}
+	if _, e := s.InspectOwnerInbox(Admin, OwnerInboxFilter{Before: "invalid"}); e == nil {
+		t.Fatal("invalid cursor accepted")
 	}
 }

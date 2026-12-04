@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,13 +22,15 @@ type OwnerInboxFilter struct {
 	View   string
 	Worker string
 	Limit  int
+	Before string
 }
 
 type OwnerInboxSnapshot struct {
-	View     string           `json:"view"`
-	Counts   OwnerInboxCounts `json:"counts"`
-	Messages []CollabMessage  `json:"messages"`
-	HasMore  bool             `json:"has_more,omitempty"`
+	View       string           `json:"view"`
+	Counts     OwnerInboxCounts `json:"counts"`
+	Messages   []CollabMessage  `json:"messages"`
+	HasMore    bool             `json:"has_more,omitempty"`
+	NextCursor string           `json:"next_cursor,omitempty"`
 }
 
 // AcknowledgeOwnerMessages explicitly confirms Owner read receipt on messages
@@ -281,9 +284,18 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 		conds = append(conds, "(from_worker = ? OR to_worker = ? OR delivered_worker = ?)")
 		args = append(args, worker, worker, worker)
 	}
+	if f.Before != "" {
+		at, id, ok := strings.Cut(f.Before, ":")
+		ts, e := strconv.ParseInt(at, 10, 64)
+		if !ok || e != nil || ts < 0 || len(id) == 0 || len(id) > 128 {
+			return OwnerInboxSnapshot{}, WithEffect(errors.New("无效收件箱游标"), EffectNone)
+		}
+		conds = append(conds, "(created_at < ? OR (created_at = ? AND id < ?))")
+		args = append(args, ts, ts, id)
+	}
 	args = append(args, limit+1)
 
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+cols+` FROM collab_messages WHERE `+strings.Join(conds, " AND ")+` ORDER BY created_at DESC, rowid DESC LIMIT ?`, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+cols+` FROM collab_messages WHERE `+strings.Join(conds, " AND ")+` ORDER BY created_at DESC, id DESC LIMIT ?`, args...)
 	if err != nil {
 		return OwnerInboxSnapshot{}, err
 	}
@@ -308,10 +320,16 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 		return OwnerInboxSnapshot{}, err
 	}
 
+	next := ""
+	if hasMore && len(msgs) > 0 {
+		last := msgs[len(msgs)-1]
+		next = strconv.FormatInt(last.CreatedAt, 10) + ":" + last.ID
+	}
 	return OwnerInboxSnapshot{
-		View:     view,
-		Counts:   counts,
-		Messages: msgs,
-		HasMore:  hasMore,
+		View:       view,
+		Counts:     counts,
+		Messages:   msgs,
+		HasMore:    hasMore,
+		NextCursor: next,
 	}, nil
 }

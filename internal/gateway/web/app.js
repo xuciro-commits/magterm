@@ -1,6 +1,6 @@
 import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
 import {createMemoPanel} from "./modules/memo-panel.js";
-import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice,collabBodyValid} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
 import {skillDisplayInfo} from "./modules/library.js";
 import {createAPI} from "./modules/api.js";
@@ -4821,6 +4821,7 @@ if ($("collab-send-form")) {
 
     const body = inp.value.trim();
     if (!body) return;
+    if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
     btn.disabled = true;
     try {
       const payload = { ...collabRecipientPayload(sel,collabReplyTo), kind: collabReplyTo ? "reply" : "steer", body };

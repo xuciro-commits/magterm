@@ -1,6 +1,6 @@
 import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
 import {createMemoPanel} from "./modules/memo-panel.js";
-import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
+import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice,collabBodyValid} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
@@ -595,6 +595,7 @@ if ($("collab-form")) {
     const inp = $("collab-input"), btn = $("collab-submit");
     const body = inp.value.trim();
     if (!body) return;
+    if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
     btn.disabled = true;
     try {
       const r = await mapi("/collab/send", "POST", { ...collabRecipientPayload($("collab-target")), kind: "steer", body });

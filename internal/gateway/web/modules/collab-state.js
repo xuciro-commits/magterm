@@ -162,3 +162,6 @@ export function collabSendResultNotice(r){
     return "已存入 "+r.recipients.length+" 个会话信箱，等待各自确认";
   return collabSendNotice(r.delivery_state);
 }
+
+// Count Unicode code points like Go utf8.RuneCountInString, not UTF-16 units.
+export function collabBodyValid(body){return Array.from(String(body).trim()).length<=4000;}

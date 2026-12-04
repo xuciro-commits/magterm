@@ -27,7 +27,7 @@ func ownerInboxHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p e
 			}
 			limit = v
 		}
-		v, e := s.InspectOwnerInboxContext(r.Context(), p, engine.OwnerInboxFilter{View: q.Get("view"), Worker: q.Get("worker"), Limit: limit})
+		v, e := s.InspectOwnerInboxContext(r.Context(), p, engine.OwnerInboxFilter{View: q.Get("view"), Worker: q.Get("worker"), Limit: limit, Before: q.Get("before")})
 		respond(w, v, e)
 		return
 	}
