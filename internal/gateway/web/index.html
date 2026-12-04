@@ -234,6 +234,10 @@
           </div>
         </div>
         <div id="collab-outstanding" class="collab-outstanding" hidden></div>
+        <form id="collab-send-form" class="collab-send-bar collab-broadcast">
+          <input id="collab-send-body" type="text" maxlength="8000" placeholder="交给所有在岗 AI 一句话（回车发送）…" autocomplete="off" required>
+          <button type="submit" class="primary" id="collab-send-submit">交给所有人</button>
+        </form>
         <div id="collab-workers-list" class="collab-workers-grid"></div>
         <details id="collab-continuity" class="collab-archive-fold" hidden>
           <summary>接续前任工作</summary>
@@ -246,13 +250,6 @@
           <div id="collab-continuity-links" class="collab-msg-list"></div>
         </details>
  <div id="collab-budgets-list" class="collab-msg-list" hidden></div>
-        <form id="collab-send-form" class="collab-send-bar">
-          <select id="collab-send-target" class="std-select" aria-label="捎话给谁"></select>
-          <button type="button" class="quiet" id="collab-send-multi" aria-pressed="false" title="选择多个具体会话，再发送同一条口信">多人</button>
-          <button type="button" id="collab-reply-chip" class="chip-btn" hidden title="点击取消引用回复"></button>
-          <input id="collab-send-body" type="text" maxlength="8000" placeholder="写一句要顺风捎给 AI 的话（按回车直接发）…" autocomplete="off" required>
-          <button type="submit" class="primary" id="collab-send-submit">捎句话</button>
-        </form>
         <div id="collab-messages-list" class="collab-msg-list" hidden></div>
         <details id="owner-inbox-card" class="memo-section">
           <summary>消息待办 · <span id="owner-inbox-count"></span></summary>
