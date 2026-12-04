@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
+
+	"magterm/internal/mcp"
 
 	"magterm/internal/engine"
 )
@@ -200,7 +204,9 @@ func axFeedbackDispatch(ctx context.Context, s *engine.Store, p engine.Principal
 	in.Workaround = v.Arguments.Workaround
 	in.Expectation = v.Arguments.Expectation
 	in.Hypothesis = v.Arguments.Hypothesis
-	obs, reused, e := s.RecordAXObservation(p, in)
+	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	obs, reused, e := s.RecordAXObservationContext(writeCtx, p, in)
 	if e != nil {
 		return true, ToolReply{}, e
 	}
@@ -267,7 +273,7 @@ func axErrorClass(err error, rep ToolReply, tool string) string {
 		return "rate_limited"
 	case errors.Is(err, engine.ErrCapacity):
 		return "capacity"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return "timeout"
 	case err != nil && engine.ErrorEffect(err) == engine.EffectNone:
 		return "invalid_arg"
@@ -283,5 +289,88 @@ func axErrorClass(err error, rep ToolReply, tool string) string {
 		return "internal"
 	default:
 		return "ok"
+	}
+}
+
+// The optional payload is consumed only by the gateway that owns the client
+// identity. Its receipt never changes the primary exit, error, effect or bytes.
+type axFrictionInput struct {
+	Present   bool
+	Body      string
+	Handle    string
+	RequestID string
+}
+
+func readAXFriction(tool string, raw json.RawMessage) axFrictionInput {
+	switch tool {
+	case "exec", "session", "io":
+	default:
+		return axFrictionInput{}
+	}
+	var v struct {
+		Friction  *string        `json:"friction"`
+		Handle    string         `json:"handle"`
+		RequestID string         `json:"request_id"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Friction == nil {
+		return axFrictionInput{}
+	}
+	if v.Handle == "" {
+		v.Handle, _ = v.Arguments["handle"].(string)
+	}
+	return axFrictionInput{Present: true, Body: *v.Friction, Handle: v.Handle, RequestID: v.RequestID}
+}
+func stripAXFriction(raw json.RawMessage) json.RawMessage {
+	var v map[string]json.RawMessage
+	if json.Unmarshal(raw, &v) != nil || v == nil {
+		return raw
+	}
+	delete(v, "friction")
+	b, e := json.Marshal(v)
+	if e != nil {
+		return raw
+	}
+	return b
+}
+func recordAXFriction(ctx context.Context, s *engine.Store, p engine.Principal, v axFrictionInput, node string) string {
+	if strings.TrimSpace(v.Body) == "" {
+		return "friction=skipped reason=invalid_arg"
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	in := axSubmitContext(writeCtx, s, p, v.Handle)
+	in.Piggyback = true
+	in.RequestID = v.RequestID // engine separates the piggyback idempotency namespace
+	in.Node = node
+	in.Body = v.Body
+	obs, reused, e := s.RecordAXObservationContext(writeCtx, p, in)
+	if e != nil {
+		if engine.ErrorEffect(e) == engine.EffectUnknown {
+			return "friction=uncertain"
+		}
+		return "friction=skipped reason=" + axErrorClass(e, ToolReply{}, "")
+	}
+	return fmt.Sprintf("friction=recorded id=%s reused=%t", obs.ID, reused)
+}
+func attachAXFrictionReceipt(rep *ToolReply, receipt string) {
+	if rep.Native != nil {
+		copyResult := *rep.Native
+		meta := mcp.Meta{}
+		for k, v := range copyResult.Meta {
+			meta[k] = v
+		}
+		meta["magterm/friction"] = receipt
+		copyResult.Meta = meta
+		rep.Native = &copyResult
+		return
+	}
+	if rep.Structured != nil {
+		rep.Structured["friction_receipt"] = receipt
+	}
+	if strings.HasPrefix(rep.Text, "[magterm.") || strings.HasPrefix(rep.Text, "[ax.") {
+		rep.Text = "[magterm.control] " + receipt + "\n" + rep.Text
+	} else {
+		rep.Text = appendHeaderControlTail(rep.Text, "[magterm.control] "+receipt)
 	}
 }

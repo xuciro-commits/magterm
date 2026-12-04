@@ -30,6 +30,7 @@ type ToolReply struct {
 type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
 
 type ExecArgs struct {
+	Friction    string            `json:"friction,omitempty" jsonschema:"Optional one-sentence actual experience friction; omit credentials and private data"`
 	AckIDs      []string          `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle      string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat to preserve worker identity; omit on first call of a new conversation"`
 	Task        string            `json:"task,omitempty" jsonschema:"一句话登记本会话正在干什么（首条命令顺手带上即可自动完成入职挂牌，例如 '修复登录页样式'）"`
@@ -61,6 +62,7 @@ type ExecArgs struct {
 }
 
 type SessionArgs struct {
+	Friction  string            `json:"friction,omitempty" jsonschema:"Optional one-sentence actual experience friction; omit credentials and private data"`
 	AckIDs    []string          `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle    string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat"`
 	Task      string            `json:"task,omitempty" jsonschema:"一句话登记本会话正在干什么（顺手完成入职挂牌）"`
@@ -83,6 +85,7 @@ type SessionArgs struct {
 }
 
 type IOArgs struct {
+	Friction    string   `json:"friction,omitempty" jsonschema:"Optional one-sentence actual experience friction; omit credentials and private data"`
 	AckIDs      []string `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle      string   `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat"`
 	ReplyTo     string   `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline"`
@@ -303,11 +306,31 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		// A route means a selected and authorized target, not proof of process start.
 		// A returned MCP call may still have an active background job.
 		targetNode, cleanedRaw := stripNodeField(raw)
+		friction := readAXFriction(name, raw)
+		if friction.Present {
+			cleanedRaw = stripAXFriction(cleanedRaw)
+		}
 		node := targetNode
 		if node == "" {
 			node = "local"
 		}
 		traceRaw := raw
+		// Registered first: the main response and trace finish before this
+		// optional, separately scoped receipt. Never replay the primary action.
+		if friction.Present {
+			frictionCtx := ctx
+			defer func() {
+				if retErr != nil && engine.ErrorEffect(retErr) == engine.EffectNone {
+					return // rejected calls have no incidental feedback write
+				}
+				receipt := recordAXFriction(frictionCtx, s, p, friction, node)
+				if retErr != nil {
+					retErr = fmt.Errorf("%w\n[magterm.control] %s", retErr, receipt)
+					return
+				}
+				attachAXFrictionReceipt(&reply, receipt)
+			}()
+		}
 		var traceID uint64
 		callerCtxForTrace := ctx
 		switch name {
@@ -532,7 +555,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					if lim <= 0 || lim > 100 {
 						lim = 30
 					}
-					if localRPC, lErr := s.Tasks(p, engine.TaskQuery{Node: targetNode, Active: jv.State == "active", Limit: lim, RPCOnly: true}); lErr == nil && len(localRPC) > 0 {
+					if localRPC, lErr := s.Tasks(p, engine.TaskQuery{Node: targetNode, State: jv.State, Limit: lim, RPCOnly: true}); lErr == nil && len(localRPC) > 0 {
 						prefix := formatTaskLines(localRPC, time.Now().UnixMilli())
 						if strings.TrimSpace(rep.Text) == "" || strings.TrimSpace(rep.Text) == "no jobs" {
 							rep.Text = strings.Join(prefix, "\n")
@@ -966,7 +989,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if len(raw) > 0 {
 				_ = json.Unmarshal(raw, &v)
 			}
-			nodeFilter := ""
+			nodeFilter := targetNode
 			if execNode != "local" {
 				nodeFilter = execNode
 			}
@@ -974,7 +997,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if limit <= 0 || limit > 100 {
 				limit = 30
 			}
-			list, err := s.Tasks(p, engine.TaskQuery{Node: nodeFilter, Active: v.State == "active", Limit: limit})
+			list, err := s.Tasks(p, engine.TaskQuery{Node: nodeFilter, State: v.State, Limit: limit})
 			if err != nil {
 				return ToolReply{}, err
 			}

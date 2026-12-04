@@ -177,3 +177,40 @@ func TestAXGatewayFeedbackScopeIdempotencyAndAdmin(t *testing.T) {
 		t.Fatalf("export %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestAXGatewayFrictionAndExactJobs(t *testing.T) {
+	s, ws := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "axprobe")
+	d := Local(s, p)
+	ctx := v2Context("axprobe")
+	r := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "printf 'AX_BODY\\n'", "cwd": ws, "task": "probe", "friction": "需要更容易发现续读位置", "request_id": "friction-probe"})
+	if !strings.Contains(r.Text, "friction=recorded") || !strings.Contains(r.Text, "AX_BODY\n") {
+		t.Fatal(r.Text)
+	}
+	r2 := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "printf 'AX_BODY\\n'", "cwd": ws, "task": "probe", "friction": "需要更容易发现续读位置", "request_id": "friction-probe"})
+	if !strings.Contains(r2.Text, "reused=true") {
+		t.Fatal(r2.Text)
+	}
+	r = reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "sleep 8", "cwd": ws, "background": true, "friction": "观察后台任务"})
+	id := extractHeaderToken(r.Text, "job=")
+	if id == "" {
+		t.Fatal(r.Text)
+	}
+	defer d(ctx, "io", json.RawMessage(`{"id":"`+id+`","signal":"SIGTERM","wait_ms":200}`))
+	r = reliabilityCall(t, d, ctx, "jobs", map[string]any{"state": "running", "node": "local", "limit": 5})
+	if !strings.Contains(r.Text, id) || strings.Contains(r.Text, "state=succeeded") {
+		t.Fatal(r.Text)
+	}
+	_, err := d(ctx, "jobs", json.RawMessage(`{"state":"does-not-exist"}`))
+	if err == nil {
+		t.Fatal("unknown state silently accepted")
+	}
+	r = reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "printf 'AX_LAST\\n'", "cwd": ws, "friction": "-----BEGIN PRIVATE KEY-----"})
+	if !strings.Contains(r.Text, "friction=skipped") || !strings.Contains(r.Text, "AX_LAST\n") {
+		t.Fatal(r.Text)
+	}
+	list, e := s.ListAXObservations(engine.Admin, engine.AXQueryFilter{})
+	if e != nil || len(list.Items) != 2 {
+		t.Fatalf("observations=%d err=%v", len(list.Items), e)
+	}
+}
