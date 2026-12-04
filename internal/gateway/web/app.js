@@ -3788,7 +3788,7 @@ function waitForUpgradedDaemon(prevVer, expected) {
       }
     } catch {}
     if(Date.now()-started<45000&&!updateReloadIssued)setTimeout(poll,400);
-    else {updateWaitingReload=false;if(!updateReloadIssued)refreshUpdateStatus()}
+    else {updateWaitingReload=false;if(!updateReloadIssued){refreshUpdateStatus();showError(new Error("新版尚未确认启动，请查看更新状态与诊断记录。"))}}
   };
   setTimeout(poll,300);
 }
@@ -3839,6 +3839,7 @@ function checkForUpdates(notify=false) {
 function reportCheck(u){
  if(!u)return;
  if(u.check_error){showError(new Error("检查更新失败："+u.check_error));return}
+ if(u.state==="error"){showError(new Error(u.error||"上次升级失败，请查看诊断"));return}
  if(["downloading","verifying","waiting","restarting"].includes(u.state)){toast("更新正在进行");return}
  if(u.latest&&u.latest!==u.current&&u.state!=="idle"){toast("发现新版本 v"+u.latest);return}
  toast("已是最新版本 v"+u.current);

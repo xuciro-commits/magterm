@@ -149,3 +149,9 @@ func ensureLocalDaemon(ctx context.Context, base string) error {
 }
 
 func spawnUpgradeWatchdog(string, string, string, string) error { return nil }
+
+func upgradeServiceRebindNeeded(base, target string) bool  { return false }
+func waitUpgradeParent(ctx context.Context, pid int) error { return nil }
+func rebindUpgradeService(ctx context.Context) error       { return nil }
+
+func upgradeServiceEvidence(ctx context.Context) string { return "" }

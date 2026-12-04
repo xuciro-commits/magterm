@@ -14,6 +14,7 @@ import (
 
 	"magterm/internal/engine"
 	"magterm/internal/gateway"
+	"magterm/internal/update"
 )
 
 func TestWaitGatewayVersion(t *testing.T) {
@@ -72,8 +73,11 @@ func TestUpgradeWatchdogSuccessAndRollback(t *testing.T) {
 	_ = os.WriteFile(target, []byte("new"), 0644)
 	_ = os.WriteFile(backup, []byte("old"), 0644)
 
-	if err := runUpgradeWatchdogWithTimeout([]string{"--url", okSrv.URL, "--target", target, "--backup", backup, "--expect", "0.8.9"}, time.Second); err != nil {
+	if err := runUpgradeWatchdogWithTimeout([]string{"--url", okSrv.URL, "--target", target, "--backup", backup, "--expect", "0.8.9", "--receipt-dir", dir}, time.Second); err != nil {
 		t.Fatalf("expected watchdog success, got %v", err)
+	}
+	if r, e := update.ReadAttempt(dir); e != nil || r.Outcome != "succeeded" || r.Target != "0.8.9" {
+		t.Fatal(r, e)
 	}
 	if raw, err := os.ReadFile(backup); err != nil || string(raw) != "old" {
 		t.Fatalf("expected rollback backup retained: %q %v", raw, err)
@@ -91,8 +95,11 @@ func TestUpgradeWatchdogSuccessAndRollback(t *testing.T) {
 	_ = os.WriteFile(target2, []byte("broken"), 0644)
 	_ = os.WriteFile(backup2, []byte("old-good"), 0644)
 
-	if err := runUpgradeWatchdogWithTimeout([]string{"--url", badSrv.URL, "--target", target2, "--backup", backup2, "--expect", "0.8.9"}, 250*time.Millisecond); err == nil {
+	if err := runUpgradeWatchdogWithTimeout([]string{"--url", badSrv.URL, "--target", target2, "--backup", backup2, "--expect", "0.8.9", "--receipt-dir", dir2}, 250*time.Millisecond); err == nil {
 		t.Fatal("expected watchdog timeout error")
+	}
+	if r, e := update.ReadAttempt(dir2); e != nil || r.Outcome != "rolled_back" || r.Phase != "rollback" {
+		t.Fatal(r, e)
 	}
 	got, err := os.ReadFile(target2)
 	if err != nil || string(got) != "old-good" {

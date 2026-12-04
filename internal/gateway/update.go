@@ -15,28 +15,29 @@ import (
 )
 
 type UpdateSnapshot struct {
-	Current         string `json:"current"`
-	Latest          string `json:"latest,omitempty"`
-	Tag             string `json:"tag,omitempty"`
-	Name            string `json:"name,omitempty"`
-	Notes           string `json:"notes,omitempty"`
-	URL             string `json:"url,omitempty"`
-	AssetName       string `json:"asset_name,omitempty"`
-	AssetSize       int64  `json:"asset_size,omitempty"`
-	State           string `json:"state"`
-	Step            string `json:"step,omitempty"`
-	Done            int64  `json:"done,omitempty"`
-	Total           int64  `json:"total,omitempty"`
-	Speed           int64  `json:"speed,omitempty"`
-	Waiting         bool   `json:"waiting,omitempty"`
-	BusyJobs        int    `json:"busy_jobs"`
-	BusySessions    int    `json:"busy_sessions"`
-	SocketActivated bool   `json:"socket_activated"`
-	CanApply        bool   `json:"can_apply"`
-	CheckedAt       int64  `json:"checked_at,omitempty"`
-	Checking        bool   `json:"checking"`
-	CheckError      string `json:"check_error,omitempty"`
-	Error           string `json:"error,omitempty"`
+	LastAttempt     *update.AttemptReceipt `json:"last_attempt,omitempty"`
+	Current         string                 `json:"current"`
+	Latest          string                 `json:"latest,omitempty"`
+	Tag             string                 `json:"tag,omitempty"`
+	Name            string                 `json:"name,omitempty"`
+	Notes           string                 `json:"notes,omitempty"`
+	URL             string                 `json:"url,omitempty"`
+	AssetName       string                 `json:"asset_name,omitempty"`
+	AssetSize       int64                  `json:"asset_size,omitempty"`
+	State           string                 `json:"state"`
+	Step            string                 `json:"step,omitempty"`
+	Done            int64                  `json:"done,omitempty"`
+	Total           int64                  `json:"total,omitempty"`
+	Speed           int64                  `json:"speed,omitempty"`
+	Waiting         bool                   `json:"waiting,omitempty"`
+	BusyJobs        int                    `json:"busy_jobs"`
+	BusySessions    int                    `json:"busy_sessions"`
+	SocketActivated bool                   `json:"socket_activated"`
+	CanApply        bool                   `json:"can_apply"`
+	CheckedAt       int64                  `json:"checked_at,omitempty"`
+	Checking        bool                   `json:"checking"`
+	CheckError      string                 `json:"check_error,omitempty"`
+	Error           string                 `json:"error,omitempty"`
 }
 
 type UpdateManager struct {
@@ -86,6 +87,15 @@ func NewUpdateManager(store *engine.Store, cfg update.Config, targetPath string,
 		state:           "idle",
 	}
 	m.busyFunc = m.defaultBusyCounts
+	if r, e := update.ReadAttempt(cfg.WorkDir); e == nil && r.Target != "" && update.Newer(r.Target, cfg.CurrentVersion) {
+		if r.Outcome == "failed" || r.Outcome == "rolled_back" || r.Outcome == "rollback_failed" {
+			m.state = "error"
+			m.errMsg = r.Reason
+		} else if r.Outcome == "pending" {
+			m.state = "error"
+			m.errMsg = "上次升级结果尚未确认，请检查升级现场记录"
+		}
+	}
 	return m
 }
 
@@ -149,6 +159,16 @@ func (m *UpdateManager) snapshotLocked(busyJobs, busySessions int) UpdateSnapsho
 		CheckError:      m.checkErr,
 		Error:           m.errMsg,
 	}
+	if r, e := update.ReadAttempt(m.cfg.WorkDir); e == nil {
+		snap.LastAttempt = &r
+		if m.release != nil && r.Target == m.release.Version && r.Outcome != "succeeded" && (snap.State == "found" || snap.State == "idle") && update.Newer(r.Target, snap.Current) {
+			snap.State = "error"
+			snap.Error = r.Reason
+			if snap.Error == "" {
+				snap.Error = "上次升级结果未确认"
+			}
+		}
+	}
 	if m.release != nil {
 		snap.Latest = m.release.Version
 		snap.Tag = m.release.Tag
@@ -208,6 +228,13 @@ func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 					m.stagedVer = ""
 					m.errMsg = ""
 					m.state = "found"
+					if r, e := update.ReadAttempt(m.cfg.WorkDir); e == nil && r.Target == rel.Version && r.Outcome != "succeeded" {
+						m.state = "error"
+						m.errMsg = r.Reason
+						if m.errMsg == "" {
+							m.errMsg = "上次升级结果尚未确认"
+						}
+					}
 				} else if m.state == "idle" || m.state == "checking" {
 					m.state = "found"
 				}
@@ -283,6 +310,16 @@ func (m *UpdateManager) Apply(when string) (UpdateSnapshot, error) {
 }
 
 func (m *UpdateManager) downloadThenSwitch(rel *update.Release, when string) {
+	r := update.AttemptReceipt{From: update.NormalizeVersion(m.cfg.CurrentVersion), Target: rel.Version, Phase: "download", Outcome: "pending"}
+	// Record phase boundaries only, never individual download progress ticks.
+	lastPhase := ""
+	if e := update.WriteAttempt(m.cfg.WorkDir, r); e != nil {
+		m.mu.Lock()
+		m.state = "error"
+		m.errMsg = "无法保存升级记录，未开始下载"
+		m.mu.Unlock()
+		return
+	}
 	staged, err := update.DownloadAndVerify(context.Background(), m.cfg, rel, m.isAppBundle, func(p update.Progress) {
 		m.mu.Lock()
 		m.progress = p
@@ -292,13 +329,26 @@ func (m *UpdateManager) downloadThenSwitch(rel *update.Release, when string) {
 			m.state = "downloading"
 		}
 		m.mu.Unlock()
+		if p.Step != lastPhase {
+			lastPhase = p.Step
+			r.Phase = p.Step
+			_ = update.WriteAttempt(m.cfg.WorkDir, r)
+		}
 	})
 	if err != nil {
 		m.mu.Lock()
 		m.state = "error"
 		m.errMsg = err.Error()
 		m.waiting = false
+		phase := m.progress.Step
 		m.mu.Unlock()
+		r.Phase = phase
+		r.Outcome = "failed"
+		r.Reason = "下载、校验或预检失败，请查服务诊断"
+		if strings.Contains(err.Error(), "签名身份不一致") {
+			r.Reason = "发布包与当前应用签名身份不一致；需要一次手动安装迁移，可能需要重新授权辅助功能"
+		}
+		_ = update.WriteAttempt(m.cfg.WorkDir, r)
 		return
 	}
 	m.mu.Lock()
@@ -388,22 +438,48 @@ func (m *UpdateManager) swapAndRestart(staged string) {
 	m.errMsg = ""
 	m.mu.Unlock()
 
+	m.mu.Lock()
+	targetVer := m.stagedVer
+	m.mu.Unlock()
+	r := update.AttemptReceipt{From: update.NormalizeVersion(m.cfg.CurrentVersion), Target: targetVer, Phase: "swap", Outcome: "pending"}
+	if e := update.WriteAttempt(m.cfg.WorkDir, r); e != nil {
+		m.mu.Lock()
+		m.state = "error"
+		m.errMsg = "无法保存升级现场，未替换应用"
+		m.mu.Unlock()
+		return
+	}
 	bak, err := update.SwapAtomic(staged, m.targetPath)
 	if err != nil {
+		r.Outcome = "failed"
+		r.Reason = "安装包替换失败"
+		_ = update.WriteAttempt(m.cfg.WorkDir, r)
 		m.mu.Lock()
 		m.state = "error"
 		m.errMsg = err.Error()
 		m.mu.Unlock()
 		return
 	}
-	m.mu.Lock()
-	targetVer := m.stagedVer
-	m.mu.Unlock()
-	if err := m.onRestart(bak, targetVer); err != nil {
+	r.Phase = "restart"
+	if err := update.WriteAttempt(m.cfg.WorkDir, r); err != nil {
 		_ = update.Rollback(bak, m.targetPath)
 		m.mu.Lock()
 		m.state = "error"
-		m.errMsg = "触发无缝切换失败，已自动回滚: " + err.Error()
+		m.errMsg = "无法保存切换记录，已停止升级"
+		m.mu.Unlock()
+		return
+	}
+	if err := m.onRestart(bak, targetVer); err != nil {
+		r.Outcome = "rolled_back"
+		r.Reason = "启动切换助手失败，已回滚"
+		if e := update.Rollback(bak, m.targetPath); e != nil {
+			r.Outcome = "rollback_failed"
+			r.Reason = "启动切换助手失败，且回滚失败"
+		}
+		_ = update.WriteAttempt(m.cfg.WorkDir, r)
+		m.mu.Lock()
+		m.state = "error"
+		m.errMsg = r.Reason + ": " + err.Error()
 		m.mu.Unlock()
 		return
 	}
@@ -475,6 +551,15 @@ func (s Server) registerUpdateRoutes(mux *http.ServeMux) {
 		write(w, 200, report)
 	}))
 
+	mux.HandleFunc("GET /api/v1/update/diagnostics", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		rows, e := update.ReadAttemptHistory(s.Store.Dir)
+		respond(w, rows, e)
+	}))
 	mux.HandleFunc("GET /api/v1/update", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
 			fail(w, engine.ErrDenied)

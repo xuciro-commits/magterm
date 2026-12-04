@@ -113,6 +113,7 @@ func usage() {
   magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web] [--relay-addr :18444]
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm storage [--offline | --prune-updates]
+  magterm update-diagnostics
   magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
   magterm agent
@@ -191,6 +192,15 @@ func run(args []string) error {
 	case "version", "--version":
 		fmt.Println(engine.Version)
 		return nil
+	case "update-diagnostics":
+		if len(args) != 1 {
+			return errors.New("update-diagnostics 不接受额外参数")
+		}
+		rows, e := update.ReadAttemptHistory(engine.DefaultDir())
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(rows)
 	case "worker":
 		debug.SetGCPercent(40)
 		debug.SetMemoryLimit(12 << 20)
@@ -920,7 +930,7 @@ func detectUpgradeTarget() (string, bool) {
 }
 
 func runUpgradeWatchdog(args []string) error {
-	return runUpgradeWatchdogWithTimeout(args, 8*time.Second)
+	return runUpgradeWatchdogWithTimeout(args, 25*time.Second)
 }
 
 func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
@@ -929,11 +939,55 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 	target := f.String("target", "", "")
 	backup := f.String("backup", "", "")
 	expect := f.String("expect", "", "")
+	receiptDir := f.String("receipt-dir", "", "")
+	parentPID := f.Int("parent-pid", 0, "")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// The helper is also invoked by an older installed daemon. The canonical
+	// launch agent is recognized only from the exact local installation.
+	rebind := upgradeServiceRebindNeeded(*base, *target)
+	if rebind && *receiptDir == "" {
+		*receiptDir = engine.DefaultDir()
+		if *parentPID == 0 {
+			*parentPID = os.Getppid()
+		}
+	}
+	r, _ := update.ReadAttempt(*receiptDir)
+	if r.Target != *expect {
+		r = update.AttemptReceipt{Target: *expect}
+	}
+	record := func(phase, outcome, reason string) {
+		r.Phase, r.Outcome, r.Reason = phase, outcome, reason
+		if e := update.WriteAttempt(*receiptDir, r); e != nil {
+			fmt.Fprintln(os.Stderr, "upgrade receipt write failed:", e)
+		}
+	}
+	rebindErr := error(nil)
+	if rebind {
+		// Capture the prior launch constraint before replacing its registration.
+		r.Evidence = upgradeServiceEvidence(ctx)
+		if r.From == "" && *backup != "" {
+			old := filepath.Join(*backup, "Contents", "MacOS", "magterm")
+			c, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if b, e := exec.CommandContext(c, old, "--version").Output(); e == nil {
+				r.From = update.NormalizeVersion(string(b))
+			}
+			cancel()
+		}
+		record("service_registration", "pending", "")
+		// Wait for the previous daemon to drain when its PID is known. The
+		// helper is detached and never changes the installed plist.
+		rebindErr = waitUpgradeParent(ctx, *parentPID)
+		if rebindErr == nil && !healthzOK(ctx, *base, *expect) {
+			rebindErr = rebindUpgradeService(ctx)
+		}
+		if rebindErr != nil {
+			fmt.Fprintln(os.Stderr, "upgrade service registration:", rebindErr)
+		}
+	}
 	if runtime.GOOS == "windows" && *target != "" {
 		time.Sleep(350 * time.Millisecond)
 		sctx, scancel := context.WithTimeout(ctx, 4*time.Second)
@@ -944,21 +998,56 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 	defer ticker.Stop()
 	for {
 		if healthzOK(ctx, *base, *expect) {
+			record("health_check", "succeeded", "")
 			// Keep the previous installed version for manual rollback. The next
 			// swap replaces this single sibling; the cache pruner never touches it.
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			if *backup != "" && *target != "" {
-				if e := update.Rollback(*backup, *target); e != nil {
-					return fmt.Errorf("新版本未就绪且回滚失败: %w", e)
+			reason := "新版健康检查超时"
+			if rebindErr != nil {
+				reason = "新版服务重新登记失败"
+			}
+			if rebind {
+				eCtx, eCancel := context.WithTimeout(context.Background(), time.Second)
+				if evidence := upgradeServiceEvidence(eCtx); evidence != "" {
+					r.Evidence = evidence
+				}
+				eCancel()
+			}
+			record("rollback", "pending", reason)
+			if *backup == "" || *target == "" {
+				record("rollback", "rollback_failed", "缺少回滚备份")
+				return errors.New("新版本未就绪，缺少回滚备份")
+			}
+			if e := update.Rollback(*backup, *target); e != nil {
+				record("rollback", "rollback_failed", "新版未就绪且文件回滚失败")
+				return fmt.Errorf("新版本未就绪且回滚失败: %w", e)
+			}
+			hctx, hcancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer hcancel()
+			if rebind {
+				if e := rebindUpgradeService(hctx); e != nil {
+					record("rollback", "rollback_failed", "旧版文件已恢复，服务重新登记失败")
+					return e
 				}
 			}
-			hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = ensureLocalDaemon(hctx, *base)
-			hcancel()
-			return errors.New("新版本未在超时内就绪，已自动回滚")
+			// Never call the production service manager for arbitrary test URLs.
+			if *base == defaultURL {
+				_ = ensureLocalDaemon(hctx, *base)
+			}
+			if rebind {
+				for !healthzOK(hctx, *base, r.From) && hctx.Err() == nil {
+					time.Sleep(200 * time.Millisecond)
+				}
+				if hctx.Err() != nil {
+					record("rollback", "rollback_failed", "旧版文件已恢复，但服务健康检查未通过")
+					return hctx.Err()
+				}
+			}
+			record("rollback", "rolled_back", reason+"，已恢复旧版")
+			return errors.New("新版本未就绪，已自动回滚")
 		case <-ticker.C:
 		}
 	}

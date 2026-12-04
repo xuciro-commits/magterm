@@ -101,6 +101,8 @@ func validateCatalogExec(v ExecArgs) error {
 }
 
 var catalogHelp = []struct{ key, title, terms, example string }{
+	{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `On an authorized local shell: magterm update-diagnostics. Owner HTTP: GET /api/v1/update/diagnostics. Records persist across daemon restarts; never bypass platform signature checks.`},
+
 	{"feedback.submit", "Report actual friction / 反馈体验摩擦", "feedback friction observation 反馈 摩擦 体验", `exec(capability="feedback",operation="submit",arguments={"body":"实际遇到的问题"}) — optional; omit secrets and private business data; no task creation.`},
 	{"collab.self", "Recover own context / 查询自身状态", "self context identity recover recovery 自身 恢复 状态", `nodes(action="inspect",id="self") or exec(capability="collab",operation="self") — read-only, no mail consumption.`},
 

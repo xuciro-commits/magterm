@@ -288,3 +288,19 @@ func TestUpdateCheckCoalescesAndPreservesInstallState(t *testing.T) {
 		t.Fatal("check disturbed staged upgrade", v, e)
 	}
 }
+
+func TestUpdateRollbackReceiptSurvivesManagerRestart(t *testing.T) {
+	dir := t.TempDir()
+	if e := update.WriteAttempt(dir, update.AttemptReceipt{From: "1.2.11", Target: "1.2.12", Phase: "rollback", Outcome: "rolled_back", Reason: "新版服务重新登记失败，已恢复旧版"}); e != nil {
+		t.Fatal(e)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.2.12", "name": "fixture", "assets": []any{}})
+	}))
+	defer srv.Close()
+	m := NewUpdateManager(nil, update.Config{WorkDir: dir, CurrentVersion: "1.2.11", APIBase: srv.URL, WebBase: srv.URL}, "", false, false, nil)
+	v, e := m.Check(context.Background())
+	if e != nil || v.State != "error" || v.LastAttempt == nil || v.LastAttempt.Outcome != "rolled_back" || v.Latest != "1.2.12" {
+		t.Fatal(v, e)
+	}
+}

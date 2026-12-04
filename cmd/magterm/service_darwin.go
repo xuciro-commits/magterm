@@ -384,11 +384,15 @@ func ensureLocalDaemon(ctx context.Context, base string) error {
 }
 
 func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
+	exe := targetPath
+	if strings.HasSuffix(targetPath, ".app") {
+		exe = filepath.Join(targetPath, "Contents", "MacOS", "magterm")
 	}
+	// After SwapAtomic, the path identifies the verified candidate. It
+	// contains the new watchdog and does not require changing its signature.
 	cmd := exec.Command(exe, "_upgrade-watchdog",
+		"--receipt-dir", engine.DefaultDir(),
+		"--parent-pid", strconv.Itoa(os.Getpid()),
 		"--url", baseURL,
 		"--target", targetPath,
 		"--backup", backupPath,
@@ -400,6 +404,73 @@ func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string)
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// Only re-register the standard installed service, never an arbitrary plist
+// or remote URL. launchd retains executable launch constraints on kickstart;
+// bootout/bootstrap refreshes them through the normal OS registration path.
+func upgradeServiceRebindNeeded(base, target string) bool {
+	if base != defaultURL || target != "/Applications/Magterm.app" {
+		return false
+	}
+	p, e := servicePath()
+	if e != nil {
+		return false
+	}
+	raw, e := os.ReadFile(p)
+	home, e2 := filepath.Abs(engine.DefaultDir())
+	return e == nil && e2 == nil && string(raw) == renderServicePlist(macAppExecutable, home)
+}
+func waitUpgradeParent(ctx context.Context, pid int) error {
+	if pid <= 1 {
+		return nil
+	}
+	for {
+		if e := syscall.Kill(pid, 0); errors.Is(e, syscall.ESRCH) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Extract only OS status fields, never environment, program arguments,
+// inherited descriptors or arbitrary log text.
+func upgradeServiceEvidence(ctx context.Context) string {
+	c, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	raw, _ := exec.CommandContext(c, "/bin/launchctl", "print", domain()+"/"+label).Output()
+	var result []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "last exit reason = ") || strings.HasPrefix(line, "last exit code = ") || strings.HasPrefix(line, "state = ") {
+			result = append(result, line)
+			if len(result) >= 3 {
+				break
+			}
+		}
+	}
+	return strings.Join(result, "; ")
+}
+func rebindUpgradeService(ctx context.Context) error {
+	p, e := servicePath()
+	if e != nil {
+		return e
+	}
+	if !upgradeServiceRebindNeeded(defaultURL, "/Applications/Magterm.app") {
+		return errors.New("升级服务配置已改变，拒绝自动重新登记")
+	}
+	target := domain() + "/" + label
+	if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil {
+		if out, e := exec.CommandContext(ctx, "/bin/launchctl", "bootout", target).CombinedOutput(); e != nil && exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil {
+			return fmt.Errorf("launchctl bootout: %s: %w", strings.TrimSpace(string(out)), e)
+		}
+		waitLaunchdUnloaded(ctx, target)
+	}
+	return bootstrapWithRetry(ctx, p)
 }
 
 // Reload the installed service without changing its plist, credentials, grants,

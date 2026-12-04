@@ -323,3 +323,9 @@ func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string)
 	_ = cmd.Process.Release()
 	return nil
 }
+
+func upgradeServiceRebindNeeded(base, target string) bool  { return false }
+func waitUpgradeParent(ctx context.Context, pid int) error { return nil }
+func rebindUpgradeService(ctx context.Context) error       { return nil }
+
+func upgradeServiceEvidence(ctx context.Context) string { return "" }
