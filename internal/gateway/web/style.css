@@ -655,6 +655,9 @@ to{opacity: 1;}
 .collab-msg-ref { font-size: 11px; color: var(--accent); font-family: var(--code); font-weight: 500; }
 .collab-msg-right { display: flex; align-items: center; gap: 6px; flex: none; }
 .collab-msg-body { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; color: var(--fg); line-height: 1.48; user-select: text; -webkit-user-select: text; }
+.collab-receipts { margin-top: 2px; }
+.collab-receipts > summary { cursor: pointer; padding: 2px 0; }
+.collab-receipts > .collab-msg-row { margin-top: 7px; }
 @media (max-width: 680px) {
   .collab-send-bar select.std-select { width: 100%; }
 }

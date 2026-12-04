@@ -4634,6 +4634,7 @@ function renderCollabContinuity(workers,links) {
 
 const collabSeenMsgs = new Set();
 let collabSeenReady = false;
+let collabReceiptsOpen = false;
 
 // 未决事项只在真实存在时出现（电平触发），解决后立即消失，不留空占位。
 function collabOutstandingItems(workers, messages) {
@@ -4878,7 +4879,7 @@ function renderCollabBoard() {
   const recent = messages.slice(0, 12);
   mBox.hidden = recent.length === 0;
   mBox.replaceChildren();
-  for (const m of recent) {
+  const buildMsgRow = m => {
     const row = node("div", undefined, "collab-msg-row" + (collabSeenReady && !collabSeenMsgs.has(m.id) ? " collab-enter" : ""));
     collabSeenMsgs.add(m.id);
     const head = node("div", undefined, "collab-msg-head");
@@ -4896,7 +4897,7 @@ function renderCollabBoard() {
 
     const right = node("div", undefined, "collab-msg-right");
     if (m.from_kind === "peer") {
-      const rBtn = node("button", "回复", "quiet");
+      const rBtn = node("button", "回复", "chip-btn");
       rBtn.type = "button";
       rBtn.onclick = () => {
         setCollabReplyTo(m.id, m.from_worker || m.from_actor);
@@ -4919,7 +4920,7 @@ function renderCollabBoard() {
       right.append(wdBtn);
     }
     if(m.to_worker && (m.state==="queued" || m.state==="inflight" || m.state==="delivered"&&m.ack_required)){
-      const wakeBtn=node("button","请求激活","quiet");wakeBtn.type="button";
+      const wakeBtn=node("button","请求激活","chip-btn");wakeBtn.type="button";
       wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(({manual_notified:"已登记待人工激活",wake_dispatched:"已发起续接，等待确认",uncertain:"续接结果不确定，请勿重复启动",budget_exhausted:"协作额度已耗尽，请续签",woke_waiter:"已通知等待通道",confirmed:"已确认"})[r.wake?.state]||"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
       right.append(wakeBtn);
       const copyWake=node("button","复制续接语","quiet");copyWake.type="button";
@@ -4935,7 +4936,24 @@ function renderCollabBoard() {
 
     const body = node("div", m.body, "collab-msg-body");
     row.append(head, body);
-    mBox.append(row);
+    return row;
+  };
+  // 已确认、已回复、已撤回、无需回执的消息收进折叠的回执区；待处理的留在外面。
+  const settledStates = new Set(["replied", "acknowledged", "withdrawn"]);
+  const isSettled = m => settledStates.has(m.state) || (m.state === "delivered" && !m.ack_required && m.to_actor !== "owner");
+  const openMsgs = recent.filter(m => !isSettled(m)), settledMsgs = recent.filter(isSettled);
+  for (const m of openMsgs) mBox.append(buildMsgRow(m));
+  if (settledMsgs.length) {
+    const fold = document.createElement("details");
+    fold.className = "collab-archive-fold collab-receipts";
+    fold.open = collabReceiptsOpen;
+    fold.ontoggle = () => { collabReceiptsOpen = fold.open; };
+    const sum = document.createElement("summary");
+    sum.className = "collab-w-meta";
+    sum.textContent = "已处理的回执 (" + settledMsgs.length + ")";
+    fold.append(sum);
+    for (const m of settledMsgs) fold.append(buildMsgRow(m));
+    mBox.append(fold);
   }
   collabSeenReady = true;
 }
