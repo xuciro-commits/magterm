@@ -177,9 +177,10 @@ try {
   await page.waitForTimeout(1000);
   requestCounts.clear();
   await call("/tools/exec",{workspace:"eventfixture",command:"sleep 0.8; printf O04_REAL_WORKER",yield_ms:10,timeout_s:5});
-  const job=page.locator("#job-list .row",{hasText:"O04_REAL_WORKER"});
-  await job.waitFor();
-  await job.filter({hasText:"已完成"}).waitFor();
+  // 管理员页只有一套分组折叠的执行记录；按卡片标题与状态定位。
+  const job=page.locator(".rt-command").filter({has:page.locator(".rt-command-title",{hasText:"O04_REAL_WORKER"})});
+  await job.waitFor({state:"attached"});
+  await job.locator(".rt-command-status").filter({hasText:"已完成"}).waitFor({state:"attached",timeout:8000});
   await call("/tools/exec",{capability:"human",operation:"ask",arguments:{prompt:"O04 fixture",allow_input:true},yield_ms:10});
   const card=page.locator(".ask-card",{hasText:"O04 fixture"});
   await card.waitFor();
@@ -232,10 +233,14 @@ try {
   await page.locator("#activity-nav").click();
   if(await page.locator('#activity-tabs [data-panel=jobs]').isVisible())await page.locator('#activity-tabs [data-panel=jobs]').click();
   await call("/tools/exec",{workspace:"eventfixture",command:"printf O11_STREAM_START; sleep 3; printf O11_STREAM_END",yield_ms:10,timeout_s:10});
-  const live=page.locator("#job-list .row",{hasText:"O11_STREAM_START"});
-  await live.waitFor();
+  const live=page.locator(".rt-command").filter({has:page.locator(".rt-command-title",{hasText:"O11_STREAM_START"})});
+  await live.waitFor({state:"attached"});
+  const liveGroup=live.locator("xpath=ancestor::details[contains(@class,'rt-activity-group')]");
+  if(!(await liveGroup.evaluate(n=>n.open)))await liveGroup.locator(":scope > summary").click();
+  if(!(await live.evaluate(n=>n.open)))await live.locator(":scope > summary").click();
   const streamRequest=page.waitForRequest(r=>/\/jobs\/[^/]+\/events\?/.test(r.url()));
-  await live.click();
+  // 运行中任务在卡片里点「接入终端」，打开原终端视图并建立实时流。
+  await live.getByRole("button",{name:"接入终端",exact:true}).click();
   await streamRequest;
   await page.waitForFunction(()=>document.querySelector("#output").textContent.includes("O11_STREAM_START"));
   await page.locator('.nav[data-panel="clients"]').click();
