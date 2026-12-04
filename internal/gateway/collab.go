@@ -1098,25 +1098,26 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/collab/send", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var req struct {
-			To        string   `json:"to"`
-			ToWorkers []string `json:"to_workers"`
-			RequestID string   `json:"request_id"`
-			ReplyTo   string   `json:"reply_to"`
-			Kind      string   `json:"kind"`
-			Body      string   `json:"body"`
-			ThreadID  string   `json:"thread_id"`
-			TTLS      int      `json:"ttl_s"`
+			To        string          `json:"to"`
+			ToWorkers json.RawMessage `json:"to_workers"`
+			RequestID string          `json:"request_id"`
+			ReplyTo   string          `json:"reply_to"`
+			Kind      string          `json:"kind"`
+			Body      string          `json:"body"`
+			ThreadID  string          `json:"thread_id"`
+			TTLS      int             `json:"ttl_s"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
 			return
 		}
 		if req.ToWorkers != nil {
-			if len(req.ToWorkers) == 0 {
-				fail(w, engine.WithEffect(errors.New("to_workers 不能为空"), engine.EffectNone))
+			var targets []string
+			if json.Unmarshal(req.ToWorkers, &targets) != nil || len(targets) == 0 || len(targets) > 64 {
+				fail(w, engine.WithEffect(errors.New("to_workers 必须是非空具体工牌 ID 数组"), engine.EffectNone))
 				return
 			}
-			res, err := s.Store.SendCollabMessages(p, "owner", engine.CollabSendSpec{To: req.To, ToWorkers: req.ToWorkers, RequestID: req.RequestID, ReplyTo: req.ReplyTo, Kind: req.Kind, Body: req.Body, ThreadID: req.ThreadID, TTLS: req.TTLS})
+			res, err := s.Store.SendCollabMessages(p, "owner", engine.CollabSendSpec{To: req.To, ToWorkers: targets, RequestID: req.RequestID, ReplyTo: req.ReplyTo, Kind: req.Kind, Body: req.Body, ThreadID: req.ThreadID, TTLS: req.TTLS})
 			if err != nil {
 				fail(w, err)
 				return

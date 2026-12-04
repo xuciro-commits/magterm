@@ -985,23 +985,24 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 
 	mux.HandleFunc("POST /m/api/collab/send", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
 		var req struct {
-			To        string   `json:"to"`
-			ToWorkers []string `json:"to_workers"`
-			RequestID string   `json:"request_id"`
-			ReplyTo   string   `json:"reply_to"`
-			Kind      string   `json:"kind"`
-			Body      string   `json:"body"`
+			To        string          `json:"to"`
+			ToWorkers json.RawMessage `json:"to_workers"`
+			RequestID string          `json:"request_id"`
+			ReplyTo   string          `json:"reply_to"`
+			Kind      string          `json:"kind"`
+			Body      string          `json:"body"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
 			return
 		}
 		if req.ToWorkers != nil {
-			if len(req.ToWorkers) == 0 {
-				fail(w, engine.WithEffect(errors.New("to_workers 不能为空"), engine.EffectNone))
+			var targets []string
+			if json.Unmarshal(req.ToWorkers, &targets) != nil || len(targets) == 0 || len(targets) > 64 {
+				fail(w, engine.WithEffect(errors.New("to_workers 必须是非空具体工牌 ID 数组"), engine.EffectNone))
 				return
 			}
-			res, err := store.SendCollabMessages(engine.Admin, "mobile:"+dev.Label, engine.CollabSendSpec{To: req.To, ToWorkers: req.ToWorkers, RequestID: req.RequestID, ReplyTo: req.ReplyTo, Kind: req.Kind, Body: req.Body})
+			res, err := store.SendCollabMessages(engine.Admin, "mobile:"+dev.Label, engine.CollabSendSpec{To: req.To, ToWorkers: targets, RequestID: req.RequestID, ReplyTo: req.ReplyTo, Kind: req.Kind, Body: req.Body})
 			if err != nil {
 				fail(w, err)
 				return

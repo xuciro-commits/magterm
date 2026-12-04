@@ -375,6 +375,26 @@ try {
   await page.locator(".collab-msg-row", { hasText: "已回复 ↩" }).first().waitFor({ timeout: 5000 });
   await page.locator(".collab-msg-row", { hasText: "收到主人口信，前端联调已完成" }).waitFor({ timeout: 5000 });
 
+  // A selected-recipient send uses exactly two IDs, never wildcard fallback.
+  await page.locator("#collab-send-multi").click();
+  await page.locator("#collab-send-target").selectOption(["remote-mcp#1","remote-mcp#2"]);
+  await page.locator("#collab-send-body").fill("桌面定向多人测试");
+  await page.locator("#collab-send-submit").click();
+  await page.waitForFunction(()=>document.querySelectorAll(".collab-msg-row").length>0&&[...document.querySelectorAll(".collab-msg-row")].filter(e=>e.textContent.includes("桌面定向多人测试")).length===2);
+  await mobPage.locator("#refresh-btn").click();
+  await mobPage.locator("#collab-multi").click();
+  await mobPage.locator("#collab-target").selectOption(["remote-mcp#1","remote-mcp#2"]);
+  await mobPage.locator("#collab-input").fill("手机定向多人测试");
+  await mobPage.locator("#collab-submit").click();
+  await mobPage.waitForFunction(()=>[...document.querySelectorAll(".collab-recent-item")].filter(e=>e.textContent.includes("手机定向多人测试")).length===2);
+  for(const sess of ["smoke_tab_1","smoke_tab_2"]){
+    const r=await agentTool(sess,"exec",{capability:"collab",operation:"inbox"});
+    assert.match(r.text,/桌面定向多人测试/);
+    assert.match(r.text,/手机定向多人测试/);
+  }
+  await page.locator("#collab-send-multi").click();
+  await mobPage.locator("#collab-multi").click();
+
   // Dismiss abandoned worker badge remote-mcp#2 via × button
   const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" });
   await wChip2.locator(".collab-dismiss-btn").click();
