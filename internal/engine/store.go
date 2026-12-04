@@ -17,9 +17,10 @@ import (
 	"magterm/internal/capability"
 	"magterm/internal/relay"
 	_ "magterm/internal/sqlite"
+	"magterm/internal/version"
 )
 
-const Version = "1.2.16"
+const Version = version.Version
 const MaxActive = 16
 const MaxLogBytes = 128 << 20
 const InternalSSHWorkspace = "__ssh__"

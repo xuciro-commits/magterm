@@ -62,13 +62,13 @@ function published(){
 }
 function checkSource(tag,base){
  const sha=git("rev-parse","HEAD");
- const version=git("show","HEAD:internal/engine/store.go").match(/^const Version = "([^"]+)"/m)?.[1];
+ const version=git("show","HEAD:internal/version/version.go").match(/^const Version = "([^"]+)"/m)?.[1];
  if("v"+version!==tag)throw Error("程序版本与 tag 不一致；先单独提交版本和说明");
  const parent=git("rev-parse","HEAD^");
  const files=git("diff","--name-only",parent,sha).split("\n").sort();
- if(!files.includes(notes(tag))||files.some(f=>f!==notes(tag)&&f!=="internal/engine/store.go"))throw Error("发布准备提交只能修改程序版本和本版说明");
- const before=git("show",parent+":internal/engine/store.go");
- const after=git("show","HEAD:internal/engine/store.go");
+ if(!files.includes(notes(tag))||files.some(f=>f!==notes(tag)&&f!=="internal/version/version.go"))throw Error("发布准备提交只能修改程序版本和本版说明");
+ const before=git("show",parent+":internal/version/version.go");
+ const after=git("show","HEAD:internal/version/version.go");
  if(before.replace(/^const Version = "[^"]+"/m,'const Version = "'+tag.slice(1)+'"')!==after)throw Error("版本文件混入了非版本变更");
  const body=parseNotes(git("show","HEAD:"+notes(tag)),base,parent);
  return {sha,body};

@@ -102,8 +102,7 @@ jobs:
             ditto -c -k --sequesterRsrc --keepParent dist/Magterm.app dist/Magterm-macos-arm64.zip
           fi
           rm -rf dist/Magterm.app
-          VER="${TAG#v}"
-          LDFLAGS="-s -w -X magterm/internal/version.Version=$VER"
+          LDFLAGS="-s -w"
           for target in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64"; do
             set -- $target
             os="$1"
