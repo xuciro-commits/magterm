@@ -2647,7 +2647,7 @@ function buildAgentInlineExpansion(c, t, local) {
       const protocol=protocols[t.name];
       if(protocol){
         const state={bridge_match:"桥接目录一致 · 宿主缓存未知",bridge_mismatch:"桥接目录不一致 · 检查运行版本",unobserved:"尚未观测带指纹的 tools/list"}[protocol.catalog_state]||"未知";
-        for(const [k,x] of [["协议版本",protocol.protocol_version],["预期目录",protocol.expected_catalog_hash],["桥接目录",protocol.observed_catalog_hash||"未观测"],["目录诊断",state],["运行制品",t.runtime_revision||"未观测"]]){
+        for(const [k,x] of [["运行版本",protocol.daemon_version||protocol.product_version],["协议版本",protocol.protocol_version],["五原语契约",protocol.primitive_schema_hash||protocol.expected_catalog_hash],["动态目录契约（内置定义）",protocol.dynamic_catalog_hash||"未观测"],["桥接目录",protocol.observed_catalog_hash||"未观测"],["宿主加载状态","未观测"],["目录诊断",state],["运行制品",t.runtime_revision||"未观测"]]){
           const line=node("div",undefined,"ag-vl");line.append(node("span",k+"：","ag-ver"),node("span",x));v.append(line);
         }
       }

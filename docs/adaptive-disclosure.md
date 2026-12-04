@@ -168,3 +168,9 @@ AX 使用反馈进化闭环（发现摩擦—记录事实/意图—评估归因�
 ## 11. 联合发布边界
 
 主人决定先交付工程实现并在日常使用中体验，不以外部弱模型盲测和 Token 降幅实测作为本版发布门槛。D17 的真实宿主 native metadata 可见性与 D18 模型对照实验仍为未验证项，不宣称达标；不为这些实验另起任务阻塞下一阶段。保留既有协议、工程、并发及 CI 门禁。AX 反馈进化闭环进入下一阶段独立规划。
+
+## 五原语公共契约冻结
+
+以 v1.2.15 实际 tools/list 为基线：五原语 exec/session/io/jobs/nodes、82 处参数声明（40 个不同字段名）、类型/必填约束、描述与注解全部进入 testdata/primitive-schema-v1.json 与 make check 门禁。任何变化均须显式审议迁移，不能随业务功能扩展自动更新 Golden。新增能力走现有 capability/operation/arguments，动态目录独立演进。
+
+诊断保留原 catalog_hash/expected_catalog_hash/observed_catalog_hash 兼容语义（五原语注册目录），显式提供 daemon_version、primitive_schema_hash、dynamic_catalog_hash。后者仅指内置晚绑定发现定义的指纹，不包含实时节点、外部 MCP 实例、用户授权或宿主缓存。桥接目录一致不等于宿主已刷新；host_schema_state 保持 unobserved，除非未来有可验证宿主证据。

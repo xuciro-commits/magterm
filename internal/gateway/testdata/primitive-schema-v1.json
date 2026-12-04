@@ -1,0 +1,386 @@
+[
+  {
+    "name": "exec",
+    "description": "Execute a shell command, program, or capability on a node. After 15s use io to resume a running job. Optional task/done describe work.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ack_ids": {
+          "description": "explicitly acknowledge received collab message IDs in this conversation",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "capability": {
+          "description": "capability ID; use catalog/search or nodes search to discover; mutually exclusive with command/argv",
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "done": {
+          "description": "本会话任务完工交班小结（最后一条命令顺手带上，或单独调 exec(done='...') 自动释放文件占用并标记已完工）",
+          "type": "string"
+        },
+        "encoding": {
+          "description": "utf8|base64|image|audio|resource|resource_link|json",
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "friction": {
+          "description": "Optional one-sentence actual experience friction; omit credentials and private data",
+          "type": "string"
+        },
+        "handle": {
+          "description": "conversation handle (ch_...) echoed by prior call in this chat to preserve worker identity; omit on first call of a new conversation",
+          "type": "string"
+        },
+        "keep_stdin": {
+          "type": "boolean"
+        },
+        "no_timeout": {
+          "description": "disable the default 600s wall-clock timeout for long-running gates",
+          "type": "boolean"
+        },
+        "node": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "pty": {
+          "type": "boolean"
+        },
+        "reply_body": {
+          "description": "inline reply text paired with reply_to",
+          "type": "string"
+        },
+        "reply_to": {
+          "description": "optional message id (cm_...) to quote-reply inline alongside this call",
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "stdin": {
+          "type": "string"
+        },
+        "stdin_base64": {
+          "type": "string"
+        },
+        "task": {
+          "description": "一句话登记本会话正在干什么（首条命令顺手带上即可自动完成入职挂牌，例如 '修复登录页样式'）",
+          "type": "string"
+        },
+        "timeout_s": {
+          "type": "integer"
+        },
+        "wait_ms": {
+          "type": "integer"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "yield_ms": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "io",
+    "description": "Read job/session output at cursor, write stdin/EOF, or signal.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ack_ids": {
+          "description": "explicitly acknowledge received collab message IDs in this conversation",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cursor": {
+          "type": "integer"
+        },
+        "encoding": {
+          "description": "utf8|base64|image|audio|resource|resource_link|json",
+          "type": "string"
+        },
+        "eof": {
+          "type": "boolean"
+        },
+        "friction": {
+          "description": "Optional one-sentence actual experience friction; omit credentials and private data",
+          "type": "string"
+        },
+        "handle": {
+          "description": "conversation handle (ch_...) echoed by prior call in this chat",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "reply_body": {
+          "description": "inline reply text paired with reply_to",
+          "type": "string"
+        },
+        "reply_to": {
+          "description": "optional message id (cm_...) to quote-reply inline",
+          "type": "string"
+        },
+        "signal": {
+          "type": "string"
+        },
+        "stdin": {
+          "type": "string"
+        },
+        "stdin_base64": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "wait_ms": {
+          "type": "integer"
+        },
+        "yield_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "jobs",
+    "description": "List active or recent jobs and sessions.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ack_ids": {
+          "description": "explicitly acknowledge received collab message IDs in this conversation",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "handle": {
+          "description": "conversation handle from this chat",
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "node": {
+          "type": "string"
+        },
+        "state": {
+          "description": "all, active, starting, running, waiting_for_human, succeeded, failed, cancelled, timed_out, lost, interrupted",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "nodes",
+    "description": "List nodes; search or inspect available tools, skills and help. nodes(action=\"search\",query=\"...\") or exec(capability=\"catalog\",operation=\"search\",arguments={\"query\":\"...\"})",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ack_ids": {
+          "description": "explicitly acknowledge received collab message IDs in this conversation",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "action": {
+          "description": "omit for node status; search/inspect for discovery; legacy discover/describe and mcp/* or skills/*",
+          "type": "string"
+        },
+        "capability": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "handle": {
+          "description": "conversation handle from this chat",
+          "type": "string"
+        },
+        "id": {
+          "description": "exact catalog result ID to inspect",
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "node": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "query": {
+          "description": "search for a capability, tool, skill or help",
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session",
+    "description": "Manage persistent PTY sessions (open/exec/resize/list/close).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ack_ids": {
+          "description": "explicitly acknowledge received collab message IDs in this conversation",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "action": {
+          "type": "string"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "done": {
+          "description": "任务完工交班小结（顺手标记已完工）",
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "friction": {
+          "description": "Optional one-sentence actual experience friction; omit credentials and private data",
+          "type": "string"
+        },
+        "handle": {
+          "description": "conversation handle (ch_...) echoed by prior call in this chat",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "pty": {
+          "type": "boolean"
+        },
+        "reply_body": {
+          "description": "inline reply text paired with reply_to",
+          "type": "string"
+        },
+        "reply_to": {
+          "description": "optional message id (cm_...) to quote-reply inline",
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "task": {
+          "description": "一句话登记本会话正在干什么（顺手完成入职挂牌）",
+          "type": "string"
+        },
+        "wait_ms": {
+          "type": "integer"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "yield_ms": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

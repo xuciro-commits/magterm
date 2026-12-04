@@ -30,6 +30,7 @@ check:
 	git diff --check
 	git diff --cached --check
 	node --test scripts/*.test.mjs
+	go test ./internal/gateway -run '^TestPrimitiveSchemaGolden$$' -count=1
 
 verify: check test
 	mkdir -p bin

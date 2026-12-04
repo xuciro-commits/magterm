@@ -17,7 +17,7 @@ Magterm 是个人 AI 执行网关。产品设计见 [design.md](docs/design.md)�
 
 - 灵光一现随时记录到 [plan.md](docs/plan.md) 的需求 Inbox；记录意图、触发背景、与主线关系、可验收结果或待研究点。捕获不等于立项；不得依赖聊天记忆。
 - 同一影响面、低成本、可独立验收且不改变当前阶段目标或发布边界的小修可以顺手完成并归档。其他需求先入 Inbox，收口后去重、归并、评估，允许明确拒绝。仅主线阻塞或主人明确重排优先级时插单。
-- 默认保持五原语公共 Schema 不变，动态能力使用已有 capability/operation/arguments 和目录发现。公共契约冻结的具体迁移研究先进入 Inbox，待阶段收口后决策。
+- 五原语公共契约以 Golden tools/list 与 make check 门禁冻结；动态能力使用已有 capability/operation/arguments 和目录发现。不得为业务新增顶层字段或自动重写 Golden；如确需修改，先记录兼容性与明确迁移决定。
 
 ## 提交与作者
 

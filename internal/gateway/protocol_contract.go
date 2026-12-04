@@ -1,7 +1,11 @@
 package gateway
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"magterm/internal/engine"
@@ -14,8 +18,38 @@ var catalogHash = sync.OnceValue(func() string { return mcp.ToolCatalogHash(NewM
 
 func ProtocolCatalogHash() string { return catalogHash() }
 
+// ProtocolCatalogHash is the legacy tools/list fingerprint. Keep it stable
+// for old bridges; the dynamic discovery contract is a different boundary.
+func PrimitiveSchemaHash() string { return ProtocolCatalogHash() }
+
+var discoveryContractHash = sync.OnceValue(func() string {
+	// These are the static definitions of the late-bound entry points. Live
+	// node/skill/plugin instances and per-client grants are not hashed here.
+	help := make([][4]string, 0, len(catalogHelp))
+	for _, h := range catalogHelp {
+		help = append(help, [4]string{h.key, h.title, h.terms, h.example})
+	}
+	slices.SortFunc(help, func(a, b [4]string) int { return strings.Compare(a[0], b[0]) })
+	caps := slices.Clone(capabilityCatalog)
+	slices.SortFunc(caps, func(a, b CapabilityDescriptor) int { return strings.Compare(a.ID, b.ID) })
+	raw, err := json.Marshal(struct {
+		Help         [][4]string
+		Capabilities []CapabilityDescriptor
+	}{help, caps})
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+})
+
+func DiscoveryContractHash() string { return discoveryContractHash() }
+
 type ProtocolStatus struct {
 	ProductVersion      string `json:"product_version"`
+	DaemonVersion       string `json:"daemon_version"`
+	PrimitiveSchemaHash string `json:"primitive_schema_hash"`
+	DynamicCatalogHash  string `json:"dynamic_catalog_hash"`
+	HostSchemaState     string `json:"host_schema_state"`
 	ProtocolVersion     string `json:"protocol_version"`
 	ExpectedCatalogHash string `json:"expected_catalog_hash"`
 	ObservedCatalogHash string `json:"observed_catalog_hash,omitempty"`
@@ -29,7 +63,7 @@ func expectedCatalogHashForActor(_ *engine.Store, _ string) string {
 
 func protocolStatus(s *engine.Store, actor string) ProtocolStatus {
 	o := s.MCP.Get(actor)
-	v := ProtocolStatus{ProductVersion: engine.Version, ProtocolVersion: ProtocolVersion, ExpectedCatalogHash: expectedCatalogHashForActor(s, actor), ObservedCatalogHash: o.CatalogHash, ToolsListedAt: o.ToolsListedAt, CatalogState: "unobserved"}
+	v := ProtocolStatus{ProductVersion: engine.Version, DaemonVersion: engine.Version, PrimitiveSchemaHash: PrimitiveSchemaHash(), DynamicCatalogHash: DiscoveryContractHash(), HostSchemaState: "unobserved", ProtocolVersion: ProtocolVersion, ExpectedCatalogHash: expectedCatalogHashForActor(s, actor), ObservedCatalogHash: o.CatalogHash, ToolsListedAt: o.ToolsListedAt, CatalogState: "unobserved"}
 	if o.CatalogHash != "" {
 		v.CatalogState = "bridge_mismatch"
 		if o.CatalogHash == v.ExpectedCatalogHash {
@@ -41,5 +75,5 @@ func protocolStatus(s *engine.Store, actor string) ProtocolStatus {
 
 func protocolReply(s *engine.Store, p engine.Principal) ToolReply {
 	v := protocolStatus(s, p.Name)
-	return ToolReply{Text: fmt.Sprintf("Protocol %s | product %s | catalog %s | %s", v.ProtocolVersion, v.ProductVersion, v.ExpectedCatalogHash, v.CatalogState), Structured: map[string]any{"protocol": v}}
+	return ToolReply{Text: fmt.Sprintf("Protocol %s | daemon %s | primitive schema %s | dynamic discovery definitions %s | bridge %s | host schema unobserved", v.ProtocolVersion, v.DaemonVersion, v.PrimitiveSchemaHash, v.DynamicCatalogHash, v.CatalogState), Structured: map[string]any{"protocol": v}}
 }
