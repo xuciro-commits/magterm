@@ -1,5 +1,3 @@
-// 任务视图：工作区行、任务列表、实时终端与会话。
-// 选中任务、日志游标、实时流与筛选状态都收在这里；主文件只注入依赖并调用返回的方法。
 import {active, brandIcon, formatDuration, node, stateLabel} from "./dom.js";
 import {eventFrames} from "./events.js";
 
@@ -8,7 +6,6 @@ export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, 
   let selected = "", offset = 0, logFlight = null, logDrained = false, autoScroll = true, sseAbort = null;
   let jobFilterState = "all", activeStreamFilter = "all";
 
-  /* ==================== WORKSPACE ROWS (MAGPIE STYLE) ==================== */
   async function startNewSession(mode = "pty", wsName = "") {
     clearError();
     const targetWs = wsName || $("workspace").value || getWorkspaces()[0]?.name;
@@ -119,7 +116,6 @@ export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, 
     } catch (err) { showError(err); }
   };
 
-  /* ==================== LIVE TERMINAL & SESSIONS ==================== */
   function commandLabel(j) {
    if(j.mode==="mcp")return "MCP · "+(j.operation||"调用");
     if (j.persistent) return "持久会话 (" + (j.mode || "pty").toUpperCase() + ") · " + (j.spec.command || "shell");
@@ -329,7 +325,7 @@ export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, 
 
   async function openJob(id) {
     stopJobSSE();
-    selected=""; // navigation must not resume the previous task
+    selected="";
     panel("jobs");
     selected = id;
     logDrained=false;
@@ -465,7 +461,6 @@ export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, 
 
   function resetSelection() { stopJobSSE(); selected = ""; offset = 0; logDrained = false; lastRPCView = ""; }
   function resetCursor() { selected = ""; offset = 0; logDrained = false; }
-  // 定时巡检：选中任务且没有实时流时按轮询补日志。
   function pollLog() { if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(() => {}); }
 
   return { openJob, renderWorkspaces, renderJobs, resetWorkspaceEditor, startNewSession, resumeJobStream, stopJobSSE, selected: () => selected, resetSelection, resetCursor, pollLog };

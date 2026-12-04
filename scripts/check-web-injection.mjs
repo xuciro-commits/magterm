@@ -1,8 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-// 核对 app.js 里每个 createXxx({...}) 模块工厂：注入键与模块解构一致、嵌套注入方法齐全、主文件调用的方法模块都导出。
-// 只做静态名字核对，不执行代码；用法：node scripts/check-web-injection.mjs [web 目录]
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const web=path.resolve(process.argv[2]||path.join(root,'internal/gateway/web'));
 const app=fs.readFileSync(path.join(web,'app.js'),'utf8');

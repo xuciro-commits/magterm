@@ -1,5 +1,3 @@
-// Derived from Magpie's plugin page/slot/kit pattern (MIT; see docs/THIRD_PARTY_MAGPIE.txt).
-// Trusted built-in plugins only; no i18n, remote scripts, or execution permissions.
 (() => {
   const factories = new Map(), loaded = new Map(), pages = new Map(), active = new Map();
   let epoch = 0, current = "";
@@ -49,7 +47,7 @@
     if (part.icon) { const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); icon.setAttribute("viewBox", "0 0 20 20"); icon.setAttribute("class", "nav-ic"); icon.innerHTML = part.icon; nav.prepend(icon); }
     nav.onclick = () => navigate(part.key);
     if(part.key==="routing"){
-      nav.hidden=true;delete nav.dataset.panel; // existing activity sub-tab is the navigation entry
+      nav.hidden=true;delete nav.dataset.panel;
     }
     document.querySelector('template[data-slot="nav"]').before(nav);
     const p = { main, nav, part, disposers: [], broken: false }; pages.set(part.key,p);

@@ -56,7 +56,6 @@ try {
     return data;
   };
 
-  // 1. Local Workspace + Exec + Lossless Base64 + Persistent PTY Session
   await api("/workspaces", "POST", { name: "main", root: wsDir });
   const ex = await api("/tools/exec", "POST", { workspace: "main", command: "printf 'smoke-local-ok'" });
   assert.match(ex.text, /smoke-local-ok/);
@@ -70,7 +69,6 @@ try {
   assert.match(sOut.text, /SMOKE_PTY_OK/);
   await api("/tools/session", "POST", { action: "close", id: sid });
 
-  // 2. Cross-Network E2EE Relay + Zero-Binary Python & Node Endpoints
   await api("/relay-settings", "PUT", { address: relayUrl });
   for (const [name, key] of [["py-edge", "python_cmd"], ["node-edge", "node_cmd"]]) {
     const minted = await api("/relay/join", "POST", { name, label: name });
@@ -94,8 +92,6 @@ try {
     await api(`/nodes/${name}`, "DELETE");
   }
 
-  // 3. Real separately compiled endpoint; no service-manager mutation.
-  // A foreign service fixture deliberately forces background fallback.
   const epHome=join(root,"native"), fakeHome=join(root,"native-user");
   agentEnv={...process.env,HOME:fakeHome,XDG_CONFIG_HOME:join(fakeHome,".config"),MAGTERM_HOME:epHome};
   const serviceFile=process.platform==="darwin"

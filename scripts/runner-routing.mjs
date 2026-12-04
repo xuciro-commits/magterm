@@ -1,5 +1,3 @@
-// GitHub-hosted control plane only. Each actual platform job is independently
-// dispatched; no admin/PAT or signing credentials enter this router.
 import {pathToFileURL} from "node:url";
 import {setTimeout as sleep} from "node:timers/promises";
 import {randomUUID} from "node:crypto";
@@ -11,8 +9,6 @@ const completed=r=>r.status==="completed";
 export function disposition(run,jobs,elapsed,limit=queueMs){
  if(completed(run)){
   if(run.conclusion==="success"){if(!jobs.length||jobs.some(j=>j.status!=="completed"))return "wait";return jobs.length===1&&jobs[0].conclusion==="success"?"success":"fail";}
-  // A failed check or signing step is not a machine outage. Only explicitly
-  // infrastructure-only outcomes before steps ran permit another worker.
   if(["startup_failure","stale"].includes(run.conclusion)&&!jobs.some(j=>j.steps?.some(s=>s.started_at&&s.status!=="queued")))return "fallback";
   return "fail";
  }
@@ -41,8 +37,6 @@ export async function routeTarget({local,cloud,api,inputs,workflow,clock=Date.no
      try{busy=await api.localQueueBusy(workflow,target,id);}catch(e){log("Runner occupancy unknown: "+e.message);}
      if(busy){limit=busyQueueLimit;log("Local runner occupied or just released; extending bounded queue wait to "+limit+"ms");continue;}
     }
-    // Re-read right before cancellation. Never cancel a known running job
-    // just because the queue deadline elapsed.
     const latest=await api.run(id),freshJobs=await api.jobs(id);
     if(disposition(latest,freshJobs,clock()-began,limit)!=="cancel-queued")continue;
     await api.cancel(id);
@@ -79,8 +73,6 @@ export async function routeTarget({local,cloud,api,inputs,workflow,clock=Date.no
  if(workflow==="release-worker.yml"&&await api.releaseExists(inputs.tag))throw Error("Release/draft already exists; refusing duplicate publication");
  if(!await watch(await start(cloud),cloud,false))throw Error("Hosted worker did not succeed");
 }
-// GitHub Actions read endpoints are eventually consistent after dispatch.
-// Never retry a mutating request: a lost response can mean it already ran.
 export async function retryRead(read,{pause=sleep,attempts=7}={}){
  for(let i=0;;i++){
   try{return await read()}catch(e){
@@ -107,9 +99,6 @@ function githubAPI(){
   run:id=>request("/actions/runs/"+id),
   jobs:async id=>(await request("/actions/runs/"+id+"/jobs?per_page=100")).jobs,
   localQueueBusy:async(workflow,target,id)=>{
-   // Actions read permission is enough; no runner administration scope.
-   // Assigned jobs on the same local target are positive evidence of occupancy,
-   // not a claim that an unassigned runner is offline.
    const {workflow_runs:runs}=await request("/actions/workflows/"+workflow+"/runs?event=workflow_dispatch&per_page=30");
    const label={"local-mac":"macserver","local-linux":"magterm-linux","local-release":"magterm-release"}[target];
    if(!label)return false;

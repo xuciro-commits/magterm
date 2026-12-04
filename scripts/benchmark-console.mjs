@@ -1,8 +1,3 @@
-/**
- * Real Chromium console load, using a disposable daemon and three independent
- * pages. Usage: MAGTERM_PLAYWRIGHT=... node scripts/benchmark-console.mjs BIN [seconds]
- * Numeric results only. Update checks are isolated from GitHub/network effects.
- */
 import assert from "node:assert/strict";
 import {spawn,execFileSync} from "node:child_process";
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,existsSync} from "node:fs";
@@ -45,7 +40,6 @@ try{
   p.on("request",r=>{const path=new URL(r.url()).pathname;if(r.method()==="GET"&&(path.startsWith("/api/v1/")||path==="/healthz"))counts.set(path,(counts.get(path)||0)+1);});
   await p.route("**/api/v1/update**",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify({current:health.version,latest:health.version,state:"idle"})}));
   await p.goto(base);await p.locator("#token").fill(admin);await p.locator("#login-form button").click();await p.locator("#console:not([hidden])").waitFor();
-  // The baseline has no modern console stream; allow both to reach steady state.
   await p.waitForTimeout(500);
  }
  for(const windows of [1,3]){

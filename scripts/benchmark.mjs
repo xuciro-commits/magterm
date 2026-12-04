@@ -1,9 +1,3 @@
-/**
- * Black-box Magterm baseline; no production database, SSH config, or listeners.
- * Usage: node scripts/benchmark.mjs /absolute/path/to/magterm [rounds] [idleSeconds] [samples]
- * Output is numeric JSON lines; never print tokens, command replies or fixtures.
- * Run one version at a time on the same machine. Small durations are smoke only.
- */
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, rmSync, writeFileSync } from "node:fs";
@@ -70,13 +64,10 @@ for(let iteration=1;iteration<=rounds;iteration++){
   const root=mkdtempSync(join(tmpdir(),"magterm-bench-"));
   const home=join(root,"ctrl"),ws=join(root,"ws"),userHome=join(root,"home");
   for(const d of [home,ws,userHome]) mkdirSync(d,{recursive:true,mode:0o700});
-  // Do not inherit user configuration, tokens, proxy credentials, or launchd
-  // activation. Reuse only the executable search path and basic locale.
   const env={HOME:userHome,USER:process.env.USER||"benchmark",LOGNAME:process.env.LOGNAME||"benchmark",PATH:process.env.PATH||"/usr/bin:/bin:/usr/sbin",SHELL:"/bin/sh",LANG:"C",MAGTERM_HOME:home,TMPDIR:root,MAGTERM_NEARBY:"0"};
   const children=[];
   function start(program,args,extra={}){
     const p=spawn(program,args,{cwd:root,env:{...env,...extra},stdio:"ignore",detached:true});
-    // Avoid printing executable arguments, which may contain temporary tickets.
     p.on("error",()=>{});
     children.push(p);
     return p;
@@ -117,7 +108,6 @@ for(let iteration=1;iteration<=rounds;iteration++){
     for(const p of [1,16,64]){
       out("workload",await measure("local-exec",p===1?samples:Math.max(p,samples),p,i=>cmd("local","BENCH_"+p+"_"+i)));
     }
-    // Deliberately yield a real worker, then read the original job's result.
     out("workload",await measure("local-yield-io",Math.min(samples,5),1,async()=>{
       const r=await invoke("exec",{workspace:"bench",command:"sleep 0.3; printf BENCH_YIELD_OK",yield_ms:20,timeout_s:4});
       const id=r.text?.match(/\bjob=([a-f0-9]+)/)?.[1];
@@ -140,8 +130,6 @@ for(let iteration=1;iteration<=rounds;iteration++){
         const invite=await api("/relay/join","POST",{name,label:name,default_cwd:ws});
         if(name==="native"){
           const epHome=join(root,"endpoint");mkdirSync(epHome,{mode:0o700});
-          // Materialize an ordinary minted bundle in an isolated fixture.
-          // The actual daemon still validates it and starts the real relay agent.
           assert(invite.bundle?.startsWith("mtjoin1_"),"invalid fixture bundle");
           writeFileSync(join(epHome,"joined_relay.json"),Buffer.from(invite.bundle.slice(8),"base64url"),{mode:0o600});
           const epPort=await freePort();
@@ -158,7 +146,6 @@ for(let iteration=1;iteration<=rounds;iteration++){
           await sleep(100);
         }
         assert(view?.online,"endpoint did not become online");
-        // Path is observed, not forced: old endpoints may use the blind relay.
         out("path",{endpoint:name,transport:view.path?.transport||"unreported",connectMs:view.path?.connect_ms??null});
         out("workload",await measure(name+"-exec",samples,1,i=>cmd(name,"BENCH_REMOTE_"+i)));
         out("workload",await measure(name+"-exec",16,16,i=>cmd(name,"BENCH_PAR_"+i)));
@@ -171,8 +158,6 @@ for(let iteration=1;iteration<=rounds;iteration++){
     }
     out("resource-after",{...proc(ctrl.pid),fd:fds(ctrl.pid),stateBytes:dirBytes(home)});
   }finally{
-    // Only stop process groups created by this invocation; commands above are
-    // short-lived and bounded. Never kill by name or touch the installed app.
     for(const p of children.reverse())if(p.pid&&p.exitCode===null&&p.signalCode===null){try{process.kill(-p.pid,"SIGTERM")}catch{}}
     for(const p of children)if(p.exitCode===null&&p.signalCode===null)await Promise.race([once(p,"exit"),sleep(2000)]);
     for(const p of children)if(p.pid&&p.exitCode===null&&p.signalCode===null){try{process.kill(-p.pid,"SIGKILL")}catch{}}

@@ -1,4 +1,3 @@
-// Work activity, lifecycle, transport, unread mail and wake requests are independent facts.
 export function collabStateInfo(w) {
   if (w.lifecycle) {
     if (w.lifecycle === "disconnected") return {dot:"offline",tagCls:"",text:"已断开"};
@@ -24,8 +23,6 @@ export function collabStateInfo(w) {
   return {dot:"remote",tagCls:"",text:"空闲"};
 }
 
-// Relative time is derived from the observed tool-call timestamp, never from
-// bridge heartbeats or the duration of model thinking / command execution.
 export function collabRelativeTime(at, now = Date.now()) {
   if (!Number.isFinite(at) || at <= 0) return "";
   const sec = Math.max(0, Math.floor((now - at) / 1000));
@@ -44,8 +41,6 @@ export function collabBadgeText(w, now = Date.now()) {
   return [state, activity, ...collabMailText(w)].filter(Boolean).join(" · ");
 }
 
-// Update only the existing label, not its surrounding card, selection or
-// expanded history. Both UIs reuse their existing ticks; no network polling.
 const badgeWorkers = new WeakMap();
 export function bindCollabBadge(el, worker, now = Date.now()) {
   badgeWorkers.set(el, worker);
@@ -96,8 +91,6 @@ export function collabSendNotice(state) {
   return "消息已存入信箱，等待会话领取";
 }
 
-// Visual priority is independent of delivery/lifecycle enums. Ordinary history,
-// waiting and completed work do not compete for the operator's attention.
 export function collabWorkerTone(w) {
   if (w.wake_pending && w.wake_state === "uncertain") return "error";
   if (w.queued_count || w.pending_ack_count || (w.wake_pending && w.wake_state === "manual_notified") || w.lifecycle === "onboarding") return "attention";
@@ -117,9 +110,6 @@ export function collabMsgStateInfo(m) {
   return {text:"待领取",tone:"attention",tip:"消息已存入信箱，等待接收方领取"};
 }
 
-// Recipient selection is a presentation concern. Exact worker IDs are used
-// for multiple targets; the single-target legacy address remains compatible.
-// Losing the selected workers must never turn a targeted message into broadcast.
 export function collabSelectedTargets(sel) {
   return [...sel.options].filter(o=>o.selected&&!o.disabled).map(o=>o.value).filter(Boolean);
 }
@@ -163,5 +153,4 @@ export function collabSendResultNotice(r){
   return collabSendNotice(r.delivery_state);
 }
 
-// Count Unicode code points like Go utf8.RuneCountInString, not UTF-16 units.
 export function collabBodyValid(body){return Array.from(String(body).trim()).length<=4000;}

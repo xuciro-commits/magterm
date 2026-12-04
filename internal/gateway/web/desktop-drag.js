@@ -1,5 +1,3 @@
-// Only injected by the native desktop host. Publish actual header gaps,
-// not a hard-coded strip that would intercept buttons or form controls.
 (() => {
   const bridge = window.webkit?.messageHandlers?.magtermDragRegions;
   if (!bridge) return;
@@ -23,7 +21,6 @@
       if (right <= x || document.elementFromPoint((x+right)/2,r.top+r.height/2) !== el) return [];
       return [[x,r.top,right-x,r.height]];
     });
-    // When logged out, the empty top of the login page is also a titlebar.
     const login = document.querySelector("#login");
     if (login && !login.hidden && login.getClientRects().length && document.elementFromPoint(innerWidth/2,20)?.closest("#login")) {
       regions.push([96,0,Math.max(0,innerWidth-96),46]);

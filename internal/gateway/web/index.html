@@ -14,7 +14,6 @@
   <link rel="stylesheet" href="/modules/memo-panel.css">
 </head>
 <body>
-  <!-- ==================== MINIMAL LOGIN DIALOG ==================== -->
   <section id="login" class="login-shell">
     <div class="login-card">
       <div class="login-head">
@@ -42,7 +41,6 @@
     </div>
   </section>
 
-  <!-- ==================== MAGPIE WINDOW SHELL ==================== -->
   <div id="console" class="console-shell" hidden>
     <aside class="sidebar" id="side">
       <div class="side-top">
@@ -130,7 +128,6 @@
       </div>
       <div id="error" class="error-banner" role="alert" hidden></div>
 
-      <!-- VIEW 1: MY AI AGENTS -->
       <section id="clients" class="panel">
         <p class="page-intro">打开右侧开关即可让对应的 AI 软件连上你的电脑。点开任意 AI 的「权限与设置」，就能在一处勾好它能用哪台电脑、能不能点按桌面窗口、以及开启哪些操作技能。</p>
         <div class="list" id="agents-list">
@@ -215,7 +212,6 @@
         <p id="clients-empty" hidden></p>
       </section>
 
-      <!-- VIEW 2: INBOX & ACTIVITY -->
       <section id="collab" class="panel" hidden>
       <div id="collab-board-card" class="editor-card admin-only">
         <div class="card-head">
@@ -321,7 +317,6 @@
         </div>
       </section>
 
-      <!-- VIEW 3: MY COMPUTERS -->
       <section id="workspaces" class="panel" hidden>
         <div id="terminal-nodes">
           <div class="ag-lead">
@@ -641,7 +636,6 @@
         </div>
       </section>
 
-      <!-- VIEW 4: MOBILE & REMOTE ACCESS -->
       <section id="gateway" class="panel" hidden>
         <p class="page-intro">不用在手机上装软件，也不用填长串密码。拿 iPhone、iPad 或安卓手机扫下方二维码就能直接连回家里电脑，在外面随时看状态、收锁屏验证码提醒、一键暂停或停止 AI。</p>
 
@@ -743,7 +737,6 @@
         </div>
       </section>
 
-      <!-- VIEW 5: EXTENSIONS & SYSTEM -->
       <div id="resource-tabs" class="seg-tabs resource-page-tabs" hidden>
         <button type="button" data-panel="desktop" data-group="系统管理" data-crumb="系统权限与桌面" class="nav nav-child admin-only"><span>系统权限与桌面</span></button>
         <button type="button" data-panel="capabilities" data-group="系统管理" data-crumb="操作技能" data-view="skills" class="nav nav-child admin-only"><span>操作技能</span></button>

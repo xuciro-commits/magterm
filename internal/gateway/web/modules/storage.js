@@ -1,10 +1,7 @@
-// 存储占用统计与旧版本缓存清理。
-// 主文件只注入依赖并调用返回的方法；本区的状态与事件绑定都收在这里。
 import {active, node} from "./dom.js";
 
 export function createStorage({api, toast, showError, refresh, getMe}) {
   const $ = id => document.getElementById(id);
-  /* ==================== STORAGE & UPDATE CACHE PRUNE ==================== */
   function fmtStorageBytes(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
     if (bytes >= 1024 * 1024 * 1024) return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB";

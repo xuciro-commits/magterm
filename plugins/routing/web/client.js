@@ -1,5 +1,3 @@
-// Routing animation adapted from Magpie internal/gui/assets/plugins/routing/client.js
-// (MIT; see docs/THIRD_PARTY_MAGPIE.txt). Real Magterm traces, no token business logic.
 magterm.plugin("routing", ctx => {
   const NS = "http://www.w3.org/2000/svg", { el, button, row } = ctx.ui;
   const svg = (tag, attrs={}) => { const n=document.createElementNS(NS,tag); for(const [k,v] of Object.entries(attrs)) n.setAttribute(k,v); return n; };
@@ -82,7 +80,6 @@ magterm.plugin("routing", ctx => {
     const end=find(terminals,r.node);
     const chain=[hub,...hops,end];return chain.every(Boolean)?chain:null;
   }
-  // Selected logical hops, not inferred packet-level network telemetry.
   function routeGeometry(r,through,fromHub=false){
     const src=find(agents,r.actor),chain=through?routeNodes(r):[hub];
     if(!src||!chain)return null;
@@ -98,8 +95,6 @@ magterm.plugin("routing", ctx => {
     }
     return d;
   }
-  // Original Magpie principle: the carried dot is the beak tip; reverse
-  // direction and bank gently using the path's tangent.
   function pose(f,t){
     const len=f.length, pos=f.back?1-t:t, at=x=>f.path.getPointAtLength(Math.max(0,Math.min(len,x)));
     const d=6+pos*Math.max(0,len-12), pt=at(d), a=at(d-3),b=at(d+3),vx=(b.x-a.x)*(f.back?-1:1),vy=(b.y-a.y)*(f.back?-1:1);
@@ -120,8 +115,6 @@ magterm.plugin("routing", ctx => {
   }
   function carrier(){
     const b=svg("g",{class:"rt-flier"});
-    // Each wing pivots independently around the anatomical shoulder.
-    // All geometry is shared with the app, website, tray and Dock mark.
     const lift=svg("g",{class:"rt-lift"});
     const mark=svg("g",{transform:"scale(.64) translate(-62 -31)",fill:"currentColor"});
     for(const part of ["far","tail","body","near"]){
@@ -158,9 +151,6 @@ magterm.plugin("routing", ctx => {
     }
     if(flights.size&&!raf)raf=requestAnimationFrame(frame);
   }
-  // A receive event may be observed before the destination is selected.
-  // Animate the remaining segment once; a completed response always returns
-  // along the last actual selected route, never replaying a request.
   function arrive(r,through){
     const k=key(r);outbound.delete(k);arrivals.set(k,through?"terminal":"hub");
     const latest=previous.get(k)||r;
@@ -201,7 +191,6 @@ magterm.plugin("routing", ctx => {
     for(const [k] of arrivals)if(!next.has(k))arrivals.delete(k);
     previous=next;
   }
-  // Handle identity is exact; activity grouping is a display heuristic only.
   let activitySeeded=false;
   const groupMembership=new Map();
   const openKeys=new Set(), detailsCache=new Map(), outputCache=new Map(), outputFlights=new Map(), liveReaders=new Map();
@@ -316,8 +305,6 @@ magterm.plugin("routing", ctx => {
       reader.refresh().catch(()=>{}).finally(()=>reader.busy=false);
     }
   }
-  // Only insert/move/remove the children that actually changed. Replacing the
-  // whole ledger detaches details, selection, scroll position and focused controls.
   function reconcile(parent, children){
     const wanted=new Set(children);
     for(const n of [...parent.children])if(!wanted.has(n))n.remove();
@@ -364,7 +351,6 @@ magterm.plugin("routing", ctx => {
       actionsBox.replaceChildren(...btns);
     }
     const metaText=()=>[c.cwd||"工作目录未提供",c.handle?"ID "+c.handle:"无执行 ID",c.job?"任务耗时 "+duration:""].filter(Boolean).join(" · ");
-    // 一页看完：工作目录与耗时、每次调用的发送请求与返回结果、终端输出，不再分标签页。
     async function fillCall(detail,r,alive){
       detail.replaceChildren(el("p","rt-meta","选择节点 "+(r.routed_at?fmt(r.routed_at-r.started):"未选择")+" · 调用总耗时 "+(r.ended?fmt(r.ended-r.started):"等待中")+" · 节点选择后 "+(r.ended&&r.routed_at?fmt(r.ended-r.routed_at):"—")+"（含执行与等待） · 本地等待 "+(r.waited_ms!==undefined?fmt(r.waited_ms):"未单独测量")));
       if(!r.routed){detail.append(el("p","rt-note","未授权或未选择节点；没有请求内容。"));return;}
@@ -466,7 +452,6 @@ magterm.plugin("routing", ctx => {
     const lk=JSON.stringify(data)+'|'+rtFilter.q+'|'+rtFilter.st+'|'+[...rtPins].join(',');
     if(lk===ledgerKey){refreshVisibleOutputs();return;}
     ledgerKey=lk;
-    // Preserve the user's disclosure state across snapshots.
     for(const d of ledger.querySelectorAll("details[data-key]")){if(d.open)openKeys.add(d.dataset.key);else openKeys.delete(d.dataset.key);}
     const anchor=readingAnchor();
     const existing=new Map([...ledger.children].map(n=>[n.dataset.key,n]));
@@ -503,8 +488,6 @@ magterm.plugin("routing", ctx => {
         return commandCard(c);
       });
       const body=d.querySelector(":scope > .rt-group-body");
-      // Retain an explicitly opened historical item even if the recent-job
-      // window advances past it. Its existing output stays readable.
       const present=new Set(items.map(n=>n.dataset.key));
       for(const old of [...body.children])if(old.open&&!present.has(old.dataset.key)&&!groups.some(x=>x.items.some(c=>c.key===old.dataset.key))){items.push(old);}
       reconcile(body,items);next.push(d);

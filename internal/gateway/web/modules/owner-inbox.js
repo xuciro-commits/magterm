@@ -1,6 +1,4 @@
 import {collabMsgStateInfo,collabBodyValid} from "./collab-state.js";
-// Independent owner actions; read receipt never implies a reply, and an
-// explicit out-of-band resolution never invents reply text.
 export function createOwnerInboxPanel({root,count,request,notify=()=>{},onChanged=()=>{}}){
  if(!root)return{reset(){},refreshIfOpen(){},setCounts(){}};
  const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
@@ -67,7 +65,6 @@ export function createOwnerInboxPanel({root,count,request,notify=()=>{},onChange
    const data=await request("/collab/owner-inbox?view="+encodeURIComponent(view.value)+"&limit=50"+(before?"&before="+encodeURIComponent(before):""));
    if(g!==epoch||v!==seq)return;
    setCounts(data.counts);
-   // Preserve in-progress text and focus; don't rebuild identical results.
    const rows=data.messages||[],signature=JSON.stringify(rows);
    if(list.dataset.signature!==signature||!loaded){
      list.dataset.signature=signature;list.replaceChildren(...rows.map(render));

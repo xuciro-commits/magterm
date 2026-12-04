@@ -1,5 +1,3 @@
-// 连接与客户端：客户端列表与接入配置、隧道与本机接入状态、连接事件流和智能体详情。
-// 本区自有的状态都收在这里；主文件只注入依赖，并通过返回的方法读取或重置。
 import {agentPresets, isLocal, localGuides} from "./agents.js";
 import {active, brandIcon, makeSwitch, node} from "./dom.js";
 import {eventFrames} from "./events.js";
@@ -12,7 +10,6 @@ export function createConnections({api, applyConsoleSections, clearError, collab
   let provider = "chatgpt", tunnelAvailable = false, detailName = "", rotateName = "", editClientID = "", clientSubmitting = false;
   let expandedAgents = new Set(), agentFoldOpen = false;
 
-  /* ==================== MAGPIE BENCHMARK AGENT VIEW ==================== */
   $("agent-fold-btn").onclick = () => {
     agentFoldOpen = !agentFoldOpen;
     $("agent-fold-btn").setAttribute("aria-expanded", agentFoldOpen ? "true" : "false");
@@ -630,7 +627,6 @@ export function createConnections({api, applyConsoleSections, clearError, collab
 
     }
 
-    /* Render Unconfigured Preset Agents in Magpie's Folded Section */
     let unwiredCount = 0;
     for (const pr of agentPresets) {
       if (activePresetKeys.has(pr.key)) continue;
@@ -934,7 +930,6 @@ export function createConnections({api, applyConsoleSections, clearError, collab
     lastRelaySeq = 0; expandedAgents.clear();
   }
 
-  // 连接快照超过 15 秒没有更新时重连事件流。
   function watchdog() {
     if (getMe()?.admin && !document.hidden && connectionSeen && Date.now() - connectionSeen > 15000 && connectionAbort) {
       stopConnectionEvents(); tunnelStale = localStale = true; paintConnections(); startConnectionEvents();

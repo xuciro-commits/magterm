@@ -1,10 +1,8 @@
-// 协同面板：工牌、消息、未决条、@ 发送与会话接续。主文件只注入依赖并调用返回的方法，协同状态不再放在全局。
 import {collabPartitionWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice,collabBodyValid} from "./collab-state.js";
 import {createOwnerInboxPanel} from "./owner-inbox.js";
 import {node,brandIcon} from "./dom.js";
 import {agentPresets} from "./agents.js";
 
-// 头像复用客户端自己的 logo：按客户端名匹配已有的接入预设，没有 logo 的退回首字。
 function collabClientPreset(actor) {
   const a = String(actor || "").toLowerCase();
   if (!a) return null;
@@ -14,7 +12,6 @@ function collabClientPreset(actor) {
 
 export function createCollabBoard({api, toast, showError, friendlyNodeName, getMe, getToken, getCurrentPanel, getClientsCache}) {
   const $ = id => document.getElementById(id);
-  /* ==================== COLLAB WORKER BADGES & PIGGYBACK MAILBOX ==================== */
   let collabBoard = { workers: [], messages: [], observed_meta: [] };
   let lastCollabSeq = null;
   const collabDrafts = new Map();
@@ -28,7 +25,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     renderCollabBoard();
   }
 
-  // 卡内与消息内共用的输入框：草稿按 key 保存，刷新重建后内容和焦点都不丢。
   function collabComposer({key, placeholder, submit, onClose, label = "发送"}) {
     const form = node("form", undefined, "collab-composer");
     const inp = document.createElement("input");
@@ -116,7 +112,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabWakeLabel = w => w.wake_pending ? (({ verifying: "核验中", dispatching: "唤醒中", wake_dispatched: "等待确认", uncertain: "结果不确定", manual_notified: "待人工唤醒" })[w.wake_state] || "待唤醒") : "暂无请求";
   const collabShortDir = cwd => String(cwd || "").split("/").filter(Boolean).pop() || String(cwd || "");
 
-  // 工牌的完整信息：身份、执行、信箱、命令与目录分区，悬浮或点击时显示。
   function collabPopSections(w) {
     const sec = (title, rows) => {
       const rs = rows.filter(r => r[1] !== "" && r[1] != null && r[1] !== false);
@@ -146,7 +141,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   let collabSeenReady = false;
   let collabReceiptsOpen = false;
 
-  // 未决事项只在真实存在时出现（电平触发），解决后立即消失，不留空占位。
   function collabOutstandingItems(workers, messages) {
     const items = [];
     for (const w of workers) {
@@ -222,7 +216,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       try{await api("/collab/budget","PUT",{a:a.trim(),b:b.trim(),rounds,ttl_s:28800});await refreshCollabBoard();}catch(e){showError(e);}
     };
 
-    // 管理员进入本页时看板卡片始终显示；没有工牌时在网格位置给出空状态说明，页面不再只剩一行字。
     const emptyHint = $("collab-empty");
     if (emptyHint) emptyHint.hidden = true;
     card.hidden = false;
@@ -321,7 +314,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       state.append(statusBadge, node("span", collabConnText(w) + " · " + collabReceptionText(w), "collab-w-comm"));
       chip.append(state);
 
-      // 折叠行：一行一项，左灰标签、中间截断内容、右侧箭头，点开才看完整内容。
       const items = [];
       if (w.lifecycle !== "done" && w.last_command) items.push(["cmd", "最近命令", w.last_command, w.last_command, true]);
       if (w.cwd) items.push(["cwd", "目录", w.cwd, w.cwd, true]);
@@ -450,7 +442,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       }
       return row;
     };
-    // 已确认、已回复、已撤回、无需回执的消息收进折叠的回执区；待处理的留在外面。
     const settledStates = new Set(["replied", "acknowledged", "withdrawn"]);
     const isSettled = m => settledStates.has(m.state) || (m.state === "delivered" && !m.ack_required && m.to_actor !== "owner");
     const openMsgs = recent.filter(m => !isSettled(m)), settledMsgs = recent.filter(isSettled);
@@ -636,7 +627,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     if ($("collab-board-card")) $("collab-board-card").hidden = true;
   }
 
-  // 连接快照里的协同序号变化时刷新看板；首次快照只记录，不触发刷新。
   function onSeq(seq) {
     if (seq === lastCollabSeq) return;
     const prev = lastCollabSeq;

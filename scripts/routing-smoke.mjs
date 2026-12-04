@@ -48,7 +48,6 @@ try {
   await page.locator("#login-form button").click();
   await page.locator('#console:not([hidden])').waitFor();
 
-  // 1. Navigate Devices -> verify visible 3-color progress bars & used/total capacity + folded process scope
   await page.locator('.nav[data-panel="workspaces"]').click();
   assert.equal(await page.locator("#terminal-nodes").isVisible(), true);
   await page.locator(".node-bar-track").first().waitFor();
@@ -57,7 +56,6 @@ try {
   await page.locator(".device-metrics-details summary").click();
   await page.locator(".telemetry-scope").filter({ hasText: "Magterm 后台自身占用" }).waitFor();
 
-  // 1b. One-Screen Role-First Add Relay -> Enable Embedded Relay directly (zero multi-step wizard!)
   await page.locator("#open-add-relay").click();
   await page.locator('[data-relay-mode="embedded-relay"]').click();
   await page.locator("#wizard-embedded-host").fill("127.0.0.1");
@@ -66,7 +64,6 @@ try {
   await page.locator('[data-device="__embedded_relay__"]').waitFor();
   await page.locator("#node-editor-card").waitFor({state:"hidden"});
 
-  // 2. One-Screen Role-First Add Terminal -> 8-Char Short-Code Invite + Folded Offline Scripts -> Cancel Invite
   await page.locator("#open-add-node").click();
   await page.locator('[data-device-method="invite"]').click();
   await page.locator("#invite-label").fill("Edge Box");
@@ -96,8 +93,6 @@ try {
   await winPage.locator("#code-input").fill(refreshedCode.toLowerCase());
   await winPage.locator("#claim-btn").click();
   await winPage.locator('#result-box:not([hidden])').waitFor();
-  // The short-code flow now returns a compact native fetch command, not
-  // the legacy embedded polyglot. Actually fetch and verify its one-use script.
   const winCommand = (await winPage.locator("#cmd-pre").textContent()).trim();
   const winScriptURL = winCommand.match(/irm\s+['"]?(https?:\/\/[^'\s"]+)['"]?\s*\|\s*iex/i)?.[1];
   assert.ok(winScriptURL, "expected native short-code PowerShell fetch command");
@@ -122,7 +117,6 @@ try {
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
   await page.locator("#cancel-node-edit").click();
 
-  // Opening Nearby Pairing auto-enables discovery without forcing a separate pre-toggle.
   await page.locator("#nearby-pair-open").click();
   await page.locator("#nearby-offer-create:not([disabled])").waitFor();
   await page.locator("#nearby-offer-create").click();
@@ -134,7 +128,6 @@ try {
   await page.locator("#nearby-pair-close").click();
 
 
-  // 3. Northbound Agent <-> Gateway Bridge: 1-click Remote MCP over Relay & Embedded HTTPS
   await fetch(`${base}/api/v1/workspaces`, {
     method: "POST",
     headers: { Authorization: `Bearer ${admin}`, "Content-Type": "application/json" },
@@ -153,13 +146,10 @@ try {
   }
   assert.match(await page.locator('#agents-wired .ag-exp').textContent(), /\/mcp\/in_[a-f0-9]+\/mt_/);
 
-  // 4. Navigate Capabilities, Activity, Settings (verify #pk_ embedded URL shown & 0 JS errors)
   await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
   await page.locator("#activity-nav").click();
   await page.locator('.nav[data-panel="gateway"]').click();
   assert.match(await page.locator("#embedded-url-preview").textContent(), /#pk_/);
-  // O04: actual browser request counts, real worker termination, and
-  // human-input preservation. All writes target the disposable daemon.
   const requestCounts = new Map();
   page.on("request", r => {
     const path = new URL(r.url()).pathname;
@@ -177,9 +167,7 @@ try {
   await page.waitForTimeout(1000);
   requestCounts.clear();
   await call("/tools/exec",{workspace:"eventfixture",command:"sleep 0.8; printf O04_REAL_WORKER",yield_ms:10,timeout_s:5});
-  // 管理员页只有一套分组折叠的执行记录；按卡片标题与状态定位。
   const job=page.locator(".rt-command").filter({has:page.locator(".rt-command-title",{hasText:"O04_REAL_WORKER"})});
-  // 调用返回前没有执行 ID，会与任务卡短暂并存；先等到已完成的卡，再要求最终只剩一张。
   await job.filter({has:page.locator(".rt-command-status",{hasText:"已完成"})}).first().waitFor({state:"attached",timeout:8000});
   for(let i=0;i<30&&await job.count()!==1;i++)await page.waitForTimeout(100);
   assert.equal(await job.count(),1,"同一条命令不应同时显示任务卡与调用卡");
@@ -195,14 +183,10 @@ try {
   assert.equal(await originalInput.evaluate(el=>el.isConnected),true,"human input element replaced");
   await card.getByRole("button",{name:"同意并发送"}).click();
   await card.waitFor({state:"hidden"});
-  // The explicit answer can perform one GET of asks; there must be no
-  // periodic GET of jobs/workspaces while the event stream is healthy.
   assert.equal(requestCounts.get("/api/v1/jobs")||0,0,"jobs polling survived");
   assert.equal(requestCounts.get("/api/v1/workspaces")||0,0,"workspace polling survived");
   assert.ok((requestCounts.get("/api/v1/human-asks")||0)<=1,"human ask polling survived");
   console.log("✔ O04 actual browser: real worker terminal state, human draft preserved, zero periodic jobs/workspace GETs");
-  // O11: freeze the real topology result except for observation timestamps.
-  // Repeated equivalent snapshots must preserve the actual device DOM.
   const topology=await (await fetch(base+"/api/v1/topology",{headers:{Authorization:"Bearer "+admin}})).json();
   const local=topology.devices.find(n=>n.name==="local");
   assert.ok(local);
@@ -231,7 +215,6 @@ try {
   assert.equal(await originalCard.evaluate(el=>el.isConnected),false,"actual topology change not rendered");
   await page.unroute("**/api/v1/topology");
   console.log("✔ O11 real browser: 3 equivalent topology refreshes preserve device DOM; changed label updates");
-  // Stream must resume from the last displayed byte after changing views.
   await page.locator("#activity-nav").click();
   if(await page.locator('#activity-tabs [data-panel=jobs]').isVisible())await page.locator('#activity-tabs [data-panel=jobs]').click();
   await call("/tools/exec",{workspace:"eventfixture",command:"printf O11_STREAM_START; sleep 3; printf O11_STREAM_END",yield_ms:10,timeout_s:10});
@@ -241,7 +224,6 @@ try {
   if(!(await liveGroup.evaluate(n=>n.open)))await liveGroup.locator(":scope > summary").click();
   if(!(await live.evaluate(n=>n.open)))await live.locator(":scope > summary").click();
   const streamRequest=page.waitForRequest(r=>/\/jobs\/[^/]+\/events\?/.test(r.url()));
-  // 运行中任务在卡片里点「接入终端」，打开原终端视图并建立实时流。
   await live.getByRole("button",{name:"接入终端",exact:true}).click();
   await streamRequest;
   await page.waitForFunction(()=>document.querySelector("#output").textContent.includes("O11_STREAM_START"));
@@ -252,8 +234,6 @@ try {
   await page.waitForFunction(()=>document.querySelector("#output").textContent.includes("O11_STREAM_END"));
   assert.equal(await page.locator("#output").textContent(),"O11_STREAM_STARTO11_STREAM_END","view resume lost or duplicated bytes");
   console.log("✔ O11 real browser: terminal view leave/resume preserves exact bytes");
-  // O12: completed output remains visible without any further log reads.
-  // Explicit filter changes may reread the history; idle display may not.
   requestCounts.clear();
   await page.waitForTimeout(10500);
   const finishedReads=[...requestCounts].filter(([path])=>/\/jobs\/[^/]+\/(logs|events)$/.test(path)).reduce((n,[,count])=>n+count,0);
@@ -264,7 +244,6 @@ try {
   await page.waitForFunction(()=>document.querySelector("#output").textContent==="O11_STREAM_STARTO11_STREAM_END");
   console.log("✔ O12 completed process: zero idle output reads; explicit filter reload is lossless");
 
-  // Execution page: #activity-nav opens #jobs with the routing view merged below it.
   await page.locator('#activity-nav').click();
   await page.locator('#jobs:not([hidden])').waitFor();
   await page.locator('#routing:not([hidden])').waitFor();
@@ -276,7 +255,6 @@ try {
   const activityGroup=activityCard.locator("xpath=ancestor::details[contains(@class,'rt-activity-group')]");
   if(!(await activityGroup.evaluate(n=>n.open)))await activityGroup.locator(":scope > summary").click();
   await activityCard.locator(":scope > summary").click();
-  // 一页看完：单次调用直接内联发送请求与返回结果，没有标签按钮。
   await activityCard.locator(".rt-call-inline .rt-payload").filter({hasText:"TRACE_SMOKE_OUT"}).first().waitFor();
   const activityIO=await call("/tools/io",{id:activityID,cursor:0,yield_ms:3000});
   assert.match(activityIO.text,/id=/);
@@ -318,7 +296,6 @@ try {
   await mobPage.locator(".bar.cpu").first().waitFor({ timeout: 8000 });
   assert.equal(await mobPage.locator("#ios-a2hs-card").isVisible(), true, "iPhone Safari should display Add-to-Home-Screen guide");
   await page.locator("#web-push-badge", { hasText: "已绑定 1 台手机/iPad" }).waitFor({ timeout: 5000 });
-  // C11: Multi-worker Collab Badges & Piggyback Mailbox across Desktop + Mobile real browsers
   const ingMeta = await (await fetch(`${base}/api/v1/mcp-ingress`, { headers: { Authorization: `Bearer ${admin}` } })).json();
   const remTok = ingMeta.tokens?.["remote-mcp"];
   assert.ok(remTok, "expected remote-mcp client token");
@@ -334,8 +311,6 @@ try {
   await agentTool("smoke_tab_1", "exec", { capability: "collab", operation: "checkin", arguments: { role: "前端联调", claims: ["app.js"] } });
   await agentTool("smoke_tab_2", "exec", { command: "printf SMOKE_TAB_2" });
 
-  // Desktop: switch to 待办与运行 -> verify 2 workers rendered -> click 捎句话 -> send owner mail
-  // 协同看板在「AI 对话」面板里，不在「命令与终端」页。
   await page.locator('.nav[data-panel="collab"]').click();
   await page.locator('#collab-board-card:not([hidden])').waitFor();
   const wChip1 = page.locator(".collab-worker-chip", { hasText: "remote-mcp #1" });
@@ -345,11 +320,8 @@ try {
     const board=await (await fetch(base+"/api/v1/collab/board?include_idle=1&limit=16",{headers:{Authorization:"Bearer "+admin}})).json();
     throw new Error("工牌未出现; 页面工牌="+JSON.stringify(texts)+"; 接口工牌="+JSON.stringify((board.workers||[]).map(w=>({id:w.id,actor:w.actor,actor_label:w.actor_label,slot:w.slot,role:w.role,summary:w.summary,state:w.state}))),{cause:e});
   }
-  // Exercise the actual cascade in both themes: online must not be painted gray.
   for(const theme of ["light","dark"]){
     await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
-    // Resolve the connected node inside the same JS turn as the computed
-    // style read. A board refresh may replace a Playwright element handle.
     const colors=await page.evaluate(()=>{
       const chip=[...document.querySelectorAll(".collab-worker-chip")].find(n=>n.textContent.includes("remote-mcp #1"));
       const e=chip?.querySelector(".collab-connection-dot");
@@ -362,7 +334,6 @@ try {
       e.dataset.connection="offline";
       const offline=getComputedStyle(e).backgroundColor;
       e.dataset.connection=previous;
-      // 离线点用底色盖住头像并保留一圈底色描边（样式见 .collab-avatar .collab-connection-dot[data-connection=offline]）。
       const probe=document.createElement("span");
       probe.style.background="var(--bg)";
       e.parentNode.append(probe);
@@ -379,7 +350,6 @@ try {
   await page.evaluate(()=>delete document.documentElement.dataset.theme);
 
   await page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" }).waitFor();
-  // Explicit owner binding, isolated from conversation identity and mail.
   await page.locator("#collab-continuity summary").click();
   await page.locator("#collab-continuity-predecessor").selectOption("remote-mcp#1");
   await page.locator("#collab-continuity-successor").selectOption("remote-mcp#2");
@@ -393,11 +363,9 @@ try {
   const detached=await agentTool("smoke_tab_2","exec",{capability:"collab",operation:"continuity"});
   assert.match(detached.text,/"linked":false/);
   await page.locator("#collab-continuity summary").click();
-  // Durable memo capture uses the same store from MCP, desktop and paired mobile.
   const memo=await agentTool("smoke_tab_1","exec",{capability:"memo",operation:"add",request_id:"smoke-runner-memo",arguments:{title:"Runner 调度真实案例",kind:"ops",body:"在线忙碌不是离线",when_hint:"本波收口后"}});
   const memoID=memo.text.match(/"id":"(mm_[a-f0-9]+)"/)?.[1];
   assert.ok(memoID,memo.text);
-  // 随身备忘在「命令与终端」面板里；做完备忘再切回「AI 对话」继续捎话。
   await page.locator('#activity-nav').click();
   await page.locator('#jobs:not([hidden])').waitFor();
   await page.locator("#memo-card summary").first().click();
@@ -429,7 +397,6 @@ try {
   console.log("✔ Memo actual browser: MCP capture, desktop/mobile shared store, edit and close");
   await page.locator('.nav[data-panel="collab"]').click();
   await page.locator('#collab-board-card:not([hidden])').waitFor();
-  // 卡内常驻输入框：目标固定为这张工牌，填写后点同一张卡里的「捎句话」提交。
   await wChip1.locator(".collab-composer input").fill("来自电脑面板的顺风口信");
   await wChip1.getByRole("button", { name: "捎句话", exact: true }).click();
   await page.locator(".collab-msg-row", { hasText: "来自电脑面板的顺风口信" }).waitFor();
@@ -438,7 +405,6 @@ try {
   assert.match(await ownerBadge.evaluate(e=>getComputedStyle(e).backgroundImage),/linear-gradient/);
 
 
-  // Mobile iPhone Safari: refresh -> verify worker pill -> tap pill -> send mobile owner mail
   await mobPage.locator("#refresh-btn").click();
   const mPill1 = mobPage.locator(".worker-pill", { hasText: "remote-mcp#1 · 前端联调" });
   await mPill1.waitFor();
@@ -447,7 +413,6 @@ try {
   await mobPage.locator("#collab-submit").click();
   await mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" }).waitFor();
 
-  // Both owner messages are delivered but stay explicitly unacknowledged.
   const claimRep = await agentTool("smoke_tab_1", "exec", { command: "printf GOT_PIGGYBACK" });
   assert.match(claimRep.text, /来自电脑面板的顺风口信/);
   assert.match(claimRep.text, /来自手机遥控的顺风口信/);
@@ -472,7 +437,6 @@ try {
   const pending=await agentTool("smoke_tab_1","jobs",{});
   assert.match(pending.text,/owner_unacked=2/);
   await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"ack",arguments:{message_ids:[ids[1]]}});
-  // 已确认、已回复的口信收进折叠的「已处理的回执」区，先等它出现并展开。
   const openReceipts=async()=>{
     const fold=page.locator(".collab-receipts").first();
     await fold.waitFor({state:"attached",timeout:5000});
@@ -481,14 +445,11 @@ try {
   await openReceipts();
   await page.locator(".collab-msg-row",{hasText:"已确认"}).first().waitFor({timeout:5000});
 
-  // Agent Tab 1 piggybacks reply_to + reply_body -> original transitions to 已回复 ↩ and owner reply appears!
   await agentTool("smoke_tab_1", "exec", { command: "printf REPLIED_OK", reply_to: msgIdMatch[1], reply_body: "收到主人口信，前端联调已完成" });
   await openReceipts();
   await page.locator(".collab-msg-row", { hasText: "已回复 ↩" }).first().waitFor({ timeout: 5000 });
   await page.locator(".collab-msg-row", { hasText: "收到主人口信，前端联调已完成" }).waitFor({ timeout: 5000 });
 
-  // A selected-recipient send uses exactly two IDs, never wildcard fallback.
-  // 顶部表单用 @ 选择会话：输入 @ 弹出列表，逐个点选，选中的会话显示为标签。
   for(const label of ["remote-mcp #1","remote-mcp #2"]){
     await page.locator("#collab-send-body").fill("@");
     await page.locator("#collab-mention .collab-mention-item",{hasText:label}).first().click();
@@ -510,7 +471,6 @@ try {
   }
   await mobPage.locator("#collab-multi").click();
 
-  // Owner receipt is distinct from business reply; both consoles see the same queue.
   const ownerQuestion=await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"send",arguments:{to:"owner",kind:"question",body:"Owner receipt fixture: 待确认与待回复分开"}});
   await page.locator("#owner-inbox-card summary").first().click();
   const ownerItem=page.locator("#owner-inbox-panel .memo-item",{hasText:"Owner receipt fixture"});
@@ -535,12 +495,10 @@ try {
   await mobPage.locator("#owner-inbox-card summary").first().click();
   console.log("✔ Owner inbox actual browser: explicit read, pending reply, paired mobile quote reply");
 
-  // Dismiss abandoned worker badge remote-mcp#2 via × button
   const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" });
   await wChip2.locator(".collab-dismiss-btn").click();
   await wChip2.waitFor({ state: "detached" });
 
-  // Desktop 我的 AI: toggle Allow Collab off -> verify 仅收主人口信 pill -> toggle back on
   await page.locator('.nav[data-panel="clients"]').click();
   const collabToggle = page.locator('#agents-wired .ag-exp label', { hasText: "允许与其他 AI 协作传话" }).locator("input[type=checkbox]");
   await collabToggle.uncheck();
@@ -548,7 +506,6 @@ try {
   await collabToggle.check();
   await page.locator('#agents-wired .ag-acc', { hasText: "仅收主人口信" }).waitFor({ state: "detached" });
 
-  // System storage & Desktop Glass sidecar visibility check
   await page.locator('.nav[data-panel="capabilities"][data-nav-root]').click();
   await page.locator('#resource-tabs [data-view="system"]').click();
   await page.locator('#storage-card:not([hidden])').waitFor();

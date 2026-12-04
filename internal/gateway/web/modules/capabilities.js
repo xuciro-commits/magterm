@@ -1,5 +1,3 @@
-// 库：MCP 服务、技能与桌面授权的列表、表单与绑定。
-// 主文件只注入依赖并调用返回的方法；本区的状态与事件绑定都收在这里。
 import {agentPresets} from "./agents.js";
 import {active, brandIcon, node} from "./dom.js";
 import {skillDisplayInfo} from "./library.js";
@@ -7,7 +5,6 @@ import {skillDisplayInfo} from "./library.js";
 export function createCapabilities({api, showError, storageView, syncNavigation, toast, getMe, getToken, getCurrentPanel, setCurrentView}) {
   const $ = id => document.getElementById(id);
 
-  /* ==================== LIBRARY: MCP SERVERS, SKILLS & CUA GRANTS ==================== */
   let capData = null, capEpoch = 0, libTab = "mcp", skillData = [], skillPending = null, sharedMCP = [], mcpEditing = null;
   const skillExpanded = new Set(), mcpExpanded = new Set(), mcpProbes = new Map(), oauthDrafts = new Map();
 

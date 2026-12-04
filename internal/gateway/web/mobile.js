@@ -135,7 +135,6 @@ function renderAsks(asks) {
   badge.textContent = asks.length ? ("待处理 " + asks.length + " 项") : "0 项";
   $("asks-card").classList.toggle("highlight", asks.length > 0);
 
-  // Preserve typed verification codes across polls
   for (const inp of box.querySelectorAll("input[data-jid]")) {
     draftInputs.set(inp.dataset.jid, inp.value);
   }
@@ -144,7 +143,6 @@ function renderAsks(asks) {
     if (!activeIDs.has(k)) draftInputs.delete(k);
   }
 
-  // If user is actively typing in an input for a still-pending ask, skip destructive rebuild
   const focused = document.activeElement;
   if (focused && focused.dataset?.jid && activeIDs.has(focused.dataset.jid) && box.children.length === asks.length) {
     return;

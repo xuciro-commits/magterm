@@ -1,5 +1,3 @@
-// 人工确认与权限：管理员权限弹窗、全局暂停与停止、等待人工回复的卡片、侧栏任务徽标。
-// 主文件只注入依赖并调用返回的方法；暂停状态、待回复列表与 sudo 请求集合都收在这里。
 import {node, active} from "./dom.js";
 import {sameProjection} from "./projection.js";
 
@@ -8,7 +6,6 @@ export function createHumanGate({api, toast, showError, friendlyNodeName, clearE
   const sudoRequests = new Set();
   let sudoTarget = null;
 
-  /* ==================== NODE SUDO PRIVILEGE TOGGLE ==================== */
   function closeSudoModal() {
     const b = $("sudo-backdrop");
     if (b) b.hidden = true;
@@ -86,7 +83,6 @@ export function createHumanGate({api, toast, showError, friendlyNodeName, clearE
     }
   };
 
-  /* ==================== HUMAN GATE (PAUSE / STOP) ==================== */
   let humanGateState = { paused: false, stopped: false };
 
   function renderHumanGate() {
@@ -139,7 +135,6 @@ export function createHumanGate({api, toast, showError, friendlyNodeName, clearE
   }
 
 
-  /* ==================== WAITING_FOR_HUMAN CARDS ==================== */
   let pendingHumanAsks = [];
 
   async function submitHumanAskAnswer(jobId, approved, reply) {

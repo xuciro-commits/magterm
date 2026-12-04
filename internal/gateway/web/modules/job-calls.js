@@ -1,4 +1,3 @@
-// 任务详情里的调用明细：同一任务编号下的每次调用，显示节点选择与耗时、发送请求、返回结果。
 import {node} from "./dom.js";
 
 const fmt = ms => ms < 1000 ? Math.max(0, ms) + " ms" : (ms / 1000).toFixed(1) + " 秒";

@@ -1,5 +1,3 @@
-/* One palette for desktop and mobile. State labels describe facts; color only
-   marks live work, attention or faults. Metric hues identify data, not status. */
 :root {
   --interaction-accent: #625999;
   --interaction-soft: #eeebf6;
@@ -63,7 +61,6 @@
 [data-status-tone="attention"] { color: var(--status-attention); }
 [data-status-tone="error"] { color: var(--status-error); }
 
-/* A connection indicator is distinct from a work-activity badge. */
 .collab-connection-dot { display:inline-block; width:7px; height:7px; flex:none; border-radius:50%; background:var(--status-neutral); }
 .collab-connection-dot[data-connection="online"] { background:var(--status-normal); }
 .collab-connection-dot[data-connection="offline"] { background:transparent; border:1px solid var(--status-neutral); }

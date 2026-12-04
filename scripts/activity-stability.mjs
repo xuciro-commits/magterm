@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 
-// A real browser and actual daemon calls; only the window-eviction scenario
-// filters an otherwise real API snapshot to exercise the bounded history edge.
 export async function verifyActivityStability(page, call, existingCard, existingID){
   const titleCard=marker=>page.locator(".rt-command").filter({has:page.locator(".rt-command-title",{hasText:marker})});
   const parentGroup=card=>card.locator("xpath=ancestor::details[contains(@class,'rt-activity-group')]");
@@ -37,8 +35,6 @@ export async function verifyActivityStability(page, call, existingCard, existing
 
   await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_LONG_HISTORY; seq 1 180",yield_ms:2000});
   const history=titleCard("TRACE_LONG_HISTORY");
-  // The route trace and task are published independently. Wait for the
-  // actual completed job and its single joined card, not a transient receipt.
   await page.waitForFunction(()=>{
     const cards=[...document.querySelectorAll(".rt-command")].filter(n=>n.querySelector(".rt-command-title")?.textContent.includes("TRACE_LONG_HISTORY"));
     return cards.length===1&&cards[0].querySelector(".rt-command-status")?.textContent.includes("已完成");
@@ -60,7 +56,6 @@ export async function verifyActivityStability(page, call, existingCard, existing
   assert.equal(await output.evaluate(n=>n.scrollTop),scroll,"log reading position was lost");
   assert.ok(Math.abs(await output.evaluate(n=>n.getBoundingClientRect().top)-viewTop)<=4,"viewport jumped while reading history");
 
-  // The oldest item can leave the bounded history while its group remains.
   const originalKey=await histGroup.getAttribute("data-key");
   const groupAnchor=await histGroup.locator(":scope > .rt-group-body > .rt-command").last().getAttribute("data-key");
   const [anchorActor,anchorNode,anchorID]=JSON.parse(groupAnchor);

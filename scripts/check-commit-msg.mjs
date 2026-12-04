@@ -15,7 +15,6 @@ while (raw.length > 0 && raw[0].trim() === "") raw.shift();
 while (raw.length > 0 && raw.at(-1).trim() === "") raw.pop();
 
 const subject = raw[0] ?? "";
-// All commits, including merges and reverts, must retain provenance.
 
 const types = ["功能", "修复", "优化", "性能", "重构", "文档", "验收", "清理", "合并"];
 const errors = [];

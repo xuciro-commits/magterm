@@ -1,4 +1,3 @@
-// Shared owner memo UI, explicit refresh only. No new polling or HTML injection.
 export function createMemoPanel({root, request, notify=()=>{}}) {
   if (!root) return {reset(){},refresh(){}};
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};

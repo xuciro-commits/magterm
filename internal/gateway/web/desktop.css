@@ -1,5 +1,3 @@
-/* macOS desktop chrome, using the same surface as the web control plane.
-   Traffic lights belong to AppKit; reserve their inset in the HTML header. */
 .native-desktop .console-shell { --side-w: 240px; }
 .native-desktop .side-top { height: 48px; padding-left: 96px; padding-right: 8px; gap: 8px; }
 .native-desktop .side-top .side-toggle { flex: 0 0 26px; }
@@ -19,7 +17,6 @@
  .native-desktop .side-top { padding-left:96px; }
 }
 
-/* Explicit native titlebar hit regions: the browser layout is unchanged. */
 .native-desktop .native-window-drag {
   flex: 1 1 auto;
   min-width: 0;

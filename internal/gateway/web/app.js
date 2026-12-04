@@ -19,7 +19,6 @@ import {node} from "./modules/dom.js";
 import {sameProjection,createPaintGate,createViewEpoch} from "./modules/projection.js";
 
 
-// Native full-size content window: leave room for the real macOS window controls.
 if (navigator.userAgent.includes("MagtermDesktop/1")) document.documentElement.classList.add("native-desktop");
 "use strict";
 const $ = id => document.getElementById(id);
@@ -40,7 +39,6 @@ const friendlyNodeName = id => {
   return found?.label || id;
 };
 
-/* ==================== THEME, SIDEBAR & TOASTS ==================== */
 function applyTheme(t) {
   if (t === "light" || t === "dark") {
     document.documentElement.dataset.theme = t;
@@ -124,7 +122,6 @@ function nodePath(path) {
 const api=createAPI({getToken:()=>token,onUnauthorized:()=>{if(me)logout();}});
 const paints=createPaintGate(), jobView=createViewEpoch();
 
-/* ==================== NAVIGATION & BREADCRUMB ==================== */
 let currentPanel = "", currentView = "";
 
 function syncNavigation() {
@@ -154,7 +151,7 @@ function triggerEnterMotion(el) {
 
 function panel(name, view = "") {
   if (["clients", "gateway", "desktop", "capabilities", "routing", "collab"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
-  if (name === "routing") name = "jobs"; // 走向图已并入命令与终端页
+  if (name === "routing") name = "jobs";
   const prevPanel = currentPanel, prevView = currentView;
   if(prevPanel==="jobs"&&name!=="jobs")taskView.stopJobSSE();
   currentPanel = name;
@@ -238,7 +235,6 @@ async function switchActiveNode(nextNode) {
 $("active-node-select").onchange = e => switchActiveNode(e.target.value);
 $("switch-back-local").onclick = () => switchActiveNode("local");
 
-/* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
   memoPanel.reset();
   api.reset();paints.clear();topologyCtl.reset();
@@ -327,7 +323,6 @@ async function loginWith(value, restoring = false) {
       connectionsCtl.startConnectionEvents();
       upgradeCtl.checkForUpdates(false).catch(() => {});
       window.magterm?.load(api, panel).then(() => {
-        // 走向图并进「命令与终端」页，放在任务列表下方。
         const rt = document.getElementById("routing");
         if (rt) $("jobs").after(rt);
         if (currentPanel === "jobs") panel("jobs");
@@ -371,13 +366,10 @@ $("copy-scoped-endpoint").onclick = async () => {
   } catch {}
 };
 
-/* ==================== 设备拓扑与接入向导（实现见 modules/topology.js） ==================== */
 const topologyCtl=createTopology({api,friendlyNodeName,paints,panel,refresh,resetTaskView,showError,switchActiveNode,syncActiveNodeChrome,toast,connectionsCtl:{clients:(...a)=>connectionsCtl.clients(...a),renderClients:(...a)=>connectionsCtl.renderClients(...a)},humanGate:{sudoBusy:(...a)=>humanGate.sudoBusy(...a),toggleNodeSudo:(...a)=>humanGate.toggleNodeSudo(...a),sudoList:(...a)=>humanGate.sudoList(...a)},mobileRemote:{refreshMobileRemote:(...a)=>mobileRemote.refreshMobileRemote(...a)},taskView:{startNewSession:(...a)=>taskView.startNewSession(...a)},getMe:()=>me,getToken:()=>token,getActiveNode:()=>activeNode,getCurrentPanel:()=>currentPanel,getCurrentView:()=>currentView,getWorkspaces:()=>workspaces,setActiveNode:v=>{activeNode=v;}});
 
-/* ==================== 任务视图（实现见 modules/task-view.js） ==================== */
 const taskView=createTaskView({api,clearError,fillSelect:(...a)=>topologyCtl.fillSelect(...a),jobCalls:{clear:(...a)=>jobCalls.clear(...a),show:(...a)=>jobCalls.show(...a)},jobView,nodePath,panel,refresh,showError,toast,getMe:()=>me,getToken:()=>token,getActiveNode:()=>activeNode,getCurrentPanel:()=>currentPanel,getJobs:()=>jobs,getWorkspaces:()=>workspaces});
 
-// 执行记录卡片里的「打开交互终端」：必要时先切到该任务所在节点，再打开原终端视图。
 document.addEventListener("magterm:open-job", async e => {
   const d = e.detail || {};
   if (!d.id) return;
@@ -388,13 +380,10 @@ document.addEventListener("magterm:open-job", async e => {
   } catch (err) { showError(err); }
 });
 
-/* ==================== 连接与客户端（实现见 modules/connections.js） ==================== */
 const connectionsCtl=createConnections({api,applyConsoleSections,clearError,collab:{render:()=>collab.render(),onSeq:s=>collab.onSeq(s)},deviceGrantNames:(...a)=>topologyCtl.deviceGrantNames(...a),friendlyNodeName,mobileRemote:{onStamp:s=>mobileRemote.onStamp(s)},paints,panel,refresh,refreshCapabilities:(...a)=>capabilitiesCtl.refreshCapabilities(...a),refreshFleet:(...a)=>topologyCtl.refreshFleet(...a),resumeJobStream:(...a)=>taskView.resumeJobStream(...a),showError,stopJobSSE:(...a)=>taskView.stopJobSSE(...a),toast,getMe:()=>me,getToken:()=>token,getActiveNode:()=>activeNode,getSelected:()=>taskView.selected(),getWorkspaces:()=>workspaces,getFleetNodes:()=>topologyCtl.fleetNodes(),getCapData:()=>capabilitiesCtl.capData(),getSkillData:()=>capabilitiesCtl.skillData(),getCurrentPanel:()=>currentPanel,streamDown:()=>{consoleStreamReady=false;consoleEpoch++;},streamReset:()=>{consoleSections={};}});
 
-/* ==================== 桌面驱动（实现见 modules/desktop-driver.js） ==================== */
 const desktopCtl=createDesktopDriver({api,connectionsCtl:{copyControl:(...a)=>connectionsCtl.copyControl(...a)},panel,showError,toast,getMe:()=>me});
 
-/* ==================== MAIN REFRESH LOOP ==================== */
 function applyTaskProjection(nextWS,nextJobs){
   const wsChanged=nextWS!==undefined&&!sameProjection(workspaces,nextWS);
   const jobsChanged=nextJobs!==undefined&&!sameProjection(jobs,nextJobs);
@@ -426,8 +415,6 @@ async function refresh(forceMeta = false) {
   if(token!==sessionToken||api.stamp()!==session||api.revision()!==revision||activeNode!==target||!me)return;
   if(wsRes.status!=="fulfilled")throw wsRes.reason;
   if(jobRes.status!=="fulfilled")throw jobRes.reason;
-  // An SSE update may have overtaken a manual HTTP read. Do not overwrite
-  // the newer projection with the old response.
   if(target!=="local"||epoch===consoleEpoch){applyTaskProjection(wsRes.value,jobRes.value);if(forceMeta){taskView.renderWorkspaces();taskView.renderJobs();humanGate.updateActivityBadge();}}
   await refreshMeta(forceMeta);
 }
@@ -457,16 +444,12 @@ setInterval(() => {
 }, 2000);
 
 
-/* ==================== 库：MCP 服务、技能与授权（实现见 modules/capabilities.js） ==================== */
 const capabilitiesCtl=createCapabilities({api,showError,storageView:{refreshStorage:(...a)=>storageView.refreshStorage(...a)},syncNavigation,toast,getMe:()=>me,getToken:()=>token,getCurrentPanel:()=>currentPanel,setCurrentView:v=>{currentView=v;}});
 
-/* ==================== 在线升级（实现见 modules/upgrade.js） ==================== */
 const upgradeCtl=createUpgrade({api,toast,showError,getMe:()=>me,getToken:()=>token});
 
-/* ==================== 人工确认与权限（实现见 modules/human-gate.js） ==================== */
 const humanGate=createHumanGate({api,toast,showError,friendlyNodeName,clearError:()=>clearError(),renderNodesMatrix:()=>topologyCtl.renderNodesMatrix(),getMe:()=>me,getToken:()=>token,getConsoleEpoch:()=>consoleEpoch,getJobs:()=>jobs,getFleetNodes:()=>topologyCtl.fleetNodes()});
 
-// Fix ⌘R / Ctrl+R page reload inside native WKWebView desktop window.
 window.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "r") {
     e.preventDefault();
@@ -489,13 +472,10 @@ if ($("wall-sync-btn")) {
 }
 
 
-/* ==================== 手机连接（实现见 modules/mobile-remote.js） ==================== */
 const mobileRemote=createMobileRemote({api,toast,showError,refresh:(...a)=>refresh(...a),getMe:()=>me});
 
-/* ==================== 存储占用（实现见 modules/storage.js） ==================== */
 const storageView=createStorage({api,toast,showError,refresh:(...a)=>refresh(...a),getMe:()=>me});
 
-/* ==================== COLLAB（实现见 modules/collab-board.js） ==================== */
 const collab=createCollabBoard({api,toast,showError,friendlyNodeName,getMe:()=>me,getToken:()=>token,getCurrentPanel:()=>currentPanel,getClientsCache:()=>connectionsCtl.clients()});
 const jobCalls=createJobCalls({api,root:$("job-calls"),getMe:()=>me});
 const memoPanel=createMemoPanel({root:$("memo-panel"),request:(...args)=>api(...args),notify:toast});

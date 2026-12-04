@@ -1,10 +1,7 @@
-// 手机连接：配对二维码、已配对设备与网页推送订阅。
-// 主文件只注入依赖并调用返回的方法；本区的状态与事件绑定都收在这里。
 import {node} from "./dom.js";
 
 export function createMobileRemote({api, toast, showError, refresh, getMe}) {
   const $ = id => document.getElementById(id);
-  /* ==================== MOBILE REMOTE & HOST-DIRECT E2EE WEB PUSH ==================== */
   let webPushConfig = { public_key: "", subscriptions: [] };
   let mobileRemoteState = null;
   let lastMobileStamp = null;
@@ -214,7 +211,6 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
     };
   }
 
-  // 连接快照里的手机配对戳变化时刷新；首次快照只记录，不触发刷新。
   function onStamp(stamp) {
     if (stamp === lastMobileStamp) return;
     const prev = lastMobileStamp;

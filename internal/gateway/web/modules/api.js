@@ -1,5 +1,3 @@
-// One session-scoped request entry. Coalesce simultaneous observation GETs,
-// not mutations or terminal byte streams. No completed response cache.
 export function createAPI({getToken,onUnauthorized,fetcher=globalThis.fetch}){
   let generation=0, revision=0;
   const pending=new Map();

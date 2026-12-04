@@ -62,8 +62,6 @@ function startOnce(a,pers,actor){
  if(rid)REQUESTS.set(rid,{fingerprint:launch.fingerprint,job:j});
  return j;
 }
-// Append without copying the entire historical output on every data event.
-// The byte cursor is unchanged; read only the requested window.
 class OutputBuffer{
  constructor(){this.chunks=[];this.length=0;}
  append(data){this.chunks.push({start:this.length,data});this.length+=data.length;}

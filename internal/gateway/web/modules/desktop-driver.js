@@ -1,12 +1,9 @@
-// 桌面驱动：CUA Driver、macOS 权限与智能体浏览器状态。
-// 主文件只注入依赖并调用返回的方法；本区的状态与事件绑定都收在这里。
 import {brandIcon, node} from "./dom.js";
 
 export function createDesktopDriver({api, connectionsCtl, panel, showError, toast, getMe}) {
   const $ = id => document.getElementById(id);
   let desktopInfo = null;
 
-  /* ==================== DESKTOP DRIVER (CUA DRIVER + MACOS TCC) ==================== */
   async function refreshDesktop() {
     if (!getMe()?.admin) return;
     const [deskRes, glassRes] = await Promise.all([api("/desktop"), api("/glass/status").catch(() => null)]);
@@ -22,7 +19,6 @@ export function createDesktopDriver({api, connectionsCtl, panel, showError, toas
     const cuaReady = cua.installed && cua.accessibility && cua.screen_recording;
     $("cua-strip-summary").textContent = "桌面操控：" + (cuaReady ? "已就绪" : (cua.installed ? "待开权限" : "未安装")) + " · 网页操作：" + (browser.installed ? "已安装" : "未安装") + (glass.installed ? (" · 画面接管：" + (glass.running ? "运行中" : "已安装")) : "");
 
-    /* Row 1: System Permissions for Magterm.app */
     const r2 = node("div", undefined, "row conn");
     r2.append(brandIcon("", {
       fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5 15.5 4.5v4.5c0 3.4-2.3 6.1-5.5 7.4-3.2-1.3-5.5-4-5.5-7.4V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
@@ -61,7 +57,6 @@ export function createDesktopDriver({api, connectionsCtl, panel, showError, toas
     }
     box.append(r2);
 
-    /* Row 2: Desktop Window Control (Cua Driver) */
     const r1 = node("div", undefined, "row conn");
     r1.append(brandIcon("", {
       fallbackSvg: '<svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="8.2" r="2" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 16.5h5M10 13v3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
@@ -91,7 +86,6 @@ export function createDesktopDriver({api, connectionsCtl, panel, showError, toas
     }
     box.append(r1);
 
-    /* Row 3: Automated Web Browser */
     const br = node("div", undefined, "row conn"), bw = node("div", undefined, "who");
     br.append(brandIcon("", {fallbackSvg:'<svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M3 10h14M10 3c-4 4-4 10 0 14M10 3c4 4 4 10 0 14" stroke="currentColor" stroke-width="1.3"/></svg>'}));
     const bt = node("div", undefined, "title-line");
@@ -105,7 +99,6 @@ export function createDesktopDriver({api, connectionsCtl, panel, showError, toas
     br.append(assign);
     box.append(br);
 
-    /* Row 4: Glass Visual Takeover Sidecar */
     const gr = node("div", undefined, "row conn"), gw = node("div", undefined, "who");
     gr.append(brandIcon("", {fallbackSvg:'<svg viewBox="0 0 20 20" fill="none"><rect x="2.5" y="4" width="15" height="10.5" rx="1.8" stroke="currentColor" stroke-width="1.5"/><path d="M7 17h6M10 14.5V17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'}));
     const gt = node("div", undefined, "title-line");

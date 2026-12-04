@@ -1,4 +1,3 @@
-// One explicit release boundary. No network writes in plan or validate.
 import {execFileSync} from "node:child_process";
 import {readFileSync,writeFileSync,statSync} from "node:fs";
 import {createHash} from "node:crypto";
@@ -12,7 +11,6 @@ export function compare(a,b){
  for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]>y[i]?1:-1;
  return 0;
 }
-// Apple distribution is optional, never inferred from a product version.
 export function matchingMainCI(runs,sha){
  return runs.find(r=>r.headSha===sha&&r.headBranch==="main"&&r.event==="push");
 }
@@ -119,8 +117,6 @@ function main(){
   if(git("rev-parse","origin/main")!==sha)throw Error("先将已审阅的提交推送 main");
   verifyBase(from,sha);
   if(git("tag","--list",tag))throw Error("tag 已存在，禁止覆盖");
-  // The release workflow independently verifies this exact successful CI
-  // run. No duplicate builds/tests or browser installation on tag pushes.
   requireDistributionIdentity();
   mainCI(sha,true);
   if(git("status","--porcelain")||git("rev-parse","HEAD")!==sha||git("ls-remote","origin","refs/heads/main").split(/\s/)[0]!==sha)throw Error("候选发生变化");

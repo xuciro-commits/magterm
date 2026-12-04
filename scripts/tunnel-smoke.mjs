@@ -5,7 +5,6 @@ import {join,resolve} from "node:path";
 import {createServer} from "node:http";
 import assert from "node:assert/strict";
 
-// Local-only fixture: never contacts the OpenAI production endpoint.
 const dir=mkdtempSync(join(tmpdir(),"magterm-tunnel-smoke-"));
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const binary=resolve("bin/magterm");
@@ -45,7 +44,6 @@ try{
  console.log("Mock request paths:",mockRequests.slice(0,4).join(", "));
  console.log("Local health",r.status,"readiness",health.status,"successful control-plane poll",officialHealth.control_plane_poll.ok,"child processes",proc.length);
  const output=await fetch(healthURL+"/metrics").then(r=>r.text());assert.ok(output.length>0);
- // A deliberately unauthorized mock must never be described as a real connected account.
  assert.ok(mockRequests.length);
 }finally{
  if(client&&client.exitCode===null){client.kill("SIGTERM");await pause(300);if(client.exitCode===null)client.kill("SIGKILL")}

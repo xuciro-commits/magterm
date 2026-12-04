@@ -1,5 +1,3 @@
-// 设备拓扑与接入向导：设备树、网关子节点、中继设置、附近配对与五步接入向导。
-// 拓扑、中继与向导的状态都收在这里；主文件只注入依赖并调用返回的方法。
 import {isLocal} from "./agents.js";
 import {fmtCompactDisk, fmtCompactSize, fmtNetRate, fmtSampleAge, makeInlineMetric, makeInlineStat, shortCPUName, shortOSName} from "./device-metrics.js";
 import {node} from "./dom.js";
@@ -11,7 +9,6 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
   const deviceMetricsExpanded = new Set();
   let fleetNodes = [], sshHosts = [];
 
-  /* ==================== TOPOLOGY TREE, GATEWAY CHILDREN & 5-STEP WIZARD ==================== */
   let routedDevices = [], relayGroups = {}, relayStatus = null, embeddedRelay = null, topologyErrors = {};
   const collapsedGateways = new Set();
   const relaySelectionID = "__public_relay__", embeddedSelectionID = "__embedded_relay__";
@@ -866,7 +863,6 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
     return (s && /^[a-z0-9]/.test(s) ? s : ("node-" + Math.random().toString(36).slice(2, 6))).slice(0, 48);
   }
 
-  /* ---------- One-Screen Role-First Device Dialog (电脑 / 网关 / 服务器) ---------- */
   const wizardDialog = $("node-editor-card");
   let shortJoinCountdownTimer = 0;
   function stopShortJoinCountdown() {
@@ -1192,7 +1188,6 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
     wizardDialog.showModal();
   }
 
-  /* Form Handlers */
   $("wizard-embedded-form").onsubmit = async e => {
     e.preventDefault();
     $("wizard-error").hidden = true; wizardBusy = true;
@@ -1494,7 +1489,6 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
     } finally { btn.disabled = false; wizardBusy = false; }
   };
 
-  // 登出时清空设备拓扑、中继与向导状态。
   function reset() {
     clearInterval(inviteWatchTimer); inviteWatchTimer = 0; clearInterval(shortJoinCountdownTimer); shortJoinCountdownTimer = 0; pendingInvite = null;
     fleetNodes = []; routedDevices = []; relayGroups = {}; topologyErrors = {}; sshHosts = []; nodeTelemetry = {}; nodeTelemetryLoading.clear();

@@ -1,10 +1,7 @@
-// 在线升级：版本检查、升级弹窗、升级进度与更新日志。
-// 主文件只注入依赖并调用返回的方法；本区的状态与事件绑定都收在这里。
 import {node} from "./dom.js";
 
 export function createUpgrade({api, toast, showError, getMe, getToken}) {
   const $ = id => document.getElementById(id);
-  /* ==================== ONLINE ZERO-DOWNTIME UPGRADE ==================== */
   let updateState = null;
   let updatePollTimer = null;
   let updateWaitingReload = false;
@@ -97,7 +94,6 @@ export function createUpgrade({api, toast, showError, getMe, getToken}) {
   function acceptUpdateSnapshot(u) {
     if (updateReloadIssued || !u) return;
     const prev = updateState;
-    // The new daemon can already be idle before restarting is observed.
     if (prev?.current && u.current && prev.current !== u.current) {
       reloadAfterVersionChange(u.current, prev.latest);
       return;

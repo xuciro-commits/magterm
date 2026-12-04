@@ -101,7 +101,6 @@
       <span class="pill"><i class="dot" id="conn-dot"></i><span id="conn-text">正在连接…</span></span>
     </header>
 
-    <!-- PAIRING VIEW -->
     <section id="pair-view" class="card" hidden>
       <h2>连接你的电脑</h2>
       <p>直接用手机相机扫描电脑「手机连接」页面的二维码，或在下方输入电脑屏幕上显示的 6 位数字配对码：</p>
@@ -113,9 +112,7 @@
       <p id="pair-err" style="color:var(--red)" hidden></p>
     </section>
 
-    <!-- AUTHENTICATED REMOTE CONTROL VIEW -->
     <div id="app-view" hidden style="display:flex;flex-direction:column;gap:14px">
-      <!-- Instant Direct-Relay Notification Banner -->
       <section id="live-notice-banner" class="card notice-banner" hidden>
         <div class="row">
           <h2 id="live-notice-title">收到新提醒</h2>
@@ -123,13 +120,11 @@
         </div>
         <p id="live-notice-body" style="color:var(--fg)"></p>
       </section>
-      <!-- iOS Add-to-Home-Screen Guide -->
       <section id="ios-a2hs-card" class="card guide" hidden>
         <h2>添加到主屏幕以开启锁屏通知</h2>
         <p style="color:var(--fg2)">苹果规定网页添加到桌面后才能发锁屏提醒：<br><b>①</b> 点屏幕最下方 Safari 的<b>「分享图标 ↑」</b><br><b>②</b> 往下滑点击<b>「添加到主屏幕」</b><br><b>③</b> 从手机桌面的 Magterm 图标打开（自动保持登录，不用重扫二维码）</p>
       </section>
 
-      <!-- Push Subscription Card -->
       <section id="push-card" class="card">
         <div class="row">
           <div>
@@ -141,7 +136,6 @@
         <button type="button" class="primary" id="push-enable-btn">开启这台手机的锁屏通知</button>
       </section>
 
-      <!-- Pending Human Confirmations -->
       <section id="asks-card" class="card">
         <div class="row">
           <h2>待你处理的事项</h2>
@@ -150,7 +144,6 @@
         <div id="asks-list"></div>
       </section>
 
-      <!-- Active AI Workers & Piggyback Mailbox -->
       <section id="collab-card" class="card">
         <div class="row">
           <div>
@@ -185,7 +178,6 @@
         <div id="memo-panel"></div>
       </details>
 
-      <!-- Master AI Switch -->
       <section class="card">
         <div class="row">
           <div>
@@ -199,7 +191,6 @@
         </div>
       </section>
 
-      <!-- Computers Status -->
       <section class="card">
         <div class="row">
           <h2>我的电脑状态</h2>

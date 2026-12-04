@@ -1,5 +1,3 @@
-// Shared incremental SSE decoder for the console and job streams.
-// Frames may span chunks; bound incomplete frames, not entire responses.
 export async function* eventFrames(body,signal,maxFrame=1048576){
   const reader=body.getReader(), decoder=new TextDecoder();
   let buffer="";
