@@ -1,0 +1,472 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"magterm/internal/engine"
+	"magterm/internal/mcp"
+)
+
+// Catalog is a read-only projection of existing authorization and discovery
+// sources. It does not register capabilities, run jobs, or maintain a second
+// grant database.
+const catalogEntryHint = `nodes(action="search",query="...") or exec(capability="catalog",operation="search",arguments={"query":"..."})`
+const catalogInstructions = "exec executes commands; session manages PTY; io resumes jobs; jobs lists tasks; nodes lists nodes. Discover tools, skills and help with " + catalogEntryHint + ". Use returned conversation handle only in this chat when supported. Known operations can be called directly."
+const catalogPageBudget = 4096
+
+type catalogRequest struct {
+	Action    string `json:"action"`
+	Query     string `json:"query,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Node      string `json:"node,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Operation string `json:"operation,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Cursor    string `json:"cursor,omitempty"`
+}
+
+type catalogItem struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Summary string `json:"summary,omitempty"`
+	Node    string `json:"node,omitempty"`
+	State   string `json:"state,omitempty"`
+	// Search terms aren't disclosed or used as instructions.
+	terms string
+}
+
+type catalogPage struct {
+	Items      []catalogItem  `json:"items"`
+	Counts     map[string]int `json:"counts"`
+	Coverage   string         `json:"coverage"`
+	Unexpanded int            `json:"unexpanded_servers,omitempty"`
+	NextCursor string         `json:"next_cursor,omitempty"`
+}
+
+func catalogShort(s string, n int) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return string(r)
+}
+
+func catalogID(kind string, parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		out = append(out, url.QueryEscape(p))
+	}
+	return kind + ":" + strings.Join(out, ":")
+}
+
+func catalogParts(id, kind string, n int) ([]string, error) {
+	p := strings.Split(id, ":")
+	if len(p) != n+1 || p[0] != kind {
+		return nil, engine.ErrNotFound
+	}
+	out := make([]string, n)
+	for i := range out {
+		v, e := url.QueryUnescape(p[i+1])
+		if e != nil || v == "" {
+			return nil, engine.ErrNotFound
+		}
+		out[i] = v
+	}
+	if catalogID(kind, out...) != id {
+		return nil, engine.ErrNotFound
+	}
+	return out, nil
+}
+
+var catalogHelp = []struct{ key, title, terms, example string }{
+	{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(id="JOB_ID",cursor=NEXT_CURSOR)`},
+	{"collab.reply", "Reply to a message / 回复消息", "mail reply message 消息 回复 回信", `exec(capability="collab",operation="reply",arguments={"reply_to":"MESSAGE_ID","body":"..."})`},
+	{"collab.checkin", "Describe current task / 登记任务", "checkin onboarding 入职 工牌 登记", `exec(capability="collab",operation="checkin",arguments={"role":"..."})`},
+	{"collab.inbox", "Read pending messages / 领取消息", "mail inbox unread 信箱 未读 收信", `exec(capability="collab",operation="inbox",arguments={})`},
+}
+
+func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogItem, error) {
+	if p.Delegated {
+		return nil, engine.ErrDenied
+	}
+	fresh, e := s.CurrentPrincipal(p)
+	if e != nil {
+		return nil, e
+	}
+	allowed := func(n string) bool { return (node == "" || node == n) && p.AllowsNode(n) && fresh.AllowsNode(n) }
+	out := []catalogItem{}
+	caps, e := capabilityViews(s, fresh)
+	if e != nil {
+		return nil, e
+	}
+	collab := false
+	for _, v := range caps {
+		if !v.Enabled || !v.ShellAllowed || !allowed(v.Node) || (v.ID == "cua-driver" && !v.ProxyAllowed) {
+			continue
+		}
+		if v.ID == "collab" {
+			collab = true
+		}
+		terms := map[string]string{"agent-browser": "web browser 浏览器 网页 网站 表单", "cua-driver": "desktop window screenshot click 桌面 窗口 截图 软件", "human": "owner confirm ask 人工 确认 验证码", "glass": "screen takeover remote 屏幕 接管 远程", "collab": "message peer collaboration 消息 协作 回复"}[v.ID]
+		out = append(out, catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: v.State, terms: v.ID + " " + terms})
+	}
+	all, e := s.MCPServers(engine.Admin)
+	if e != nil {
+		return nil, e
+	}
+	for _, v := range all {
+		if !allowed(v.Node) {
+			continue
+		}
+		if _, e = mcpServerAccess(s, fresh, v.ID); e != nil {
+			continue
+		}
+		out = append(out, catalogItem{Kind: "mcp", ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", terms: v.ID + " " + v.Name})
+	}
+	skills, e := s.SkillViews(fresh)
+	if e != nil {
+		return nil, e
+	}
+	if node == "" {
+		for _, v := range skills {
+			if v.Enabled {
+				out = append(out, catalogItem{Kind: "skill", ID: catalogID("skill", v.Entry.URI), Title: catalogShort(asString(v.Entry.Frontmatter["name"]), 80), Summary: catalogShort(asString(v.Entry.Frontmatter["description"]), 120), terms: asString(v.Entry.Frontmatter["description"])})
+			}
+		}
+		for _, v := range catalogHelp {
+			if !strings.HasPrefix(v.key, "collab.") || collab {
+				out = append(out, catalogItem{Kind: "help", ID: v.key, Title: v.title, terms: v.terms})
+			}
+		}
+	}
+	return out, nil
+}
+
+// Small deterministic lexical ranker; no model, embeddings or hidden intent
+// inference. Contiguous Han text gets bigram matching as well as whole phrases.
+func catalogScore(q string, v catalogItem) int {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return 1
+	}
+	title := strings.ToLower(v.Title + " " + v.ID)
+	all := title + " " + strings.ToLower(v.Summary+" "+v.terms)
+	if q == strings.ToLower(v.Title) || q == strings.ToLower(v.ID) {
+		return 1000
+	}
+	score := 0
+	if strings.Contains(title, q) {
+		score += 100
+	} else if strings.Contains(all, q) {
+		score += 60
+	}
+	terms := strings.FieldsFunc(q, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) })
+	seen := map[string]bool{}
+	for _, term := range terms {
+		rr := []rune(term)
+		parts := []string{term}
+		for i := 0; i+1 < len(rr); i++ {
+			if unicode.Is(unicode.Han, rr[i]) && unicode.Is(unicode.Han, rr[i+1]) {
+				parts = append(parts, string(rr[i:i+2]))
+			}
+		}
+		for _, x := range parts {
+			if seen[x] {
+				continue
+			}
+			seen[x] = true
+			if strings.Contains(title, x) {
+				score += 12
+			} else if strings.Contains(all, x) {
+				score += 4
+			}
+		}
+	}
+	return score
+}
+
+func catalogRank(items []catalogItem, q string) []catalogItem {
+	out := []catalogItem{}
+	scores := map[string]int{}
+	for _, v := range items {
+		if n := catalogScore(q, v); n > 0 {
+			scores[v.ID] = n
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if scores[a.ID] != scores[b.ID] {
+			return scores[a.ID] > scores[b.ID]
+		}
+		return a.ID < b.ID
+	})
+	return out
+}
+
+func catalogProbe(ctx context.Context, s *engine.Store, p engine.Principal, server catalogItem) ([]catalogItem, bool) {
+	parts, e := catalogParts(server.ID, "mcp", 1)
+	if e != nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out := []catalogItem{}
+	complete := false
+	e = withMCPServer(ctx, s, p, parts[0], func(c context.Context, cs *mcp.ClientSession) error {
+		cursor := ""
+		for page := 0; page < 2; page++ {
+			r, e := cs.ListTools(c, &mcp.ListToolsParams{Cursor: cursor})
+			if e != nil {
+				return e
+			}
+			for _, t := range r.Tools {
+				if len(out) >= 128 {
+					return nil
+				}
+				out = append(out, catalogItem{Kind: "tool", ID: catalogID("tool", parts[0], t.Name), Title: catalogShort(t.Name, 80), Summary: catalogShort(t.Description, 120), Node: server.Node, terms: server.Title + " " + catalogShort(t.Description, 512)})
+			}
+			if r.NextCursor == "" {
+				complete = true
+				return nil
+			}
+			if r.NextCursor == cursor {
+				return errors.New("upstream cursor did not advance")
+			}
+			cursor = r.NextCursor
+		}
+		return nil
+	})
+	if e != nil {
+		return nil, false
+	}
+	// The actual access may change during a slow listTools call.
+	if _, e = mcpServerAccess(s, p, parts[0]); e != nil {
+		return nil, false
+	}
+	return out, complete
+}
+
+func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r catalogRequest) (ToolReply, error) {
+	if len(r.Query) > 512 || len(r.Cursor) > 128 || r.Limit < 0 || r.Limit > 20 {
+		return ToolReply{}, errors.New("invalid catalog query, limit or cursor")
+	}
+	switch r.Kind {
+	case "", "builtin", "mcp", "tool", "skill", "help":
+	default:
+		return ToolReply{}, errors.New("unknown catalog kind")
+	}
+	items, e := catalogLocal(s, p, r.Node)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	servers := []catalogItem{}
+	for _, v := range items {
+		if v.Kind == "mcp" {
+			servers = append(servers, v)
+		}
+	}
+	unexpanded := len(servers)
+	// Explicit search only, no startup/background scan. Unseen servers remain
+	// discoverable via the server list even when their tools aren't indexed.
+	if strings.TrimSpace(r.Query) != "" && (r.Kind == "" || r.Kind == "tool") {
+		ranked := append([]catalogItem{}, servers...)
+		sort.Slice(ranked, func(i, j int) bool {
+			a, b := catalogScore(r.Query, ranked[i]), catalogScore(r.Query, ranked[j])
+			if a != b {
+				return a > b
+			}
+			return ranked[i].ID < ranked[j].ID
+		})
+		probeCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+		defer cancel()
+		for i, v := range ranked {
+			if i >= 2 || probeCtx.Err() != nil {
+				break
+			}
+			tools, complete := catalogProbe(probeCtx, s, p, v)
+			items = append(items, tools...)
+			if complete {
+				unexpanded--
+			}
+		}
+	}
+	// No cache yet: measure first. Recheck current local grants after probing;
+	// discard stale entries (including tools of revoked servers).
+	current, e := catalogLocal(s, p, r.Node)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	allowed := map[string]bool{}
+	for _, v := range current {
+		allowed[v.ID] = true
+	}
+	for _, v := range items {
+		if v.Kind == "tool" {
+			a, e := catalogParts(v.ID, "tool", 2)
+			if e == nil && allowed[catalogID("mcp", a[0])] {
+				current = append(current, v)
+			}
+		}
+	}
+	// Deduplicate upstream names and keep the stable first item.
+	seen := map[string]bool{}
+	counts := map[string]int{}
+	filtered := []catalogItem{}
+	for _, v := range current {
+		if seen[v.ID] {
+			continue
+		}
+		seen[v.ID] = true
+		counts[v.Kind]++
+		if r.Kind == "" || v.Kind == r.Kind {
+			filtered = append(filtered, v)
+		}
+	}
+	ranked := catalogRank(filtered, r.Query)
+	coverage := "complete"
+	if unexpanded > 0 && (r.Kind == "" || r.Kind == "tool") {
+		coverage = "partial"
+	}
+	page, e := catalogPaginate(r, ranked, counts, coverage, unexpanded)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	b, _ := json.Marshal(page)
+	// One representation only: text is visible to old hosts, and can be parsed
+	// by newer ones. Do not duplicate all candidates in structuredContent.
+	return ToolReply{Text: string(b) + "\nInspect a result: exec(capability=\"catalog\",operation=\"inspect\",arguments={\"id\":\"RESULT_ID\"}); for unseen tools browse the server or change query."}, nil
+}
+
+func catalogPaginate(r catalogRequest, ranked []catalogItem, counts map[string]int, coverage string, unexpanded int) (catalogPage, error) {
+	p := catalogPage{Items: []catalogItem{}, Counts: counts, Coverage: coverage, Unexpanded: unexpanded}
+	// Bind to the exact authorized result set and query; no server-side cursor
+	// state and no opaque cursor can grant access to an item.
+	raw, _ := json.Marshal([]any{r.Query, r.Kind, r.Node, ranked, counts, coverage, unexpanded})
+	sum := sha256.Sum256(raw)
+	prefix := hex.EncodeToString(sum[:12])
+	offset := 0
+	if r.Cursor != "" {
+		a, b, ok := strings.Cut(r.Cursor, ".")
+		n, e := strconv.Atoi(b)
+		if !ok || a != prefix || e != nil || n < 0 || n >= len(ranked) {
+			return p, errors.New("catalog changed or invalid cursor; repeat search")
+		}
+		offset = n
+	}
+	limit := r.Limit
+	if limit == 0 {
+		limit = 5
+		if r.Query == "" && len(ranked) <= 15 {
+			limit = 15
+		}
+	}
+	for i := offset; i < len(ranked) && len(p.Items) < limit; i++ {
+		v := ranked[i]
+		p.Items = append(p.Items, v)
+		p.NextCursor = ""
+		if i+1 < len(ranked) {
+			p.NextCursor = prefix + "." + strconv.Itoa(i+1)
+		}
+		b, _ := json.Marshal(p)
+		if len(b) > catalogPageBudget-220 {
+			p.Items = p.Items[:len(p.Items)-1]
+			if len(p.Items) == 0 {
+				return p, errors.New("catalog item exceeds page budget; inspect exact capability")
+			}
+			p.NextCursor = prefix + "." + strconv.Itoa(i)
+			break
+		}
+	}
+	return p, nil
+}
+
+func catalogInspect(ctx context.Context, s *engine.Store, p engine.Principal, r catalogRequest) (ToolReply, error) {
+	if len(r.ID) == 0 || len(r.ID) > 2048 || !utf8.ValidString(r.ID) {
+		return ToolReply{}, errors.New("invalid catalog id")
+	}
+	current, e := catalogLocal(s, p, r.Node)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	if strings.HasPrefix(r.ID, "tool:") {
+		parts, e := catalogParts(r.ID, "tool", 2)
+		if e != nil {
+			return ToolReply{}, e
+		}
+		for _, v := range current {
+			if v.ID == catalogID("mcp", parts[0]) {
+				return mcpLibraryDispatch(ctx, s, p, NodesArgs{Action: "mcp/describe", Capability: parts[0], Node: v.Node, Operation: parts[1]})
+			}
+		}
+		return ToolReply{}, engine.ErrNotFound
+	}
+	for _, v := range current {
+		if v.ID != r.ID {
+			continue
+		}
+		switch v.Kind {
+		case "help":
+			for _, h := range catalogHelp {
+				if h.key == v.ID {
+					return ToolReply{Text: h.example}, nil
+				}
+			}
+		case "mcp":
+			a, e := catalogParts(v.ID, "mcp", 1)
+			if e != nil {
+				return ToolReply{}, e
+			}
+			return mcpLibraryDispatch(ctx, s, p, NodesArgs{Action: "mcp/tools", Capability: a[0], Node: v.Node, Cursor: r.Cursor})
+		case "builtin":
+			a, e := catalogParts(v.ID, "builtin", 2)
+			if e != nil {
+				return ToolReply{}, e
+			}
+			return discoverCapabilities(ctx, s, p, NodesArgs{Action: "describe", Node: a[0], Capability: a[1], Operation: r.Operation})
+		case "skill":
+			a, e := catalogParts(v.ID, "skill", 1)
+			if e != nil {
+				return ToolReply{}, e
+			}
+			return ToolReply{Text: fmt.Sprintf("%s\nRead: nodes(action=\"skills/read\",uri=%q)", v.Summary, a[0])}, nil
+		}
+	}
+	return ToolReply{}, engine.ErrNotFound
+}
+
+func catalogDispatch(ctx context.Context, s *engine.Store, p engine.Principal, r catalogRequest) (ToolReply, error) {
+	switch r.Action {
+	case "search":
+		return catalogSearch(ctx, s, p, r)
+	case "inspect":
+		return catalogInspect(ctx, s, p, r)
+	default:
+		return ToolReply{}, errors.New("catalog supports search and inspect")
+	}
+}
+
+func catalogSummary(s *engine.Store, p engine.Principal) string {
+	items, e := catalogLocal(s, p, "")
+	if e != nil {
+		return "Catalog unavailable; " + catalogEntryHint
+	}
+	counts := map[string]int{}
+	for _, v := range items {
+		counts[v.Kind]++
+	}
+	return fmt.Sprintf("catalog: builtin=%d mcp=%d skills=%d help=%d; %s", counts["builtin"], counts["mcp"], counts["skill"], counts["help"], catalogEntryHint)
+}
