@@ -1,140 +1,88 @@
-# AX Observation：摩擦观测、脱敏取证、连续性自检与双环演进规范
+# AX Observation：摩擦观测、脱敏取证、只读连续性自检与双环演进规范
 
-状态：主设计评审稿（Gemini 主刀设计，待 ChatGPT 独立审查后冻结；尚未修改运行时代码）。
-基线：`39e9f56`（`v1.2.11` 候选主线：五原语、生命周期 v3、统一 `catalog` 检索、AX 电平 HUD 与边沿提示已合入）。
-负责人：Gemini 主设计；ChatGPT 独立架构审查。评审收敛后确定逐文件实施分工与唯一合并负责人。
-
----
-
-## 1. 设计目标与反膨胀红线
-
-渐进式披露与注意力界面（HUD）解决的是**当前已知场景下如何降低智能体认知摩擦**；`AX Observation` 解决的是 **Magterm 如何在真实使用中以接近零摩擦的代价持续捕获未知体验缺陷、恢复长链路工作连续性，并通过双环学习（Double-loop Learning）越改越精简**。
-
-### 1.1 核心目标（AX01–AX04）
-- **AX01 极简摩擦采集与持久账本**：提供零额外轮次的顺风 `friction` 字段与兼容旧宿主的独立 `feedback/submit` 入口；AI 只需给出一句话体验描述，绝不承担填表负担；采集失败绝对不影响原业务调用结果。
-- **AX02 脱敏证据关联与认知分层**：服务端按工牌严格隔离并自动附带最小必要脱敏上下文，将**网关可观测事实**、**局部路由线索**、**AI 原始意图**与**AI 未验证归因推测**物理分离。
-- **AX03 Self-Context 连续性自检**：解决上下文压缩（Compaction）、重连与跨轮次遗忘后的“我是谁、干到哪、占了什么、欠谁回复”一键自检恢复，严守会话票据（`handle`）安全边界。
-- **AX04 聚合归并、六维评估与减法演进**：收集不等于立项；先基于真实人工/实战样本归并评估，遵循**减法优先设计原则**（优先删限制、合入口、准提示，而非堆叠新工具），暂不引入自动摩擦检测器。
-
-### 1.2 明确非目标（防走偏红线）
-- **不新增第六个 MCP 顶层原语**，不引入独立工单系统、外部数据库、向量库、后台轮询守护进程或 LLM 自动分类器。
-- **不强制评分或打卡**：不要求智能体在任务结束或 `done` 时必填满意度或反馈。
-- **不自动修改代码或策略**：摩擦记录仅供主人与架构评审归并决策，绝不触发自动热修或权限放宽。
-- **不采集任何机密或业务载荷**：严禁在摩擦证据中保存命令正文（`command`/`argv`）、环境变量、`stdin`、`stdout/stderr`、能力参数字典（`arguments`）、令牌、`conv_handle` 明文或 `host_locator` 私密定位符。
-- **不在第一阶段实施自动摩擦弹窗/轻触**：先靠真实使用积累首批人工/自主样本，验证信噪比后再评估是否引入基于客观信号的轻触提示。
+状态：经独立架构审查（`cm_e22ee7d5eeb1`）修订并冻结 Engine API 契约；Engine 与 Gateway 分线实施。
+基线：`39e9f56`（`v1.2.11` 主线）。
+分工与所有权：
+- **Gemini（Engine 线）**：`docs/ax-observation.md`、`internal/engine/{ax_observation.go,collab_self.go,route_trace.go}` 及引擎并发/安全单测（严禁修改 `internal/gateway/*` 与 `main`）。
+- **ChatGPT（Gateway 线 & 唯一合并负责人）**：`internal/gateway/*` 双入口路由接入、`RouteTrace` 认证后作用域绑定、管理端 HTTP/CLI 导出、帮助目录及集成回归，最后统一合入 `main`。
 
 ---
 
-## 2. 现有代码复用清单（零重复造轮子）
+## 1. 目标、边界与不变量
 
-| 现有模块与文件 | 已有能力 | AX Observation 复用与最小扩展点 |
-| :--- | :--- | :--- |
-| `internal/engine/store.go` (`Store.DB`) | 单文件 SQLite WAL 存储与 `ensureColumn` 演进 | 在同一 `Store.DB` 新增单表 `ax_observations`，复用 `SweepCollab` 周期做有界容量与过期清理，零新库、零新后台协程 |
-| `internal/engine/mcp_observation.go` + `internal/gateway/protocol_contract.go` | 按 `actor` 记录 `ObservedCatalogHash`、`ToolsListedAt`、`CatalogState` | 提交摩擦时直接读取快照，如实记录桥接层观测状态及证明边界 |
-| `internal/engine/route_trace.go` (`RouteTrace`) | 内存 256 条路由环缓冲（`Actor`、`Node`、`Tool`、`Phase`、`ReturnState`、`ExitCode`、`WaitedMs`） | 在 `RouteCall` 内存中补齐 `WorkerID`、`Capability`、`Operation`、`ErrClass`（并覆盖 `nodes` 元数据计数），供同工牌截取最近 `<=5` 条纯元数据轨迹，绝不读取 `RouteDetail` |
-| `internal/engine/collab.go` + `collab_hud.go` | 四层身份解析（`TouchWorker`）、五态生命周期、`Claims`、`ComputeWorkerHUD` | `AX03 Self-Context` 直接组合 `CollabWorker` + `CollabWorkerHUD` + 绑定活跃 `jobs/mcp_jobs/sessions`，零新增状态表 |
-| `internal/gateway/catalog.go` (`catalogHelp`) | 统一 `nodes(search/inspect)` 与 `exec(capability="catalog")` 帮助目录 | 新增 `ax.feedback` 与 `ax.self` 两条帮助模板，常驻 `catalogInstructions` 仅增半句可选提示 |
+`AX Observation` 为 Magterm 建立低开销的体验观测与连续性恢复底座，遵循“收集不等于立项、减法优先演进、绝不造第二套复杂系统”原则。
+
+### 1.1 四大能力模块（AX01–AX04）
+- **AX01 极简摩擦采集与单表账本**：支持 `exec/session/io` 顺风可选 `friction` 与旧宿主保底 `exec(capability="feedback", operation="submit")`；有界同步事务落盘、`request_id` 幂等去重、原子 SQLite 滚动配额与 `2,000` 条硬上限保护。
+- **AX02 认证后工牌级证据隔离与四层分账**：在身份认证解析后向 `RouteTrace` 绑定私有会话作用域，仅提取经白名单归一化的纯元数据轨迹；严格分离 AI 主观陈述、网关局部观测、局部路由线索与主人归并结论。
+- **AX03 纯只读 `Self-Context` 连续性自检**：仅保留 `nodes(action="inspect", id="self")` 与 `exec(capability="collab", operation="self")` 双入口；必须在通用 `prepareDispatchCollab` 之前走**纯只读身份解析**（零工牌分配、零状态推进、零消息消费、零进展刷新），`mux_` 共享桥接无原生锚或有效 `handle` 时如实返回 `unresolved`，绝不凭 `BoundConnID` 或 `job_id` 串借他人身份。
+- **AX04 管理端聚合查询、人工归并与双环评估**：仅 `Admin` 可查询/归并/导出 Markdown（普通客户端 `403`）；基于真实样本人工评估（`actor` 仅代表客户端凭据而非模型家族），不引入自动摩擦检测器、LLM 分类器或审批流。
+
+### 1.2 明确非目标
+- 不增加第六个 MCP 原语，不建新数据库或后台轮询协程，不自动修改代码或权限，不在提交仓库前跳过人工脱敏复核。
 
 ---
 
-## 3. AX01 & AX02：极简反馈契约、脱敏取证与数据模型
+## 2. 身份、只读边界与信任模型（P0 核心契约）
 
-### 3.1 双入口调用契约（新旧宿主全兼容）
+### 2.1 纯只读会话解析 `ResolveCollabIdentityReadOnly`
+现有 `TouchWorker` 会分配新工牌、递增 `CallSeq`、改写 `BoundConnID` 并持久化；`prepareDispatchCollab` 还会触发 `AutoAck`、捎带领信与 `SetCollabListenIntent`；`ComputeWorkerHUD` 会调用 `maintainCollabMessages` 执行过期写操作。
+因此 **`self` 查询与只读身份判定严禁调用 `TouchWorker` / `ComputeWorkerHUD`**，必须使用独立纯只读解析器 `ResolveCollabIdentityReadOnly(p Principal, in CollabReadOnlyIdentityInput)`：
 
-1. **顺风捎带入口（零额外工具轮次，推荐新会话使用）**：
-   在 `ExecArgs`、`SessionArgs`、`IOArgs` 增加可选顶层字段：
-   - `Friction string`（`json:"friction,omitempty"`）：一句话描述刚才遇到的工具难用、绕路或理解障碍（`1..1000` Unicode 字符）。
-   - 执行语义：**先正常完成主工具调用，再在旁路异步/尾置记录 `Friction`**。任何校验失败、限流或写库错误**绝不改变主调用的返回状态、`IsError`、`Effect` 与原始输出字节**，仅在控制尾部附加非阻塞状态码（如 `[magterm.control] friction=recorded id=AX-F0012` 或 `friction=skipped reason=rate_limited`）。
+1. **禁止从参数继承或窥探他人**：
+   - 严禁接受 `task_id` / `job_id` 继承工牌；
+   - 若调用方传入非空 `ExplicitWorker` 且与下述可信解析结果不一致，立即返回 `ErrDenied`（`EffectNone`）。
+2. **三级只读身份判定（严格区分共享桥接 `mux_`）**：
+   - **原生可信锚（`native`）**：已认证宿主请求携带可识别 `_meta` 会话标识且命中未移除工位 → `State="resolved"`, `Confirmed=true`, `ExposeHandle=false`。
+   - **显式能力票据（`handle`）**：请求携带合法 `ch_...` 且命中同 `actor` 未移除工位 → `State="resolved"`, `Confirmed=true`, `ExposeHandle=true`。
+   - **独占单连接（`connection`）**：**仅当 `SessionKey != ""` 且不以 `"mux_"` 开头**（`mux_` 为本地多会话共享 stdio 桥，绝非单一会话证明！），且 `byConn[actor+"\x00"+SessionKey]` 指向未确认、无原生锚、当前连接在线的同 `actor` 工位 → `State="resolved"`, `Confirmed=false`, `ExposeHandle=true`。
+   - **未解析（`unresolved`）**：包括 `mux_` 共享连接未传原生锚/有效 `handle`、未知连接或首次未建牌连接 → 返回 `State="unresolved"`，不分配工牌、不返回任何他人工位的 `handle` / `claims` / 任务 / 轨迹。
+3. **反馈写入时的身份降级**：
+   - 独立 `feedback/submit` 若处于 `unresolved`（例如共享桥新会话首条直接提反馈），允许以 `actor=p.Name, worker_id="", identity_kind="unresolved"` 记录主观反馈，但 **`sanitized_traces` 强制为空数组 `[]`**，绝不跨会话拼接连接历史。
 
-2. **独立兼容入口（供缓存旧版 `tools/list` 的宿主或专门提交使用）**：
-   - `exec(capability="feedback", operation="submit", arguments={...})`
-   - 支持字段：
-     - `body`（必填，`1..1000` Unicode 字符）：自由一句话描述实际摩擦（若缺 `body` 但传了 `friction`，自动兼容读取）。
-     - `intent`（可选，`<=240` 字符）：原本想完成的业务目标。
-     - `workaround`（可选，`<=240` 字符）：实际被迫采用的替代路径。
-     - `expectation`（可选，`<=240` 字符）：期望更自然的交互方式。
-     - `hypothesis`（可选，`<=240` 字符）：智能体自己推测的原因或改进建议（没有建议完全成立）。
-     - `kind`（可选枚举）：`discovery` | `comprehension` | `operation` | `failure` | `recovery` | `noise` | `gap` | `state` | `constraint`（未传或未知值一律存为 `unspecified`，绝不因分类名报错拒绝接收）。
-   - 隔离不变量：与 `command`/`argv`/`stdin`/`pty` 互斥；`Effect = EffectNone`；**绝不创建 `job`，绝不触发 `RecordCollabProgress`（不重置同伴协作空转 `hop` 计数）**；权限错误返回事实说明，绝不引导切换通道绕过授权。
+### 2.2 `RouteTrace` 私有作用域绑定与白名单脱敏（P0-2）
+1. **私有字段不污染公开拓扑 JSON**：
+   在 `RouteCall` 增加包内私有字段（不导出到 `/api/v1/topology` JSON）：`workerID string`、`connScope string`、`identityConfirmed bool`、`capability string`、`operation string`、`errClass string`。
+   同时允许网关为 `nodes`、`exec(capability=...)`、`session`、`io`、`jobs` 在完成身份解析后调用 `s.Routes.BindAXScope(...)` 与 `s.Routes.SetAXErrClass(...)`。
+2. **严格白名单归一化（防未验证文本注入证据）**：
+   - `Tool` 仅限：`exec` | `session` | `io` | `jobs` | `nodes`。
+   - `Capability` 仅限已注册内置能力名（`collab` | `catalog` | `feedback` | `human` | `glass` | `cua-driver` | `agent-browser`）或已存在 `mcp-<id>` 前缀校验值；其余未验证输入一律记为 `"unknown"`。
+   - `Operation` / `Action` 仅限已知操作枚举（如 `board` | `checkin` | `self` | `done` | `send` | `reply` | `withdraw` | `ack` | `inbox` | `wait` | `wake` | `search` | `inspect` | `submit` | `open` | `exec` | `close` | `list` | `resize` | `protocol` | `discover` | `describe`）或长度 `<=32` 的纯 ASCII 标识符 `[a-zA-Z0-9_/-]`，否则记为 `"other"`。
+   - `Node` 仅限 `"local"` 或当前 `Store` 中真实存在的节点名，非法节点一律记为 `"(invalid)"`。
+   - `ErrClass` 仅限固定枚举：`ok` | `denied` | `not_found` | `invalid_arg` | `conflict` | `workspace_bounds` | `rate_limited` | `capacity` | `timeout` | `exec_nonzero` | `internal`（**严禁把 `err.Error()` 原始错误文本或 `RouteDetail` 写入轨迹！**）。
+3. **轨迹截取窗口与共享连接隔离**：
+   - `Confirmed == true`（`native` 或已验证 `handle`）：仅取 `r.Actor == actor && r.workerID == workerID` 且 `now - r.Started <= 10min` 的最近 `<=5` 条。
+   - `Confirmed == false` 且非 `mux_` 独占连接：仅取 `r.Actor == actor && r.workerID == workerID && r.connScope == connScope` 且 `now - r.Started <= 60s` 的最近 `<=3` 条。
+   - `unresolved` 或 `mux_` 未确认连接：**强制返回 0 条轨迹**。
+4. **主观文本敏感模式防护与诚实边界**：
+   - 提交的 `body/intent/workaround/expectation/hypothesis` 经过确定性敏感模式清洗：自动掩码已知凭证格式（`mt_adm_*`、`mt_cli_*`、`mt_mob_*`、`ch_*` 会话票据、宿主会话 URL 定位符、`sk-*`、`ghp_*`、`github_pat_*`、`AKIA*`、`Bearer ...`），若检测到 PEM 私钥块（`-----BEGIN `）直接以 `EffectNone` 拒绝写入并提示移除密钥。
+   - **诚实免责声明**：正则清洗无法保证自由文本 100% 不含业务敏感信息；导出 Markdown 仅落地本地管理输出，归档进 Git 仓库前必须由人工复核。
 
-3. **常驻说明极简预算**：
-   - `catalogInstructions` 仅追加一句非强制说明（约 12–16 tokens）：`Report tool friction anytime via friction="..." or exec(capability="feedback",operation="submit",arguments={"body":"..."}).`
+---
 
-### 3.2 认知四层物理分栏与信任边界（Epistemic Separation）
+## 3. AX01：有界同步写入、幂等、Effect 与配额契约
 
-每一条持久化的观测记录（外部展示编号 `AX-F0001` 自增格式，主键 `id`）在存储与导出中严格拆为四个物理隔离分区，严禁混写：
+### 3.1 写入时序、失败语义与幂等（P1-1）
+1. **有界同步持久化（无后台无界协程）**：
+   - 写入在当前请求上下文内以有界 SQLite 事务（受 `busy_timeout` 约束）同步完成，**仅当 `tx.Commit()` 成功后**才返回 `recorded` 回执与真实编号 `AX-Fxxxx`；不宣称零延迟，不启动脱离请求生命周期的后台写协程。
+2. **顺风 `friction` 旁路语义**：
+   - 限定于**请求已通过宿主 Schema 校验进入网关**之后（若旧宿主客户端本地拒绝未知顶层字段，模型应使用 `capability="feedback"` 兼容入口）。
+   - 主命令（`exec`/`session`/`io`）结果已生成后执行旁路记录：若限流、满库或写库超时失败，**不改变主命令退出码、`IsError`、`Effect` 与原始字节流**，仅在状态行控制尾附 `friction=skipped reason=<code>`。
+   - 若原请求带 `request_id`，顺风记录使用派生幂等键 `"piggyback:" + request_id`，避免主命令重试时重复写入摩擦记录。
+3. **独立 `feedback/submit` 的 `Effect` 与幂等语义**：
+   - 独立提交是有意写操作：参数非法、含私钥、触发限流、满库或权限拒绝（事务未提交）返回 `WithEffect(err, EffectNone)`；若 `tx.Commit()` 结果不确定返回 `WithEffect(err, EffectUnknown)`。
+   - 支持 `request_id` 幂等：相同 `(actor, request_id)` 且请求指纹一致时直接返回原记录（`Reused=true`）；指纹冲突返回 `WithEffect(ErrRequestConflict, EffectNone)`。
 
-```json
-{
-  "id": "AX-F0001",
-  "created_at": 1796373600000,
-  "agent_report": {
-    "trust_level": "subjective_unverified",
-    "kind": "discovery",
-    "body": "回复同伴消息时工具 schema 中无 reply_to 字段，被迫用 rg 搜索仓库源码才找到 collab/reply。",
-    "intent": "回复同伴发来的审查消息",
-    "workaround": "执行 rg 搜索 internal/gateway/collab.go",
-    "expectation": "收到消息时直接附带当前宿主可调用的回复示例",
-    "hypothesis": "宿主缓存了旧版 tools/list 定义"
-  },
-  "gateway_context": {
-    "trust_level": "gateway_observed_partial",
-    "product_version": "1.2.11",
-    "protocol_version": "1.0",
-    "actor": "chatgpt",
-    "worker_id": "chatgpt#4",
-    "identity_kind": "native",
-    "handle_confirmed": false,
-    "lifecycle": "working",
-    "node": "local",
-    "explicit_cwd_set": true,
-    "catalog_state": "bridge_mismatch",
-    "expected_catalog_hash": "sha256:a29b...",
-    "observed_catalog_hash": "sha256:71c0...",
-    "tools_listed_at": 1796370000000
-  },
-  "sanitized_traces": {
-    "trust_level": "worker_metadata_window_not_complete_proof",
-    "window_s": 600,
-    "calls": [
-      {"offset_ms": -18400, "tool": "exec", "capability": "collab", "operation": "reply", "node": "local", "phase": "failed", "err_class": "invalid_arg"},
-      {"offset_ms": -9200, "tool": "exec", "node": "local", "phase": "returned", "return_state": "succeeded", "exit_code": 0, "waited_ms": 95}
-    ]
-  },
-  "owner_triage": {
-    "status": "captured",
-    "signature_hint": "bridge_mismatch:exec:collab/reply:invalid_arg",
-    "cluster_key": "",
-    "loop_level": "",
-    "scores": null,
-    "notes": "",
-    "resolution_ref": ""
-  }
-}
-```
-
-#### 关键信任边界声明（设计硬约束）
-1. **`catalog_state` 不是宿主模型视野的完备证明**：
-   - `bridge_mismatch` 仅证明网关观测到的最近一次桥接层 `tools/list` 哈希与当前网关版本不同；由于同一 `actor` 下可能并存新旧多个聊天标签页，它**不能单独证明当前报错会话看到的就是该旧目录**。
-   - 反之，`bridge_match` 也**不能证明云端宿主已刷新当前长对话启动时锁定的工具 Schema 缓存**。评估时必须结合 `agent_report` 与轨迹交叉印证。
-2. **`sanitized_traces` 是局部时间窗线索，不是完整铁证**：
-   - 宿主侧未发出的请求、宿主前端自行拦截的 JSON Schema 报错、以及模型内部思维链在网关侧完全不可见。轨迹缺失异常不代表没有摩擦；轨迹存在重试也不必然代表产品缺陷（可能是外部网络抖动或目标代码本身编译失败）。
-3. **严格按工牌隔离与未确认连接收紧**：
-   - `RouteCall` 增加 `WorkerID`、`Capability`、`Operation`、`ErrClass`（枚举：`ok` | `denied` | `not_found` | `invalid_arg` | `conflict` | `workspace_bounds` | `timeout` | `exec_nonzero` | `internal`）。
-   - 若提交者为已确认身份工位（`IdentityKind == "native"` 或 `HandleConfirmed == true`），仅提取 `r.Actor == self.Actor && r.WorkerID == self.ID` 且在最近 `10 分钟` 内的最多 `5` 条元数据轨迹（彻底隔离同 `actor` 下 `chatgpt#3` 与 `chatgpt#4` 的并发操作）。
-   - 若提交者为未确认连接级工位（`IdentityKind == "connection" && !HandleConfirmed`），仅提取**同一 `BoundConnID` 在最近 `60 秒` 内**绑定到该 `WorkerID` 的最多 `3` 条轨迹；连接断开重连后绝不跨连接回溯拼凑。
-   - 轨迹严禁读取 `RouteDetail.Request` 中的 `command`/`argv`/`cwd` 字符串与 `RouteDetail.Response`。
-
-### 3.3 SQLite 表结构、并发限流与保留策略
-
+### 3.2 单一 `seq` 真相、原子事务配额与 `2,000` 硬上限（P1-2）
 ```sql
 CREATE TABLE IF NOT EXISTS ax_observations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    id TEXT NOT NULL UNIQUE,              -- 格式 AX-F0001
+    send_key TEXT NOT NULL DEFAULT '',
+    send_fingerprint TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     actor TEXT NOT NULL,
-    worker_id TEXT NOT NULL,
-    identity_kind TEXT NOT NULL,
+    worker_id TEXT NOT NULL DEFAULT '',
+    identity_kind TEXT NOT NULL DEFAULT 'unresolved',
     product_version TEXT NOT NULL,
     catalog_state TEXT NOT NULL,
     signature_hint TEXT NOT NULL DEFAULT '',
@@ -144,6 +92,7 @@ CREATE TABLE IF NOT EXISTS ax_observations (
     workaround TEXT NOT NULL DEFAULT '',
     expectation TEXT NOT NULL DEFAULT '',
     hypothesis TEXT NOT NULL DEFAULT '',
+    redacted INTEGER NOT NULL DEFAULT 0,
     context_json TEXT NOT NULL DEFAULT '{}',
     traces_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'captured', -- captured | clustered | accepted | deferred | dismissed | verified
@@ -152,104 +101,288 @@ CREATE TABLE IF NOT EXISTS ax_observations (
     triage_json TEXT NOT NULL DEFAULT '{}',
     updated_at INTEGER NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS ax_obs_send_key ON ax_observations(send_key) WHERE send_key <> '';
 CREATE INDEX IF NOT EXISTS ax_obs_status_created ON ax_observations(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS ax_obs_actor_created ON ax_observations(actor, created_at DESC);
+CREATE INDEX IF NOT EXISTS ax_obs_worker_created ON ax_observations(worker_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS ax_obs_sig ON ax_observations(signature_hint, created_at DESC);
-CREATE INDEX IF NOT EXISTS ax_obs_worker ON ax_observations(worker_id, created_at DESC);
+```
+- **单一 ID 真相**：不存储冗余 `id` 列，所有对外 ID 由单调主键 `seq` 确定性格式化为 `fmt.Sprintf("AX-F%04d", seq)`（`seq >= 10000` 自然扩展为 `AX-F10000`），并由 `ParseAXObservationID` 反向解析。
+- **同一 SQLite 事务内原子滚动配额**（跨并发、跨重启严格生效，取消“单工位终身 20 条”限制）：
+  - 若 `worker_id != ""`：过去 `60 秒` 内同 `worker_id` 最多 `3` 条；过去 `24 小时` 滚动窗口内同 `worker_id` 最多 `20` 条。
+  - 按 `actor` 兜底（覆盖 `unresolved`）：过去 `60 秒` 内同 `actor` 最多 `6` 条；过去 `1 小时` 滚动窗口内同 `actor` 最多 `40` 条。
+- **`2,000` 条硬上限与受保护状态不删原则**：
+  - 写入事务内检查当前总行数：若 `COUNT(*) >= 2000`，先在同一事务内按顺序淘汰可回收记录直至 `< 2000`：
+    1. `status IN ('dismissed', 'verified') AND updated_at <= now - 30d`（按 `seq ASC`）；
+    2. `status = 'captured' AND created_at <= now - 90d`（按 `seq ASC`）。
+  - `status IN ('clustered', 'accepted', 'deferred')` 以及未满保留期的记录受严格保护，**绝不自动删除**。
+  - 若淘汰后仍 `COUNT(*) >= 2000`（未归档保护项已占满硬上限），立即拒绝新写入并返回 `WithEffect(ErrCapacity, EffectNone)`（提示主人归档清理），绝不无限膨胀。
+
+---
+
+## 4. AX03：纯只读 `Self-Context` 契约与 `cursor=0` 边界（P0-3 & P1-3）
+
+### 4.1 唯一双入口
+仅保留两个入口共用同一引擎方法 `s.InspectSelfContext(p, in)`：
+1. `nodes(action="inspect", id="self", handle?="ch_...")`
+2. `exec(capability="collab", operation="self", handle?="ch_...")`
+
+### 4.2 逐对象实时权限重检与 `cursor=0` 诚实续读
+1. **实时权限重检（Fail-Closed）**：
+   - 先执行 `fresh, err := s.CurrentPrincipal(p)`；若客户端已吊销或数据库查询出错，直接返回错误（绝不伪装成空列表成功）。
+   - 对每个绑定在 `worker.ID` 上的 `jobs` / `sessions` / `mcp_jobs`：逐条核对 `row.Actor == fresh.Name && fresh.AllowsNode(row.Node)`（Shell 任务须 `fresh.Grants.AllowShell || fresh.Admin`，PTY 会话须 `fresh.Grants.AllowPTY || fresh.Admin`）；已被撤权节点或撤权能力的任务立即过滤剔除，绝不泄露。
+   - 对未读与待回复消息：若 `!fresh.AllowsCollab()`，仅统计并展示 `from_kind == 'owner'` 的消息。
+2. **`cursor=0` 安全重读语义（绝不伪造未读游标）**：
+   - 引擎不持久记录宿主已接收字节位置，`StreamSlice.NextCursor` 也并非未读起点。因此对活跃本地/SSH 非持久 `job`，`Self-Context` 统一给出 `ResumeCursor: 0`（从头安全重读、幂等不丢帧）；对 `mcpjob-*` RPC/人工等待任务，`HasCursor: false`（使用 `io(id="mcpjob-...")` 无游标查询）。
+3. **统一有界分页上限**：
+   - `Claims` 最多返回 `12` 项（附 `TotalClaims`）；
+   - `ActiveJobs`（含活跃 `mcp_jobs`）最多返回 `10` 项（附 `TotalActiveJobs`）；
+   - `OpenSessions`（`persistent=1` 且未请求关闭）最多返回 `5` 项（附 `TotalOpenSessions`）；
+   - `AwaitingReplies`（仅 `kind IN ('question','task','review')` 且未回复、未过期）最多返回 `5` 项元信息（`id, from, kind, created_at`，不含正文，附 `TotalAwaitingReplies`）。
+
+---
+
+## 5. AX04：管理端查询、归并导出与评估口径
+
+- **权限隔离**：`ListAXObservations`、`GetAXObservation`、`UpdateAXObservationTriage`、`ExportAXObservationsMarkdown` 在引擎层强制校验 `viewer.Admin && !viewer.Delegated`，非管理员一律返回 `ErrDenied`（网关映射为 `403`）。
+- **轻量实用入口**：网关暴露 `/api/v1/ax/observations`（GET 列表+聚合统计）、`/api/v1/ax/observations/{id}`（PATCH 归并状态/备注）、`/api/v1/ax/observations/export`（GET Markdown 卡片导出），可由管理脚本或 `curl`/CLI 直接读取，本阶段不造独立重型前端工单页。
+- **统计口径诚实性**：聚合结果中的 `distinct_actors` 明确标注为独立客户端凭据数，不等同于独立大模型种类；六维评估与双环减法判定由主人/架构师人工完成。
+
+---
+
+## 6. 冻结 Go `engine` API 契约（供 Gateway 直接对接）
+
+```go
+// 1. 只读身份解析与 Self-Context (internal/engine/collab_self.go)
+type CollabReadOnlyIdentityInput struct {
+	SessionKey     string
+	CallMeta       map[string]any
+	ConvHandle     string
+	ExplicitWorker string
+}
+
+type CollabResolvedIdentity struct {
+	State        string       `json:"identity_state"` // "resolved" | "unresolved"
+	Actor        string       `json:"actor"`
+	Worker       CollabWorker `json:"-"`
+	Confirmed    bool         `json:"confirmed"`
+	ExposeHandle bool         `json:"-"`
+}
+
+type SelfJobSummary struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"` // "exec" | "rpc"
+	Node         string `json:"node"`
+	State        string `json:"state"`
+	ResumeCursor int64  `json:"resume_cursor"`
+	HasCursor    bool   `json:"has_cursor"`
+	CreatedAt    int64  `json:"created_at"`
+}
+
+type SelfSessionSummary struct {
+	ID        string `json:"id"`
+	Node      string `json:"node"`
+	Mode      string `json:"mode"`
+	Cwd       string `json:"cwd,omitempty"`
+	CmdSeq    int64  `json:"cmd_seq"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type SelfPendingReplySummary struct {
+	ID        string `json:"id"`
+	From      string `json:"from"`
+	Kind      string `json:"kind"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type CollabSelfSnapshot struct {
+	IdentityState        string                    `json:"identity_state"` // "resolved" | "unresolved"
+	Actor                string                    `json:"actor"`
+	WorkerID             string                    `json:"worker_id,omitempty"`
+	IdentityKind         string                    `json:"identity_kind,omitempty"`
+	Handle               string                    `json:"handle,omitempty"` // populated ONLY when ExposeHandle==true
+	Lifecycle            string                    `json:"lifecycle,omitempty"`
+	ActivityDetail       string                    `json:"activity_detail,omitempty"`
+	Role                 string                    `json:"role,omitempty"`
+	Summary              string                    `json:"summary,omitempty"`
+	ExplicitCwd          string                    `json:"cwd,omitempty"`
+	Claims               []string                  `json:"claims,omitempty"`
+	TotalClaims          int                       `json:"total_claims,omitempty"`
+	ActiveJobs           []SelfJobSummary          `json:"active_jobs,omitempty"`
+	TotalActiveJobs      int                       `json:"total_active_jobs,omitempty"`
+	OpenSessions         []SelfSessionSummary      `json:"open_sessions,omitempty"`
+	TotalOpenSessions    int                       `json:"total_open_sessions,omitempty"`
+	UnreadCount          int                       `json:"unread_count,omitempty"`
+	AwaitingReplies      []SelfPendingReplySummary `json:"awaiting_replies,omitempty"`
+	TotalAwaitingReplies int                       `json:"total_awaiting_replies,omitempty"`
+}
+
+func (s *Store) ResolveCollabIdentityReadOnly(p Principal, in CollabReadOnlyIdentityInput) (CollabResolvedIdentity, error)
+func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) (CollabSelfSnapshot, error)
+
+// 2. RouteTrace 认证后作用域绑定 (internal/engine/route_trace.go)
+func (t *RouteTrace) BindAXScope(id uint64, workerID, connScope string, confirmed bool, capability, operation string)
+func (t *RouteTrace) SetAXErrClass(id uint64, errClass string)
+
+// 3. AX Observation 采集、管理查询与导出 (internal/engine/ax_observation.go)
+type AXAgentReport struct {
+	TrustLevel  string `json:"trust_level"` // always "subjective_unverified"
+	Kind        string `json:"kind"`
+	Body        string `json:"body"`
+	Intent      string `json:"intent,omitempty"`
+	Workaround  string `json:"workaround,omitempty"`
+	Expectation string `json:"expectation,omitempty"`
+	Hypothesis  string `json:"hypothesis,omitempty"`
+	Redacted    bool   `json:"redacted,omitempty"`
+}
+
+type AXGatewayContext struct {
+	TrustLevel          string `json:"trust_level"` // always "gateway_observed_partial"
+	ProductVersion      string `json:"product_version"`
+	ProtocolVersion     string `json:"protocol_version"`
+	Actor               string `json:"actor"`
+	WorkerID            string `json:"worker_id,omitempty"`
+	IdentityKind        string `json:"identity_kind"`
+	HandleConfirmed     bool   `json:"handle_confirmed,omitempty"`
+	Lifecycle           string `json:"lifecycle,omitempty"`
+	Node                string `json:"node,omitempty"`
+	ExplicitCwdSet      bool   `json:"explicit_cwd_set,omitempty"`
+	CatalogState        string `json:"catalog_state"`
+	ExpectedCatalogHash string `json:"expected_catalog_hash,omitempty"`
+	ObservedCatalogHash string `json:"observed_catalog_hash,omitempty"`
+	ToolsListedAt       int64  `json:"tools_listed_at,omitempty"`
+}
+
+type AXTraceEntry struct {
+	OffsetMs    int64  `json:"offset_ms"`
+	Tool        string `json:"tool"`
+	Capability  string `json:"capability,omitempty"`
+	Operation   string `json:"operation,omitempty"`
+	Node        string `json:"node"`
+	Phase       string `json:"phase"`
+	ReturnState string `json:"return_state,omitempty"`
+	ExitCode    *int   `json:"exit_code,omitempty"`
+	ErrClass    string `json:"err_class"`
+	WaitedMs    *int64 `json:"waited_ms,omitempty"`
+}
+
+type AXTraceWindow struct {
+	TrustLevel string         `json:"trust_level"` // always "worker_metadata_window_not_complete_proof"
+	WindowS    int            `json:"window_s"`
+	Calls      []AXTraceEntry `json:"calls"`
+}
+
+type AXOwnerTriage struct {
+	Status        string         `json:"status"`
+	SignatureHint string         `json:"signature_hint,omitempty"`
+	ClusterKey    string         `json:"cluster_key,omitempty"`
+	LoopLevel     string         `json:"loop_level,omitempty"`
+	Scores        map[string]int `json:"scores,omitempty"`
+	Notes         string         `json:"notes,omitempty"`
+	ResolutionRef string         `json:"resolution_ref,omitempty"`
+	UpdatedAt     int64          `json:"updated_at"`
+}
+
+type AXObservation struct {
+	Seq             int64            `json:"seq"`
+	ID              string           `json:"id"` // AX-F0001
+	CreatedAt       int64            `json:"created_at"`
+	AgentReport     AXAgentReport    `json:"agent_report"`
+	GatewayContext  AXGatewayContext `json:"gateway_context"`
+	SanitizedTraces AXTraceWindow    `json:"sanitized_traces"`
+	OwnerTriage     AXOwnerTriage    `json:"owner_triage"`
+}
+
+type AXSubmitInput struct {
+	RequestID           string
+	Piggyback           bool
+	SessionKey          string
+	CallMeta            map[string]any
+	ConvHandle          string
+	Node                string
+	ProtocolVersion     string
+	ExpectedCatalogHash string
+	CatalogState        string
+	ObservedCatalogHash string
+	ToolsListedAt       int64
+	Kind                string
+	Body                string
+	Intent              string
+	Workaround          string
+	Expectation         string
+	Hypothesis          string
+}
+
+type AXQueryFilter struct {
+	Status        string
+	SignatureHint string
+	ClusterKey    string
+	Actor         string
+	WorkerID      string
+	Limit         int
+	BeforeSeq     int64
+}
+
+type AXSignatureSummary struct {
+	Key            string `json:"key"`
+	Count          int    `json:"count"`
+	DistinctActors int    `json:"distinct_client_principals"`
+	FirstSeenAt    int64  `json:"first_seen_at"`
+	LastSeenAt     int64  `json:"last_seen_at"`
+}
+
+type AXObservationList struct {
+	Total      int                  `json:"total"`
+	Items      []AXObservation      `json:"items"`
+	Clusters   []AXSignatureSummary `json:"clusters"`
+	NextBefore int64                `json:"next_before,omitempty"`
+}
+
+type AXTriagePatch struct {
+	Status        *string
+	ClusterKey    *string
+	LoopLevel     *string
+	Scores        map[string]int
+	Notes         *string
+	ResolutionRef *string
+}
+
+func FormatAXObservationID(seq int64) string
+func ParseAXObservationID(id string) (int64, error)
+func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (obs AXObservation, reused bool, err error)
+func (s *Store) ListAXObservations(viewer Principal, f AXQueryFilter) (AXObservationList, error)
+func (s *Store) UpdateAXObservationTriage(viewer Principal, id string, patch AXTriagePatch) (AXObservation, error)
+func (s *Store) ExportAXObservationsMarkdown(viewer Principal, f AXQueryFilter) (string, error)
 ```
 
-- **并发与防刷屏配额**：
-  - 单条记录总序列化上限 `<= 8 KiB`（超出字段按 UTF-8 字符安全截断并标记 `truncated=true`，不报错丢弃核心 `body`）。
-  - 速率限制（内存滑动计数）：同一 `worker_id` **每 60 秒最多 3 条**、**单工位生命周期最多 20 条**；同一 `actor` 每小时最多 60 条。超限仅返回轻量提示，不写盘、不影响业务。
-- **保留期限与淘汰边界（复用 `SweepCollab`）**：
-  - 默认保留上限 `2,000` 条：当总数超过 `2,000` 时，优先清理超过 `30 天` 且 `status IN ('dismissed', 'verified')` 的记录；其次清理超过 `90 天` 且 `status = 'captured'` 的未归并陈旧记录。
-  - **受保护状态**：凡已被主人标记为 `accepted`、`clustered` 或 `deferred`（待观察）的记录，**永不被自动淘汰**，直至人工结项。
+---
+
+## 7. 验收矩阵（O01–O12）
+
+- **O01** 双入口最小一句话落盘、单调 `seq -> AX-F0001` 格式化及 `request_id` 幂等重放（相同指纹复用、冲突指纹报 `ErrRequestConflict`）。
+- **O02** 旁路失败零干扰与有意提交真实 `Effect`（未提交失败 `EffectNone`，不确定提交 `EffectUnknown`）。
+- **O03** 四层物理分栏（`agent_report` / `gateway_context` / `sanitized_traces` / `owner_triage`）及诚实 `trust_level` 标识。
+- **O04** 白名单脱敏与敏感模式清洗/拒绝（0 命令原文、0 `RouteDetail`、0 票据/定位符明文；含私钥块拒绝写入）。
+- **O05** 认证后工牌级隔离（同 `actor` 下 `worker#1` 与 `worker#2` 轨迹绝不混入；`mux_` 共享桥无确认身份时 `unresolved` 且 0 轨迹）。
+- **O06** `catalog_state` 证明边界如实记录，权限拒绝不引导绕过。
+- **O07** 同一 SQLite 事务内原子滚动配额（跨重启生效）与 `2,000` 条硬上限（淘汰过期 `dismissed/verified/captured`，保护 `clustered/accepted/deferred`，满库返 `ErrCapacity`）。
+- **O08** `Self-Context` 纯只读恢复（不建工牌、不增 `CallSeq`、不触发过期写库、不消费 `queued` 消息；`cursor=0` 安全重读；撤权节点/能力任务实时剔除；SQL 异常 fail-closed）。
+- **O09** `Self-Context` 防越权与票据安全（传 `worker="other#1"` 返 `ErrDenied`；`mux_` 无 `handle` 返回 `unresolved` 且绝不泄露任何 `ch_...`）。
+- **O10** `feedback/submit` 与 `self` 不创建 `job`、不推进 `RecordCollabProgress` 空转计数。
+- **O11** 管理查询、归并更新与 Markdown 导出仅 `Admin` 可用，普通客户端返回 `ErrDenied`（`403`）。
+- **O12** 全并发 `go test -race` 与守护进程重启持久性验证。
 
 ---
 
-## 4. AX03：Self-Context 工作连续性自检恢复
+## 8. 附：`v1.2.11` 首次黑盒实测事实核定（`AX-1.2.11-chatgpt5`）
 
-### 4.1 场景与边界
-当宿主发生上下文压缩（Compaction）、MCP 桥接重连或长时间中断后，模型失去了历史工具输出流，需要一次低成本只读调用找回自己在网关侧的真实在途现场，而无需翻查全局面板或盲猜旧任务 ID。
-
-### 4.2 双入口与返回结构
-- **新宿主入口**：`nodes(action="inspect", id="self")`（支持传 `handle="ch_..."`）
-- **旧宿主兼容入口**：`exec(capability="collab", operation="self", arguments={"handle":"ch_..."})`（同时 `catalog` 支持 `exec(capability="catalog", operation="inspect", arguments={"id":"self", "handle":"ch_..."})`）
-- **副作用边界**：纯只读（`EffectNone`），不启动进程、不消费/改变信箱消息状态（不替代 `inbox` 领信，避免压缩恢复探针意外吞掉消息）、不刷新 `RecordCollabProgress`。
-
-返回极简自描述结构（文本 `<= 10` 行 + 结构化字段）：
-- **身份与生命周期**：`worker_id`、`identity_kind`、`lifecycle`（`onboarding`/`working`/`standby`/`done`/`disconnected`）、`role`/`summary`、显式 `cwd`（未显式设置则为空，不回填误导性的默认工作区根）、已声明 `claims` 列表。
-- **本工位在途执行实例（严格仅限 `b.worker_id == self.ID`）**：
-  - 活跃非持久后台任务列表（`job_id`、`node`、`state`、当前 `next_cursor` 续读起点）；
-  - 未关闭持久 PTY 会话列表（`session_id`、`node`、`cwd`、`cmd_seq`）；
-  - 等待人工确认任务列表（`mcpjob-...`、`operation`、`state`）。
-- **本工位未决协作事项（复用 `ComputeWorkerHUD`）**：
-  - `unread_count`（若有，附 `collab/inbox` 调用模板）；
-  - `awaiting_reply` 列表（最多列前 5 条的 `message_id`、`from`、`kind`、发送时间，不含长正文；若需重读历史已投递正文，可通过同工位受限 `collab/board` 查看本工位已收发记录）。
-
-### 4.3 身份解析与 `handle` 票据安全红线
-1. **禁止跨工位指名窥探**：`self` 绝不接受 `worker="other#1"` 参数读取他人现场！若传入 `worker` 与当前认证身份解析出的工位不一致，直接拒绝（`ErrDenied`），防止未授权会话枚举他人的私有 `claims`、在途 `job_id` 或待回复消息 ID。
-2. **票据（`conv_handle`）最小暴露原则**：
-   - `IdentityKind == "native"`：原生会话由宿主 `_meta` 锚定，无需暴露 `handle`。
-   - `IdentityKind == "handle"` 或 `"connection"`：**仅当调用方已在本次请求正确携带该 `handle`，或当前请求处于分配该工位的同一活跃连接（`BoundConnID == sessKey && !HandleConfirmed`）时**，才在返回首行回显 `handle=ch_...`。任何其他连接在未出示正确 `handle` 前只能拿到属于它自己的新工牌，绝不可能通过 `self` 套取旧工牌的 `ch_...` 密钥。
-3. **诚实恢复边界**：返回文案明确表达这只是**网关侧可观测执行/协作现场**，不代表宿主已丢失的对话需求或未提交文件改动，严禁提示模型“自动继续未确认的写操作”。
-
----
-
-## 5. AX04：查询、归并、六维评估与双环演进流程
-
-### 5.1 管理端只读查询与归并接口（Owner-Only）
-- **访问控制**：仅本地/已认证 `Admin`（主人）可读取全量 `ax_observations`；普通 AI 客户端（`!p.Admin`）仅能通过 `feedback/submit` 写入，**无权调用列表或读取接口**（杜绝跨客户端数据泄露与模型读取历史吐槽产生模仿偏见）。
-- **轻量 HTTP 接口（复用 `internal/gateway` 管理路由）**：
-  - `GET /api/v1/ax/observations?status=...&signature=...&limit=50`：返回记录列表及按 `signature_hint` / `cluster_key` 聚合的频次统计（涉及多少不同 `actor`、多少独立 `worker_id`、首次与最近发生时间）。
-  - `PATCH /api/v1/ax/observations/{id}`：支持主人更新 `status`、`cluster_key`、`loop_level`、六维备注与 `resolution_ref`（无多级审批流）。
-  - `GET /api/v1/ax/observations/export?format=markdown`：将选定或已归并（`clustered`/`accepted`）条目导出为标准脱敏 Markdown 卡片（如 `AX-F0001`），便于按需固化进仓库 `docs/ax-ledger.md` 随代码提交留痕。
-
-### 5.2 同类归并与六维评估方法（收集 ≠ 立项）
-
-服务端自动生成的 `signature_hint = catalog_state + ":" + last_failed_tool + ":" + last_failed_cap_op + ":" + last_err_class` 仅用于把表面相似的记录折叠在一起供人工审阅，**不直接等于根因结论**。
-
-每次阶段性复盘（20 条仅作节奏参考；单次致命阻塞可立即评估，低影响偶发摩擦可长期置为 `deferred` 或 `dismissed`），按以下六维矩阵判断：
-
-| 维度 | 评估问题 | 客观依据来源 |
-| :--- | :--- | :--- |
-| **1. 频率** | 偶发孤例还是跨任务反复出现？ | 同 `cluster_key` / `signature_hint` 累计次数与时间跨度 |
-| **2. 影响** | 造成了多少无效重试、绕路耗时或人工介入？ | `sanitized_traces` 中的失败步数、`waited_ms` 及 `workaround` 绕路代价 |
-| **3. 普适性** | 仅单一模型/单一旧缓存窗口偶发，还是多 `actor` 共性？ | 聚合统计中的独立 `actor` 数（ChatGPT / Gemini / Claude / 弱模型）与 `catalog_state` 分布 |
-| **4. 根因层** | 是说明歧义、契约分裂、不必要限制，还是真实能力缺口？ | 对照 `gateway_context`、`sanitized_traces` 与当前接口定义人工判定 |
-| **5. 复杂度代价** | 改动是否破坏五原语纯洁性、引入新状态负担或安全风险？ | 变更涉及的原语/字段数、常驻字节增减 |
-| **6. 可验证性** | 修复后能否用确定性单测或前后对照实验证明有效？ | 是否具备可复现回归用例或明确观测指标 |
-
-### 5.3 减法优先原则（Double-loop Learning 决策序）
-
-所有拟进入 `accepted` 的改进项，按设计原则（而非新增官僚门禁脚本）依次审视四个层次：
-1. **删减限制（Loop 2 首选）**：能否移除不必要的前置流程或过窄的默认约束（在不削弱真实权限与安全边界的前提下）？
-2. **统一契约（Loop 2 次选）**：能否将分裂的参数/子命令收敛到既有五原语与统一 `catalog` 模式中，让模型少记一套规则？
-3. **就地自描述（Loop 1 标准解）**：能否在真实错误或状态转换发生的那一刻，附带 1 行带真实 ID 的可调用恢复模板？
-4. **审慎扩展（最后手段）**：确属高频刚需能力缺口时才新增字段或子操作，且同步清理被替代的旧说明文字，保持常驻认知体积不膨胀。
-
----
-
-## 6. 验收矩阵（O01–O12，实施阶段逐项验证）
-
-| 编号 | 验收项 | 通过标准与反例要求 |
-| :--- | :--- | :--- |
-| **O01** | 双入口最小可用性 | `exec` 顺风 `friction="..."` 与独立 `exec(capability="feedback", operation="submit", arguments={"body":"..."})` 均只需一句话即可落盘生成 `AX-Fxxxx`；旧宿主无需顶层新字段即可调用 |
-| **O02** | 旁路失败零干扰 | 当 `friction` 超长、触发速率上限、或模拟数据库写入失败时，原 `exec/session/io` 的退出码、`Effect`、`IsError` 与 `stdout/stderr` 原始字节流 100% 不变 |
-| **O03** | 认知四层物理分离 | 查询与导出结构中，`agent_report`（主观意图/推测）、`gateway_context`、`sanitized_traces`、`owner_triage` 严格分栏；无建议或错误归因的反馈正常保存且标明未验证 |
-| **O04** | 脱敏零泄露红线 | 注入含密钥环境变量、敏感 `command`、`stdin`、长 `stdout`、`arguments`、`conv_handle` 与 `host_locator` 的调用后提交反馈，断言数据库与导出文本中 0 敏感子串 |
-| **O05** | 工牌级证据隔离 | 同一 `actor` 下 `worker#1` 与 `worker#2` 交错报错执行；`worker#1` 提交反馈时，`sanitized_traces` 绝不包含 `worker#2` 的任何调用记录；未确认连接工位不跨连接拼凑历史 |
-| **O06** | 观测诚实性与权限边界 | `bridge_mismatch` / `bridge_match` 快照准确且不伪造宿主缓存结论；越权调用的错误提示绝不包含切换通道绕过授权的建议 |
-| **O07** | 配额限流与保护性淘汰 | 单工位高频刷写被 3条/分钟与 20条/工位准确限流；超出 2,000 条执行 `SweepCollab` 时，`dismissed/verified` 陈旧记录被清理，`accepted/clustered/deferred` 记录 100% 保留 |
-| **O08** | Self-Context 完整自检 | 模拟上下文压缩后，仅凭 `handle` 调 `nodes(action="inspect", id="self")` 或 `collab/self`，准确返回本工位 `lifecycle`、显式 `cwd`、`claims`、活跃后台 `job` + `next_cursor`、未关 `session` 与 `awaiting_reply` ID，且不消费未读 `queued` 消息 |
-| **O09** | Self-Context 票据防窃取 | 旁路会话不带原 `handle` 或恶意传 `worker="victim#1"` 调 `self` 时，绝不泄露 `victim#1` 的 `conv_handle`、`claims`、任务 ID 或待回复消息 |
-| **O10** | 零副作用与防空转绕过 | 连续调用 `feedback/submit` 或 `self` 不产生 `jobs` 记录，且不推进 `RecordCollabProgress`（无法借此绕过 `CollabMaxPeerHops` 空转消息上限） |
-| **O11** | 管理查询、权限与导出 | 仅 `Admin` 可访问 `/api/v1/ax/observations` 列表、聚合、打标与 Markdown 导出；普通 Client Token 访问返回 `403` |
-| **O12** | 并发竞态与重启持久性 | 多协程并发执行命令+顺风反馈+`self` 自检+后台清理通过 `go test -race`；重启 `Store` 后历史观测记录与编号序列单调连续不冲突 |
-
----
-
-## 7. 拟议实施切分（待本稿互审冻结后启动）
-
-为保持与上一轮相同的高效零冲突协作，待 ChatGPT 审阅本稿并达成冻结共识后，建议按文件所有权切分实施：
-- **模块 1（引擎存储与路由元数据隔离）**：`internal/engine/ax_observation.go`、`internal/engine/route_trace.go`（补 `WorkerID`/`Capability`/`Operation`/`ErrClass`）、`internal/engine/collab_self.go`（`SelfContext` 聚合）。
-- **模块 2（网关双入口、管理 API 与验收测试）**：`internal/gateway/ax_observation.go`、`internal/gateway/tools.go` & `capabilities.go`（串行最小接入顺风 `Friction`、`feedback/submit`、`inspect("self")` 与 `catalogHelp`）、`internal/gateway/ax_observation_test.go`（覆盖 `O01–O12` 全量 `-race` 测试）。
+经独立复现核实（`cm_177cfa74f05c`），将首次黑盒体验观察区分为**已核实代码缺陷**与**单独核定项**（不扩大当前 Engine 分支范围，由 Gateway 线或后续专项按边界处理）：
+1. **已核实 Gateway 缺陷（归入 Gateway 接入或紧随小修）**：
+   - `jobs` 参数过滤只认 `"active"`，传 `"running"` 退化为 `"all"`，且显式 `node="local"` 被折掉；
+   - `catalog` 传 `task` 返回 `400 (effect=none)` 前已被 `prepareDispatchCollab` 持久化写入 `role`，违反 `effect=none` 不变量；
+   - `jobs()` 列表首行 `id=/state=` 被 `parseStatusHeaderAX` 误判为当前执行任务，掩盖了 `bg_jobs` HUD；
+   - `nodes inspect` 404 缺少恢复指引，`catalogHelp` 缺 `collab.wake` 词条。
+2. **已知设计行为（非丢信缺陷，优化文案表达）**：
+   - 捎带后下一次 `board` 显示 `ack_required=false` 系因果自动回执设计（`state` 仍为 `delivered` 且 `awaiting_reply` 保留）。
+3. **单独核定项（不在本轮静默改动）**：
+   - `collab/send` 的 `to="*"` 当前为单行入队（首个工位领取即消费），并非扇出全员广播；在未专门核定多工位扇出存储与配额前，不在帮助中宣传为全员广播。
