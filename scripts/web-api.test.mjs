@@ -69,7 +69,7 @@ test("event decoder preserves chunk boundaries and releases reader; rejects over
 });
 
 
-import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges,collabWorkerTone,collabMsgStateInfo} from "../internal/gateway/web/modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges,collabWorkerTone,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "../internal/gateway/web/modules/collab-state.js";
 
 test("collab badge keeps idle, unread, acknowledgement and actual wake separate",()=>{
   const base={state:"idle",connection_state:"online",reception_state:"dormant_queued",inflight:0,active_waiter:false};
@@ -164,4 +164,28 @@ test("status palette uses one shared semantic projection, with neutral history",
       }
     }
   }
+});
+
+test("multiple explicit recipients preserve selection; losing targets cannot send a broadcast",()=>{
+ const sel={multiple:false,size:1,selectedIndex:0,options:[{value:"chatgpt#3",selected:true},{value:"gemini#3",selected:false},{value:"*",selected:false},{value:"chatgpt",selected:false}]};
+ assert.deepEqual(collabRecipientPayload(sel),{to:"chatgpt#3"});
+ collabSetMulti(sel,true);
+ assert.equal(sel.multiple,true);
+ assert.equal(sel.options[2].disabled,true);
+ assert.equal(sel.options[3].disabled,true);
+ collabPickTarget(sel,"gemini#3");
+ assert.deepEqual(collabRecipientPayload(sel),{to_workers:["chatgpt#3","gemini#3"]});
+ const prev=collabSelectedTargets(sel);
+ sel.options=[{value:"gemini#3"},{value:"chatgpt#3"},{value:"*"}];
+ collabRestoreTargets(sel,prev);
+ assert.deepEqual(collabSelectedTargets(sel),["gemini#3","chatgpt#3"]);
+ assert.deepEqual(collabRecipientPayload(sel,"cm_fixture"),{reply_to:"cm_fixture"});
+ sel.options=[{value:"*"}];
+ collabRestoreTargets(sel,prev);
+ assert.throws(()=>collabRecipientPayload(sel),/选择接收会话/);
+ collabSetMulti(sel,false);
+ assert.throws(()=>collabRecipientPayload(sel),/选择接收会话/);
+ sel.options[0].selected=true;
+ assert.deepEqual(collabRecipientPayload(sel),{to:"*"});
+ assert.equal(collabSendResultNotice({recipients:[{},{}]}),"已存入 2 个会话信箱，等待各自确认");
 });

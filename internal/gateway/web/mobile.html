@@ -78,6 +78,7 @@
     .worker-pill.active { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, var(--bg)); }
     .worker-pill-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; font-weight: 650; }
     .worker-pill-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #collab-multi[aria-pressed="true"] { border-color: var(--fg); color: var(--fg); }
     .collab-form { display: flex; flex-direction: column; gap: 8px; }
     .collab-input-row { display: flex; gap: 8px; }
     .collab-input-row input { flex: 1; padding: 10px 12px; font-size: 15px; }
@@ -158,9 +159,12 @@
         </div>
         <div id="collab-workers" class="worker-pills"></div>
         <form id="collab-form" class="collab-form">
-          <select id="collab-target" aria-label="捎话对象">
-            <option value="*">全部在岗 AI（顺风广播）</option>
-          </select>
+          <div class="collab-input-row">
+            <select id="collab-target" aria-label="捎话对象">
+              <option value="*">全部在岗 AI（顺风广播）</option>
+            </select>
+            <button type="button" class="quiet" id="collab-multi" aria-pressed="false" title="选择多个具体会话">多人</button>
+          </div>
           <div class="collab-input-row">
             <input id="collab-input" type="text" maxlength="2000" placeholder="写一句要捎给 AI 的话…" autocomplete="off" required>
             <button type="submit" class="primary quiet" id="collab-submit">捎句话</button>

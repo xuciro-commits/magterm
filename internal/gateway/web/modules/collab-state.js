@@ -114,3 +114,49 @@ export function collabMsgStateInfo(m) {
   if (m.state === "expired") return {text:"已过期",tone:"error",tip:"超时未领取或目标工牌已移除"};
   return {text:"待领取",tone:"neutral",tip:"消息已存入信箱，等待接收方领取"};
 }
+
+// Recipient selection is a presentation concern. Exact worker IDs are used
+// for multiple targets; the single-target legacy address remains compatible.
+// Losing the selected workers must never turn a targeted message into broadcast.
+export function collabSelectedTargets(sel) {
+  return [...sel.options].filter(o=>o.selected&&!o.disabled).map(o=>o.value).filter(Boolean);
+}
+export function collabRestoreTargets(sel, previous, initial=false) {
+  for(const o of sel.options){
+    o.disabled=sel.multiple&&!/^.+#[1-9]\d*$/.test(o.value);
+    o.selected=false;
+  }
+  sel.selectedIndex=-1;
+  const wanted=new Set(previous);
+  const available=[...sel.options].filter(o=>!o.disabled&&wanted.has(o.value));
+  for(const o of sel.multiple?available:available.slice(0,1))o.selected=true;
+  if(initial&&!available.length&&!sel.multiple){
+    const first=[...sel.options].find(o=>o.value!=="*"&&!o.disabled);
+    if(first)first.selected=true;
+  }
+}
+export function collabSetMulti(sel,enabled){
+  const previous=collabSelectedTargets(sel);
+  sel.multiple=!!enabled;
+  sel.size=enabled?3:1;
+  collabRestoreTargets(sel,previous);
+}
+export function collabPickTarget(sel,id){
+  const opt=[...sel.options].find(o=>o.value===id&&!o.disabled);
+  if(!opt)return;
+  if(sel.multiple)opt.selected=!opt.selected;
+  else sel.value=id;
+}
+export function collabRecipientPayload(sel,replyTo=""){
+  const ids=collabSelectedTargets(sel);
+  if(replyTo)return {reply_to:replyTo};
+  if(!ids.length)throw new Error("请先选择接收会话");
+  if(!sel.multiple)return {to:ids[0]};
+  if(ids.some(id=>!/^.+#[1-9]\d*$/.test(id)))throw new Error("多人发送仅支持具体会话");
+  return {to_workers:ids};
+}
+export function collabSendResultNotice(r){
+  if(Array.isArray(r.recipients)&&r.recipients.length>1)
+    return "已存入 "+r.recipients.length+" 个会话信箱，等待各自确认";
+  return collabSendNotice(r.delivery_state);
+}

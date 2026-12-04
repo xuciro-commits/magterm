@@ -1,4 +1,4 @@
-import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo} from "./modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
 import {skillDisplayInfo} from "./modules/library.js";
 import {createAPI} from "./modules/api.js";
@@ -4488,9 +4488,12 @@ let collabReplyTo = "";
 function setCollabReplyTo(msgID, targetID) {
   collabReplyTo = msgID || "";
   const chip = $("collab-reply-chip"), sel = $("collab-send-target");
-  if (targetID && sel && [...sel.options].some(o => o.value === targetID)) {
-    sel.value = targetID;
-  }
+  if (collabReplyTo && sel) {
+    collabSetMulti(sel,false);
+    const toggle=$("collab-send-multi");
+    if(toggle){toggle.setAttribute("aria-pressed","false");toggle.disabled=true}
+  } else if($("collab-send-multi"))$("collab-send-multi").disabled=false;
+  if (targetID && sel && [...sel.options].some(o => o.value === targetID)) sel.value = targetID;
   if (chip) {
     chip.hidden = !collabReplyTo;
     chip.textContent = collabReplyTo ? ("↩ 回复 " + collabReplyTo + " ×") : "";
@@ -4558,7 +4561,8 @@ function renderCollabBoard() {
     pruneBtn.textContent = "清理闲置/离线工牌 (" + prunableCount + ")";
   }
 
-  const prevTarget = sel.value;
+  const prevTargets = collabSelectedTargets(sel);
+  const initialTargets = !sel.dataset.initialized;
   if (document.activeElement !== sel) {
     sel.replaceChildren();
     const seenTargets = new Set();
@@ -4576,15 +4580,13 @@ function renderCollabBoard() {
     }
     sel.append(new Option("全部在岗 AI（顺风广播）", "*"));
     seenTargets.add("*");
-    if (prevTarget && seenTargets.has(prevTarget)) sel.value = prevTarget;
-    else if (workers[0]) sel.value = workers[0].id;
-    else if (activeClients[0]) sel.value = activeClients[0].name;
-    else sel.value = "*";
+    collabRestoreTargets(sel,prevTargets,initialTargets);
+    if(sel.options.length>1)sel.dataset.initialized="true";
   }
 
   const buildWorkerChip = w => {
     const stInfo = collabStateInfo(w);
-    const chip = node("div", undefined, "collab-worker-chip" + (sel.value === w.id ? " selected" : "") + (w.state === "offline" || w.lifecycle === "disconnected" ? " offline" : ""));
+    const chip = node("div", undefined, "collab-worker-chip" + (collabSelectedTargets(sel).includes(w.id) ? " selected" : "") + (w.state === "offline" || w.lifecycle === "disconnected" ? " offline" : ""));
     const top = node("div", undefined, "collab-w-top");
     const titleWrap = node("div", undefined, "collab-w-title");
     titleWrap.append(node("span", undefined, "node-dot collab-worker-dot " + stInfo.dot), node("span", w.display_title || w.id));
@@ -4607,7 +4609,8 @@ function renderCollabBoard() {
     const pickBtn = node("button", "捎句话", "chip-btn");
     pickBtn.type = "button";
     pickBtn.onclick = () => {
-      sel.value = w.id;
+      if(collabReplyTo)setCollabReplyTo("","");
+      collabPickTarget(sel,w.id);
       renderCollabBoard();
       $("collab-send-body")?.focus();
     };
@@ -4755,22 +4758,28 @@ async function refreshCollabBoard() {
   renderCollabBoard();
 }
 
+if ($("collab-send-multi")) $("collab-send-multi").onclick=()=>{
+  const sel=$("collab-send-target");
+  collabSetMulti(sel,!sel.multiple);
+  $("collab-send-multi").setAttribute("aria-pressed",String(sel.multiple));
+  renderCollabBoard();
+};
+if ($("collab-send-target")) $("collab-send-target").onchange=renderCollabBoard;
+
 if ($("collab-send-form")) {
   $("collab-send-form").onsubmit = async e => {
     e.preventDefault();
     const sel = $("collab-send-target"), inp = $("collab-send-body"), btn = $("collab-send-submit");
-    const to = sel.value || "*";
+
     const body = inp.value.trim();
     if (!body) return;
     btn.disabled = true;
     try {
-      const payload = { to, kind: collabReplyTo ? "reply" : "steer", body };
-      if (collabReplyTo) payload.reply_to = collabReplyTo;
+      const payload = { ...collabRecipientPayload(sel,collabReplyTo), kind: collabReplyTo ? "reply" : "steer", body };
       const r = await api("/collab/send", "POST", payload);
       inp.value = "";
       setCollabReplyTo("", "");
-      const d = r.delivery_state;
-      toast(collabSendNotice(d));
+      toast(collabSendResultNotice(r));
       await refreshCollabBoard();
     } catch (err) { showError(err); } finally { btn.disabled = false; }
   };

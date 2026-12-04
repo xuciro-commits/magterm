@@ -1,4 +1,4 @@
-import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo} from "./modules/collab-state.js";
+import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
@@ -476,7 +476,8 @@ function renderCollab(workers, messages) {
   if (!badge || !wBox || !sel) return;
   badge.textContent = workers.length ? collabSummary(workers) : "待命";
 
-  const prevTarget = sel.value || "*";
+  const prevTargets=collabSelectedTargets(sel).filter(id=>sel.dataset.initialized||id!=="*");
+  const initialTargets=!sel.dataset.initialized;
   if (document.activeElement !== sel) {
     sel.replaceChildren();
     for (const w of workers) {
@@ -489,15 +490,20 @@ function renderCollab(workers, messages) {
     allOpt.value = "*";
     allOpt.textContent = "全部在岗 AI（顺风广播）";
     sel.append(allOpt);
-    if ([...sel.options].some(o => o.value === prevTarget)) sel.value = prevTarget;
-    else if (workers[0]) sel.value = workers[0].id;
-    else sel.value = "*";
+    collabRestoreTargets(sel,prevTargets,initialTargets);
+    if(workers.length)sel.dataset.initialized="true";
   }
 
+  $("collab-multi").onclick=()=>{
+    collabSetMulti(sel,!sel.multiple);
+    $("collab-multi").setAttribute("aria-pressed",String(sel.multiple));
+    renderCollab(workers,messages);
+  };
+  sel.onchange=()=>renderCollab(workers,messages);
   const buildMobilePill = w => {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "worker-pill" + (sel.value === w.id ? " active" : "");
+    btn.className = "worker-pill" + (collabSelectedTargets(sel).includes(w.id) ? " active" : "");
     if (w.state === "offline" || w.lifecycle === "disconnected") btn.style.opacity = "0.72";
     const top = document.createElement("div");
     top.className = "worker-pill-top";
@@ -520,7 +526,7 @@ function renderCollab(workers, messages) {
     sub.textContent = parts.filter(Boolean).join(" · ");
     btn.append(top, sub);
     btn.onclick = () => {
-      sel.value = w.id;
+      collabPickTarget(sel,w.id);
       renderCollab(workers, messages);
       $("collab-input")?.focus();
     };
@@ -573,15 +579,14 @@ function renderCollab(workers, messages) {
 if ($("collab-form")) {
   $("collab-form").onsubmit = async e => {
     e.preventDefault();
-    const inp = $("collab-input"), btn = $("collab-submit"), to = $("collab-target").value || "*";
+    const inp = $("collab-input"), btn = $("collab-submit");
     const body = inp.value.trim();
     if (!body) return;
     btn.disabled = true;
     try {
-      const r = await mapi("/collab/send", "POST", { to, kind: "steer", body });
+      const r = await mapi("/collab/send", "POST", { ...collabRecipientPayload($("collab-target")), kind: "steer", body });
       inp.value = "";
-      const d = r.delivery_state;
-      toast(collabSendNotice(d));
+      toast(collabSendResultNotice(r));
       await refreshStatus();
     } catch (err) {
       toast(err.message);

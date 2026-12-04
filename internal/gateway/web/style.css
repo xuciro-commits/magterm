@@ -629,3 +629,5 @@ to{opacity: 1;}
 }
 
 .collab-worker-dot.offline{background: var(--faint); -webkit-mask: none; mask: none; border-radius: 50%; transform: none;}
+
+#collab-send-multi[aria-pressed="true"] { border-color: var(--fg); color: var(--fg); }
