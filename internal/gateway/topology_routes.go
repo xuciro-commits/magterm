@@ -233,6 +233,7 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 		return ToolReply{}, err
 	}
 	effect = engine.EffectUnknown
+	s.NoteRemoteNodeResponse(parent)
 	if tool == "jobs" && !rep.IsError {
 		var v JobsArgs
 		_ = json.Unmarshal(raw, &v)

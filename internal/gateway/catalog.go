@@ -106,7 +106,7 @@ var catalogHelp = []struct{ key, title, terms, example string }{
 
 	{"collab.done", "Finish a task / 交班", "done finish handoff 完工 交班", `exec(capability="collab",operation="done",arguments={"summary":"..."})`},
 	{"collab.withdraw", "Withdraw a queued message / 撤回消息", "withdraw recall 撤回 消息", `exec(capability="collab",operation="withdraw",arguments={"message_id":"MESSAGE_ID"})`},
-	{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(id="JOB_ID",cursor=NEXT_CURSOR)`},
+	{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(node="ORIGINAL_NODE",id="JOB_ID",cursor=NEXT_CURSOR)`},
 	{"collab.reply", "Reply to a message / 回复消息", "mail reply message 消息 回复 回信", `exec(capability="collab",operation="reply",arguments={"reply_to":"MESSAGE_ID","body":"..."})`},
 	{"collab.checkin", "Describe current task / 登记任务", "checkin onboarding 入职 工牌 登记", `exec(capability="collab",operation="checkin",arguments={"role":"..."})`},
 	{"collab.wake", "Request wake / 请求唤醒", "wake activate 唤醒 激活", `exec(capability="collab",operation="wake",arguments={"worker":"WORKER_ID","message_id":"MESSAGE_ID"}) — request only; not proof that the host resumed.`},

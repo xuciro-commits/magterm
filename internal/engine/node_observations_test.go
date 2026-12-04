@@ -182,3 +182,46 @@ func TestSharedRelayHealth(t *testing.T) {
 		t.Fatalf("three health consumers called %d times", calls.Load())
 	}
 }
+
+func TestRemoteResponseInvalidatesOnlyNegativeObservation(t *testing.T) {
+	s, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	var online atomic.Bool
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/runtime" {
+			calls.Add(1)
+			if !online.Load() {
+				http.Error(w, "offline", 503)
+				return
+			}
+			fmt.Fprint(w, `{"hostname":"fixture"}`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}))
+	defer srv.Close()
+	n, e := s.AddNode(Admin, NodeCreate{Name: "wake", Mode: "direct", URL: srv.URL, Token: "fixture-only"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx := context.Background()
+	if s.observedNode(ctx, n, false).Online {
+		t.Fatal("expected negative probe")
+	}
+	online.Store(true)
+	if s.observedNode(ctx, n, false).Online {
+		t.Fatal("expected cached negative observation")
+	}
+	s.NoteRemoteNodeResponse(n.Name)
+	if !s.observedNode(ctx, n, false).Online {
+		t.Fatal("real response must invalidate negative cache")
+	}
+	s.NoteRemoteNodeResponse(n.Name)
+	if !s.observedNode(ctx, n, false).Online || calls.Load() != 2 {
+		t.Fatal("positive cache must remain intact")
+	}
+}

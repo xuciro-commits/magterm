@@ -328,3 +328,18 @@ func TestD15_D16_D17_NativeBinaryByteSafetyPeerInjectionAndRestartConcurrency(t 
 		t.Fatalf("awaiting_reply HUD lost across daemon restart:\n%s", postRestart.Text)
 	}
 }
+
+func TestAXRemoteResumeRetainsNode(t *testing.T) {
+	for _, tc := range []struct {
+		rep  ToolReply
+		want string
+	}{
+		{ToolReply{Text: "state=running job=abc next_cursor=36 node=macbook\nnode=wrong"}, "io(node=\"macbook\",id=\"abc\",cursor=36)"},
+		{ToolReply{Text: "state=running job=abc next_cursor=36\nnode=wrong"}, "io(id=\"abc\",cursor=36)"},
+		{ToolReply{Text: "state=running job=abc node=parent/child"}, "io(node=\"parent/child\",id=\"abc\",cursor=36)"},
+	} {
+		if got := axResumeIO(tc.rep, "abc", 36, true); got != tc.want {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+	}
+}

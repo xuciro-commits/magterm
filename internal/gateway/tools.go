@@ -469,6 +469,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 				lines = append(lines, fmt.Sprintf("node=%s%s state=%s conn=%s latency=%dms mode=%s %s workspaces=[%s]",
 					v.Name, lbl, st, conn, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
+				if v.ObservedAt > 0 {
+					lines[len(lines)-1] += fmt.Sprintf(" observed_age_ms=%d", max(int64(0), time.Now().UnixMilli()-v.ObservedAt))
+				}
+				if v.Stale {
+					lines[len(lines)-1] += " stale=true"
+				}
 				if v.Path.Transport != "" {
 					lines[len(lines)-1] += fmt.Sprintf(" transport=%s connect_ms=%d fallback=%q", v.Path.Transport, v.Path.ConnectMs, v.Path.Fallback)
 				}
@@ -559,6 +565,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if dErr != nil {
 					return ToolReply{}, dErr
 				}
+				s.NoteRemoteNodeResponse(targetNode)
 				if name == "jobs" && !rep.IsError {
 					var jv JobsArgs
 					_ = json.Unmarshal(cleanedRaw, &jv)

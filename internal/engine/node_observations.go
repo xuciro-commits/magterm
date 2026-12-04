@@ -134,6 +134,20 @@ func (s *Store) invalidateNodeObservations(name string) {
 	s.nodeObservations.invalidate(name, false)
 	s.childObservations.invalidate(name, false)
 }
+
+// A real authenticated remote response is stronger evidence than a cached
+// negative probe. Discard only the negative observation; do not fabricate
+// online telemetry or change authorization/routing from display facts.
+func (s *Store) NoteRemoteNodeResponse(name string) {
+	c := &s.nodeObservations
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f := c.entries[name]; f != nil && (f.until.IsZero() || !f.value.Online) {
+		f.cancel()
+		delete(c.entries, name)
+	}
+}
+
 func (s *Store) observedNode(ctx context.Context, n Node, force bool) NodeView {
 	unknown := func() NodeView {
 		return NodeView{Node: n, State: "unknown", ConnState: ConnStateOffline, Message: "探测已取消或设备已变更", Stale: true}

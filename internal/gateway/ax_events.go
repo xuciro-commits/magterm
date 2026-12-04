@@ -89,6 +89,29 @@ func parseStatusHeaderAX(rep ToolReply) (state, jobID string, nextCursor int64, 
 	return state, jobID, nextCursor, hasCursor, exitCode
 }
 
+// Route is a canonical header field, not command output. Local calls keep
+// the short form; remote continuation always retains the original node.
+func axResumeIO(rep ToolReply, jobID string, cursor int64, hasCursor bool) string {
+	node, _ := rep.Structured["node"].(string)
+	if node == "" {
+		for _, field := range strings.Fields(statusHeaderLine(rep.Text)) {
+			if n, ok := strings.CutPrefix(field, "node="); ok {
+				node = n
+				break
+			}
+		}
+	}
+	args := ""
+	if node != "" && node != "local" {
+		args = fmt.Sprintf("node=%q,", node)
+	}
+	args += fmt.Sprintf("id=%q", jobID)
+	if hasCursor {
+		args += fmt.Sprintf(",cursor=%d", cursor)
+	}
+	return "io(" + args + ")"
+}
+
 // computeAXExecutionEdgeHints emits one-shot, edge-triggered continuation
 // templates for newly yielded background jobs or human-confirmation waits.
 func computeAXExecutionEdgeHints(s *engine.Store, worker engine.CollabWorker, rep ToolReply) ([]string, string) {
@@ -103,14 +126,14 @@ func computeAXExecutionEdgeHints(s *engine.Store, worker engine.CollabWorker, re
 	switch state {
 	case "waiting_for_human":
 		if s.MarkAXJobEdgeOnce(worker.ID, jobID, "waiting_for_human") {
-			hints = append(hints, fmt.Sprintf("waiting_for_human=true resume=io(id=%q)", jobID))
+			hints = append(hints, "waiting_for_human=true resume="+axResumeIO(rep, jobID, 0, false))
 		}
 	case "running":
 		if s.MarkAXJobEdgeOnce(worker.ID, jobID, "running") {
 			if hasCursor {
-				hints = append(hints, fmt.Sprintf("job_yielded=true resume=io(id=%q,cursor=%d)", jobID, nextCursor))
+				hints = append(hints, "job_yielded=true resume="+axResumeIO(rep, jobID, nextCursor, true))
 			} else {
-				hints = append(hints, fmt.Sprintf("job_yielded=true resume=io(id=%q)", jobID))
+				hints = append(hints, "job_yielded=true resume="+axResumeIO(rep, jobID, 0, false))
 			}
 		}
 	}
@@ -155,7 +178,7 @@ func AnnotateAXDispatchError(tool string, raw json.RawMessage, err error) error 
 		return wrap(fmt.Sprintf("查看回复参数模板: "+axCatalogInspectFmt, "collab.reply"))
 	}
 	if strings.Contains(msg, "session exec 需要提供") || (tool == "io" && (errors.Is(err, engine.ErrNotFound) || strings.Contains(msg, "not found"))) {
-		return wrap(fmt.Sprintf("请先调用 jobs() 核对有效任务/会话 ID，或查看续读帮助: "+axCatalogInspectFmt, "job.resume"))
+		return wrap(fmt.Sprintf("请先调用 jobs(node=原执行节点) 核对有效任务/会话 ID；本机可省略 node。远端续读须使用原节点，或查看续读帮助: "+axCatalogInspectFmt, "job.resume"))
 	}
 	if strings.Contains(msg, "需要提供") || strings.Contains(msg, "不能为空") || strings.Contains(msg, "无效") {
 		return wrap("请按错误说明补齐必填参数，或查询帮助: " + axCatalogSearchEntry)
@@ -174,7 +197,7 @@ func AnnotateAXToolReplyError(tool string, raw json.RawMessage, rep *ToolReply) 
 	}
 	state, jobID, _, _, exitCode := parseStatusHeaderAX(*rep)
 	if state == "waiting_for_human" && jobID != "" && !strings.Contains(rep.Text, "waiting_for_human=true resume=") {
-		rep.Text = appendHeaderControlTail(rep.Text, fmt.Sprintf("[magterm.control] waiting_for_human=true resume=io(id=%q)", jobID))
+		rep.Text = appendHeaderControlTail(rep.Text, "[magterm.control] waiting_for_human=true resume="+axResumeIO(*rep, jobID, 0, false))
 		return
 	}
 	if tool != "exec" || exitCode == nil || *exitCode != 127 {
