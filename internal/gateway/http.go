@@ -494,6 +494,7 @@ func (s Server) Handler() http.Handler {
 	s.registerDesktop(mux)
 	s.registerHumanGate(mux)
 	s.registerCollabAdminRoutes(mux)
+	s.registerAXRoutes(mux)
 	s.registerMobileRemoteAdminRoutes(mux)
 	mountMobileCompanionRoutes(mux, s.Store, s.BaseURL)
 	mountShortJoinHTTPRoutes(mux, s.Store.Dir, "", "/m")

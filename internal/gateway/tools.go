@@ -249,6 +249,18 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			p = fresh
 		}
+		if handled, rep, err := axSelfDispatch(ctx, s, p, name, raw); handled {
+			return rep, err
+		}
+		// Reject mixed catalog operations before registration, ACK or reply side effects.
+		if name == "exec" {
+			var v ExecArgs
+			if json.Unmarshal(raw, &v) == nil && v.Capability == "catalog" {
+				if err := validateCatalogExec(v); err != nil {
+					return ToolReply{}, err
+				}
+			}
+		}
 		defer func() {
 			if retErr != nil || reply.IsError || p.Admin {
 				return
@@ -344,7 +356,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			recordCollabExecutionProgress(s, p, collabWorker, name, raw, reply)
 			completeCollabDoneIfRequested(s, p, &collabWorker, name, traceRaw, &reply)
-			applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply)
+			applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply, name == "exec" || name == "session" || name == "io")
 		}()
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 			return ToolReply{}, err
@@ -428,9 +440,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if name == "exec" {
 			var v ExecArgs
 			if json.Unmarshal(raw, &v) == nil && v.Capability == "catalog" {
-				if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Stdin != "" || v.StdinBase64 != "" || v.Cwd != "" || len(v.Env) > 0 || v.Workspace != "" || v.Background || v.Encoding != "" || v.Task != "" || v.Done != "" {
-					return ToolReply{}, engine.WithEffect(errors.New("catalog is a read-only query; use only operation and arguments"), engine.EffectNone)
-				}
 				var req catalogRequest
 				args, err := json.Marshal(v.Arguments)
 				if err != nil {

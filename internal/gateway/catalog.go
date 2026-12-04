@@ -93,16 +93,24 @@ func catalogParts(id, kind string, n int) ([]string, error) {
 	return out, nil
 }
 
+func validateCatalogExec(v ExecArgs) error {
+	if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Stdin != "" || v.StdinBase64 != "" || v.Cwd != "" || len(v.Env) > 0 || v.Workspace != "" || v.Background || v.Encoding != "" || v.Task != "" || v.Done != "" {
+		return engine.WithEffect(errors.New(`catalog is a read-only query; use operation and arguments. Register work separately: exec(capability="collab",operation="checkin",arguments={"role":"..."})`), engine.EffectNone)
+	}
+	return nil
+}
+
 var catalogHelp = []struct{ key, title, terms, example string }{
 	{"collab.done", "Finish a task / 交班", "done finish handoff 完工 交班", `exec(capability="collab",operation="done",arguments={"summary":"..."})`},
 	{"collab.withdraw", "Withdraw a queued message / 撤回消息", "withdraw recall 撤回 消息", `exec(capability="collab",operation="withdraw",arguments={"message_id":"MESSAGE_ID"})`},
 	{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(id="JOB_ID",cursor=NEXT_CURSOR)`},
 	{"collab.reply", "Reply to a message / 回复消息", "mail reply message 消息 回复 回信", `exec(capability="collab",operation="reply",arguments={"reply_to":"MESSAGE_ID","body":"..."})`},
 	{"collab.checkin", "Describe current task / 登记任务", "checkin onboarding 入职 工牌 登记", `exec(capability="collab",operation="checkin",arguments={"role":"..."})`},
+	{"collab.wake", "Request wake / 请求唤醒", "wake activate 唤醒 激活", `exec(capability="collab",operation="wake",arguments={"worker":"WORKER_ID","message_id":"MESSAGE_ID"}) — request only; not proof that the host resumed.`},
 	{"collab.wait", "Wait for a message / 等待消息", "wait listen standby 监听 等待 回信", `exec(capability="collab",operation="wait",arguments={},yield_ms=12000) — bounded; renew only if the host can receive independent tool results and you still want to listen.`},
 	{"collab.ack", "Acknowledge delivery / 确认收到", "ack receipt 确认 收到", `exec(capability="collab",operation="ack",arguments={"message_ids":["MESSAGE_ID"]}) — receipt only, not task acceptance.`},
 	{"collab.board", "See coworkers / 查看工牌", "board coworkers agents 工牌 同伴 在岗", `exec(capability="collab",operation="board",arguments={})`},
-	{"collab.send", "Send a message / 发消息", "send message 发信 发消息", `exec(capability="collab",operation="send",arguments={"to":"WORKER_ID","kind":"note","body":"..."})`},
+	{"collab.send", "Send a message / 发消息", "send message question task review note 发信 发消息 提问", `exec(capability="collab",operation="send",arguments={"to":"WORKER_ID","kind":"note","body":"..."}) — note: FYI; question/task/review: reply expected; ACK is receipt only.`},
 	{"collab.inbox", "Read pending messages / 领取消息", "mail inbox unread 信箱 未读 收信", `exec(capability="collab",operation="inbox",arguments={})`},
 }
 
@@ -582,6 +590,9 @@ func catalogDispatch(ctx context.Context, s *engine.Store, p engine.Principal, r
 		return ToolReply{}, errors.New("catalog supports search and inspect")
 	}
 	if err != nil {
+		if r.Action == "inspect" && errors.Is(err, engine.ErrNotFound) {
+			err = fmt.Errorf("%w\n[ax.help] Search again and use the exact returned result ID: %s", err, catalogEntryHint)
+		}
 		return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
 	}
 	// Keep the gateway identity/control status separate from JSON and guides.

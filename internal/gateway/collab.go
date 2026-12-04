@@ -309,7 +309,7 @@ func finalizeClaimedDelivery(ctx context.Context, s *engine.Store, workerID stri
 	s.FinalizeCollabClaims(claimed, workerID, ctx != nil && ctx.Err() != nil)
 }
 
-func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, allowPiggyback, includeRadar bool, replyBanner string, rep *ToolReply) {
+func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, allowPiggyback, includeRadar bool, replyBanner string, rep *ToolReply, executionReply ...bool) {
 	if s == nil || !allowPiggyback || worker.ID == "" || rep == nil || rep.IsError {
 		return
 	}
@@ -359,7 +359,16 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	for _, m := range claimed {
 		claimedIDs = append(claimedIDs, m.ID)
 	}
-	execEdgeHints, currentJobID := computeAXExecutionEdgeHints(s, worker, *rep)
+	var execEdgeHints []string
+	var currentJobID string
+	if len(executionReply) > 0 && executionReply[0] {
+		execEdgeHints, currentJobID = computeAXExecutionEdgeHints(s, worker, *rep)
+	}
+	if rep.Structured != nil && len(claimed) > 0 {
+		// The normal result remains unchanged; the mail envelope has its own
+		// structured field so a structured-only consumer can see the body.
+		rep.Structured["mail"] = claimed
+	}
 	hud := s.ComputeWorkerHUD(p, worker, claimedIDs, currentJobID)
 	hudStr := hud.Format()
 
