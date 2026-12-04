@@ -12,8 +12,7 @@ export async function verifyActivityStability(page, call, existingCard, existing
   };
 
   const original=await snapshot(existingCard), group=await snapshot(parentGroup(existingCard));
-  const result=existingCard.locator(".rt-payload"), resultNode=await snapshot(result);
-  const selected=await existingCard.locator(".rt-call-select").inputValue();
+  const result=existingCard.locator(".rt-invocation").filter({hasText:"exec ·"}).locator(".rt-payload").last(), resultNode=await snapshot(result);
   const resultText=await result.textContent();
   for(let i=0;i<3;i++){
     await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_NEW_"+i,yield_ms:2000});
@@ -22,12 +21,10 @@ export async function verifyActivityStability(page, call, existingCard, existing
   await assertSame(original,existingCard,"new independent commands replaced historical command DOM");
   await assertSame(group,parentGroup(existingCard),"new commands replaced the historical activity group");
   await assertSame(resultNode,result,"new commands replaced the selected response");
-  assert.equal(await existingCard.locator(".rt-call-select").inputValue(),selected);
   assert.equal(await result.textContent(),resultText);
   assert.ok(await existingCard.evaluate(n=>n.open));
   assert.ok(await parentGroup(existingCard).evaluate(n=>n.open));
 
-  await existingCard.getByRole("button",{name:"底层调用",exact:true}).click();
   const oldExec=existingCard.locator(".rt-invocation").filter({hasText:"exec ·"});
   if(!(await oldExec.evaluate(n=>n.open)))await oldExec.locator(":scope > summary").click();
   await oldExec.locator(".rt-payload").first().waitFor();
@@ -50,7 +47,7 @@ export async function verifyActivityStability(page, call, existingCard, existing
   const histGroup=parentGroup(history);
   if(!(await histGroup.evaluate(n=>n.open)))await histGroup.locator(":scope > summary").click();
   await history.locator(":scope > summary").click();
-  const output=history.locator(".rt-payload").first();
+  const output=history.locator(".rt-output .rt-payload").first();
   await output.filter({hasText:"180"}).waitFor();
   const outputNode=await snapshot(output);
   await output.evaluate(n=>{n.scrollTop=140;n.scrollIntoView({block:"center"});});

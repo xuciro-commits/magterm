@@ -179,8 +179,10 @@ try {
   await call("/tools/exec",{workspace:"eventfixture",command:"sleep 0.8; printf O04_REAL_WORKER",yield_ms:10,timeout_s:5});
   // 管理员页只有一套分组折叠的执行记录；按卡片标题与状态定位。
   const job=page.locator(".rt-command").filter({has:page.locator(".rt-command-title",{hasText:"O04_REAL_WORKER"})});
-  await job.waitFor({state:"attached"});
-  await job.locator(".rt-command-status").filter({hasText:"已完成"}).waitFor({state:"attached",timeout:8000});
+  // 调用返回前没有执行 ID，会与任务卡短暂并存；先等到已完成的卡，再要求最终只剩一张。
+  await job.filter({has:page.locator(".rt-command-status",{hasText:"已完成"})}).first().waitFor({state:"attached",timeout:8000});
+  for(let i=0;i<30&&await job.count()!==1;i++)await page.waitForTimeout(100);
+  assert.equal(await job.count(),1,"同一条命令不应同时显示任务卡与调用卡");
   await call("/tools/exec",{capability:"human",operation:"ask",arguments:{prompt:"O04 fixture",allow_input:true},yield_ms:10});
   const card=page.locator(".ask-card",{hasText:"O04 fixture"});
   await card.waitFor();
@@ -274,27 +276,24 @@ try {
   const activityGroup=activityCard.locator("xpath=ancestor::details[contains(@class,'rt-activity-group')]");
   if(!(await activityGroup.evaluate(n=>n.open)))await activityGroup.locator(":scope > summary").click();
   await activityCard.locator(":scope > summary").click();
-  await activityCard.getByRole("button",{name:"发送请求",exact:true}).click();
-  await activityCard.locator(".rt-payload").filter({hasText:"TRACE_SMOKE_OUT"}).waitFor();
+  // 一页看完：单次调用直接内联发送请求与返回结果，没有标签按钮。
+  await activityCard.locator(".rt-call-inline .rt-payload").filter({hasText:"TRACE_SMOKE_OUT"}).first().waitFor();
   const activityIO=await call("/tools/io",{id:activityID,cursor:0,yield_ms:3000});
   assert.match(activityIO.text,/id=/);
-  await activityCard.getByRole("button",{name:"底层调用",exact:true}).click();
-  await activityCard.locator(".rt-invocation").filter({hasText:"io ·"}).waitFor();
+  try{await activityCard.locator(".rt-invocation").filter({hasText:"io ·"}).waitFor();}
+  catch(e){throw new Error("io 调用未出现; 页面错误="+JSON.stringify(errors)+"; 卡片="+await activityCard.evaluate(n=>n.outerHTML.slice(0,2500)).catch(x=>String(x)),{cause:e});}
   assert.equal(await activityCard.count(),1,"one handle must have exactly one execution card");
-  assert.equal(await activityCard.locator(".rt-invocation").count(),2);
+  assert.equal(await activityCard.locator(".rt-invocation").count(),2,"卡片内的调用: "+JSON.stringify(await activityCard.locator(".rt-invocation > summary, .rt-call-inline").allTextContents()));
   const execCall=activityCard.locator(".rt-invocation").filter({hasText:"exec ·"});
-  await execCall.locator(":scope > summary").click();
+  if(!(await execCall.evaluate(n=>n.open)))await execCall.locator(":scope > summary").click();
   await execCall.locator(".rt-payload").filter({hasText:"TRACE_SMOKE_OUT"}).first().waitFor();
   await execCall.locator(".rt-meta").filter({hasText:"本地等待"}).waitFor();
   await activityCard.locator(".rt-command-status").filter({hasText:"已完成"}).waitFor({timeout:8000});
   assert.ok(await activityCard.evaluate(n=>n.open),"completion collapsed the command");
-  await activityCard.getByRole("button",{name:"终端输出",exact:true}).click();
-  await activityCard.locator(".rt-payload").filter({hasText:"TRACE_SMOKE_ERR"}).waitFor();
-  const payload=await activityCard.locator(".rt-payload").allTextContents();
+  await activityCard.locator(".rt-output .rt-payload").filter({hasText:"TRACE_SMOKE_ERR"}).waitFor();
+  const payload=await activityCard.locator(".rt-output .rt-payload").allTextContents();
   assert.deepEqual(payload,["TRACE_SMOKE_OUT","TRACE_SMOKE_ERR"]);
-  await activityCard.getByRole("button",{name:"返回结果",exact:true}).click();
-  await activityCard.locator(".rt-call-select").selectOption({label:await activityCard.locator(".rt-call-select option").last().textContent()});
-  await activityCard.locator(".rt-payload").filter({hasText:activityID}).waitFor();
+  await execCall.locator(".rt-payload").filter({hasText:activityID}).first().waitFor();
   console.log("✔ Execution timeline real browser: one Job card, exec/io trace, request/response, separate stdout/stderr, completed state");
   await verifyActivityStability(page,call,activityCard,activityID);
 
@@ -336,18 +335,23 @@ try {
   await agentTool("smoke_tab_2", "exec", { command: "printf SMOKE_TAB_2" });
 
   // Desktop: switch to 待办与运行 -> verify 2 workers rendered -> click 捎句话 -> send owner mail
-  await page.locator("#activity-nav").click();
-  await page.locator('#jobs:not([hidden])').waitFor();
+  // 协同看板在「AI 对话」面板里，不在「命令与终端」页。
+  await page.locator('.nav[data-panel="collab"]').click();
   await page.locator('#collab-board-card:not([hidden])').waitFor();
-  const wChip1 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#1 · 前端联调" });
-  await wChip1.waitFor();
+  const wChip1 = page.locator(".collab-worker-chip", { hasText: "remote-mcp #1" });
+  try{await wChip1.waitFor();}
+  catch(e){
+    const texts=await page.locator(".collab-worker-chip").allTextContents();
+    const board=await (await fetch(base+"/api/v1/collab/board?include_idle=1&limit=16",{headers:{Authorization:"Bearer "+admin}})).json();
+    throw new Error("工牌未出现; 页面工牌="+JSON.stringify(texts)+"; 接口工牌="+JSON.stringify((board.workers||[]).map(w=>({id:w.id,actor:w.actor,actor_label:w.actor_label,slot:w.slot,role:w.role,summary:w.summary,state:w.state}))),{cause:e});
+  }
   // Exercise the actual cascade in both themes: online must not be painted gray.
   for(const theme of ["light","dark"]){
     await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
     // Resolve the connected node inside the same JS turn as the computed
     // style read. A board refresh may replace a Playwright element handle.
     const colors=await page.evaluate(()=>{
-      const chip=[...document.querySelectorAll(".collab-worker-chip")].find(n=>n.textContent.includes("remote-mcp#1 · 前端联调"));
+      const chip=[...document.querySelectorAll(".collab-worker-chip")].find(n=>n.textContent.includes("remote-mcp #1"));
       const e=chip?.querySelector(".collab-connection-dot");
       if(!e?.isConnected)throw Error("live worker connection indicator missing");
       const previous=e.dataset.connection;
@@ -358,16 +362,23 @@ try {
       e.dataset.connection="offline";
       const offline=getComputedStyle(e).backgroundColor;
       e.dataset.connection=previous;
-      return {online,offline,expected,original,previous};
+      // 离线点用底色盖住头像并保留一圈底色描边（样式见 .collab-avatar .collab-connection-dot[data-connection=offline]）。
+      const probe=document.createElement("span");
+      probe.style.background="var(--bg)";
+      e.parentNode.append(probe);
+      const ringBg=getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return {online,offline,expected,original,previous,ringBg};
     });
     const hex=colors.expected.slice(1);
     assert.equal(colors.online,"rgb("+[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)).join(", ")+")");
-    assert.equal(colors.offline,"rgba(0, 0, 0, 0)");
+    assert.equal(colors.offline,colors.ringBg);
+    assert.notEqual(colors.offline,colors.online);
     if(colors.previous!=="online")assert.notEqual(colors.original,colors.online);
   }
   await page.evaluate(()=>delete document.documentElement.dataset.theme);
 
-  await page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" }).waitFor();
+  await page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" }).waitFor();
   // Explicit owner binding, isolated from conversation identity and mail.
   await page.locator("#collab-continuity summary").click();
   await page.locator("#collab-continuity-predecessor").selectOption("remote-mcp#1");
@@ -386,6 +397,9 @@ try {
   const memo=await agentTool("smoke_tab_1","exec",{capability:"memo",operation:"add",request_id:"smoke-runner-memo",arguments:{title:"Runner 调度真实案例",kind:"ops",body:"在线忙碌不是离线",when_hint:"本波收口后"}});
   const memoID=memo.text.match(/"id":"(mm_[a-f0-9]+)"/)?.[1];
   assert.ok(memoID,memo.text);
+  // 随身备忘在「命令与终端」面板里；做完备忘再切回「AI 对话」继续捎话。
+  await page.locator('#activity-nav').click();
+  await page.locator('#jobs:not([hidden])').waitFor();
   await page.locator("#memo-card summary").first().click();
   const memoCard=page.locator('#memo-panel [data-memo-id="'+memoID+'"]');
   await memoCard.waitFor();
@@ -413,9 +427,11 @@ try {
   await page.locator("#memo-card summary").first().click();
   await mobPage.locator("#memo-card summary").first().click();
   console.log("✔ Memo actual browser: MCP capture, desktop/mobile shared store, edit and close");
-  await wChip1.getByRole("button", { name: "捎句话" }).click();
-  await page.locator("#collab-send-body").fill("来自电脑面板的顺风口信");
-  await page.locator("#collab-send-submit").click();
+  await page.locator('.nav[data-panel="collab"]').click();
+  await page.locator('#collab-board-card:not([hidden])').waitFor();
+  // 卡内常驻输入框：目标固定为这张工牌，填写后点同一张卡里的「捎句话」提交。
+  await wChip1.locator(".collab-composer input").fill("来自电脑面板的顺风口信");
+  await wChip1.getByRole("button", { name: "捎句话", exact: true }).click();
   await page.locator(".collab-msg-row", { hasText: "来自电脑面板的顺风口信" }).waitFor();
   const ownerBadge=page.locator(".collab-msg-row",{hasText:"来自电脑面板的顺风口信"}).locator(".collab-owner-badge");
   assert.equal(await ownerBadge.textContent(),"主人");
@@ -456,16 +472,28 @@ try {
   const pending=await agentTool("smoke_tab_1","jobs",{});
   assert.match(pending.text,/owner_unacked=2/);
   await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"ack",arguments:{message_ids:[ids[1]]}});
+  // 已确认、已回复的口信收进折叠的「已处理的回执」区，先等它出现并展开。
+  const openReceipts=async()=>{
+    const fold=page.locator(".collab-receipts").first();
+    await fold.waitFor({state:"attached",timeout:5000});
+    if(!(await fold.evaluate(n=>n.open)))await fold.locator(":scope > summary").click();
+  };
+  await openReceipts();
   await page.locator(".collab-msg-row",{hasText:"已确认"}).first().waitFor({timeout:5000});
 
   // Agent Tab 1 piggybacks reply_to + reply_body -> original transitions to 已回复 ↩ and owner reply appears!
   await agentTool("smoke_tab_1", "exec", { command: "printf REPLIED_OK", reply_to: msgIdMatch[1], reply_body: "收到主人口信，前端联调已完成" });
+  await openReceipts();
   await page.locator(".collab-msg-row", { hasText: "已回复 ↩" }).first().waitFor({ timeout: 5000 });
   await page.locator(".collab-msg-row", { hasText: "收到主人口信，前端联调已完成" }).waitFor({ timeout: 5000 });
 
   // A selected-recipient send uses exactly two IDs, never wildcard fallback.
-  await page.locator("#collab-send-multi").click();
-  await page.locator("#collab-send-target").selectOption(["remote-mcp#1","remote-mcp#2"]);
+  // 顶部表单用 @ 选择会话：输入 @ 弹出列表，逐个点选，选中的会话显示为标签。
+  for(const label of ["remote-mcp #1","remote-mcp #2"]){
+    await page.locator("#collab-send-body").fill("@");
+    await page.locator("#collab-mention .collab-mention-item",{hasText:label}).first().click();
+  }
+  assert.equal(await page.locator("#collab-to-chips .collab-mention-chip").count(),2);
   await page.locator("#collab-send-body").fill("桌面定向多人测试");
   await page.locator("#collab-send-submit").click();
   await page.waitForFunction(()=>document.querySelectorAll(".collab-msg-row").length>0&&[...document.querySelectorAll(".collab-msg-row")].filter(e=>e.textContent.includes("桌面定向多人测试")).length===2);
@@ -480,7 +508,6 @@ try {
     assert.match(r.text,/桌面定向多人测试/);
     assert.match(r.text,/手机定向多人测试/);
   }
-  await page.locator("#collab-send-multi").click();
   await mobPage.locator("#collab-multi").click();
 
   // Owner receipt is distinct from business reply; both consoles see the same queue.
@@ -509,7 +536,7 @@ try {
   console.log("✔ Owner inbox actual browser: explicit read, pending reply, paired mobile quote reply");
 
   // Dismiss abandoned worker badge remote-mcp#2 via × button
-  const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" });
+  const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" });
   await wChip2.locator(".collab-dismiss-btn").click();
   await wChip2.waitFor({ state: "detached" });
 

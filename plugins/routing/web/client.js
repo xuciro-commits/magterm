@@ -380,7 +380,7 @@ magterm.plugin("routing", ctx => {
       const items=[];
       for(const r of c.calls){
         const k="call:"+key(r),signature=JSON.stringify(r),old=prior.get(k);
-        if(old?._signature===signature){items.push(old);continue;}
+        if(old?._signature===signature&&old.classList.contains("rt-call-inline")===(c.calls.length===1)){items.push(old);continue;}
         let item;
         if(c.calls.length===1){
           item=el("div","rt-call-inline");
