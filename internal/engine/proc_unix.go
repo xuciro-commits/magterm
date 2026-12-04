@@ -8,26 +8,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
 	"magterm/internal/ptycore"
 )
-
-type localPTY interface {
-	io.ReadWriteCloser
-	Resize(cols, rows uint16) error
-	PID() int
-	Wait() (*int, string, error)
-	Signal(sigUpper string, persistent bool) error
-}
 
 type unixLocalPTY struct {
 	master *os.File
@@ -67,7 +57,7 @@ func (u *unixLocalPTY) Wait() (*int, string, error) {
 	return nil, "", wErr
 }
 func (u *unixLocalPTY) Signal(sigUpper string, persistent bool) error {
-	sig, ok := parseSignal(sigUpper)
+	sig, ok := ptycore.ParseSignal(sigUpper)
 	if !ok {
 		return fmt.Errorf("不支持的信号：%s", sigUpper)
 	}
@@ -164,39 +154,22 @@ func setSSHPTYSysProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 }
 
-func killProcessGroup(pid int) {
-	if pid > 0 {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}
-}
-
 func terminateProcessGroupTerm(pid int) {
 	if pid > 0 {
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
 	}
 }
 
-func signalProcessGroup(pid int, sigUpper string) error {
-	sig, ok := parseSignal(sigUpper)
-	if !ok {
-		return fmt.Errorf("不支持的信号：%s", sigUpper)
-	}
-	if pid > 0 {
-		_ = syscall.Kill(-pid, sig)
-	}
-	return nil
-}
-
 func normalizeSignalName(name string) (string, bool) {
-	sig, ok := parseSignal(name)
+	sig, ok := ptycore.ParseSignal(name)
 	if !ok {
 		return "", false
 	}
-	return signalName(sig), true
+	return ptycore.SignalName(sig), true
 }
 
 func signalNameFromExitOffset(offset int) string {
-	return signalName(syscall.Signal(offset))
+	return ptycore.SignalName(syscall.Signal(offset))
 }
 
 func waitStatusSignal(ps *os.ProcessState) (*int, string, bool) {
@@ -204,18 +177,11 @@ func waitStatusSignal(ps *os.ProcessState) (*int, string, bool) {
 		return nil, "", false
 	}
 	if wst, ok := ps.Sys().(syscall.WaitStatus); ok && wst.Signaled() {
-		sigStr := signalName(wst.Signal())
+		sigStr := ptycore.SignalName(wst.Signal())
 		c := 128 + int(wst.Signal())
 		return &c, sigStr, true
 	}
 	return nil, "", false
-}
-
-func buildLocalShellCommand(sh, command string, persistent bool) *exec.Cmd {
-	if persistent {
-		return exec.Command(sh, "-l")
-	}
-	return exec.Command(sh, "-lc", command)
 }
 
 func persistentPipePromptMarker(_ string) string {
@@ -269,48 +235,6 @@ func (s *Store) controlClientWithTimeout(id string, timeout time.Duration) (*htt
 		},
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}, nil
-}
-
-func signalName(sig syscall.Signal) string {
-	switch sig {
-	case syscall.SIGINT:
-		return "SIGINT"
-	case syscall.SIGTERM:
-		return "SIGTERM"
-	case syscall.SIGKILL:
-		return "SIGKILL"
-	case syscall.SIGHUP:
-		return "SIGHUP"
-	case syscall.SIGQUIT:
-		return "SIGQUIT"
-	case syscall.SIGTSTP:
-		return "SIGTSTP"
-	case syscall.SIGCONT:
-		return "SIGCONT"
-	default:
-		return fmt.Sprintf("SIG(%d)", int(sig))
-	}
-}
-
-func parseSignal(name string) (syscall.Signal, bool) {
-	switch strings.ToUpper(strings.TrimSpace(name)) {
-	case "INT", "SIGINT":
-		return syscall.SIGINT, true
-	case "TSTP", "SIGTSTP":
-		return syscall.SIGTSTP, true
-	case "CONT", "SIGCONT":
-		return syscall.SIGCONT, true
-	case "TERM", "SIGTERM":
-		return syscall.SIGTERM, true
-	case "KILL", "SIGKILL":
-		return syscall.SIGKILL, true
-	case "HUP", "SIGHUP":
-		return syscall.SIGHUP, true
-	case "QUIT", "SIGQUIT":
-		return syscall.SIGQUIT, true
-	default:
-		return 0, false
-	}
 }
 
 func preparePersistentShellRC(rcDir, shellPath string) (args []string, extraEnv map[string]string, err error) {
@@ -398,3 +322,6 @@ func startSSHPTY(cols, rows uint16, sshBin string, args []string, env []string, 
 	_ = ptySlave.Close()
 	return &unixLocalPTY{master: ptyMaster, cmd: cmd}, true, nil
 }
+
+func signalProcessGroup(pid int, sig string) error { return ptycore.SignalProcessGroup(pid, sig) }
+func killProcessGroup(pid int)                     { ptycore.KillProcessGroup(pid) }

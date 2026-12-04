@@ -45,7 +45,7 @@ func (u *unixPTY) Wait() (*int, string, error) {
 	_ = u.Close()
 	if u.cmd.ProcessState != nil {
 		if wst, ok := u.cmd.ProcessState.Sys().(syscall.WaitStatus); ok && wst.Signaled() {
-			sigStr := signalName(wst.Signal())
+			sigStr := SignalName(wst.Signal())
 			c := 128 + int(wst.Signal())
 			return &c, sigStr, wErr
 		}
@@ -56,7 +56,7 @@ func (u *unixPTY) Wait() (*int, string, error) {
 }
 
 func (u *unixPTY) Signal(sigUpper string, persistent bool) error {
-	sig, ok := parseSignal(sigUpper)
+	sig, ok := ParseSignal(sigUpper)
 	if !ok {
 		return fmt.Errorf("不支持的信号：%s", sigUpper)
 	}
@@ -131,7 +131,7 @@ func SetPgidAttr(cmd *exec.Cmd) {
 }
 
 func SignalProcessGroup(pid int, sigUpper string) error {
-	sig, ok := parseSignal(sigUpper)
+	sig, ok := ParseSignal(sigUpper)
 	if !ok {
 		return fmt.Errorf("不支持的信号：%s", sigUpper)
 	}
@@ -147,7 +147,7 @@ func KillProcessGroup(pid int) {
 	}
 }
 
-func signalName(sig syscall.Signal) string {
+func SignalName(sig syscall.Signal) string {
 	switch sig {
 	case syscall.SIGINT:
 		return "SIGINT"
@@ -168,7 +168,7 @@ func signalName(sig syscall.Signal) string {
 	}
 }
 
-func parseSignal(name string) (syscall.Signal, bool) {
+func ParseSignal(name string) (syscall.Signal, bool) {
 	switch strings.ToUpper(strings.TrimSpace(name)) {
 	case "INT", "SIGINT":
 		return syscall.SIGINT, true

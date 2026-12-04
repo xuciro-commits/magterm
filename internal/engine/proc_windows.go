@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -17,204 +16,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"magterm/internal/ptycore"
 )
-
-type localPTY interface {
-	io.ReadWriteCloser
-	Resize(cols, rows uint16) error
-	PID() int
-	Wait() (*int, string, error)
-	Signal(sigUpper string, persistent bool) error
-}
-
-const procThreadAttributePseudoConsole = 0x00020016
-
-var procUpdateProcThreadAttr = windows.NewLazySystemDLL("kernel32.dll").NewProc("UpdateProcThreadAttribute")
-
-func bindPseudoConsoleAttr(attrList *windows.ProcThreadAttributeListContainer, hpc windows.Handle) error {
-	r1, _, e1 := procUpdateProcThreadAttr.Call(
-		uintptr(unsafe.Pointer(attrList.List())),
-		0,
-		procThreadAttributePseudoConsole,
-		uintptr(hpc),
-		unsafe.Sizeof(hpc),
-		0,
-		0,
-	)
-	if r1 == 0 {
-		return e1
-	}
-	return nil
-}
-
-type winConPTY struct {
-	mu       sync.Mutex
-	hpc      windows.Handle
-	inWrite  *os.File
-	outRead  *os.File
-	procH    windows.Handle
-	threadH  windows.Handle
-	jobH     windows.Handle
-	pid      int
-	closed   bool
-	attrList *windows.ProcThreadAttributeListContainer
-}
-
-func (w *winConPTY) Read(p []byte) (int, error)  { return w.outRead.Read(p) }
-func (w *winConPTY) Write(p []byte) (int, error) { return w.inWrite.Write(p) }
-func (w *winConPTY) PID() int                    { return w.pid }
-
-func (w *winConPTY) Resize(cols, rows uint16) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || w.hpc == 0 {
-		return nil
-	}
-	return windows.ResizePseudoConsole(w.hpc, windows.Coord{X: int16(cols), Y: int16(rows)})
-}
-
-func (w *winConPTY) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return nil
-	}
-	w.closed = true
-	if w.hpc != 0 {
-		windows.ClosePseudoConsole(w.hpc)
-		w.hpc = 0
-	}
-	if w.inWrite != nil {
-		_ = w.inWrite.Close()
-	}
-	if w.outRead != nil {
-		_ = w.outRead.Close()
-	}
-	if w.attrList != nil {
-		w.attrList.Delete()
-		w.attrList = nil
-	}
-	if w.threadH != 0 {
-		_ = windows.CloseHandle(w.threadH)
-		w.threadH = 0
-	}
-	if w.procH != 0 {
-		_ = windows.CloseHandle(w.procH)
-		w.procH = 0
-	}
-	if w.jobH != 0 {
-		_ = windows.CloseHandle(w.jobH)
-		w.jobH = 0
-	}
-	return nil
-}
-
-func (w *winConPTY) Wait() (*int, string, error) {
-	if w.procH == 0 {
-		return nil, "", errors.New("process not started")
-	}
-	_, wErr := windows.WaitForSingleObject(w.procH, windows.INFINITE)
-	var ec uint32
-	var codePtr *int
-	if windows.GetExitCodeProcess(w.procH, &ec) == nil {
-		c := int(ec)
-		codePtr = &c
-	}
-	w.mu.Lock()
-	if w.hpc != 0 {
-		// Closing HPCON flushes remaining VT bytes and signals EOF on outRead.
-		windows.ClosePseudoConsole(w.hpc)
-		w.hpc = 0
-	}
-	w.mu.Unlock()
-	if wErr != nil {
-		return codePtr, "", wErr
-	}
-	if codePtr != nil && *codePtr != 0 {
-		return codePtr, "", fmt.Errorf("exit status %d", *codePtr)
-	}
-	return codePtr, "", nil
-}
-
-func (w *winConPTY) Signal(sigUpper string, _ bool) error {
-	canon, ok := normalizeSignalName(sigUpper)
-	if !ok {
-		return fmt.Errorf("不支持的信号：%s", sigUpper)
-	}
-	switch canon {
-	case "SIGINT":
-		_, _ = w.inWrite.Write([]byte{0x03})
-		return nil
-	case "SIGTSTP":
-		_, _ = w.inWrite.Write([]byte{0x1a})
-		return nil
-	case "SIGCONT":
-		return nil
-	default:
-		w.mu.Lock()
-		jh := w.jobH
-		ph := w.procH
-		w.mu.Unlock()
-		if jh != 0 {
-			_ = windows.TerminateJobObject(jh, 1)
-		} else if ph != 0 {
-			_ = windows.TerminateProcess(ph, 1)
-		}
-		return nil
-	}
-}
-
-func createKillOnCloseJob() windows.Handle {
-	jh, err := windows.CreateJobObject(nil, nil)
-	if err != nil || jh == 0 {
-		return 0
-	}
-	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	_, _ = windows.SetInformationJobObject(
-		jh,
-		windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)),
-		uint32(unsafe.Sizeof(info)),
-	)
-	return jh
-}
-
-func encodeWindowsEnvBlock(env []string) (*uint16, []uint16) {
-	var buf []uint16
-	for _, entry := range env {
-		if entry == "" {
-			continue
-		}
-		buf = append(buf, utf16.Encode([]rune(entry))...)
-		buf = append(buf, 0)
-	}
-	buf = append(buf, 0)
-	if len(buf) == 1 {
-		buf = append(buf, 0)
-	}
-	return &buf[0], buf
-}
-
-func buildWinCommandLine(argv []string) string {
-	parts := make([]string, len(argv))
-	for i, a := range argv {
-		parts[i] = syscall.EscapeArg(a)
-	}
-	return strings.Join(parts, " ")
-}
-
-func isPowerShellExe(sh string) bool {
-	base := strings.ToLower(filepath.Base(sh))
-	return strings.HasPrefix(base, "pwsh") || strings.HasPrefix(base, "powershell")
-}
 
 func startLocalPTY(s *Store, id string, j Job, envBase []string, localCmd string, beforeStart func() (bool, error)) (localPTY, bool, error) {
 	cols, rows := j.Spec.Cols, j.Spec.Rows
@@ -263,7 +72,7 @@ func startLocalPTY(s *Store, id string, j Job, envBase []string, localCmd string
 	var argv []string
 	if j.Persistent {
 		sh := UserShell()
-		if isPowerShellExe(sh) {
+		if ptycore.IsPowerShellExe(sh) {
 			initPS := psUTF8Init + `; function global:prompt { $ec = if ($?) { 0 } else { 1 }; "$([char]27)]133;D;$ec;$($executionContext.SessionState.Path.CurrentLocation.Path)$([char]7)PS $($executionContext.SessionState.Path.CurrentLocation)> " }`
 			argv = []string{sh, "-NoLogo", "-NoExit", "-Command", initPS}
 		} else {
@@ -271,7 +80,7 @@ func startLocalPTY(s *Store, id string, j Job, envBase []string, localCmd string
 		}
 	} else if j.Spec.Command != "" {
 		sh := UserShell()
-		if isPowerShellExe(sh) {
+		if ptycore.IsPowerShellExe(sh) {
 			argv = []string{sh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", psUTF8Init + "\n" + localCmd}
 		} else {
 			argv = []string{sh, "/d", "/s", "/c", localCmd}
@@ -290,7 +99,7 @@ func startLocalPTY(s *Store, id string, j Job, envBase []string, localCmd string
 		cleanupFail(nil)
 		return nil, false, err
 	}
-	if err := bindPseudoConsoleAttr(attrList, hpc); err != nil {
+	if err := ptycore.BindPseudoConsoleAttr(attrList, hpc); err != nil {
 		cleanupFail(attrList)
 		return nil, false, fmt.Errorf("绑定 ConPTY 属性失败：%w", err)
 	}
@@ -302,8 +111,8 @@ func startLocalPTY(s *Store, id string, j Job, envBase []string, localCmd string
 	}
 
 	envBase = mergeEnv(envBase, map[string]string{"TERM": "xterm-256color", "COLORTERM": "truecolor"})
-	envPtr, envKeep := encodeWindowsEnvBlock(envBase)
-	cmdLinePtr, err := windows.UTF16PtrFromString(buildWinCommandLine(argv))
+	envPtr, envKeep := ptycore.EncodeWindowsEnvBlock(envBase)
+	cmdLinePtr, err := windows.UTF16PtrFromString(ptycore.BuildWinCommandLine(argv))
 	if err != nil {
 		cleanupFail(attrList)
 		return nil, true, err
@@ -326,21 +135,12 @@ func startLocalPTY(s *Store, id string, j Job, envBase []string, localCmd string
 	}
 	_ = envKeep
 
-	jobH := createKillOnCloseJob()
+	jobH := ptycore.CreateKillOnCloseJob()
 	if jobH != 0 {
 		_ = windows.AssignProcessToJobObject(jobH, pi.Process)
 	}
 
-	return &winConPTY{
-		hpc:      hpc,
-		inWrite:  inFile,
-		outRead:  outFile,
-		procH:    pi.Process,
-		threadH:  pi.Thread,
-		jobH:     jobH,
-		pid:      int(pi.ProcessId),
-		attrList: attrList,
-	}, true, nil
+	return ptycore.NewConPTY(hpc, inFile, outFile, pi, jobH, attrList), true, nil
 }
 
 func setDetachedSysProcAttr(cmd *exec.Cmd) {
@@ -454,22 +254,8 @@ func waitStatusSignal(_ *os.ProcessState) (*int, string, bool) {
 	return nil, "", false
 }
 
-func buildLocalShellCommand(sh, command string, persistent bool) *exec.Cmd {
-	if isPowerShellExe(sh) {
-		if persistent {
-			return exec.Command(sh, "-NoLogo", "-NoProfile", "-NoExit", "-Command", "-")
-		}
-		utf8Cmd := "[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=[System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE=0\n" + command
-		return exec.Command(sh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", utf8Cmd)
-	}
-	if persistent {
-		return exec.Command(sh, "/q")
-	}
-	return exec.Command(sh, "/d", "/s", "/c", command)
-}
-
 func persistentPipePromptMarker(sh string) string {
-	if isPowerShellExe(sh) {
+	if ptycore.IsPowerShellExe(sh) {
 		return "$__ec = if ($?) { 0 } else { 1 }; [Console]::Write(\"$([char]27)]133;D;$__ec;$($executionContext.SessionState.Path.CurrentLocation.Path)$([char]7)\")\n"
 	}
 	return "echo \x1b]133;D;%ERRORLEVEL%;%CD%\x07\r\n"
@@ -606,7 +392,7 @@ func startSSHPTY(cols, rows uint16, sshBin string, args []string, env []string, 
 		cleanupFail(nil)
 		return nil, false, err
 	}
-	if err := bindPseudoConsoleAttr(attrList, hpc); err != nil {
+	if err := ptycore.BindPseudoConsoleAttr(attrList, hpc); err != nil {
 		cleanupFail(attrList)
 		return nil, false, err
 	}
@@ -618,8 +404,8 @@ func startSSHPTY(cols, rows uint16, sshBin string, args []string, env []string, 
 	}
 
 	argv := append([]string{sshBin}, args...)
-	envPtr, envKeep := encodeWindowsEnvBlock(env)
-	cmdLinePtr, err := windows.UTF16PtrFromString(buildWinCommandLine(argv))
+	envPtr, envKeep := ptycore.EncodeWindowsEnvBlock(env)
+	cmdLinePtr, err := windows.UTF16PtrFromString(ptycore.BuildWinCommandLine(argv))
 	if err != nil {
 		cleanupFail(attrList)
 		return nil, true, err
@@ -636,18 +422,9 @@ func startSSHPTY(cols, rows uint16, sshBin string, args []string, env []string, 
 		return nil, true, err
 	}
 	_ = envKeep
-	jobH := createKillOnCloseJob()
+	jobH := ptycore.CreateKillOnCloseJob()
 	if jobH != 0 {
 		_ = windows.AssignProcessToJobObject(jobH, pi.Process)
 	}
-	return &winConPTY{
-		hpc:      hpc,
-		inWrite:  inFile,
-		outRead:  outFile,
-		procH:    pi.Process,
-		threadH:  pi.Thread,
-		jobH:     jobH,
-		pid:      int(pi.ProcessId),
-		attrList: attrList,
-	}, true, nil
+	return ptycore.NewConPTY(hpc, inFile, outFile, pi, jobH, attrList), true, nil
 }

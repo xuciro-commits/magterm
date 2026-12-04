@@ -21,7 +21,7 @@ const procThreadAttributePseudoConsole = 0x00020016
 
 var procUpdateProcThreadAttr = windows.NewLazySystemDLL("kernel32.dll").NewProc("UpdateProcThreadAttribute")
 
-func bindPseudoConsoleAttr(attrList *windows.ProcThreadAttributeListContainer, hpc windows.Handle) error {
+func BindPseudoConsoleAttr(attrList *windows.ProcThreadAttributeListContainer, hpc windows.Handle) error {
 	r1, _, e1 := procUpdateProcThreadAttr.Call(
 		uintptr(unsafe.Pointer(attrList.List())),
 		0,
@@ -48,6 +48,11 @@ type winConPTY struct {
 	pid      int
 	closed   bool
 	attrList *windows.ProcThreadAttributeListContainer
+}
+
+// NewConPTY takes ownership of the console, pipes and process handles.
+func NewConPTY(hpc windows.Handle, inFile, outFile *os.File, pi windows.ProcessInformation, jobH windows.Handle, attrList *windows.ProcThreadAttributeListContainer) LocalPTY {
+	return &winConPTY{hpc: hpc, inWrite: inFile, outRead: outFile, procH: pi.Process, threadH: pi.Thread, jobH: jobH, pid: int(pi.ProcessId), attrList: attrList}
 }
 
 func (w *winConPTY) Read(p []byte) (int, error)  { return w.outRead.Read(p) }
@@ -151,7 +156,7 @@ func (w *winConPTY) Signal(sigUpper string, _ bool) error {
 	}
 }
 
-func createKillOnCloseJob() windows.Handle {
+func CreateKillOnCloseJob() windows.Handle {
 	jh, err := windows.CreateJobObject(nil, nil)
 	if err != nil || jh == 0 {
 		return 0
@@ -167,7 +172,7 @@ func createKillOnCloseJob() windows.Handle {
 	return jh
 }
 
-func encodeWindowsEnvBlock(env []string) (*uint16, []uint16) {
+func EncodeWindowsEnvBlock(env []string) (*uint16, []uint16) {
 	var buf []uint16
 	for _, entry := range env {
 		if entry == "" {
@@ -183,7 +188,7 @@ func encodeWindowsEnvBlock(env []string) (*uint16, []uint16) {
 	return &buf[0], buf
 }
 
-func buildWinCommandLine(argv []string) string {
+func BuildWinCommandLine(argv []string) string {
 	parts := make([]string, len(argv))
 	for i, a := range argv {
 		parts[i] = syscall.EscapeArg(a)
@@ -191,7 +196,7 @@ func buildWinCommandLine(argv []string) string {
 	return strings.Join(parts, " ")
 }
 
-func isPowerShellExe(sh string) bool {
+func IsPowerShellExe(sh string) bool {
 	base := strings.ToLower(filepath.Base(sh))
 	return strings.HasPrefix(base, "pwsh") || strings.HasPrefix(base, "powershell")
 }
@@ -240,13 +245,13 @@ func StartLocalPTY(sp LaunchSpec) (LocalPTY, error) {
 	sh := UserShell()
 	var argv []string
 	if sp.Persistent {
-		if isPowerShellExe(sh) {
+		if IsPowerShellExe(sh) {
 			argv = []string{sh, "-NoLogo", "-NoExit", "-Command", psUTF8}
 		} else {
 			argv = []string{sh}
 		}
 	} else if sp.Command != "" {
-		if isPowerShellExe(sh) {
+		if IsPowerShellExe(sh) {
 			argv = []string{sh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", psUTF8 + "\n" + sp.Command}
 		} else {
 			argv = []string{sh, "/d", "/s", "/c", sp.Command}
@@ -260,14 +265,14 @@ func StartLocalPTY(sp LaunchSpec) (LocalPTY, error) {
 		cleanup(nil)
 		return nil, err
 	}
-	if err := bindPseudoConsoleAttr(attrList, hpc); err != nil {
+	if err := BindPseudoConsoleAttr(attrList, hpc); err != nil {
 		cleanup(attrList)
 		return nil, err
 	}
 
 	envBase := MergeEnv(sp.Env, map[string]string{"TERM": "xterm-256color", "COLORTERM": "truecolor"})
-	envPtr, envKeep := encodeWindowsEnvBlock(envBase)
-	cmdLinePtr, err := windows.UTF16PtrFromString(buildWinCommandLine(argv))
+	envPtr, envKeep := EncodeWindowsEnvBlock(envBase)
+	cmdLinePtr, err := windows.UTF16PtrFromString(BuildWinCommandLine(argv))
 	if err != nil {
 		cleanup(attrList)
 		return nil, err
@@ -288,24 +293,15 @@ func StartLocalPTY(sp LaunchSpec) (LocalPTY, error) {
 		return nil, err
 	}
 	_ = envKeep
-	jobH := createKillOnCloseJob()
+	jobH := CreateKillOnCloseJob()
 	if jobH != 0 {
 		_ = windows.AssignProcessToJobObject(jobH, pi.Process)
 	}
-	return &winConPTY{
-		hpc:      hpc,
-		inWrite:  inFile,
-		outRead:  outFile,
-		procH:    pi.Process,
-		threadH:  pi.Thread,
-		jobH:     jobH,
-		pid:      int(pi.ProcessId),
-		attrList: attrList,
-	}, nil
+	return NewConPTY(hpc, inFile, outFile, pi, jobH, attrList), nil
 }
 
 func BuildShellCommand(sh, command string, persistent bool) *exec.Cmd {
-	if isPowerShellExe(sh) {
+	if IsPowerShellExe(sh) {
 		if persistent {
 			return exec.Command(sh, "-NoLogo", "-NoProfile", "-NoExit", "-Command", "-")
 		}
