@@ -374,3 +374,59 @@ func TestCatalogBroadcastDiscovery(t *testing.T) {
 		t.Fatal(r.Text)
 	}
 }
+
+// Discovery is an independent read path: an exact name must not enumerate or
+// start an unrelated server, or mutate the conversation's mailbox.
+func TestCatalogOperationShortestPath(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "axprobe")
+	ctx := v2Context("axprobe")
+	d := Local(s, p)
+	srv, err := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "cold", Command: "/bin/sh", Args: []string{"-c", "sleep 30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetCapabilityBinding(engine.Admin, srv.ID, "local", true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetCapabilityGrant(engine.Admin, p.Name, srv.ID, "local", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range catalogHelp {
+		if h.key == "" || h.title == "" || helpItem(helpIndex()[h.key]).Call == "" {
+			t.Fatalf("incomplete operation %q", h.key)
+		}
+	}
+	rep := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "search", "query": "memo.add"})
+	page := decodeCatalogPage(t, rep)
+	if page.Scope != "exact" || len(page.Items) != 1 || page.Items[0].ID != "memo.add" || !strings.Contains(page.Items[0].Call, "operation=\"add\"") {
+		t.Fatal(page)
+	}
+	if len(s.CapabilityRuntime.Snapshot()) != 0 {
+		t.Fatal("exact lookup launched cold MCP")
+	}
+	var workers int
+	if err = s.DB.QueryRow("SELECT COUNT(*) FROM collab_workers WHERE actor=?", p.Name).Scan(&workers); err != nil || workers != 0 {
+		t.Fatalf("pure discovery registered work: %d %v", workers, err)
+	}
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "lookup"}})
+	var before, after int64
+	worker := p.Name + "#1"
+	if err = s.DB.QueryRow("SELECT call_seq FROM collab_workers WHERE id=?", worker).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	msg, _, err := s.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: worker, Kind: "question", Body: "UNREAD_LOOKUP_PROBE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep = reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "search", "query": "memo.add"})
+	if strings.Contains(rep.Text, "UNREAD_LOOKUP_PROBE") {
+		t.Fatal("lookup consumed mail")
+	}
+	if err = s.DB.QueryRow("SELECT call_seq FROM collab_workers WHERE id=?", worker).Scan(&after); err != nil || before != after {
+		t.Fatalf("lookup advanced worker %d to %d: %v", before, after, err)
+	}
+	if state := reliabilityState(t, s, msg.ID).State; state != "queued" {
+		t.Fatal(state)
+	}
+}

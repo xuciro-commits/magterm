@@ -273,14 +273,29 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return ToolReply{}, err
 			}
 		}
-		// Reject mixed catalog operations before registration, ACK or reply side effects.
-		if name == "exec" {
-			var v ExecArgs
-			if json.Unmarshal(raw, &v) == nil && v.Capability == "catalog" {
-				if err := validateCatalogExec(v); err != nil {
-					return ToolReply{}, err
-				}
+		catalogReq, isCatalog, catalogControl, err := catalogCallRequest(name, raw)
+		if err != nil {
+			return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+		}
+		if isCatalog && !catalogControl {
+			node := catalogReq.Node
+			if node == "" {
+				node = "local"
 			}
+			id := s.Routes.Begin(p.Name, node, name)
+			defer func() {
+				// Read-only AX evidence without creating a worker, claiming
+				// messages, or recording the discovery payload.
+				bindAXTrace(ctx, s, p, id, name, raw)
+				s.Routes.SetAXErrClass(id, axErrorClass(retErr, reply, name))
+				s.Routes.End(id, retErr != nil || reply.IsError)
+			}()
+			if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
+				return ToolReply{}, err
+			}
+			ctx, finish := RegisterInFlightDispatch(ctx, s)
+			defer finish()
+			return catalogDispatch(ctx, s, p, catalogReq)
 		}
 		defer func() {
 			if retErr != nil || reply.IsError || p.Admin {
@@ -418,15 +433,16 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		var finishInFlight func()
 		ctx, finishInFlight = RegisterInFlightDispatch(ctx, s)
 		defer finishInFlight()
+		if isCatalog {
+			return catalogDispatch(ctx, s, p, catalogReq)
+		}
+
 		if name == "nodes" {
 			var v NodesArgs
 			if len(raw) > 0 {
 				if err := json.Unmarshal(raw, &v); err != nil {
 					return ToolReply{}, err
 				}
-			}
-			if v.Action == "search" || v.Action == "inspect" {
-				return catalogDispatch(ctx, s, p, catalogRequest{Action: v.Action, Query: v.Query, Kind: v.Kind, Node: v.Node, ID: v.ID, Operation: v.Operation, Limit: v.Limit, Cursor: v.Cursor})
 			}
 			if v.Action == "protocol" {
 				return protocolReply(s, p), nil
@@ -489,27 +505,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			lines = append(lines, catalogSummary(s, p))
 			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text}, nil
 		}
-		if name == "exec" {
-			var v ExecArgs
-			if json.Unmarshal(raw, &v) == nil && v.Capability == "catalog" {
-				var req catalogRequest
-				args, err := json.Marshal(v.Arguments)
-				if err != nil {
-					return ToolReply{}, err
-				}
-				if err = json.Unmarshal(args, &req); err != nil {
-					return ToolReply{}, err
-				}
-				req.Action = v.Operation
-				if v.Node != "" {
-					if req.Node != "" && req.Node != v.Node {
-						return ToolReply{}, engine.ErrDenied
-					}
-					req.Node = v.Node
-				}
-				return catalogDispatch(ctx, s, p, req)
-			}
-		}
+
 		if strings.Contains(node, "/") {
 			return dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
 		}

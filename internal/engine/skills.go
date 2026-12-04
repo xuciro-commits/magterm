@@ -267,6 +267,45 @@ func PreviewSkill(in SkillImport) (SkillEntry, error) {
 	e, _, err := buildSkill("preview", in)
 	return e, err
 }
+
+// SkillCatalog is the discovery projection, not a second registry. SQLite
+// extracts only the three fields the model needs, from the existing manifest.
+type SkillCatalogEntry struct {
+	URI, Name, Description string
+}
+
+func (s *Store) SkillCatalog(p Principal, uri string) ([]SkillCatalogEntry, error) {
+	if !p.Admin {
+		if _, err := s.CurrentPrincipal(p); err != nil {
+			return nil, err
+		}
+	}
+	q := "SELECT json_extract(manifest,'$.uri'),json_extract(manifest,'$.frontmatter.name'),json_extract(manifest,'$.frontmatter.description') FROM skill_entries WHERE enabled=1"
+	var args []any
+	if !p.Admin {
+		q += " AND EXISTS(SELECT 1 FROM skill_grants g WHERE g.skill_id=skill_entries.id AND g.actor=?)"
+		args = append(args, p.Name)
+	}
+	if uri != "" {
+		q += " AND json_extract(manifest,'$.uri')=?"
+		args = append(args, uri)
+	}
+	rows, err := s.DB.Query(q+" ORDER BY id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SkillCatalogEntry
+	for rows.Next() {
+		var v SkillCatalogEntry
+		if err := rows.Scan(&v.URI, &v.Name, &v.Description); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
 	// Every non-admin lookup checks live identity; never rely on a session's
 	// old grant after revocation. Built-in guidance grants no execution rights.
