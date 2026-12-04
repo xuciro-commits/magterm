@@ -480,6 +480,9 @@ func (s *Store) ensureCollabTable() error {
 	if err := s.ensureCollabContinuityTable(); err != nil {
 		return err
 	}
+	if err := s.ensureMemoTable(); err != nil {
+		return err
+	}
 	return s.loadCollabWorkers()
 }
 
