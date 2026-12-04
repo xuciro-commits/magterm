@@ -251,6 +251,67 @@ type StreamSlice struct {
 	More       bool
 }
 
+// tailFrameCursor walks complete frames once and retains only the suffix
+// that can fit the requested payload budget (or one oversized final frame).
+// Adjacent empty frames are represented by their earliest offset. The wire
+// format, partial-frame visibility and tail selection are unchanged.
+func tailFrameCursor(f *os.File, total int64, maxPayload int) (int64, bool) {
+	type frameMeta struct {
+		off int64
+		len int64
+	}
+	var frames []frameMeta
+	var head int
+	var sum, pos int64
+	var hdr [frameHeaderLen]byte
+	// Dense tiny writes benefit from one bounded header read window; sparse
+	// frames use direct header reads rather than fetching unused payloads.
+	var window [4096]byte
+	var windowOff, windowEnd int64
+	prev := int64(-len(window))
+	for pos+frameHeaderLen <= total {
+		if pos >= windowOff && pos+frameHeaderLen <= windowEnd {
+			copy(hdr[:], window[pos-windowOff:pos-windowOff+frameHeaderLen])
+		} else if pos-prev < int64(len(window)) {
+			n, _ := f.ReadAt(window[:min(int64(len(window)), total-pos)], pos)
+			if n < frameHeaderLen {
+				break
+			}
+			windowOff, windowEnd = pos, pos+int64(n)
+			copy(hdr[:], window[:frameHeaderLen])
+		} else if _, err := f.ReadAt(hdr[:], pos); err != nil {
+			break
+		}
+		plen := int64(binary.BigEndian.Uint32(hdr[1:5]))
+		if hdr[0] < 1 || hdr[0] > 3 || plen > total-pos-frameHeaderLen {
+			break
+		}
+		if plen > int64(maxPayload) {
+			frames = frames[:0]
+			head, sum = 0, 0
+		}
+		if plen != 0 || head == len(frames) || frames[len(frames)-1].len != 0 {
+			// Reuse the consumed prefix before growing the suffix buffer.
+			if len(frames) == cap(frames) && head > 0 {
+				frames = frames[:copy(frames, frames[head:])]
+				head = 0
+			}
+			frames = append(frames, frameMeta{pos, plen})
+			sum += plen
+		}
+		for head+1 < len(frames) && sum > int64(maxPayload) {
+			sum -= frames[head].len
+			head++
+		}
+		prev = pos
+		pos += frameHeaderLen + plen
+	}
+	if head == len(frames) {
+		return 0, false
+	}
+	return frames[head].off, true
+}
+
 func readFramedFile(path string, cursor int64, maxPayload int, streamFilter string) (StreamSlice, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -273,38 +334,11 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 	}
 
 	if cursor < 0 {
-		type frameMeta struct {
-			off int64
-			len int
-		}
-		var frames []frameMeta
-		var pos int64
-		var hdr [frameHeaderLen]byte
-		for pos+frameHeaderLen <= total {
-			if _, e := f.ReadAt(hdr[:], pos); e != nil {
-				break
-			}
-			stype := hdr[0]
-			plen := int(binary.BigEndian.Uint32(hdr[1:5]))
-			if stype < 1 || stype > 3 || plen < 0 || pos+frameHeaderLen+int64(plen) > total {
-				break
-			}
-			frames = append(frames, frameMeta{off: pos, len: plen})
-			pos += frameHeaderLen + int64(plen)
-		}
-		if len(frames) == 0 {
+		var ok bool
+		cursor, ok = tailFrameCursor(f, total, maxPayload)
+		if !ok {
 			return StreamSlice{}, nil
 		}
-		acc := 0
-		startIdx := len(frames) - 1
-		for startIdx > 0 && acc+frames[startIdx].len <= maxPayload {
-			acc += frames[startIdx].len
-			startIdx--
-		}
-		if acc+frames[startIdx].len > maxPayload && startIdx < len(frames)-1 {
-			startIdx++
-		}
-		cursor = frames[startIdx].off
 	}
 
 	if cursor > total {
