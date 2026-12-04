@@ -1589,13 +1589,13 @@ func (s *Store) AcknowledgeCollabMessages(worker CollabWorker, ids []string) ([]
 
 func (s *Store) maintainCollabMessages(now int64) {
 	defer s.maintainCollabWakeLifecycle(now)
-	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at<=?`, now)
+	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE to_actor<>'owner' AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at<=?`, now)
 	_, _ = s.DB.Exec(`UPDATE collab_messages
 		SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
-		WHERE state='inflight' AND inflight_at > 0 AND inflight_at <= ?`,
+		WHERE to_actor<>'owner' AND state='inflight' AND inflight_at > 0 AND inflight_at <= ?`,
 		now-CollabInflightTimeout.Milliseconds())
 	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
- WHERE state='delivered' AND ack_required=1 AND transport_seen=0 AND delivered_at<=? AND expires_at>?`, now-CollabInflightTimeout.Milliseconds(), now)
+ WHERE to_actor<>'owner' AND state='delivered' AND ack_required=1 AND transport_seen=0 AND delivered_at<=? AND expires_at>?`, now-CollabInflightTimeout.Milliseconds(), now)
 }
 
 func (s *Store) RequeueExpiredInflightAt(nowMs int64) {
@@ -2078,12 +2078,19 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 			return CollabMessage{}, "", err
 		}
 	}
+	ownerAckReq := 0
+	ownerSeen := 0
+	if toActor == "owner" {
+		ownerAckReq = 1
+		ownerSeen = 1
+		msg.AckRequired = true
+	}
 	_, err = tx.Exec(`INSERT INTO collab_messages(
 		id, thread_id, reply_to_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, delivered_at, send_key, send_fingerprint, progress_epoch
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, delivered_at, ack_required, transport_seen, send_key, send_fingerprint, progress_epoch
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		msg.ID, msg.ThreadID, msg.ReplyToID, msg.Hop, msg.FromKind, msg.FromActor, msg.FromWorker, msg.FromRole,
-		msg.ToActor, msg.ToWorker, msg.ToCwd, msg.Kind, msg.Body, msg.CreatedAt, msg.ExpiresAt, msg.State, msg.DeliveredAt, sendKey, fingerprint, progressEpoch,
+		msg.ToActor, msg.ToWorker, msg.ToCwd, msg.Kind, msg.Body, msg.CreatedAt, msg.ExpiresAt, msg.State, msg.DeliveredAt, ownerAckReq, ownerSeen, sendKey, fingerprint, progressEpoch,
 	)
 	if err != nil {
 		return CollabMessage{}, "", err
