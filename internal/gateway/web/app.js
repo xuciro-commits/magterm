@@ -1,4 +1,5 @@
 import {createCollabBoard} from "./modules/collab-board.js";
+import {createJobCalls} from "./modules/job-calls.js";
 import {createMemoPanel} from "./modules/memo-panel.js";
 import {refreshCollabBadges} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
@@ -2109,6 +2110,7 @@ function stopJobSSE() {
 
 function applyStreamChunk(v) {
   const j = v.job;
+  jobCalls.show(j);
   const nodeBadge = activeNode !== "local" ? ("@" + activeNode + " · ") : "";
   $("detail-title").textContent = nodeBadge + commandLabel(j);
   const metaParts = ["id=" + j.id.slice(0, 12), "mode=" + (j.mode || "exec")];
@@ -2182,6 +2184,7 @@ async function openJob(id) {
  lastRPCView="";
   offset = 0;
   $("output").textContent = "";
+  jobCalls.clear();
   $("detail").hidden = false;
   renderJobs();
   const stamp=jobView.current();
@@ -2195,6 +2198,7 @@ async function openJob(id) {
 let lastRPCView="";
 function applyRPCResult(v){
  const j=v.job;
+ jobCalls.show(j);
  $("detail-title").textContent=commandLabel(j);
  $("detail-meta").textContent=["id="+j.id,"node="+j.node,"actor="+j.actor,"revision="+j.revision,(j.state==="failed"?"调用失败":stateLabel(j.state))].join(" · ");
  $("term-signal-bar").hidden=true;$("resize-pty-btn").hidden=true;$("term-input-form").hidden=true;$("stream-filter-tabs").hidden=true;
@@ -4570,6 +4574,7 @@ if ($("storage-prune-btn")) {
 
 /* ==================== COLLAB（实现见 modules/collab-board.js） ==================== */
 const collab=createCollabBoard({api,toast,showError,friendlyNodeName,getMe:()=>me,getToken:()=>token,getCurrentPanel:()=>currentPanel,getClientsCache:()=>clientsCache});
+const jobCalls=createJobCalls({api,root:$("job-calls"),getMe:()=>me});
 const memoPanel=createMemoPanel({root:$("memo-panel"),request:(...args)=>api(...args),notify:toast});
 
 const previousSession=savedToken();
