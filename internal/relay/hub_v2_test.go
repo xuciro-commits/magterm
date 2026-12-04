@@ -111,3 +111,37 @@ func TestPersistentGatewayV2DiscoveryStreamAndRevoke(t *testing.T) {
 		t.Fatal("expected onRevoke callback to fire")
 	}
 }
+
+// Revocation must not wake an observer with the old online snapshot (9d7e332).
+// Check the notification boundary synchronously rather than relying on timing.
+func TestRevokeNotificationAfterOnlineRemoval(t *testing.T) {
+	h := NewHub()
+	a := &liveAgent{info: AgentRegistration{NodeID: "node-a"}}
+	h.registerAgent("owner-a", a)
+	rev, notify := h.snapshotV2Rev()
+	h.markAgentRevoked("owner-a", "node-a")
+	select {
+	case <-notify:
+		t.Fatal("revocation notified before online removal")
+	default:
+	}
+	if got, _ := h.snapshotV2Rev(); got != rev {
+		t.Fatal("premature revision")
+	}
+	h.unregisterAgent("owner-a", "node-a", a)
+	select {
+	case <-notify:
+	default:
+		t.Fatal("online removal did not notify")
+	}
+	if got, _ := h.snapshotV2Rev(); got != rev+1 {
+		t.Fatal("revision not advanced exactly once", got, rev)
+	}
+	if len(h.listAgents("owner-a")) != 0 {
+		t.Fatal("revoked agent still listed")
+	}
+	h.unregisterAgent("owner-a", "node-a", a)
+	if got, _ := h.snapshotV2Rev(); got != rev+1 {
+		t.Fatal("duplicate removal advanced revision")
+	}
+}

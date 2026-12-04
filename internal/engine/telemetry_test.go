@@ -147,3 +147,37 @@ func TestNativeRSSMatchesSystem(t *testing.T) {
 	}
 	t.Logf("native RSS %.3f MiB; ps %.3f MiB", *v, mb)
 }
+
+// Exercise the actual probe pipeline, not just the parsed key/value result.
+// macOS awk used to compare idle percentage as a string (8043adb).
+func TestDarwinCPUProbeNumericIdle(t *testing.T) {
+	sh, e := exec.LookPath("sh")
+	if e != nil {
+		t.Skip("POSIX shell unavailable")
+	}
+	if _, e = exec.LookPath("awk"); e != nil {
+		t.Skip("awk unavailable")
+	}
+	var line string
+	for _, s := range strings.Split(telemetryProbeScript, "\n") {
+		if strings.Contains(s, "LC_ALL=C top -l 2") {
+			line = strings.TrimSpace(s)
+			break
+		}
+	}
+	if line == "" {
+		t.Fatal("CPU probe missing")
+	}
+	dir := t.TempDir()
+	if e = os.WriteFile(dir+string(os.PathSeparator)+"top", []byte("#!/bin/sh\nprintf 'CPU usage: 0.0%% user, 0.0%% sys, 50.0%% idle\\nCPU usage: 0.0%% user, 0.0%% sys, %s idle\\n' \"$FIXTURE_IDLE\"\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	for _, tc := range []struct{ idle, want string }{{"9.9%", "CPU_PCT=90.1"}, {"99.2%", "CPU_PCT=0.8"}, {"100%", "CPU_PCT=0.0"}, {"0%", "CPU_PCT=100.0"}, {"101%", ""}, {"unknown", ""}} {
+		c := exec.Command(sh, "-c", line)
+		c.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "FIXTURE_IDLE="+tc.idle)
+		out, e := c.CombinedOutput()
+		if e != nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("idle %q got %q want %q err %v", tc.idle, out, tc.want, e)
+		}
+	}
+}
