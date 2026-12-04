@@ -327,6 +327,7 @@ type CollabRuntime struct {
 	adapters      map[string]CollabResumeAdapter
 	listenIntent  map[string]int64
 	controlSent   map[string]int64
+	axEdgeSent    map[string]int64
 	causalSeq     atomic.Uint64
 	nextWaiterSeq uint64
 	boardSeq      uint64
@@ -359,6 +360,7 @@ func (r *CollabRuntime) initLocked() {
 		r.adapters = map[string]CollabResumeAdapter{}
 		r.listenIntent = map[string]int64{}
 		r.controlSent = map[string]int64{}
+		r.axEdgeSent = map[string]int64{}
 		r.boardWake = make(chan struct{})
 	}
 }
@@ -1253,6 +1255,7 @@ func (s *Store) ResetCollabState() error {
 	s.Collab.radarSent = map[string]int64{}
 	s.Collab.listenIntent = map[string]int64{}
 	s.Collab.controlSent = map[string]int64{}
+	s.Collab.axEdgeSent = map[string]int64{}
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
 
