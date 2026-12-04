@@ -8,7 +8,6 @@ if [[ "$MODE" != live && "$MODE" != --isolated ]]; then echo "用法: $0 [live|-
 PORT=18790
 BASE="http://127.0.0.1:$PORT"
 mkdir -p "$ROOT"
-# Only stop processes launched by this script, never the production gateway.
 stop_owned() {
   local file="$1" expected="$2" pid cmd
   [[ -f "$file" ]] || return 0
@@ -37,7 +36,6 @@ cp bin/magterm "$ROOT/magterm"
 if curl -fsS "$BASE/healthz" >/dev/null 2>&1; then echo "预览端口被其他进程使用" >&2; exit 1; fi
 export MAGTERM_HOME="$ROOT/state" MAGTERM_URL="$BASE"
 unset MAGTERM_TOKEN MAGTERM_TOKEN_FILE
-# Launchd owns the preview daemon, independent of the remote execution session.
 python3 - "$ROOT" "$PORT" "$LABEL" <<'PYPLIST'
 import plistlib,sys
 from pathlib import Path

@@ -22,7 +22,6 @@ mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 cp "$TMP_BIN" "$STAGE_APP/Contents/MacOS/magterm"
 chmod 0755 "$STAGE_APP/Contents/MacOS/magterm"
 
-# One vector source for the web mark, native template tray and application icon.
 ICON_SOURCE="$ROOT_DIR/internal/gateway/web/favicon.svg"
 ICON_DIR="$(mktemp -d)"
 trap 'rm -rf "$ICON_DIR"' EXIT
@@ -74,8 +73,6 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Developer builds may use a local development identity; official builds
-# explicitly pin the imported Developer ID Application certificate.
 IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 if [[ -n "${MAGTERM_SIGN_IDENTITY:-}" ]]; then
   SIGN_LINE="$(printf '%s\n' "$IDENTITIES" | awk -v id="$MAGTERM_SIGN_IDENTITY" '$2==id {print}')"
