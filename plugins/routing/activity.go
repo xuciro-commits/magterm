@@ -46,12 +46,6 @@ func commandArg(d engine.RouteDetail) string {
 	return ""
 }
 func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
-	rows := store.Routes.Snapshot()
-	calls := make([]activityRow, 0, len(rows))
-	for _, row := range rows {
-		_, d, _ := store.Routes.Detail(row.ID)
-		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action")})
-	}
 	tasks, err := store.Tasks(engine.Admin, engine.TaskQuery{Limit: 200})
 	if err != nil {
 		http.Error(w, "读取任务失败", 500)
@@ -77,6 +71,14 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 			j.Command = j.Command[:8192] + "…"
 		}
 		jobs = append(jobs, j)
+	}
+	// Read the volatile route snapshot after the task query, minimizing the
+	// interval in which a newly created task lacks its bound invocation.
+	rows := store.Routes.Snapshot()
+	calls := make([]activityRow, 0, len(rows))
+	for _, row := range rows {
+		_, d, _ := store.Routes.Detail(row.ID)
+		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action")})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

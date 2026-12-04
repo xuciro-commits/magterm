@@ -340,7 +340,12 @@ try {
   // Exercise the actual cascade in both themes: online must not be painted gray.
   for(const theme of ["light","dark"]){
     await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
-    const colors=await wChip1.locator(".collab-connection-dot").evaluate(e=>{
+    // Resolve the connected node inside the same JS turn as the computed
+    // style read. A board refresh may replace a Playwright element handle.
+    const colors=await page.evaluate(()=>{
+      const chip=[...document.querySelectorAll(".collab-worker-chip")].find(n=>n.textContent.includes("remote-mcp#1 · 前端联调"));
+      const e=chip?.querySelector(".collab-connection-dot");
+      if(!e?.isConnected)throw Error("live worker connection indicator missing");
       const previous=e.dataset.connection;
       const expected=getComputedStyle(e).getPropertyValue("--status-normal").trim();
       const original=getComputedStyle(e).backgroundColor;

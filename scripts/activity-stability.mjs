@@ -40,6 +40,12 @@ export async function verifyActivityStability(page, call, existingCard, existing
 
   await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_LONG_HISTORY; seq 1 180",yield_ms:2000});
   const history=titleCard("TRACE_LONG_HISTORY");
+  // The route trace and task are published independently. Wait for the
+  // actual completed job and its single joined card, not a transient receipt.
+  await page.waitForFunction(()=>{
+    const cards=[...document.querySelectorAll(".rt-command")].filter(n=>n.querySelector(".rt-command-title")?.textContent.includes("TRACE_LONG_HISTORY"));
+    return cards.length===1&&cards[0].querySelector(".rt-command-status")?.textContent.includes("已完成");
+  });
   await history.waitFor({state:"attached"});
   const histGroup=parentGroup(history);
   if(!(await histGroup.evaluate(n=>n.open)))await histGroup.locator(":scope > summary").click();
