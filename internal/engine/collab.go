@@ -473,6 +473,7 @@ func (s *Store) ensureCollabTable() error {
 	ensureColumn(s.DB, "collab_workers", "done_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_workers", "done_summary TEXT NOT NULL DEFAULT ''")
 	ensureColumn(s.DB, "collab_messages", "delivered_seq INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "collab_messages", "transport_seen INTEGER NOT NULL DEFAULT 0")
 	if err := s.ensureAXObservationTable(); err != nil {
 		return err
 	}
@@ -1520,7 +1521,7 @@ func (s *Store) FinalizeCollabClaims(claims []CollabMessage, workerID string, ab
 			res, err = s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0 WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, m.ID, workerID, m.InflightSeq)
 		} else {
 			dseq := s.NextCollabCausalSeq()
-			res, err = s.DB.Exec(`UPDATE collab_messages SET state='delivered', delivered_at=?, delivered_worker=?, delivered_seq=?, ack_required=1,
+			res, err = s.DB.Exec(`UPDATE collab_messages SET state='delivered', delivered_at=?, delivered_worker=?, delivered_seq=?, ack_required=1, transport_seen=0,
      to_worker=CASE WHEN to_worker='' AND to_actor<>'*' THEN ? ELSE to_worker END
      WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, time.Now().UnixMilli(), workerID, dseq, workerID, m.ID, workerID, m.InflightSeq)
 		}
@@ -1591,7 +1592,7 @@ func (s *Store) maintainCollabMessages(now int64) {
 		WHERE state='inflight' AND inflight_at > 0 AND inflight_at <= ?`,
 		now-CollabInflightTimeout.Milliseconds())
 	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
- WHERE state='delivered' AND ack_required=1 AND delivered_at<=? AND expires_at>?`, now-CollabInflightTimeout.Milliseconds(), now)
+ WHERE state='delivered' AND ack_required=1 AND transport_seen=0 AND delivered_at<=? AND expires_at>?`, now-CollabInflightTimeout.Milliseconds(), now)
 }
 
 func (s *Store) RequeueExpiredInflightAt(nowMs int64) {

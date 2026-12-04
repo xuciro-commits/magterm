@@ -4516,6 +4516,39 @@ function collabIdentityTag(w) {
 }
 
 
+function renderCollabContinuity(workers,links) {
+  const panel=$("collab-continuity"), form=$("collab-continuity-form"), list=$("collab-continuity-links");
+  if(!panel||!form||!list)return;
+  panel.hidden=workers.length<2&&!links.length;
+  const pred=$("collab-continuity-predecessor"),succ=$("collab-continuity-successor");
+  const choices=workers.map(w=>[w.id,w.display_title||w.id]);
+  for(const [el,placeholder] of [[pred,"选择旧会话"],[succ,"选择新会话"]]){
+    if(document.activeElement===el)continue;
+    const previous=el.value;
+    el.replaceChildren(new Option(placeholder,""));
+    for(const [id,label] of choices)el.append(new Option(label===id?id:label+" · "+id,id));
+    if(choices.some(([id])=>id===previous))el.value=previous;
+  }
+  form.hidden=workers.length<2;
+  list.replaceChildren();
+  for(const l of links){
+    const row=node("div",undefined,"collab-msg-row");
+    row.append(node("span",l.predecessor+" → "+l.successor+" · 已接续"));
+    const remove=node("button","解除","quiet");remove.type="button";
+    remove.onclick=async()=>{try{await api("/collab/continuity/"+encodeURIComponent(l.successor),"DELETE");await refreshCollabBoard();}catch(e){showError(e);}};
+    row.append(remove);list.append(row);
+  }
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(!pred.value||!succ.value||pred.value===succ.value){toast("请选择两个不同的会话");return;}
+    const predecessor=pred.value,successor=succ.value;
+    const prior=links.find(l=>l.successor===successor);
+    if(prior&&prior.predecessor!==predecessor&&!confirm("更换 "+successor+" 的前任为 "+predecessor+"？"))return;
+    const button=form.querySelector("button[type=submit]");button.disabled=true;
+    try{await api("/collab/continuity/"+encodeURIComponent(successor),"PUT",{predecessor});toast("已记录工作接续");await refreshCollabBoard();}catch(e){showError(e);}finally{button.disabled=false;}
+  };
+}
+
 function renderCollabBoard() {
   const card = $("collab-board-card"), wBox = $("collab-workers-list"), mBox = $("collab-messages-list"), sel = $("collab-send-target"), sum = $("collab-board-summary"), pruneBtn = $("collab-prune-btn");
   if (!card || !wBox || !mBox || !sel) return;
@@ -4523,6 +4556,7 @@ function renderCollabBoard() {
   if (!me?.admin || !onActivityPage) { card.hidden = true; return; }
   const workers = collabBoard.workers || [];
   const messages = collabBoard.messages || [];
+  renderCollabContinuity(workers,collabBoard.continuity_links||[]);
   const budgetBox=$("collab-budgets-list");
   if(budgetBox){
     const budgets=collabBoard.budgets||[];
@@ -4692,7 +4726,7 @@ function renderCollabBoard() {
     const route = node("div", undefined, "collab-msg-route");
     const fromStr = m.from_kind === "owner" ? (m.from_actor?.startsWith("mobile:") ? "手机端" : "主人") : ((m.from_worker || m.from_actor) + (m.from_role ? (" (" + m.from_role + ")") : ""));
     const toStr = m.to_actor === "owner" ? "主人" : (m.to_worker || (m.to_actor === "*" ? (m.to_cwd ? ("目录广播 " + m.to_cwd) : "全部在岗 AI") : m.to_actor));
-    route.append(node("span", fromStr + " → " + toStr));
+    route.append(node("span",fromStr,fromStr==="主人"?"collab-owner-badge":undefined),node("span","→"),node("span",toStr,toStr==="主人"?"collab-owner-badge":undefined));
     if (m.created_at) {
       route.append(node("span", new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }), "collab-msg-time"));
     }

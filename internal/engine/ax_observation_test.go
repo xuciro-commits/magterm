@@ -652,6 +652,15 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 		t.Fatalf("expected Self.OwnerUnacked with preview, got %+v", self1.OwnerUnacked)
 	}
 
+	// The owner instruction has been causally observed, but no explicit ACK
+	// was sent: timeout must not flood the same text back into the inbox.
+	s.RequeueExpiredInflightAt(time.Now().Add(CollabInflightTimeout + time.Second).UnixMilli())
+	var state string
+	var ackRequired int
+	if err := s.DB.QueryRow("SELECT state,ack_required FROM collab_messages WHERE id=?", steerMsg.ID).Scan(&state, &ackRequired); err != nil || state != "delivered" || ackRequired != 1 {
+		t.Fatalf("observed owner instruction requeued or falsely ACKed: %s %d %v", state, ackRequired, err)
+	}
+
 	// Explicit collab/ack confirms receipt of owner steer -> clears OwnerUnacked completely!
 	if _, err := s.AcknowledgeCollabMessages(wGem, []string{steerMsg.ID}); err != nil {
 		t.Fatal(err)
@@ -746,5 +755,46 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	isoPeerBcast, _ := s.ClaimPiggybackEnvelope(pIso, wIso, false)
 	if len(gPeerBcast) != 1 || len(isoPeerBcast) != 0 {
 		t.Fatalf("expected peer broadcast to reach gemini (1) and exclude DisallowCollab isolated (0), got gem=%d iso=%d", len(gPeerBcast), len(isoPeerBcast))
+	}
+}
+
+func TestCollabOwnerTransportRetryOnlyBeforeCausalObservation(t *testing.T) {
+	s, _, p, _ := setupAXTestStore(t)
+	w := s.TouchWorker(p, CollabTouchInput{SessionKey: "mux_retry", Task: "retry"})
+	m, _, e := s.SendCollabMessage(Admin, "owner", CollabSendSpec{To: w.ID, Kind: "steer", Body: "unique owner instruction"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	claims, _ := s.ClaimInboxEnvelope(p, w)
+	s.FinalizeCollabClaims(claims, w.ID, false)
+	var seq uint64
+	if e = s.DB.QueryRow("SELECT delivered_seq FROM collab_messages WHERE id=?", m.ID).Scan(&seq); e != nil || seq == 0 {
+		t.Fatal(seq, e)
+	}
+	check := func(want string, seen int) {
+		t.Helper()
+		var state string
+		var v, ack int
+		if e := s.DB.QueryRow("SELECT state,transport_seen,ack_required FROM collab_messages WHERE id=?", m.ID).Scan(&state, &v, &ack); e != nil || state != want || v != seen || ack != 1 {
+			t.Fatalf("got %s/%d/%d err=%v want %s/%d/1", state, v, ack, e, want, seen)
+		}
+	}
+	s.AutoAckPriorDelivered(w, seq)
+	check("delivered", 0)
+	s.RequeueExpiredInflightAt(time.Now().Add(CollabInflightTimeout + time.Second).UnixMilli())
+	check("queued", 0)
+	claims, _ = s.ClaimInboxEnvelope(p, w)
+	s.FinalizeCollabClaims(claims, w.ID, false)
+	s.AutoAckPriorDelivered(w, s.NextCollabCausalSeq())
+	s.RequeueExpiredInflightAt(time.Now().Add(CollabInflightTimeout + time.Second).UnixMilli())
+	check("delivered", 1)
+	if n := s.ComputeWorkerHUD(p, w, nil, "").OwnerUnacked; n != 1 {
+		t.Fatal(n)
+	}
+	if _, e = s.AcknowledgeCollabMessages(w, []string{m.ID}); e != nil {
+		t.Fatal(e)
+	}
+	if n := s.ComputeWorkerHUD(p, w, nil, "").OwnerUnacked; n != 0 {
+		t.Fatal(n)
 	}
 }

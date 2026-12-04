@@ -106,6 +106,8 @@ var catalogHelp = []struct{ key, title, terms, example string }{
 	{"feedback.submit", "Report actual friction / 反馈体验摩擦", "feedback friction observation 反馈 摩擦 体验", `exec(capability="feedback",operation="submit",arguments={"body":"实际遇到的问题"}) — optional; omit secrets and private business data; no task creation.`},
 	{"collab.self", "Recover own context / 查询自身状态", "self context identity recover recovery continuity branch compaction completed receipts 自身 恢复 状态 连续性 分支 压缩 已完成", `nodes(action="inspect",id="self") or exec(capability="collab",operation="self") — read-only, no mail consumption. Shows active work and up to five recent terminal execution receipts; verify external state before repeating actions.`},
 
+	{"collab.continuity", "Recover predecessor work / 接续前任工作", "continuity predecessor successor branch recover handoff 连续性 接续 前任 分支 回退", `exec(capability="collab",operation="continuity") — owner-bound read-only evidence; no identity, mailbox or permission transfer.`},
+
 	{"collab.done", "Finish a task / 交班", "done finish handoff 完工 交班", `exec(capability="collab",operation="done",arguments={"summary":"..."})`},
 	{"collab.withdraw", "Withdraw a queued message / 撤回消息", "withdraw recall 撤回 消息", `exec(capability="collab",operation="withdraw",arguments={"message_id":"MESSAGE_ID"})`},
 	{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(node="ORIGINAL_NODE",id="JOB_ID",cursor=NEXT_CURSOR)`},

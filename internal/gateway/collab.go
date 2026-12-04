@@ -1093,7 +1093,42 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 			limit = 20
 		}
 		snap, err := s.Store.CollabBoard(p, includeIdle, limit)
-		respond(w, snap, err)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		links, err := s.Store.ListCollabContinuityLinks()
+		respond(w, struct {
+			engine.CollabBoardSnapshot
+			ContinuityLinks []engine.CollabContinuityLink `json:"continuity_links,omitempty"`
+		}{snap, links}, err)
+	}))
+
+	mux.HandleFunc("GET /api/v1/collab/continuity", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		w.Header().Set("Cache-Control", "no-store")
+		links, e := s.Store.ListCollabContinuityLinks()
+		respond(w, links, e)
+	}))
+	mux.HandleFunc("GET /api/v1/collab/continuity/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		w.Header().Set("Cache-Control", "no-store")
+		v, e := s.Store.InspectCollabContinuityContext(r.Context(), p, engine.CollabContinuityQuery{Successor: r.PathValue("id")})
+		respond(w, v, e)
+	}))
+	mux.HandleFunc("PUT /api/v1/collab/continuity/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var req struct {
+			Predecessor string `json:"predecessor"`
+			Note        string `json:"note,omitempty"`
+		}
+		if e := decode(w, r, &req); e != nil {
+			fail(w, e)
+			return
+		}
+		v, e := s.Store.BindCollabContinuity(p, engine.CollabContinuityBindSpec{Successor: r.PathValue("id"), Predecessor: req.Predecessor, Note: req.Note})
+		respond(w, v, e)
+	}))
+	mux.HandleFunc("DELETE /api/v1/collab/continuity/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		ok, e := s.Store.UnbindCollabContinuity(p, r.PathValue("id"))
+		respond(w, map[string]bool{"ok": ok}, e)
 	}))
 
 	mux.HandleFunc("POST /api/v1/collab/send", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

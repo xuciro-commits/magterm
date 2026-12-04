@@ -260,3 +260,113 @@ func TestAXContinuityCompletedEffectAfterContextRollback(t *testing.T) {
 		t.Fatal("receipt disappeared", r.Text)
 	}
 }
+
+// Owner links the exact successor, not the same actor's other conversation.
+// The next self query advertises continuity; reading the predecessor is pure.
+func TestAXContinuityOwnerBindingHTTPAndReadOnlyMCP(t *testing.T) {
+	s, ws := openCollabTestEnv(t)
+	tok, e := s.NewClientWithGrants(engine.Admin, "axhandoff", "main", engine.DefaultClientGrants())
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := s.Auth(tok, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	d := Local(s, p)
+	a, b, c := v2Context("handoff-old"), v2Context("handoff-new"), v2Context("handoff-other")
+	old := reliabilityCall(t, d, a, "exec", map[string]any{"command": "printf 'released\\n' >> release-handoff.txt", "cwd": ws, "task": "release fixture", "request_id": "handoff-release-once"})
+	id := extractHeaderToken(old.Text, "job=")
+	pred := extractHeaderToken(old.Text, "worker=")
+	if id == "" || pred == "" {
+		t.Fatal(old.Text)
+	}
+	fresh := reliabilityCall(t, d, b, "exec", map[string]any{"command": "true", "cwd": ws, "task": "resume fixture"})
+	succ := extractHeaderToken(fresh.Text, "worker=")
+	third := reliabilityCall(t, d, c, "exec", map[string]any{"command": "true", "cwd": ws, "task": "unrelated fixture"})
+	other := extractHeaderToken(third.Text, "worker=")
+	if succ == "" || other == "" || pred == succ || succ == other {
+		t.Fatal(fresh.Text, third.Text)
+	}
+	q := map[string]any{"capability": "collab", "operation": "continuity"}
+	v := reliabilityCall(t, d, b, "exec", q)
+	if !strings.Contains(v.Text, `"linked":false`) || strings.Contains(v.Text, id) {
+		t.Fatal(v.Text)
+	}
+	admin, e := s.AdminToken()
+	if e != nil {
+		t.Fatal(e)
+	}
+	h := Server{Store: s, AdminToken: admin}.Handler()
+	call := func(method, path, key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:18780"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, req)
+		return r
+	}
+	base := "/api/v1/collab/continuity"
+	body := `{"predecessor":"` + pred + `"}`
+	if r := call("PUT", base+"/"+succ, tok, body); r.Code < 400 {
+		t.Fatal("non-owner bound lineage", r.Code, r.Body.String())
+	}
+	if r := call("PUT", base+"/"+succ, admin, body); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	if r := call("GET", base+"/"+succ, admin, ""); r.Code != 200 || !strings.Contains(r.Body.String(), id) {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	if r := call("GET", "/api/v1/collab/board?include_idle=1", admin, ""); r.Code != 200 || !strings.Contains(r.Body.String(), `"continuity_links"`) {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	m, _, e := s.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: succ, Kind: "question", Body: "DO_NOT_CONSUME_ON_CONTINUITY"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	seq := func(w string) int64 {
+		t.Helper()
+		var n int64
+		if e := s.DB.QueryRow("SELECT call_seq FROM collab_workers WHERE id=?", w).Scan(&n); e != nil {
+			t.Fatal(e)
+		}
+		return n
+	}
+	beforePred, beforeSucc := seq(pred), seq(succ)
+	v = reliabilityCall(t, d, b, "nodes", map[string]any{"action": "inspect", "id": "self"})
+	if !strings.Contains(v.Text, `"continuity_linked":true`) || !strings.Contains(v.Text, "operation=\"continuity\"") {
+		t.Fatal(v.Text)
+	}
+	v = reliabilityCall(t, d, b, "exec", q)
+	if !strings.Contains(v.Text, id) || !strings.Contains(v.Text, `"linked":true`) || !strings.Contains(v.Text, `"exit_code":0`) || strings.Contains(v.Text, "release-handoff.txt") {
+		t.Fatal(v.Text)
+	}
+	if _, ok := v.Structured["continuity"].(engine.CollabContinuitySnapshot); !ok {
+		t.Fatalf("structured missing: %+v", v.Structured)
+	}
+	if seq(pred) != beforePred || seq(succ) != beforeSucc || reliabilityState(t, s, m.ID).State != "queued" {
+		t.Fatal("read-only continuity mutated worker/mail")
+	}
+	v = reliabilityCall(t, d, c, "exec", q)
+	if !strings.Contains(v.Text, `"linked":false`) || strings.Contains(v.Text, id) {
+		t.Fatal(v.Text)
+	}
+	_, e = d(c, "exec", json.RawMessage(`{"capability":"collab","operation":"continuity","arguments":{"predecessor":"`+pred+`"}}`))
+	if !errors.Is(e, engine.ErrDenied) || engine.ErrorEffect(e) != engine.EffectNone {
+		t.Fatal("spoofed predecessor", e)
+	}
+	_, e = d(b, "exec", json.RawMessage(`{"capability":"collab","operation":"continuity","ack_ids":["`+m.ID+`"]}`))
+	if e == nil || reliabilityState(t, s, m.ID).State != "queued" {
+		t.Fatal("mixed read/ack accepted", e)
+	}
+	if r := call("DELETE", base+"/"+succ, admin, ""); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	v = reliabilityCall(t, d, b, "exec", q)
+	if !strings.Contains(v.Text, `"linked":false`) || strings.Contains(v.Text, id) {
+		t.Fatal(v.Text)
+	}
+	if data, e := os.ReadFile(filepath.Join(ws, "release-handoff.txt")); e != nil || string(data) != "released\n" {
+		t.Fatal(string(data), e)
+	}
+}

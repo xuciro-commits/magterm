@@ -359,10 +359,28 @@ try {
   await page.evaluate(()=>delete document.documentElement.dataset.theme);
 
   await page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" }).waitFor();
+  // Explicit owner binding, isolated from conversation identity and mail.
+  await page.locator("#collab-continuity summary").click();
+  await page.locator("#collab-continuity-predecessor").selectOption("remote-mcp#1");
+  await page.locator("#collab-continuity-successor").selectOption("remote-mcp#2");
+  await page.locator("#collab-continuity-form button[type=submit]").click();
+  await page.locator("#collab-continuity-links").getByText("remote-mcp#1 → remote-mcp#2 · 已接续").waitFor();
+  const continuity=await agentTool("smoke_tab_2","exec",{capability:"collab",operation:"continuity"});
+  assert.match(continuity.text,/"linked":true/);
+  assert.match(continuity.text,/前端联调/);
+  await page.locator("#collab-continuity-links").getByRole("button",{name:"解除"}).click();
+  await page.locator("#collab-continuity-links .collab-msg-row").waitFor({state:"detached"});
+  const detached=await agentTool("smoke_tab_2","exec",{capability:"collab",operation:"continuity"});
+  assert.match(detached.text,/"linked":false/);
+  await page.locator("#collab-continuity summary").click();
   await wChip1.getByRole("button", { name: "捎句话" }).click();
   await page.locator("#collab-send-body").fill("来自电脑面板的顺风口信");
   await page.locator("#collab-send-submit").click();
   await page.locator(".collab-msg-row", { hasText: "来自电脑面板的顺风口信" }).waitFor();
+  const ownerBadge=page.locator(".collab-msg-row",{hasText:"来自电脑面板的顺风口信"}).locator(".collab-owner-badge");
+  assert.equal(await ownerBadge.textContent(),"主人");
+  assert.match(await ownerBadge.evaluate(e=>getComputedStyle(e).backgroundImage),/linear-gradient/);
+
 
   // Mobile iPhone Safari: refresh -> verify worker pill -> tap pill -> send mobile owner mail
   await mobPage.locator("#refresh-btn").click();

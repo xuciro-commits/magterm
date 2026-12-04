@@ -228,6 +228,16 @@
           </div>
         </div>
         <div id="collab-workers-list" class="collab-workers-grid"></div>
+        <details id="collab-continuity" class="collab-archive-fold" hidden>
+          <summary>接续前任工作</summary>
+          <p class="collab-w-meta">聊天分支或会话结束时，把已有工作事实提供给新会话，不转移身份、权限或信箱。</p>
+          <form id="collab-continuity-form" class="collab-send-bar">
+            <label>前任 <select id="collab-continuity-predecessor" class="std-select" required></select></label>
+            <label>继任 <select id="collab-continuity-successor" class="std-select" required></select></label>
+            <button type="submit" class="primary">确认接续</button>
+          </form>
+          <div id="collab-continuity-links" class="collab-msg-list"></div>
+        </details>
  <div id="collab-budgets-list" class="collab-msg-list" hidden></div>
         <form id="collab-send-form" class="collab-send-bar">
           <select id="collab-send-target" class="std-select" aria-label="捎话给谁"></select>

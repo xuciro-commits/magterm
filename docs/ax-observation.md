@@ -402,6 +402,8 @@ func (s *Store) ExportAXObservationsMarkdown(viewer Principal, f AXQueryFilter) 
 - recent_terminal：当前工牌最新最多五条有当前权限的本地持久化终态执行回执（非持久 exec 与 RPC），包含任务 ID、原节点、种类、终态、可用退出码、更新时间；more_terminal 指示还有可见记录。终态信息不含命令、stdout、RPC 响应、原生会话身份或其他工牌句柄。
 - done_at / done_summary：已有交班事实的有限投影；摘要为智能体自述，并非业务完成证明。
 
-恢复时首先查询 self，再按任务节点和 ID 查询已有事实；有已知请求幂等键时可按已有契约重放同一请求，但不应凭猜测重发有副作用的操作。旧会话与新会话默认隔离。主人明确指定接续关系后才允许有限前任工作事实的投影；不得借此扩大数据授权或迁移身份、句柄、信箱、文件占用。尚未实现的跨会话投影另行验收。
+恢复时首先查询 self，再按任务节点和 ID 查询已有事实；有已知请求幂等键时可按已有契约重放同一请求，但不应凭猜测重发有副作用的操作。旧会话与新会话默认隔离。主人明确指定接续关系后才允许有限前任工作事实的投影；不得借此扩大数据授权或迁移身份、句柄、信箱、文件占用。跨会话投影经 Owner 显式指定前任与继任后启用，支持解绑；不转移任务/信箱所有权。
 
 回归：TestAXContinuityCompletedEffectAfterContextRollback 先写真实文件模拟发布副作用，创建同一客户端的新会话，确认旧回执默认不可见、同 request_id 重放不会再次写文件、原始任务绑定不转移；TestSelfTerminalReceiptsBoundedAndCurrentGrants 校验上限、排序、原始载荷隔离和撤销授权后隐藏记录。现有 self 零状态写入、无消息领取回归保持有效。此测试不代表任何任意 shell 命令天然幂等，也不代表远程轻量终端所有执行都已持久化。
+
+管理端「接续前任工作」选择两个独立会话并确认；继任者调用 self 可见 continuity_linked，再通过 exec(capability="collab",operation="continuity") 查询有界、按当前授权过滤的工作锚点与未决义务。不需要刷新五原语 Schema。没有绑定的会话不读取其他工牌；解绑立即撤销此投影。连续性只提供工作证据，不保证任意副作用幂等，也不接管或重启宿主会话。

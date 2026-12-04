@@ -63,6 +63,7 @@ type SelfPendingReplySummary struct {
 }
 
 type CollabSelfSnapshot struct {
+	ContinuityLinked     bool                      `json:"continuity_linked,omitempty"`
 	IdentityState        string                    `json:"identity_state"` // "resolved" | "unresolved"
 	Actor                string                    `json:"actor"`
 	WorkerID             string                    `json:"worker_id,omitempty"`
@@ -234,6 +235,11 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		DoneAt:        w.DoneAt,
 		DoneSummary:   truncateCollabLine(w.DoneSummary, 320),
 		TotalClaims:   len(w.Claims),
+	}
+	if _, linked, err := s.GetCollabContinuityLink(w.ID); err != nil {
+		return CollabSelfSnapshot{}, err
+	} else {
+		out.ContinuityLinked = linked
 	}
 	if res.ExposeHandle && w.IdentityKind != "native" && w.ConvHandle != "" {
 		out.Handle = w.ConvHandle

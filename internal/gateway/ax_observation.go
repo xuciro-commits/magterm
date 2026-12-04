@@ -30,7 +30,8 @@ func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, to
 		return false, ToolReply{}, nil
 	}
 	isNodes := tool == "nodes" && v.Action == "inspect" && v.ID == "self"
-	isExec := tool == "exec" && v.Capability == "collab" && v.Operation == "self"
+	isContinuity := tool == "exec" && v.Capability == "collab" && v.Operation == "continuity"
+	isExec := tool == "exec" && v.Capability == "collab" && (v.Operation == "self" || isContinuity)
 	if !isNodes && !isExec {
 		return false, ToolReply{}, nil
 	}
@@ -50,7 +51,7 @@ func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, to
 			return true, ToolReply{}, engine.WithEffect(errors.New("self is read-only; use only identity and lookup fields"), engine.EffectNone)
 		}
 	}
-	var worker string
+	var worker, predecessor string
 	for k, b := range v.Arguments {
 		var value string
 		if json.Unmarshal(b, &value) != nil {
@@ -64,11 +65,31 @@ func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, to
 			v.Handle = value
 		case "worker":
 			worker = value
+		case "predecessor":
+			if !isContinuity {
+				return true, ToolReply{}, engine.WithEffect(errors.New("unknown self argument"), engine.EffectNone)
+			}
+			predecessor = value
 		default:
 			return true, ToolReply{}, engine.WithEffect(errors.New("unknown self argument"), engine.EffectNone)
 		}
 	}
-	snap, err := s.InspectSelfContext(p, engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: v.Handle, ExplicitWorker: worker})
+	identity := engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: v.Handle, ExplicitWorker: worker}
+	if isContinuity {
+		if p.Admin || p.Delegated {
+			return true, ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
+		}
+		view, err := s.InspectCollabContinuityContext(ctx, p, engine.CollabContinuityQuery{Identity: identity, Predecessor: predecessor})
+		if err != nil {
+			return true, ToolReply{}, err
+		}
+		b, err := json.Marshal(view)
+		if err != nil {
+			return true, ToolReply{}, err
+		}
+		return true, ToolReply{Text: "state=ok op=continuity\n" + string(b) + "\nOwner-bound read-only work evidence, not identity or permission transfer. Verify external effects before repeating; do not ACK or act as the predecessor.", Effect: engine.EffectNone, Structured: map[string]any{"continuity": view}}, nil
+	}
+	snap, err := s.InspectSelfContext(p, identity)
 	if err != nil {
 		return true, ToolReply{}, err
 	}
@@ -77,6 +98,9 @@ func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, to
 		return true, ToolReply{}, err
 	}
 	hint := "Gateway-visible state only; not recovered chat instructions. Recent terminal receipts are observed execution outcomes, not proof of external business effects. Verify external state before repeating work. For active process jobs cursor=0 is safe reread; RPC jobs use io(id=...)."
+	if snap.ContinuityLinked {
+		hint += " Owner assigned a predecessor: exec(capability=\"collab\",operation=\"continuity\") to inspect bounded work evidence."
+	}
 	if snap.IdentityState == "unresolved" {
 		hint = "Conversation unresolved: use the valid handle from this conversation or establish identity with collab/checkin; no other worker's state was read."
 	}
@@ -254,7 +278,7 @@ func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id ui
 		op = v.Action
 	}
 	switch op {
-	case "", "board", "checkin", "self", "done", "send", "reply", "withdraw", "ack", "inbox", "wait", "wake", "search", "inspect", "submit", "open", "exec", "close", "list", "resize", "protocol", "discover", "describe", "status", "ask", "confirm", "handoff", "mcp/list", "mcp/describe", "skills/list", "skills/read":
+	case "", "board", "checkin", "self", "continuity", "done", "send", "reply", "withdraw", "ack", "inbox", "wait", "wake", "search", "inspect", "submit", "open", "exec", "close", "list", "resize", "protocol", "discover", "describe", "status", "ask", "confirm", "handoff", "mcp/list", "mcp/describe", "skills/list", "skills/read":
 	default:
 		op = "other"
 	}
