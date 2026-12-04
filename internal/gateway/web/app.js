@@ -4632,6 +4632,54 @@ function renderCollabContinuity(workers,links) {
   };
 }
 
+const collabSeenMsgs = new Set();
+let collabSeenReady = false;
+
+// 未决事项只在真实存在时出现（电平触发），解决后立即消失，不留空占位。
+function collabOutstandingItems(workers, messages) {
+  const items = [];
+  for (const w of workers) {
+    const name = w.display_title || w.id;
+    if (w.wake_pending && w.wake_state === "uncertain") items.push({tone: "error", text: name + " 的唤醒结果不确定，请勿重复启动", worker: w});
+    else if (w.wake_pending && w.wake_state === "manual_notified") items.push({tone: "attention", text: name + " 等你手动唤醒", worker: w});
+    if (w.queued_count) items.push({tone: "attention", text: name + " 有 " + w.queued_count + " 条消息待领取", worker: w});
+    if (w.pending_ack_count) items.push({tone: "attention", text: name + " 有 " + w.pending_ack_count + " 条消息待确认", worker: w});
+  }
+  const ownerPending = messages.filter(m => m.state === "delivered" && m.to_actor === "owner").length;
+  if (ownerPending) items.push({tone: "attention", text: ownerPending + " 条消息等你确认", owner: true});
+  return items;
+}
+
+function renderCollabOutstanding(workers, messages) {
+  const box = $("collab-outstanding");
+  if (!box) return;
+  const items = collabOutstandingItems(workers, messages);
+  box.replaceChildren();
+  box.hidden = items.length === 0;
+  for (const it of items.slice(0, 5)) {
+    const row = node("div", undefined, "collab-out-row");
+    row.dataset.tone = it.tone;
+    row.append(node("span", undefined, "collab-out-dot"), node("span", it.text, "collab-out-text"));
+    const btn = node("button", it.owner ? "去确认" : "捎句话", "chip-btn");
+    btn.type = "button";
+    btn.onclick = () => {
+      if (it.owner) {
+        const card = $("owner-inbox-card");
+        if (card) { card.open = true; card.scrollIntoView({behavior: "smooth", block: "center"}); }
+        return;
+      }
+      const sel = $("collab-send-target");
+      if (collabReplyTo) setCollabReplyTo("", "");
+      collabPickTarget(sel, it.worker.id);
+      renderCollabBoard();
+      $("collab-send-body")?.focus();
+    };
+    row.append(btn);
+    box.append(row);
+  }
+  if (items.length > 5) box.append(node("div", "还有 " + (items.length - 5) + " 项待处理", "collab-out-more"));
+}
+
 function renderCollabBoard() {
   const card = $("collab-board-card"), wBox = $("collab-workers-list"), mBox = $("collab-messages-list"), sel = $("collab-send-target"), sum = $("collab-board-summary"), pruneBtn = $("collab-prune-btn");
   if (!card || !wBox || !mBox || !sel) return;
@@ -4671,6 +4719,7 @@ function renderCollabBoard() {
   if (emptyHint) emptyHint.hidden = !nothing;
   if (nothing) { card.hidden = true; return; }
   card.hidden = false;
+  renderCollabOutstanding(workers, messages);
   const prunableCount = workers.filter(w => !w.wake_pending && !w.queued_count && !w.pending_ack_count && !w.inflight && (w.state === "offline" || w.state === "idle")).length;
   if (sum) {
     if (workers.length) {
@@ -4804,7 +4853,8 @@ function renderCollabBoard() {
   mBox.hidden = recent.length === 0;
   mBox.replaceChildren();
   for (const m of recent) {
-    const row = node("div", undefined, "collab-msg-row");
+    const row = node("div", undefined, "collab-msg-row" + (collabSeenReady && !collabSeenMsgs.has(m.id) ? " collab-enter" : ""));
+    collabSeenMsgs.add(m.id);
     const head = node("div", undefined, "collab-msg-head");
     const route = node("div", undefined, "collab-msg-route");
     const fromStr = m.from_kind === "owner" ? (m.from_actor?.startsWith("mobile:") ? "手机端" : "主人") : ((m.from_worker || m.from_actor) + (m.from_role ? (" (" + m.from_role + ")") : ""));
@@ -4861,6 +4911,7 @@ function renderCollabBoard() {
     row.append(head, body);
     mBox.append(row);
   }
+  collabSeenReady = true;
 }
 
 if ($("collab-prune-btn")) {

@@ -600,6 +600,17 @@ to{opacity: 1;}
 /* === Collab Worker Badges & Piggyback Mailbox === */
 .collab-workers-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 9px; margin-bottom: 10px; }
 .collab-workers-grid:empty { display: none; }
+.collab-outstanding { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.collab-outstanding[hidden] { display: none; }
+.collab-out-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; font-size: 13px; background: var(--amber-soft); color: var(--amber); }
+.collab-out-row[data-tone="error"] { background: var(--red-soft); color: var(--red); }
+.collab-out-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.collab-out-text { flex: 1 1 auto; min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
+.collab-out-row button { flex: none; }
+.collab-out-more { font-size: 12px; color: var(--muted); padding: 0 10px; }
+@keyframes collab-enter-kf { 0% { opacity: 0; transform: translateY(-4px) scale(.985); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
+.collab-enter { animation: collab-enter-kf .36s var(--ease-out); }
+@media (prefers-reduced-motion: reduce) { .collab-enter { animation: none; } }
 .collab-worker-chip { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); min-width: 0; }
 .collab-worker-chip.selected { border-color: color-mix(in srgb, var(--accent) 75%, var(--line)); background: color-mix(in srgb, var(--accent) 9%, var(--bg)); }
 .collab-worker-chip.offline { opacity: 0.72; border-style: dashed; }
