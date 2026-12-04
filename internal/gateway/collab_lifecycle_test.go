@@ -242,3 +242,43 @@ func TestC23_ExplicitInboxBatchNativeHintAndIdleThread(t *testing.T) {
 		t.Fatal("thread change evaded idle limit")
 	}
 }
+
+func TestOwnerWakeUsesVerifiedAdapterWithoutPeerBudget(t *testing.T) {
+	st, _, _, _, bid := lifecycleFixture(t)
+	ctx := context.Background()
+	m, _, e := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: bid, Kind: "steer", Body: "owner activation fixture"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, e := st.WakeCollabConversation(ctx, engine.Admin, "", bid, m.ID)
+	if e != nil || r.State != "manual_notified" {
+		t.Fatalf("unbound wake %+v %v", r, e)
+	}
+	if _, e = st.SetCollabLocator(engine.Admin, bid, "chatgpt-web", "https://chatgpt.com/c/12345678-abcd-1234-abcd-123456789abc", true); e != nil {
+		t.Fatal(e)
+	}
+	f := &fakeResumeAdapter{}
+	st.RegisterCollabResumeAdapter("chatgpt-web", f)
+	board, e := st.CollabBoard(engine.Admin, true, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	found := false
+	for _, w := range board.Workers {
+		if w.ID == bid {
+			found = w.WakeSupported
+		}
+	}
+	if !found {
+		t.Fatal("verified adapter not projected")
+	}
+	for i := 0; i < 2; i++ {
+		r, e = st.WakeCollabConversation(ctx, engine.Admin, "", bid, m.ID)
+		if e != nil || r.State != "wake_dispatched" || f.resumes.Load() != 1 {
+			t.Fatalf("owner activation attempt %d: %+v %v resumes=%d", i, r, e, f.resumes.Load())
+		}
+	}
+	if got := reliabilityState(t, st, m.ID); got.State != "queued" {
+		t.Fatal("adapter dispatch is not model receipt", got)
+	}
+}

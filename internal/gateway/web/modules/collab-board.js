@@ -112,7 +112,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   };
   const collabClock = at => at > 0 ? new Date(at).toLocaleString("zh-CN", { hour12: false }) : "";
   const collabLifecycleText = w => ({ onboarding: "待入职", working: "工作中", done: "已完工", disconnected: "已断开" })[w.lifecycle] || "待命";
-  const collabReceptionText = w => w.active_waiter ? "监听接收" : (w.reception_state === "inflight_opportunity" || w.inflight > 0) ? "随工具结果投递" : "信箱暂存";
+  const collabReceptionText = w => w.active_waiter ? "监听接收" : (w.reception_state === "inflight_opportunity" || w.inflight > 0) ? "随工具结果投递" : "未监听 · 信箱暂存";
   const collabConnText = w => ({ online: "连接在线", offline: "连接离线" })[w.connection_state] || "连接未知";
   const collabWakeLabel = w => w.wake_pending ? (({ verifying: "核验中", dispatching: "唤醒中", wake_dispatched: "等待确认", uncertain: "结果不确定", manual_notified: "待人工唤醒" })[w.wake_state] || "待唤醒") : "暂无请求";
   const collabShortDir = cwd => String(cwd || "").split("/").filter(Boolean).pop() || String(cwd || "");
@@ -425,13 +425,18 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         };
         right.append(wdBtn);
       }
-      if(m.to_worker && (m.state==="queued" || m.state==="inflight" || m.state==="delivered"&&m.ack_required)){
-        const wakeBtn=node("button","请求激活","chip-btn");wakeBtn.type="button";
-        wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(({manual_notified:"已登记待人工激活",wake_dispatched:"已发起续接，等待确认",uncertain:"续接结果不确定，请勿重复启动",budget_exhausted:"协作额度已耗尽，请续签",woke_waiter:"已通知等待通道",confirmed:"已确认"})[r.wake?.state]||"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
+      if(m.to_worker && (m.state==="queued" || m.state==="inflight" || m.state==="delivered"&&m.ack_required&&!m.transport_seen)){
+        const target=workers.find(w=>w.id===m.to_worker);
+        const wakeBtn=node("button",target?.wake_supported||target?.active_waiter||target?.inflight>0?"请求激活":"登记待激活","chip-btn");wakeBtn.type="button";
+        wakeBtn.title=target?.wake_supported?"请求已核验的宿主续接":"没有已核验的宿主唤醒能力时，仅登记待人工续接，不会假装激活";
+        wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(({manual_notified:"仅登记待人工激活，宿主尚未唤醒",wake_dispatched:"已发起续接，等待确认",uncertain:"续接结果不确定，请勿重复启动",budget_exhausted:"协作额度已耗尽，请续签",awaiting_ack:"会话已续调，等待明确确认，无需重复唤醒",not_pending:"消息已结束，无需激活",woke_waiter:"已通知等待通道",confirmed:"已确认"})[r.wake?.state]||"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
         right.append(wakeBtn);
         const copyWake=node("button","复制续接语","quiet");copyWake.type="button";
         copyWake.onclick=()=>navigator.clipboard.writeText("请调用 collab/inbox 查收 "+m.id).then(()=>toast("已复制续接语")).catch(showError);
         right.append(copyWake);
+        if(target?.locator_verified&&target.host_kind==="chatgpt-web"&&/^https:\/\/chatgpt\.com\/c\/[0-9a-f-]{36}$/i.test(target.host_locator||"")){
+          const open=node("a","打开原会话","quiet");open.href=target.host_locator;open.target="_blank";open.rel="noopener noreferrer";right.append(open);
+        }
       }
       const stMeta = collabMsgStateInfo(m);
       const pill = node("span", stMeta.text, "tag collab-mail-state");

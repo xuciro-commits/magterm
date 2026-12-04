@@ -89,6 +89,19 @@ type CollabSelfSnapshot struct {
 	TotalAwaitingReplies int                       `json:"total_awaiting_replies,omitempty"`
 }
 
+// OwnerMailboxPending is a read-only hint for an already resolved conversation.
+func (s *Store) OwnerMailboxPending(ctx context.Context, worker CollabWorker) bool {
+	if worker.ID == "" {
+		return false
+	}
+	var id string
+	err := s.DB.QueryRowContext(ctx, `SELECT id FROM collab_messages
+	WHERE from_kind='owner' AND expires_at>? AND state='queued'
+	AND (to_worker=? OR (to_worker='' AND to_actor=?) OR (to_actor='*' AND ?=0 AND (to_cwd='' OR to_cwd=?) AND (delivered_worker='' OR delivered_worker=?)))
+	LIMIT 1`, time.Now().UnixMilli(), worker.ID, worker.Actor, worker.DoneAt, normCollabCwd(worker.Cwd), worker.ID).Scan(&id)
+	return err == nil
+}
+
 func (s *Store) ResolveCollabIdentityReadOnly(p Principal, in CollabReadOnlyIdentityInput) (CollabResolvedIdentity, error) {
 	return s.ResolveCollabIdentityReadOnlyContext(context.Background(), p, in)
 }

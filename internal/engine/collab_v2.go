@@ -201,14 +201,14 @@ func (s *Store) RequestCollabWake(p Principal, self, worker, message string) (Co
 	now := time.Now().UnixMilli()
 	var fromActor, fromWorker, toWorker, state string
 	var exp int64
-	var needsAck bool
-	if err := s.DB.QueryRow("SELECT from_actor,from_worker,to_worker,state,expires_at,ack_required FROM collab_messages WHERE id=?", message).Scan(&fromActor, &fromWorker, &toWorker, &state, &exp, &needsAck); err != nil {
+	var needsAck, transportSeen bool
+	if err := s.DB.QueryRow("SELECT from_actor,from_worker,to_worker,state,expires_at,ack_required,transport_seen FROM collab_messages WHERE id=?", message).Scan(&fromActor, &fromWorker, &toWorker, &state, &exp, &needsAck, &transportSeen); err != nil {
 		return CollabWakeRequest{}, ErrNotFound
 	}
 	if toWorker != worker || (!p.Admin && (self == "" || self != fromWorker || p.Name != fromActor)) {
 		return CollabWakeRequest{}, ErrDenied
 	}
-	if exp <= now || state == "expired" || state == "acknowledged" || state == "replied" || state == "delivered" && !needsAck {
+	if exp <= now || state == "expired" || state == "withdrawn" || state == "acknowledged" || state == "replied" || state == "delivered" && !needsAck {
 		return CollabWakeRequest{MessageID: message, Worker: worker, State: "not_pending"}, nil
 	}
 	s.Collab.mu.Lock()
@@ -225,6 +225,11 @@ func (s *Store) RequestCollabWake(p Principal, self, worker, message string) (Co
 	if !p.Admin && !s.actorAllowsCollab(targetActor) {
 		return CollabWakeRequest{}, ErrDenied
 	}
+	// A later call from the same conversation is transport evidence, not
+	// explicit ACK. Do not try to reactivate a conversation to deliver it again.
+	if state == "delivered" && transportSeen {
+		return CollabWakeRequest{MessageID: message, Worker: worker, State: "awaiting_ack"}, nil
+	}
 	if state == "queued" && s.notifyCollabTarget("", worker, "", "") > 0 {
 		return CollabWakeRequest{MessageID: message, Worker: worker, State: "woke_waiter"}, nil
 	}
@@ -232,7 +237,7 @@ func (s *Store) RequestCollabWake(p Principal, self, worker, message string) (Co
 		return CollabWakeRequest{MessageID: message, Worker: worker, State: "inflight_opportunity"}, nil
 	}
 	var outstanding int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1)`, worker, now).Scan(&outstanding); err != nil {
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1 AND m.transport_seen=0)`, worker, now).Scan(&outstanding); err != nil {
 		return CollabWakeRequest{}, err
 	}
 	res, err := s.DB.Exec("INSERT OR IGNORE INTO collab_wake_requests(message_id,worker_id,requested_at,updated_at) VALUES(?,?,?,?)", message, worker, now, now)

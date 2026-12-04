@@ -248,7 +248,7 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 	}
 
 	const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required`
+		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
 
 	var conds []string
 	var args []any
@@ -294,7 +294,7 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 		var m CollabMessage
 		if err := rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
 			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-			&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired); err != nil {
+			&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired, &m.TransportSeen); err != nil {
 			return OwnerInboxSnapshot{}, err
 		}
 		if len(msgs) < limit {

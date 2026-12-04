@@ -238,9 +238,9 @@ func axSubmitContext(ctx context.Context, s *engine.Store, p engine.Principal, h
 	return engine.AXSubmitInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: handle, Node: "local", ProtocolVersion: st.ProtocolVersion, ExpectedCatalogHash: st.ExpectedCatalogHash, CatalogState: st.CatalogState, ObservedCatalogHash: st.ObservedCatalogHash, ToolsListedAt: st.ToolsListedAt}
 }
 
-func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id uint64, tool string, raw json.RawMessage) {
+func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id uint64, tool string, raw json.RawMessage) engine.CollabResolvedIdentity {
 	if id == 0 || p.Admin || p.Delegated {
-		return
+		return engine.CollabResolvedIdentity{}
 	}
 	var v struct {
 		Handle     string         `json:"handle"`
@@ -250,7 +250,7 @@ func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id ui
 		Arguments  map[string]any `json:"arguments"`
 	}
 	if json.Unmarshal(raw, &v) != nil {
-		return
+		return engine.CollabResolvedIdentity{}
 	}
 	if v.Handle == "" {
 		v.Handle, _ = v.Arguments["handle"].(string)
@@ -258,7 +258,7 @@ func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id ui
 	in := engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: v.Handle}
 	res, e := s.ResolveCollabIdentityReadOnly(p, in)
 	if e != nil || res.State != "resolved" {
-		return
+		return engine.CollabResolvedIdentity{}
 	}
 	capability, op := v.Capability, v.Operation
 	switch capability {
@@ -275,6 +275,7 @@ func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id ui
 		op = "other"
 	}
 	s.Routes.BindAXScope(id, res.Worker.ID, in.SessionKey, res.Confirmed, capability, op)
+	return res
 }
 
 func axErrorClass(err error, rep ToolReply, tool string) string {

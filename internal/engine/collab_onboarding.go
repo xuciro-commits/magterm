@@ -84,14 +84,15 @@ func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) 
 		return 0
 	}
 	now := time.Now().UnixMilli()
-	_, err := s.DB.Exec(`UPDATE collab_messages SET transport_seen=1
+	ownerRes, err := s.DB.Exec(`UPDATE collab_messages SET transport_seen=1
   WHERE delivered_worker=? AND state='delivered' AND ack_required=1 AND transport_seen=0
   AND from_kind='owner' AND delivered_seq>0 AND delivered_seq<? AND expires_at>?`, worker.ID, callStartSeq, now)
 	if err != nil {
 		return 0
 	}
+	ownerN, _ := ownerRes.RowsAffected()
 	res, err := s.DB.Exec(`UPDATE collab_messages
-  SET ack_required=0
+  SET ack_required=0, transport_seen=1
 		WHERE delivered_worker=? AND state='delivered' AND ack_required=1
 		AND from_kind <> 'owner'
 		AND delivered_seq > 0 AND delivered_seq < ? AND expires_at > ?`,
@@ -100,7 +101,7 @@ func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) 
 		return 0
 	}
 	n, _ := res.RowsAffected()
-	if n > 0 {
+	if n > 0 || ownerN > 0 {
 		s.Collab.mu.Lock()
 		s.Collab.bumpBoardLocked()
 		s.Collab.mu.Unlock()

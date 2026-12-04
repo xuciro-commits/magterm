@@ -284,12 +284,23 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			id := s.Routes.Begin(p.Name, node, name)
 			defer func() {
+				identity := bindAXTrace(ctx, s, p, id, name, raw)
+				if retErr == nil && !reply.IsError && identity.Confirmed && s.OwnerMailboxPending(ctx, identity.Worker) {
+					hint := "\n[magterm.control] owner_mail_pending=true action=exec(capability=\"collab\",operation=\"inbox\")"
+					if len(reply.Text)+len(hint) <= catalogPageBudget {
+						reply.Text += hint
+					} else {
+						if reply.Structured == nil {
+							reply.Structured = map[string]any{}
+						}
+						reply.Structured["owner_mail_pending"] = true
+					}
+				}
 				size := len(reply.Text)
 				if retErr != nil {
 					size = len(retErr.Error())
 				}
 				s.Routes.ObserveSizes(id, len(raw), size, true)
-				bindAXTrace(ctx, s, p, id, name, raw)
 				s.Routes.SetAXErrClass(id, axErrorClass(retErr, reply, name))
 				s.Routes.End(id, retErr != nil || reply.IsError)
 			}()

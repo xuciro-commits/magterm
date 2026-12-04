@@ -538,6 +538,14 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 	}
 
+	ackReceipt := func(w engine.CollabWorker) error {
+		s.AutoAckPriorDelivered(w, callStartSeq)
+		if len(v.AckIDs) == 0 {
+			return nil
+		}
+		_, err := s.AcknowledgeCollabMessages(w, v.AckIDs)
+		return err
+	}
 	switch op {
 	case "checkin":
 		role, _ := args["role"].(string)
@@ -558,7 +566,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			Node:        node,
 		})
 		if err == nil {
-			s.AutoAckPriorDelivered(w, callStartSeq)
+			if e := ackReceipt(w); e != nil {
+				return ToolReply{}, e
+			}
 		}
 		if err != nil {
 			return ToolReply{}, err
@@ -615,7 +625,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			Task:           argTask,
 			Tool:           "collab/done",
 		})
-		s.AutoAckPriorDelivered(self, callStartSeq)
+		if e := ackReceipt(self); e != nil {
+			return ToolReply{}, e
+		}
 		sum, _ := args["summary"].(string)
 		if sum == "" {
 			sum, _ = args["done"].(string)
@@ -649,7 +661,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				Task:           argTask,
 				Tool:           "collab/withdraw",
 			})
-			s.AutoAckPriorDelivered(self, callStartSeq)
+			if e := ackReceipt(self); e != nil {
+				return ToolReply{}, e
+			}
 		}
 		msgID, _ := args["message_id"].(string)
 		if msgID == "" {
@@ -681,7 +695,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				Task:           argTask,
 				Tool:           "collab/board",
 			})
-			s.AutoAckPriorDelivered(self, callStartSeq)
+			if e := ackReceipt(self); e != nil {
+				return ToolReply{}, e
+			}
 		}
 		includeIdle := true
 		if v, ok := args["include_idle"].(bool); ok {
@@ -743,7 +759,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				Task:           argTask,
 				Tool:           "collab/" + op,
 			})
-			s.AutoAckPriorDelivered(self, callStartSeq)
+			if e := ackReceipt(self); e != nil {
+				return ToolReply{}, e
+			}
 		}
 		to, _ := args["to"].(string)
 		replyTo, _ := args["reply_to"].(string)
@@ -802,9 +820,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		case "reused":
 			note = "同一 request_id 已发送，返回原消息。"
 		case "delivered_owner":
-			note = "回复已实时呈现在主人的管理面板与随身手机端。"
+			note = "已存入主人收件箱，等待主人查看。"
 		case "woke_waiter":
-			note = "已实时唤醒对方等待通道，口信正在送达。"
+			note = "已通知对方等待中的调用；尚未确认收到。"
 		case "inflight_opportunity":
 			note = "对方有在途文本工具调用，存在捎带机会；尚未确认送达。"
 		case "dormant_queued":
@@ -836,7 +854,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		var self engine.CollabWorker
 		if !p.Admin && !p.Delegated {
 			self = s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, ExplicitCwd: explicitCwd, FallbackCwd: fallbackCwd, Task: argTask, Tool: "collab/wake"})
-			s.AutoAckPriorDelivered(self, callStartSeq)
+			if e := ackReceipt(self); e != nil {
+				return ToolReply{}, e
+			}
 		}
 		target, _ := args["worker"].(string)
 		message, _ := args["message_id"].(string)
@@ -860,7 +880,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 		self := s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, ExplicitCwd: explicitCwd, FallbackCwd: fallbackCwd, Task: argTask, Tool: "collab/ack"})
 		s.AutoAckPriorDelivered(self, callStartSeq)
-		ids, err := s.AcknowledgeCollabMessages(self, stringSliceArg(args["message_ids"]))
+		ids, err := s.AcknowledgeCollabMessages(self, append(stringSliceArg(args["message_ids"]), v.AckIDs...))
 		if err != nil {
 			return ToolReply{}, err
 		}
@@ -889,7 +909,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			Task:           argTask,
 			Tool:           "collab/inbox",
 		})
-		s.AutoAckPriorDelivered(self, callStartSeq)
+		if e := ackReceipt(self); e != nil {
+			return ToolReply{}, e
+		}
 		claimed, banner := s.ClaimInboxEnvelope(p, self)
 		finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 		if claimed == nil {
@@ -935,7 +957,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			Task:           argTask,
 			Tool:           "collab/wait",
 		})
-		s.AutoAckPriorDelivered(self, callStartSeq)
+		if e := ackReceipt(self); e != nil {
+			return ToolReply{}, e
+		}
 		mkWaitReply := func(stateName string, claimed []engine.CollabMessage, banner, tail string) ToolReply {
 			finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 			if claimed == nil {

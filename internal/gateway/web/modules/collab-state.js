@@ -79,16 +79,19 @@ export function collabMailText(w) {
 }
 
 export function collabSummary(workers) {
-  const ready=workers.filter(w=>w.active_waiter || w.inflight>0).length;
+  const ready=workers.filter(w=>w.active_waiter).length;
+  const inflight=workers.filter(w=>!w.active_waiter&&w.inflight>0).length;
   const pending=workers.filter(w=>w.queued_count || w.pending_ack_count).length;
   const archived=workers.filter(w=>w.archived && !w.queued_count && !w.pending_ack_count && !w.wake_pending).length;
-  return workers.length+" 个会话"+(archived?"（"+archived+" 已归档）":"")+" · "+ready+" 个可即时收信"+(pending?" · "+pending+" 个有待处理消息":"");
+  return workers.length+" 个会话"+(archived?"（"+archived+" 已归档）":"")+" · "+ready+" 个监听中"+(inflight?" · "+inflight+" 个随工具返回收信":"")+(pending?" · "+pending+" 个有待处理消息":"");
 }
 
 export function collabSendNotice(state) {
-  if(state==="woke_waiter") return "已通知监听通道，等待确认";
+  if(state==="reused")return "已存在同一消息，无需重复发送";
+  if(state==="delivered_owner")return "已存入主人收件箱，等待查看";
+  if(state==="woke_waiter") return "已通知等待中的调用，尚未确认";
   if(state==="inflight_opportunity") return "消息已存入信箱，可随工具结果投递";
-  return "消息已存入信箱，等待会话领取";
+  return "已存入信箱；当前无即时接收通道，等待下次调用";
 }
 
 export function collabWorkerTone(w) {
@@ -103,7 +106,8 @@ export function collabMsgStateInfo(m) {
   if(m.state==="delivered"&&m.to_actor==="owner")return {text:"待主人确认",tone:"attention",tip:"已存入主人收件箱，尚未显式确认"};
   if (m.state === "replied") return {text:"已回复 ↩",tone:"normal",tip:m.replied_by_id ? "已由 "+m.replied_by_id+" 引用回复" : "已被引用回复"};
   if (m.state === "acknowledged") return {text:"已确认",tone:"normal",tip:["question","task","review"].includes(m.kind)?"已确认收到，尚待业务回复":"接收方显式确认消息 ID"};
-  if (m.state === "delivered") return {text:m.ack_required?"待确认":"已送达",tone:m.ack_required?"attention":"normal",tip:m.ack_required?"已随响应发出，尚待回执":"网关已发出；不等于模型已读"};
+  if(m.state==="delivered"&&m.transport_seen&&m.ack_required)return {text:"已续调 · 待确认",tone:"attention",tip:"投递后同一会话发生了后续工具调用；不代表模型已读或接受任务"};
+  if (m.state === "delivered") return {text:m.ack_required?"已投递 · 待确认":"已投递",tone:m.ack_required?"attention":"normal",tip:m.ack_required?"已随响应发出，尚待回执":"网关已发出；不等于模型已读"};
   if (m.state === "inflight") return {text:"投递中",tone:"normal",tip:"消息已被领取，正在准备响应"};
   if (m.state === "withdrawn") return {text:"已撤回",tone:"neutral",tip:"发送方在领取前撤回消息"};
   if (m.state === "expired") return {text:"已过期",tone:"error",tip:"超时未领取或目标工牌已移除"};

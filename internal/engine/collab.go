@@ -195,6 +195,7 @@ type CollabWorker struct {
 	HostKind        string   `json:"host_kind,omitempty"`
 	HostLocator     string   `json:"host_locator,omitempty"`
 	LocatorVerified bool     `json:"locator_verified"`
+	WakeSupported   bool     `json:"wake_supported"`
 	WakePending     bool     `json:"wake_pending"`
 	DisplayTitle    string   `json:"display_title"`
 	ActiveWaiter    bool     `json:"active_waiter"`
@@ -249,6 +250,7 @@ type CollabMessage struct {
 	DeliveredAt     int64  `json:"delivered_at,omitempty"`
 	AcknowledgedAt  int64  `json:"acknowledged_at,omitempty"`
 	AckRequired     bool   `json:"ack_required"`
+	TransportSeen   bool   `json:"transport_seen,omitempty"`
 	RepliedAt       int64  `json:"replied_at,omitempty"`
 }
 
@@ -2357,7 +2359,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	}
 	wakes := map[string]bool{}
 	wakeStates := map[string]string{}
-	if rows, e := s.DB.Query(`SELECT r.worker_id,r.lifecycle FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1) ORDER BY CASE r.lifecycle WHEN 'dispatching' THEN 4 WHEN 'wake_dispatched' THEN 4 WHEN 'verifying' THEN 3 WHEN 'uncertain' THEN 2 ELSE 1 END ASC,r.updated_at ASC,r.message_id ASC`, now); e == nil {
+	if rows, e := s.DB.Query(`SELECT r.worker_id,r.lifecycle FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1 AND m.transport_seen=0) ORDER BY CASE r.lifecycle WHEN 'dispatching' THEN 4 WHEN 'wake_dispatched' THEN 4 WHEN 'verifying' THEN 3 WHEN 'uncertain' THEN 2 ELSE 1 END ASC,r.updated_at ASC,r.message_id ASC`, now); e == nil {
 		for rows.Next() {
 			var id, state string
 			if rows.Scan(&id, &state) == nil {
@@ -2378,7 +2380,8 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		if w.State == "running" && w.ActiveJob != "" {
 			checkJobIDs = append(checkJobIDs, [2]string{w.ID, w.ActiveJob})
 		}
-		if !viewer.Admin && w.Actor != viewer.Name {
+		l := locators[w.ID]
+		if (!viewer.Admin && w.Actor != viewer.Name) || (l.Verified && s.Collab.adapters[l.Kind] != nil) {
 			actorSet[w.Actor] = struct{}{}
 		}
 	}
@@ -2453,6 +2456,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		l := locators[w.ID]
 		cp.HostKind = l.Kind
 		cp.LocatorVerified = l.Verified
+		cp.WakeSupported = l.Verified && s.Collab.adapters[l.Kind] != nil && allowedActors[w.Actor]
 		if viewer.Admin && !viewer.Delegated {
 			cp.HostLocator = l.Locator
 		}
@@ -2519,7 +2523,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	if msgLimit > 0 {
 		limit := min(msgLimit, 50)
 		const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-			to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required`
+			to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
 		var mRows *sql.Rows
 		if viewer.Admin {
 			mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
@@ -2536,7 +2540,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 				var m CollabMessage
 				if mRows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
 					&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-					&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired) == nil {
+					&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired, &m.TransportSeen) == nil {
 					msgs = append(msgs, m)
 				}
 			}

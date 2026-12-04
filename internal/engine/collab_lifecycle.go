@@ -199,13 +199,14 @@ func (s *Store) RegisterCollabResumeAdapter(kind string, adapter CollabResumeAda
 	} else {
 		s.Collab.adapters[kind] = adapter
 	}
+	s.Collab.bumpBoardLocked()
 }
 
 const collabWakeTimeout = 30 * time.Second
 
 func (s *Store) maintainCollabWakeLifecycle(now int64) {
 	_, _ = s.DB.Exec(`UPDATE collab_wake_requests SET lifecycle='confirmed',updated_at=? WHERE lifecycle<>'confirmed' AND EXISTS (SELECT 1 FROM collab_messages m WHERE m.id=collab_wake_requests.message_id AND m.state IN ('acknowledged','replied') AND m.delivered_worker=collab_wake_requests.worker_id)`, now)
-	_, _ = s.DB.Exec(`UPDATE collab_wake_requests SET lifecycle='expired',updated_at=? WHERE lifecycle NOT IN ('confirmed','expired') AND EXISTS(SELECT 1 FROM collab_messages m WHERE m.id=collab_wake_requests.message_id AND (m.expires_at<=? OR m.state='expired'))`, now, now)
+	_, _ = s.DB.Exec(`UPDATE collab_wake_requests SET lifecycle='expired',updated_at=? WHERE lifecycle NOT IN ('confirmed','expired') AND EXISTS(SELECT 1 FROM collab_messages m WHERE m.id=collab_wake_requests.message_id AND (m.expires_at<=? OR m.state IN ('expired','withdrawn')))`, now, now)
 	_, _ = s.DB.Exec("UPDATE collab_wake_requests SET lifecycle='manual_notified',updated_at=? WHERE lifecycle='verifying' AND updated_at<=?", now, now-collabWakeTimeout.Milliseconds())
 	_, _ = s.DB.Exec("UPDATE collab_wake_requests SET lifecycle='uncertain',updated_at=? WHERE lifecycle IN ('dispatching','wake_dispatched') AND updated_at<=?", now, now-collabWakeTimeout.Milliseconds())
 }
@@ -232,24 +233,28 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 		r.State = lifecycle
 		return r, nil
 	}
-	var from string
-	if e = s.DB.QueryRow("SELECT from_worker FROM collab_messages WHERE id=?", message).Scan(&from); e != nil {
+	var from, fromKind string
+	if e = s.DB.QueryRow("SELECT from_worker,from_kind FROM collab_messages WHERE id=?", message).Scan(&from, &fromKind); e != nil {
 		return r, e
 	}
-	if from == "" || from == worker {
+	ownerWake := p.IsOwner() && fromKind == "owner" && from == ""
+	if !ownerWake && (from == "" || from == worker) {
 		return r, nil
 	}
+	var budget CollabBudget
 	a, b := collabPair(from, worker)
-	budget, e := scanCollabBudget(s.DB.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
-	if errors.Is(e, sql.ErrNoRows) {
-		return r, nil
-	}
-	if e != nil {
-		return r, e
-	}
-	if budget.ExpiresAt <= now || budget.WakesUsed >= budget.Rounds || budget.MessagesUsed > budget.Rounds*2 {
-		r.State = "budget_exhausted"
-		return r, nil
+	if !ownerWake {
+		budget, e = scanCollabBudget(s.DB.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
+		if errors.Is(e, sql.ErrNoRows) {
+			return r, nil
+		}
+		if e != nil {
+			return r, e
+		}
+		if budget.ExpiresAt <= now || budget.WakesUsed >= budget.Rounds || budget.MessagesUsed > budget.Rounds*2 {
+			r.State = "budget_exhausted"
+			return r, nil
+		}
 	}
 	var l CollabHostLocator
 	if e = s.DB.QueryRow("SELECT host_kind,host_locator,verified FROM collab_locators WHERE worker_id=?", worker).Scan(&l.Kind, &l.Locator, &l.Verified); e != nil || !l.Verified {
@@ -271,7 +276,7 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 	if e != nil {
 		return r, e
 	}
-	res, e := s.DB.Exec("UPDATE collab_wake_requests SET lifecycle='verifying',updated_at=?,attempt_id=? WHERE message_id=? AND lifecycle='manual_notified' AND NOT EXISTS (SELECT 1 FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND r.message_id<>? AND r.lifecycle IN ('verifying','dispatching','wake_dispatched','uncertain') AND m.expires_at>? AND m.state NOT IN ('acknowledged','replied','expired'))", now, attempt, message, worker, message, now)
+	res, e := s.DB.Exec("UPDATE collab_wake_requests SET lifecycle='verifying',updated_at=?,attempt_id=? WHERE message_id=? AND lifecycle='manual_notified' AND NOT EXISTS (SELECT 1 FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND r.message_id<>? AND r.lifecycle IN ('verifying','dispatching','wake_dispatched','uncertain') AND m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1 AND m.transport_seen=0))", now, attempt, message, worker, message, now)
 	if e != nil {
 		return r, e
 	}
@@ -315,7 +320,7 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 	if e == nil {
 		n, e = res.RowsAffected()
 	}
-	if e == nil && n == 1 {
+	if e == nil && n == 1 && !ownerWake {
 		res, e = tx.Exec("UPDATE collab_budgets SET wakes_used=wakes_used+1 WHERE a=? AND b=? AND generation=? AND expires_at>? AND wakes_used<rounds AND messages_used<=rounds*2", a, b, budget.Generation, now)
 		if e == nil {
 			n, e = res.RowsAffected()

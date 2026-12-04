@@ -85,8 +85,8 @@ test("collab badge keeps idle, unread, acknowledgement and actual wake separate"
   assert.equal(collabStateInfo({...base,reception_state:"inflight_opportunity"}).text,"工具调用中");
   assert.equal(collabStateInfo({...base,connection_state:"offline",state:"active"}).text,"离线");
   assert.equal(collabStateInfo({...base,connection_state:"unknown",state:"offline"}).text,"连接未知");
-  assert.equal(collabSummary([base,{...base,queued_count:1},{...base,active_waiter:true}]),"3 个会话 · 1 个可即时收信 · 1 个有待处理消息");
-  assert.equal(collabSendNotice("dormant_queued"),"消息已存入信箱，等待会话领取");
+  assert.equal(collabSummary([base,{...base,queued_count:1},{...base,active_waiter:true}]),"3 个会话 · 1 个监听中 · 1 个有待处理消息");
+  assert.equal(collabSendNotice("dormant_queued"),"已存入信箱；当前无即时接收通道，等待下次调用");
   for (const file of ["app.js","mobile.js"]){
     const js=readFileSync(new URL(file,web),"utf8");
     assert.match(js,/from "\.\/modules\/collab-state\.js"/);
@@ -135,6 +135,9 @@ test("status palette uses one shared semantic projection, with neutral history",
     assert.equal(collabMsgStateInfo({state}).tone,"neutral");
   }
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true}).tone,"attention");
+  assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true,transport_seen:true}).text,"已续调 · 待确认");
+  assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true,transport_seen:true}).tone,"attention");
+  assert.equal(collabSummary([{active_waiter:false,inflight:1,connection_state:"online"}]),"1 个会话 · 0 个监听中 · 1 个随工具返回收信");
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:false}).tone,"normal");
   assert.equal(collabMsgStateInfo({state:"delivered",to_actor:"owner",ack_required:false}).text,"待主人确认");
   assert.equal(collabMsgStateInfo({state:"replied",replied_by_id:"owner:resolved"}).text,"已线下处理");

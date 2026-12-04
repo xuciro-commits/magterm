@@ -223,3 +223,62 @@ func TestC15_ConfirmedHandleNeverAbsorbsUnknownChatAndTaskBindingSurvivesRestart
 		t.Fatalf("mail not restored: %+v", got)
 	}
 }
+
+func TestOwnerReceiptProjectionAndWakeSuppression(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "receipt-probe")
+	ctx := v2Context("receipt-probe")
+	d := Local(st, p)
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"task": "receipt fixture", "command": "true"})
+	id := "receipt-probe#1"
+	m, state, e := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: id, Kind: "steer", Body: "owner receipt fixture"})
+	if e != nil || state != "dormant_queued" {
+		t.Fatalf("idle send %s %v", state, e)
+	}
+	wake, e := st.WakeCollabConversation(ctx, engine.Admin, "", id, m.ID)
+	if e != nil || wake.State != "manual_notified" {
+		t.Fatalf("idle wake %+v %v", wake, e)
+	}
+	rep := reliabilityCall(t, d, ctx, "jobs", map[string]any{})
+	if !strings.Contains(rep.Text, "owner receipt fixture") || !strings.Contains(rep.Text, "next_call_ack_ids=[\""+m.ID+"\"]") {
+		t.Fatal(rep.Text)
+	}
+	got := reliabilityState(t, st, m.ID)
+	if got.State != "delivered" || got.TransportSeen || !got.AckRequired {
+		t.Fatalf("premature receipt %+v", got)
+	}
+	rep = reliabilityCall(t, d, ctx, "jobs", map[string]any{})
+	if !strings.Contains(rep.Text, "next_call_ack_ids=[\""+m.ID+"\"]") {
+		t.Fatal("missing actionable receipt reminder", rep.Text)
+	}
+	got = reliabilityState(t, st, m.ID)
+	if got.State != "delivered" || !got.TransportSeen || !got.AckRequired {
+		t.Fatalf("causal transport receipt %+v", got)
+	}
+	board, e := st.CollabBoard(engine.Admin, true, 20)
+	if e != nil || len(board.Workers) != 1 || board.Workers[0].WakePending {
+		t.Fatalf("observed mail still requests activation: %+v %v", board.Workers, e)
+	}
+	inbox, e := st.InspectOwnerInbox(engine.Admin, engine.OwnerInboxFilter{View: "agent_pending"})
+	if e != nil || len(inbox.Messages) != 1 || !inbox.Messages[0].TransportSeen {
+		t.Fatalf("owner projection %+v %v", inbox, e)
+	}
+	wake, e = st.WakeCollabConversation(ctx, engine.Admin, "", id, m.ID)
+	if e != nil || wake.State != "awaiting_ack" || wake.New {
+		t.Fatalf("duplicate activation %+v %v", wake, e)
+	}
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "board", "ack_ids": []string{m.ID}})
+	got = reliabilityState(t, st, m.ID)
+	if got.State != "acknowledged" || got.AckRequired {
+		t.Fatalf("piggyback acknowledgement %+v", got)
+	}
+	m, _, e = st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: id, Kind: "steer", Body: "second receipt"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	reliabilityCall(t, d, ctx, "jobs", map[string]any{})
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "ack", "ack_ids": []string{m.ID}})
+	if got = reliabilityState(t, st, m.ID); got.State != "acknowledged" {
+		t.Fatal(got)
+	}
+}

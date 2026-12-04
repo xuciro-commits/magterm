@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,14 +9,15 @@ import (
 )
 
 type CollabWorkerHUD struct {
-	Unread              int    `json:"unread,omitempty"`
-	FirstUnreadID       string `json:"first_unread_id,omitempty"`
-	OwnerUnacked        int    `json:"owner_unacked,omitempty"`
-	FirstOwnerUnackedID string `json:"first_owner_unacked_id,omitempty"`
-	AwaitingReply       int    `json:"awaiting_reply,omitempty"`
-	FirstReplyID        string `json:"first_reply_id,omitempty"`
-	BgJobs              int    `json:"bg_jobs,omitempty"`
-	FirstBgJobID        string `json:"first_bg_job_id,omitempty"`
+	Unread              int      `json:"unread,omitempty"`
+	FirstUnreadID       string   `json:"first_unread_id,omitempty"`
+	OwnerUnacked        int      `json:"owner_unacked,omitempty"`
+	FirstOwnerUnackedID string   `json:"first_owner_unacked_id,omitempty"`
+	OwnerAckIDs         []string `json:"owner_ack_ids,omitempty"`
+	AwaitingReply       int      `json:"awaiting_reply,omitempty"`
+	FirstReplyID        string   `json:"first_reply_id,omitempty"`
+	BgJobs              int      `json:"bg_jobs,omitempty"`
+	FirstBgJobID        string   `json:"first_bg_job_id,omitempty"`
 }
 
 func (h CollabWorkerHUD) Empty() bool {
@@ -39,6 +41,11 @@ func (h CollabWorkerHUD) Format() string {
 			parts = append(parts, fmt.Sprintf("owner_unacked=%d", h.OwnerUnacked))
 		}
 	}
+	if len(h.OwnerAckIDs) > 0 {
+		raw, _ := json.Marshal(h.OwnerAckIDs)
+		parts = append(parts, "next_call_ack_ids="+string(raw))
+	}
+
 	if h.AwaitingReply > 0 {
 		sameSingle := h.OwnerUnacked == 1 && h.AwaitingReply == 1 && h.FirstReplyID != "" && h.FirstReplyID == h.FirstOwnerUnackedID
 		if sameSingle {
@@ -123,6 +130,9 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 					hud.FirstOwnerUnackedID = id
 				}
 				hud.OwnerUnacked++
+				if len(hud.OwnerAckIDs) < 5 {
+					hud.OwnerAckIDs = append(hud.OwnerAckIDs, id)
+				}
 			}
 		}
 		oRows.Close()

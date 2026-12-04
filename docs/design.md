@@ -29,4 +29,4 @@ Magterm 是面向个人的 AI 执行基础设施：决策与推理归智能体�
 ## 顺风捎话与多智能体协同对讲（命令与终端 · `collab`）
 
 - **三层工位身份拆解**：按显式工位句柄、传输层会话标识（`stdio` 进程头与 Streamable HTTP 无状态签名 `Mcp-Session-Id`，公网盲中继全链路透传）及任务/目录亲和自动拆解同品牌多开会话（`<actor>#1`、`<actor>#2`），支持自动合成在岗工牌与主人自定义备注。
-- **信封层零污染捎带与提前唤醒**：`owner` 主人最高指令与授权 `peer` 同伴留言持久化于 SQLite `collab_messages`（`queued -> inflight -> delivered` 两阶段隐式确认，断连超时自动重投），仅在纯文本响应状态行正上方注入 `[magterm.mail]` 与同目录单次 `[magterm.radar]`，底层 `stdout/stderr` 与 `cursor` 零偏移；挂起等待中的 `exec` / `io` / `collab.wait` 收到新信 0.1 秒内提前唤醒且不杀后台进程。详见 [docs/collab-design.md](collab-design.md)。
+- **信封层零污染捎带与提前唤醒**：`owner` 主人最高指令与授权 `peer` 同伴留言持久化于 SQLite `collab_messages`（`queued -> inflight -> delivered` 投递与显式签收分离，未观测传输的消息超时重投），仅在纯文本响应状态行正上方注入 `[magterm.mail]` 与同目录单次 `[magterm.radar]`，底层 `stdout/stderr` 与 `cursor` 零偏移；挂起等待中的 `exec` / `io` / `collab.wait` 收到新信 0.1 秒内提前唤醒且不杀后台进程。详见 [docs/collab-design.md](collab-design.md)。

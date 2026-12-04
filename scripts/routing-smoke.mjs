@@ -436,6 +436,9 @@ try {
 
   const pending=await agentTool("smoke_tab_1","jobs",{});
   assert.match(pending.text,/owner_unacked=2/);
+  await desktopMail.locator('[data-status-tone="attention"]',{hasText:"已续调 · 待确认"}).waitFor({timeout:5000});
+  await mobPage.locator("#refresh-btn").click();
+  await mobileMail.locator('[data-status-tone="attention"]',{hasText:"已续调 · 待确认"}).waitFor({timeout:5000});
   await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"ack",arguments:{message_ids:[ids[1]]}});
   const openReceipts=async()=>{
     const fold=page.locator(".collab-receipts").first();

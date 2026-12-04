@@ -482,3 +482,31 @@ func TestCatalogRareFixture(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+func TestCatalogOwnerPendingHintWithoutClaim(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "hint-probe")
+	d := Local(st, p)
+	ctx := v2Context("hint-probe")
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"task": "hint fixture", "command": "true"})
+	m, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: "hint-probe#1", Kind: "steer", Body: "owner private test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "search", "query": "memo.add"})
+	decodeCatalogPage(t, r)
+	if !strings.Contains(r.Text, "owner_mail_pending=true") || strings.Contains(r.Text, m.Body) {
+		t.Fatal(r.Text)
+	}
+	if got := reliabilityState(t, st, m.ID); got.State != "queued" {
+		t.Fatal(got)
+	}
+	other := reliabilityCall(t, d, v2Context("hint-other"), "nodes", map[string]any{"action": "search", "query": "memo.add"})
+	if strings.Contains(other.Text, "owner_mail_pending") {
+		t.Fatal("owner hint leaked to unresolved sibling")
+	}
+	r = reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "inbox"})
+	if !strings.Contains(r.Text, m.Body) {
+		t.Fatal(r.Text)
+	}
+}
