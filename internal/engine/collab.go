@@ -309,6 +309,7 @@ type collabConnLease struct {
 
 type CollabRuntime struct {
 	mu            sync.Mutex
+	taskMu        sync.Mutex // serialize BindTaskWorker and CompleteWorkerTask active-task checks
 	deliveryMu    sync.Mutex // serialize listener registration, notification and mailbox claim
 	sendMu        sync.Mutex // serialize send idempotency and thread sequencing
 	loaded        bool
@@ -1021,9 +1022,11 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string) {
 	taskID = strings.TrimSpace(taskID)
-	if workerID == "" || taskID == "" {
+	if s == nil || s.DB == nil || workerID == "" || taskID == "" {
 		return
 	}
+	s.Collab.taskMu.Lock()
+	defer s.Collab.taskMu.Unlock()
 	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO collab_task_bindings(task_id,worker_id,created_at) VALUES(?,?,?)`, taskID, workerID, time.Now().UnixMilli()); err != nil {
 		return
 	}

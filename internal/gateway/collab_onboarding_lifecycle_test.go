@@ -453,3 +453,66 @@ func TestC28_V3CrossReviewCounterexamples(t *testing.T) {
 		t.Fatal("post-restart next call failed to clear ack_required (causalSeq was not seeded from persisted delivered_seq!)")
 	}
 }
+
+func TestC29_DoneFailClosedPersistentPTYMCPJobAndUnverifiedOutcome(t *testing.T) {
+	st, wsDir := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "coder")
+	d := Local(st, p)
+	ctx := v2Context("coder")
+
+	// Check in with file claims
+	reliabilityCall(t, d, ctx, "exec", map[string]any{
+		"capability": "collab",
+		"operation":  "checkin",
+		"arguments":  map[string]any{"cwd": wsDir, "role": "内核改造", "claims": []string{"internal/engine/store.go"}},
+	})
+
+	// 1. Open persistent PTY session -> collab/done MUST refuse to release claims until session is closed!
+	sRep := reliabilityCall(t, d, ctx, "session", map[string]any{"action": "open", "cwd": wsDir})
+	sessID := extractHeaderToken(sRep.Text, "session=")
+	rawDone, _ := json.Marshal(map[string]any{"capability": "collab", "operation": "done", "arguments": map[string]any{"summary": "持久会话未关"}})
+	if _, err := d(ctx, "exec", rawDone); err == nil || !strings.Contains(err.Error(), "持久终端会话") {
+		t.Fatalf("expected open persistent PTY session to block premature done, got err=%v", err)
+	}
+	reliabilityCall(t, d, ctx, "session", map[string]any{"action": "close", "id": sessID})
+
+	// 2. Active mcp_jobs (waiting_for_human / running RPC) bound to worker -> collab/done MUST refuse!
+	now := time.Now().UnixMilli()
+	if _, err := st.DB.Exec(`INSERT INTO mcp_jobs(id,actor,node,capability,operation,revision,request_id,fingerprint,state,created,updated) VALUES('mcpjob-0123456789abcdef0123456789abcdef',?,'local','human','ask',1,'','','waiting_for_human',?,?)`, p.Name, now, now); err != nil {
+		t.Fatal(err)
+	}
+	st.BindTaskWorker("mcpjob-0123456789abcdef0123456789abcdef", "coder#1", true, wsDir)
+	if _, err := d(ctx, "exec", rawDone); err == nil || !strings.Contains(err.Error(), "mcpjob-") {
+		t.Fatalf("expected active mcp_jobs task to block premature done, got err=%v", err)
+	}
+	_, _ = st.DB.Exec(`UPDATE mcp_jobs SET state='succeeded' WHERE id='mcpjob-0123456789abcdef0123456789abcdef'`)
+	st.BindTaskWorker("mcpjob-0123456789abcdef0123456789abcdef", "coder#1", false, wsDir)
+
+	// 3. Unverified / unknown outcome in completeCollabDoneIfRequested MUST defer done and keep claims!
+	wSnap := engine.CollabWorker{ID: "coder#1"}
+	unverifiedRep := ToolReply{Text: "custom_output_without_exit_header"}
+	completeCollabDoneIfRequested(st, p, &wSnap, "exec", json.RawMessage(`{"command":"something","done":"try done"}`), &unverifiedRep)
+	if !strings.Contains(unverifiedRep.Text, "done=deferred reason=unverified_outcome") {
+		t.Fatalf("expected unverified outcome to defer done, got %q", unverifiedRep.Text)
+	}
+	bCheck, _ := st.CollabBoard(engine.Admin, true, 0)
+	if len(bCheck.Workers[0].Claims) != 1 || bCheck.Workers[0].Lifecycle == "done" {
+		t.Fatalf("claims were dropped on unverified outcome: %+v", bCheck.Workers[0])
+	}
+
+	// 4. Verified succeeded command with done marks done and releases claims!
+	okRep := reliabilityCall(t, d, ctx, "exec", map[string]any{"cwd": wsDir, "command": "printf ALL_CLEAN", "done": "真正全部收尾"})
+	if !strings.HasPrefix(okRep.Text, "exit=0 ") || !strings.Contains(okRep.Text, "[magterm.lifecycle] state=done") {
+		t.Fatalf("expected canonical exit=0 prefix + lifecycle done tail, got:\n%s", okRep.Text)
+	}
+	bDone, _ := st.CollabBoard(engine.Admin, true, 0)
+	if bDone.Workers[0].Lifecycle != "done" || len(bDone.Workers[0].Claims) != 0 {
+		t.Fatalf("expected done with 0 claims, got %+v", bDone.Workers[0])
+	}
+
+	// 5. Fail-closed when SQLite DB is closed (never fail-open!)
+	_ = st.DB.Close()
+	if _, err := st.CompleteWorkerTask(p, "coder#1", "after db close"); err == nil {
+		t.Fatal("expected fail-closed error when DB query fails")
+	}
+}
