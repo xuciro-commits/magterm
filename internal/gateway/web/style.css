@@ -735,3 +735,6 @@ to{opacity: 1;}
 .collab-mention-empty { padding: 8px; font-size: 12px; color: var(--muted); }
 .collab-w-foot .collab-composer { flex: 1 1 auto; min-width: 0; }
 .collab-w-foot .collab-composer button { flex: none; white-space: nowrap; }
+.collab-worker-chip[data-tone] .collab-avatar.has-logo { background: var(--card); border: 1px solid var(--line-2); }
+.collab-avatar .ic { display: inline-flex; width: 22px; height: 22px; }
+.collab-avatar .ic img, .collab-avatar .ic svg { width: 100%; height: 100%; }

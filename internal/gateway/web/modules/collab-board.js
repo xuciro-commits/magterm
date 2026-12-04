@@ -1,7 +1,16 @@
 // 协同面板：工牌、消息、未决条、@ 发送与会话接续。主文件只注入依赖并调用返回的方法，协同状态不再放在全局。
 import {collabPartitionWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice,collabBodyValid} from "./collab-state.js";
 import {createOwnerInboxPanel} from "./owner-inbox.js";
-import {node} from "./dom.js";
+import {node,brandIcon} from "./dom.js";
+import {agentPresets} from "./agents.js";
+
+// 头像复用客户端自己的 logo：按客户端名匹配已有的接入预设，没有 logo 的退回首字。
+function collabClientPreset(actor) {
+  const a = String(actor || "").toLowerCase();
+  if (!a) return null;
+  const hit = agentPresets.find(x => x.icon && (x.defaultId === a || x.key === a)) || agentPresets.find(x => x.icon && (a.startsWith(x.key + "-") || a.startsWith(x.defaultId + "-")));
+  return hit || null;
+}
 
 export function createCollabBoard({api, toast, showError, friendlyNodeName, getMe, getToken, getCurrentPanel, getClientsCache}) {
   const $ = id => document.getElementById(id);
@@ -278,7 +287,9 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
 
       const head = node("div", undefined, "collab-w-head");
       const idwrap = node("div", undefined, "collab-w-id");
-      const avatar = node("span", Array.from(client.trim())[0] || "?", "collab-avatar");
+      const preset = collabClientPreset(w.actor);
+      const avatar = node("span", preset ? undefined : (Array.from(client.trim())[0] || "?"), "collab-avatar" + (preset ? " has-logo" : ""));
+      if (preset) avatar.append(brandIcon(preset.icon, { mono: !!preset.mono }));
       const connectionDot = node("span", undefined, "collab-connection-dot");
       connectionDot.dataset.connection = w.connection_state || "unknown";
       avatar.append(connectionDot);
