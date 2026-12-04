@@ -75,6 +75,10 @@
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="6" y="2.8" width="8" height="14.4" rx="1.8" stroke="currentColor" stroke-width="1.5"/><path d="M9 14.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <span>手机与远程</span><span class="nav-count" id="badge-mobile"></span>
         </button>
+        <button type="button" data-panel="collab" data-group="日常使用" data-crumb="AI 协同" data-nav-root="true" class="nav admin-only">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="7" cy="8" r="2.5" stroke="currentColor" stroke-width="1.5"/><circle cx="14" cy="9" r="2" stroke="currentColor" stroke-width="1.5"/><path d="M2.8 16c.3-2.4 2-3.6 4.2-3.6s3.9 1.2 4.2 3.6M12.5 12.6c2.2-.2 3.9.8 4.4 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>AI 协同</span><span class="nav-count" id="badge-collab">0</span>
+        </button>
         <template data-slot="nav"></template>
       </nav>
 
@@ -216,7 +220,8 @@
         <button type="button" class="nav" data-panel="jobs" data-group="日常使用" data-crumb="正在运行与记录">正在运行与记录</button>
         <button type="button" class="nav" data-panel="routing" data-group="日常使用" data-crumb="调用走向图">调用走向图</button>
       </div>
-      <div id="collab-board-card" class="editor-card admin-only" hidden>
+      <section id="collab" class="panel" hidden>
+      <div id="collab-board-card" class="editor-card admin-only">
         <div class="card-head">
           <div>
             <h3>在岗 AI 工牌 · 跨会话协作通信</h3>
@@ -254,6 +259,8 @@
           <div id="owner-inbox-panel"></div>
         </details>
       </div>
+      <p id="collab-empty" class="empty" hidden>现在还没有 AI 会话在岗。任意 AI 通过 Magterm 执行第一条命令后，这里会自动出现它的工牌，也可以先在这里留口信。</p>
+      </section>
       <template data-slot="page"></template>
       <section id="jobs" class="panel" hidden>
         <details class="editor-card admin-only memo-section" id="memo-card" hidden>

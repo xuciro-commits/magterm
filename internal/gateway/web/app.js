@@ -153,7 +153,7 @@ function triggerEnterMotion(el) {
 }
 
 function panel(name, view = "") {
-  if (["clients", "gateway", "desktop", "capabilities", "routing"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
+  if (["clients", "gateway", "desktop", "capabilities", "routing", "collab"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
   const prevPanel = currentPanel, prevView = currentView;
   if(prevPanel==="jobs"&&name!=="jobs")stopJobSSE();
   currentPanel = name;
@@ -183,7 +183,7 @@ function panel(name, view = "") {
     renderGrantNodeCheckboxes($("new-grant-nodes"), ["local"]);
     if (me?.admin) renderClients(clientsCache);
   }
-  if ((name === "jobs" || name === "routing") && me?.admin) refreshCollabBoard().catch(() => {});
+  if ((name === "jobs" || name === "routing" || name === "collab") && me?.admin) refreshCollabBoard().catch(() => {});
   if (name === "desktop") refreshDesktop().catch(() => {});
   if (name === "capabilities") {
     refreshCapabilities().catch(showError);
@@ -4635,7 +4635,7 @@ function renderCollabContinuity(workers,links) {
 function renderCollabBoard() {
   const card = $("collab-board-card"), wBox = $("collab-workers-list"), mBox = $("collab-messages-list"), sel = $("collab-send-target"), sum = $("collab-board-summary"), pruneBtn = $("collab-prune-btn");
   if (!card || !wBox || !mBox || !sel) return;
-  const onActivityPage = currentPanel === "jobs" || currentPanel === "routing";
+  const onActivityPage = currentPanel === "collab";
   if (!me?.admin || !onActivityPage) { card.hidden = true; return; }
   const workers = collabBoard.workers || [];
   const messages = collabBoard.messages || [];
@@ -4666,10 +4666,10 @@ function renderCollabBoard() {
   };
 
   const activeClients = (clientsCache || []).filter(c => !c.revoked);
-  if (!workers.length && !messages.length && !activeClients.length) {
-    card.hidden = true;
-    return;
-  }
+  const emptyHint = $("collab-empty");
+  const nothing = !workers.length && !messages.length && !activeClients.length;
+  if (emptyHint) emptyHint.hidden = !nothing;
+  if (nothing) { card.hidden = true; return; }
   card.hidden = false;
   const prunableCount = workers.filter(w => !w.wake_pending && !w.queued_count && !w.pending_ack_count && !w.inflight && (w.state === "offline" || w.state === "idle")).length;
   if (sum) {
@@ -4881,6 +4881,8 @@ async function refreshCollabBoard() {
   const snap = await api("/collab/board?include_idle=1&limit=16");
   if (token !== sessionToken || api.stamp() !== session || !me?.admin) return;
   collabBoard = snap || { workers: [], messages: [], observed_meta: [] };
+  const collabBadge = $("badge-collab");
+  if (collabBadge) collabBadge.textContent = String(collabPartitionWorkers(collabBoard.workers || []).primary.length);
   renderCollabBoard();
   ownerInboxPanel.setCounts(snap?.owner_inbox_counts);
   ownerInboxPanel.refreshIfOpen();
