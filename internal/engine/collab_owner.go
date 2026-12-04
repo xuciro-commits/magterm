@@ -147,8 +147,8 @@ func (s *Store) DismissOwnerPendingReplies(p Principal, ids []string) ([]string,
 	resolved := make([]string, 0, len(cleaned))
 	changed := false
 	for _, id := range cleaned {
-		var toActor, state, repliedBy string
-		qErr := tx.QueryRow(`SELECT to_actor, state, replied_by_id FROM collab_messages WHERE id = ?`, id).Scan(&toActor, &state, &repliedBy)
+		var toActor, state, repliedBy, kind string
+		qErr := tx.QueryRow(`SELECT to_actor, state, replied_by_id, kind FROM collab_messages WHERE id = ?`, id).Scan(&toActor, &state, &repliedBy, &kind)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return nil, WithEffect(fmt.Errorf("消息 %q 不存在", id), EffectNone)
 		}
@@ -158,9 +158,15 @@ func (s *Store) DismissOwnerPendingReplies(p Principal, ids []string) ([]string,
 		if toActor != "owner" {
 			return nil, WithEffect(fmt.Errorf("消息 %q 收件人不是 owner", id), EffectNone)
 		}
+		if kind != "question" && kind != "task" && kind != "review" {
+			return nil, WithEffect(fmt.Errorf("消息 %q 不需要业务回复", id), EffectNone)
+		}
 		if state == "replied" || repliedBy != "" {
 			resolved = append(resolved, id)
 			continue
+		}
+		if state != "delivered" && state != "acknowledged" {
+			return nil, WithEffect(fmt.Errorf("消息 %q 当前状态为 %s，无法标记处理", id, state), EffectNone)
 		}
 		if _, err := tx.Exec(`UPDATE collab_messages
 			SET state = 'replied', replied_by_id = 'owner:resolved', replied_at = ?, ack_required = 0,
@@ -182,6 +188,31 @@ func (s *Store) DismissOwnerPendingReplies(p Principal, ids []string) ([]string,
 		_ = s.Audit(p.Name, "collab.owner.resolve", strings.Join(resolved, ","))
 	}
 	return resolved, nil
+}
+
+// OwnerInboxCountsContext is the single aggregate used by the full view and
+// by already-existing console refreshes; it never consumes messages.
+func (s *Store) OwnerInboxCountsContext(ctx context.Context, p Principal) (OwnerInboxCounts, error) {
+	if !p.IsOwner() {
+		return OwnerInboxCounts{}, WithEffect(ErrDenied, EffectNone)
+	}
+	now := time.Now().UnixMilli()
+	var counts OwnerInboxCounts
+	if err := s.DB.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN to_actor = 'owner' AND state = 'delivered' AND replied_by_id = '' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN to_actor = 'owner' AND state IN ('delivered', 'acknowledged') AND replied_by_id = '' AND kind IN ('question', 'task', 'review') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN from_kind = 'owner' AND to_actor <> 'owner' AND expires_at > ? AND (state IN ('queued', 'inflight') OR (state = 'delivered' AND ack_required = 1 AND replied_by_id = '')) THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN from_kind = 'owner' AND to_actor <> 'owner' AND expires_at > ? AND replied_by_id = '' AND ((state IN ('queued', 'inflight') AND kind IN ('question', 'task', 'review')) OR (state IN ('delivered', 'acknowledged') AND kind IN ('question', 'task', 'review'))) THEN 1 ELSE 0 END), 0)
+		FROM collab_messages`, now, now).Scan(
+		&counts.OwnerUnacked,
+		&counts.OwnerAwaitingReply,
+		&counts.AgentUnackedOwner,
+		&counts.AgentAwaitingReply,
+	); err != nil {
+		return OwnerInboxCounts{}, err
+	}
+
+	return counts, nil
 }
 
 // InspectOwnerInbox returns live counts and filtered message lists for Owner's
@@ -221,18 +252,8 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 	worker := strings.TrimSpace(f.Worker)
 	now := time.Now().UnixMilli()
 
-	var counts OwnerInboxCounts
-	if err := s.DB.QueryRowContext(ctx, `SELECT
-		COALESCE(SUM(CASE WHEN to_actor = 'owner' AND state = 'delivered' AND replied_by_id = '' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN to_actor = 'owner' AND state IN ('delivered', 'acknowledged') AND replied_by_id = '' AND kind IN ('question', 'task', 'review') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN from_kind = 'owner' AND to_actor <> 'owner' AND expires_at > ? AND (state IN ('queued', 'inflight') OR (state = 'delivered' AND ack_required = 1 AND replied_by_id = '')) THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN from_kind = 'owner' AND to_actor <> 'owner' AND expires_at > ? AND replied_by_id = '' AND ((state IN ('queued', 'inflight') AND kind IN ('question', 'task', 'review')) OR (state IN ('delivered', 'acknowledged') AND kind IN ('question', 'task', 'review'))) THEN 1 ELSE 0 END), 0)
-		FROM collab_messages`, now, now).Scan(
-		&counts.OwnerUnacked,
-		&counts.OwnerAwaitingReply,
-		&counts.AgentUnackedOwner,
-		&counts.AgentAwaitingReply,
-	); err != nil {
+	counts, err := s.OwnerInboxCountsContext(ctx, p)
+	if err != nil {
 		return OwnerInboxSnapshot{}, err
 	}
 

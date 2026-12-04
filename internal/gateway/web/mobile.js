@@ -1,3 +1,4 @@
+import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
 import {createMemoPanel} from "./modules/memo-panel.js";
 import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
 "use strict";
@@ -10,7 +11,7 @@ let pushPublicKey = "";
 const draftInputs = new Map();
 
 function saveToken(t) {
-  if(token!==t)memoPanel.reset();
+  if(token!==t){memoPanel.reset();ownerInboxPanel.reset();}
   token = t || "";
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -53,6 +54,7 @@ async function mapi(path, method = "GET", body) {
   return data;
 }
 
+const ownerInboxPanel=createOwnerInboxPanel({root:$("owner-inbox-panel"),count:$("owner-inbox-count"),request:mapi,notify:toast,onChanged:()=>refreshStatus()});
 const memoPanel=createMemoPanel({root:$("memo-panel"),request:mapi,notify:toast});
 
 function isIOS() {
@@ -382,6 +384,8 @@ async function refreshStatus() {
     renderPushSection(st.device || {});
     renderAsks(st.asks || []);
     renderCollab(st.workers || [], st.collab_messages || []);
+    ownerInboxPanel.setCounts(st.owner_inbox_counts);
+    ownerInboxPanel.refreshIfOpen();
     renderGate(gateState, st.active_tasks);
     renderNodes(st.nodes || []);
   } catch (e) {

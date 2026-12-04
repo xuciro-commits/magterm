@@ -741,6 +741,21 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(b)
 	})
+	mux.HandleFunc("GET /m/modules/owner-inbox.js", func(w http.ResponseWriter, r *http.Request) {
+		if !requireEnabled(w) {
+			return
+		}
+		b, err := assets.ReadFile("web/modules/owner-inbox.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", mobileCSP)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b)
+	})
 
 	mux.HandleFunc("GET /m/modules/status.css", func(w http.ResponseWriter, r *http.Request) {
 		if !requireEnabled(w) {
@@ -910,6 +925,11 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		}
 	}
 
+	ownerInbox := withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		ownerInboxHTTP(store, w, r, engine.Admin)
+	})
+	mux.HandleFunc("GET /m/api/collab/owner-inbox", ownerInbox)
+	mux.HandleFunc("POST /m/api/collab/owner-inbox/{action}", ownerInbox)
 	memoHandler := withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
 		memoHTTP(store, w, r, engine.Admin, "mobile:"+dev.ID)
 	})
@@ -995,6 +1015,11 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			activeTasks = len(tasks)
 		}
 		collabBoard, _ := store.CollabBoard(engine.Admin, true, 12)
+		ownerCounts, ownerCountsErr := store.OwnerInboxCountsContext(r.Context(), engine.Admin)
+		var ownerCountsView *engine.OwnerInboxCounts
+		if ownerCountsErr == nil {
+			ownerCountsView = &ownerCounts
+		}
 		if collabBoard.Workers == nil {
 			collabBoard.Workers = []engine.CollabWorker{}
 		}
@@ -1007,16 +1032,17 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 				"push_channel":    pushChannel,
 				"boot_ticket":     boot,
 			},
-			"notice_seq":      nSeq,
-			"latest_notice":   latestNotice,
-			"gate":            InspectHumanGate(store),
-			"asks":            asks,
-			"workers":         collabBoard.Workers,
-			"collab_messages": collabBoard.Messages,
-			"nodes":           nodeCards,
-			"active_tasks":    activeTasks,
-			"push_public_key": pubKey,
-			"version":         engine.Version,
+			"notice_seq":         nSeq,
+			"latest_notice":      latestNotice,
+			"gate":               InspectHumanGate(store),
+			"asks":               asks,
+			"workers":            collabBoard.Workers,
+			"collab_messages":    collabBoard.Messages,
+			"owner_inbox_counts": ownerCountsView,
+			"nodes":              nodeCards,
+			"active_tasks":       activeTasks,
+			"push_public_key":    pubKey,
+			"version":            engine.Version,
 		})
 	}))
 

@@ -474,6 +474,31 @@ try {
   await page.locator("#collab-send-multi").click();
   await mobPage.locator("#collab-multi").click();
 
+  // Owner receipt is distinct from business reply; both consoles see the same queue.
+  const ownerQuestion=await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"send",arguments:{to:"owner",kind:"question",body:"Owner receipt fixture: 待确认与待回复分开"}});
+  await page.locator("#owner-inbox-card summary").first().click();
+  const ownerItem=page.locator("#owner-inbox-panel .memo-item",{hasText:"Owner receipt fixture"});
+  await ownerItem.waitFor();
+  await ownerItem.getByRole("button",{name:"确认收到"}).click();
+  await ownerItem.waitFor({state:"detached"});
+  await page.locator("#owner-inbox-panel").getByRole("combobox",{name:"消息待办筛选"}).selectOption("awaiting_reply");
+  await ownerItem.waitFor();
+  await mobPage.locator("#owner-inbox-card summary").first().click();
+  await mobPage.locator("#owner-inbox-panel").getByRole("combobox",{name:"消息待办筛选"}).selectOption("awaiting_reply");
+  const ownerMobileItem=mobPage.locator("#owner-inbox-panel .memo-item",{hasText:"Owner receipt fixture"});
+  await ownerMobileItem.waitFor();
+  await ownerMobileItem.locator("summary",{hasText:"回复"}).click();
+  await ownerMobileItem.getByRole("textbox",{name:"消息回复"}).fill("手机真实引用回复");
+  await ownerMobileItem.getByRole("button",{name:"发送回复"}).click();
+  await ownerMobileItem.waitFor({state:"detached"});
+  await page.locator("#owner-inbox-panel").getByRole("button",{name:"刷新",exact:true}).click();
+  await ownerItem.waitFor({state:"detached"});
+  const ownerReply=await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"inbox"});
+  assert.match(ownerReply.text,/手机真实引用回复/);
+  await page.locator("#owner-inbox-card summary").first().click();
+  await mobPage.locator("#owner-inbox-card summary").first().click();
+  console.log("✔ Owner inbox actual browser: explicit read, pending reply, paired mobile quote reply");
+
   // Dismiss abandoned worker badge remote-mcp#2 via × button
   const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" });
   await wChip2.locator(".collab-dismiss-btn").click();

@@ -1086,6 +1086,9 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 		})
 	}
 
+	ownerInbox := admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) { ownerInboxHTTP(s.Store, w, r, p) })
+	mux.HandleFunc("GET /api/v1/collab/owner-inbox", ownerInbox)
+	mux.HandleFunc("POST /api/v1/collab/owner-inbox/{action}", ownerInbox)
 	mux.HandleFunc("GET /api/v1/collab/board", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		includeIdle := r.URL.Query().Get("include_idle") != "0"
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -1098,10 +1101,16 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 			return
 		}
 		links, err := s.Store.ListCollabContinuityLinks()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		counts, err := s.Store.OwnerInboxCountsContext(r.Context(), p)
 		respond(w, struct {
 			engine.CollabBoardSnapshot
-			ContinuityLinks []engine.CollabContinuityLink `json:"continuity_links,omitempty"`
-		}{snap, links}, err)
+			ContinuityLinks  []engine.CollabContinuityLink `json:"continuity_links,omitempty"`
+			OwnerInboxCounts engine.OwnerInboxCounts       `json:"owner_inbox_counts"`
+		}{snap, links, counts}, err)
 	}))
 
 	mux.HandleFunc("GET /api/v1/collab/continuity", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

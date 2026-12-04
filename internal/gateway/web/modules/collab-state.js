@@ -106,6 +106,8 @@ export function collabWorkerTone(w) {
 }
 
 export function collabMsgStateInfo(m) {
+  if(m.state==="replied"&&m.replied_by_id==="owner:resolved")return {text:"已线下处理",tone:"normal",tip:"主人显式标记已处理，未发送文字回复"};
+  if(m.state==="delivered"&&m.to_actor==="owner")return {text:"待主人确认",tone:"attention",tip:"已存入主人收件箱，尚未显式确认"};
   if (m.state === "replied") return {text:"已回复 ↩",tone:"normal",tip:m.replied_by_id ? "已由 "+m.replied_by_id+" 引用回复" : "已被引用回复"};
   if (m.state === "acknowledged") return {text:"已确认",tone:"normal",tip:["question","task","review"].includes(m.kind)?"已确认收到，尚待业务回复":"接收方显式确认消息 ID"};
   if (m.state === "delivered") return {text:m.ack_required?"待确认":"已送达",tone:m.ack_required?"attention":"normal",tip:m.ack_required?"已随响应发出，尚待回执":"网关已发出；不等于模型已读"};

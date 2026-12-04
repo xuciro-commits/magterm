@@ -248,6 +248,11 @@
           <button type="submit" class="primary" id="collab-send-submit">捎句话</button>
         </form>
         <div id="collab-messages-list" class="collab-msg-list" hidden></div>
+        <details id="owner-inbox-card" class="memo-section">
+          <summary>消息待办 · <span id="owner-inbox-count"></span></summary>
+          <p class="memo-meta">确认收到和业务回复分开处理。</p>
+          <div id="owner-inbox-panel"></div>
+        </details>
       </div>
       <template data-slot="page"></template>
       <section id="jobs" class="panel" hidden>

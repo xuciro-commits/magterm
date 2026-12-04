@@ -1,3 +1,4 @@
+import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
 import {createMemoPanel} from "./modules/memo-panel.js";
 import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
@@ -239,7 +240,7 @@ $("switch-back-local").onclick = () => switchActiveNode("local");
 
 /* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
-  memoPanel.reset();
+  memoPanel.reset();ownerInboxPanel.reset();
   api.reset();paints.clear();clearInterval(inviteWatchTimer);inviteWatchTimer=0;clearInterval(shortJoinCountdownTimer);shortJoinCountdownTimer=0;pendingInvite=null;
   clearTimeout(updatePollTimer);
   window.magterm?.reset();
@@ -4801,6 +4802,8 @@ async function refreshCollabBoard() {
   if (token !== sessionToken || api.stamp() !== session || !me?.admin) return;
   collabBoard = snap || { workers: [], messages: [], observed_meta: [] };
   renderCollabBoard();
+  ownerInboxPanel.setCounts(snap?.owner_inbox_counts);
+  ownerInboxPanel.refreshIfOpen();
 }
 
 if ($("collab-send-multi")) $("collab-send-multi").onclick=()=>{
@@ -4830,6 +4833,7 @@ if ($("collab-send-form")) {
   };
 }
 
+const ownerInboxPanel=createOwnerInboxPanel({root:$("owner-inbox-panel"),count:$("owner-inbox-count"),request:(...args)=>api(...args),notify:toast,onChanged:()=>refreshCollabBoard()});
 const memoPanel=createMemoPanel({root:$("memo-panel"),request:(...args)=>api(...args),notify:toast});
 
 const previousSession=savedToken();

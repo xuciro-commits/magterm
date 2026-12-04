@@ -136,6 +136,8 @@ test("status palette uses one shared semantic projection, with neutral history",
   }
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true}).tone,"attention");
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:false}).tone,"normal");
+  assert.equal(collabMsgStateInfo({state:"delivered",to_actor:"owner",ack_required:false}).text,"待主人确认");
+  assert.equal(collabMsgStateInfo({state:"replied",replied_by_id:"owner:resolved"}).text,"已线下处理");
   assert.equal(collabMsgStateInfo({state:"queued"}).tone,"attention");
   for(const state of ["inflight","acknowledged","replied"])assert.equal(collabMsgStateInfo({state}).tone,"normal");
   assert.equal(collabMsgStateInfo({state:"expired"}).tone,"error");
