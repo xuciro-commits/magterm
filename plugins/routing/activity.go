@@ -19,6 +19,7 @@ type activityTask struct {
 	Updated    int64  `json:"updated"`
 	Exit       *int   `json:"exit,omitempty"`
 	Persistent bool   `json:"persistent,omitempty"`
+	PID        int    `json:"pid,omitempty"`
 }
 type activityRow struct {
 	engine.RouteCall
@@ -51,11 +52,41 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取任务失败", 500)
 		return
 	}
+	// Keep durable pinned jobs in the bounded snapshot, even after the recent window advances.
+	var pins []string
+	if raw := r.URL.Query().Get("pins"); len(raw) <= 8192 && json.Unmarshal([]byte(raw), &pins) == nil {
+		seen := map[string]bool{}
+		for _, t := range tasks {
+			seen[t.ID()] = true
+		}
+		for _, key := range pins[:min(len(pins), 32)] {
+			var fields []string
+			if json.Unmarshal([]byte(key), &fields) != nil || len(fields) != 3 || seen[fields[2]] || strings.HasPrefix(fields[2], "call:") {
+				continue
+			}
+			t, e := store.Task(engine.Admin, fields[2], fields[1])
+			if e != nil {
+				continue
+			}
+			actor := ""
+			if t.Process != nil {
+				actor = t.Process.Actor
+			} else if t.RPC != nil {
+				actor = t.RPC.Actor
+			}
+			if actor != fields[0] {
+				continue
+			}
+			tasks = append(tasks, t)
+			seen[t.ID()] = true
+		}
+	}
 	jobs := make([]activityTask, 0, len(tasks))
 	for _, t := range tasks {
 		j := activityTask{ID: t.ID(), Node: t.Node(), Created: t.Created()}
 		if p := t.Process; p != nil {
 			j.Actor, j.Cwd, j.State, j.Updated, j.Exit, j.Persistent = p.Actor, p.Cwd, p.State, p.Updated, p.ExitCode, p.Persistent
+			j.PID = p.PID
 			j.Command = p.Spec.Command
 			if j.Command == "" {
 				j.Command = strings.Join(p.Spec.Argv, " ")
@@ -75,7 +106,7 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	rows := store.Routes.Snapshot()
 	calls := make([]activityRow, 0, len(rows))
 	for _, row := range rows {
-		_, d, _ := store.Routes.Detail(row.ID)
+		d := row.Detail()
 		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action")})
 	}
 	w.Header().Set("Content-Type", "application/json")

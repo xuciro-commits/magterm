@@ -288,3 +288,73 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 		t.Fatalf("expected 410 Gone subscription pruned leaving only iPhone 17 Pro, got: %+v", subs)
 	}
 }
+
+func TestTaskCompletionPushAndRetry(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "notify-probe")
+	ctx := v2Context("notify-probe")
+	d := Local(s, p)
+	ua, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := make([]byte, 16)
+	if _, err = rand.Read(secret); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan []byte, 4)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		ch <- b
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer relay.Close()
+	if _, err = UpsertWebPushSubscription(s.Dir, "fixture", relay.URL, WebPushKeys{P256dh: base64.RawURLEncoding.EncodeToString(ua.PublicKey().Bytes()), Auth: base64.RawURLEncoding.EncodeToString(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"task": "验收通知", "command": "printf OK"})
+	for i := 0; i < 2; i++ {
+		reliabilityCall(t, d, ctx, "exec", map[string]any{"done": "完成验收并发布"})
+	}
+	select {
+	case wire := <-ch:
+		var payload map[string]any
+		if err = json.Unmarshal(decryptRFC8291AsUserAgent(t, ua, secret, wire), &payload); err != nil {
+			t.Fatal(err)
+		}
+		seq, n := currentMobileNotice(s.Dir)
+		if seq != 1 || n == nil || payload["kind"] != "task_done" || payload["tag"] != n.ID || payload["body"] != "完成验收并发布" || !strings.Contains(payload["title"].(string), "#1") {
+			t.Fatalf("bad notice seq=%d payload=%v", seq, payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing encrypted completion notification")
+	}
+	select {
+	case <-ch:
+		t.Fatal("duplicate push for repeated done")
+	case <-time.After(150 * time.Millisecond):
+	}
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"task": "第二项", "command": "printf SECOND", "done": "第二项完成"})
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatal("inline done missing push")
+	}
+	if seq, _ := currentMobileNotice(s.Dir); seq != 2 {
+		t.Fatalf("expected 2 actual completions, got %d", seq)
+	}
+}
+
+func TestHumanAskNoticeWithoutPushSubscription(t *testing.T) {
+	s, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ask := engine.HumanAskRecord{JobID: "mcpjob-test", Actor: "fixture", Prompt: "请选择"}
+	st, err := DispatchHumanAskWebPush(s, ask)
+	seq, n := currentMobileNotice(s.Dir)
+	if err != nil || st.Delivered != 0 || seq != 1 || n == nil || n.JobID != ask.JobID {
+		t.Fatalf("foreground fallback missing or falsely delivered: %v %d %+v %v", st, seq, n, err)
+	}
+}

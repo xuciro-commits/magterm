@@ -623,7 +623,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if sum == "" {
 			sum = v.Done
 		}
-		wDone, err := s.CompleteWorkerTask(p, self.ID, sum)
+		wDone, err := completeWorkerTask(s, p, self.ID, sum)
 		if err != nil {
 			return ToolReply{}, err
 		}
@@ -1353,7 +1353,7 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 		rep.Text = appendHeaderControlTail(rep.Text, fmt.Sprintf("[magterm.control] done=deferred reason=%s action=verify_task_finished_then_call_collab_done", reason))
 		return
 	}
-	if wDone, err := s.CompleteWorkerTask(p, w.ID, a.Done); err == nil {
+	if wDone, err := completeWorkerTask(s, p, w.ID, a.Done); err == nil {
 		*w = wDone
 		rep.Text = appendHeaderControlTail(rep.Text, "[magterm.lifecycle] state=done claims_released=true")
 	} else {

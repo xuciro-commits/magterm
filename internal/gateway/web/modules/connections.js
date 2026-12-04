@@ -900,6 +900,7 @@ export function createConnections({api, applyConsoleSections, clearError, collab
           connectionSeen=Date.now();
           if(event==="heartbeat")continue;
           if(event==="console"){applyConsoleSections(snap.sections||{});continue;}
+          if(event==="route"){document.dispatchEvent(new CustomEvent("magterm:activity-changed"));continue;}
           if(event!=="connections"&&event!=="message")continue;
           tunnelStale=!!snap.tunnel_error;localStale=!!snap.local_error;
           if(!tunnelStale){tunnels=snap.tunnels;tunnelAvailable=snap.available;}

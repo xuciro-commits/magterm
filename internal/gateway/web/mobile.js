@@ -8,6 +8,7 @@ const TOKEN_KEY = "magterm.mobile.token";
 let token = "";
 try { token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
 let pushPublicKey = "";
+let pushSubscribed = false;
 const draftInputs = new Map();
 
 function saveToken(t) {
@@ -96,11 +97,12 @@ function renderPushSection(dev) {
   const iosNeedsHome = isIOS() && !isStandalone();
   $("ios-a2hs-card").hidden = !iosNeedsHome || !!dev.push_subscribed;
   const subbed = !!dev.push_subscribed;
-  $("push-title").textContent = subbed ? "✓ 手机加密通知已开启" : "验证码与确认提醒";
+  pushSubscribed = subbed;
+  $("push-title").textContent = subbed ? "✓ 已登记系统通知订阅" : "任务完工与协助提醒";
   if (subbed && dev.push_channel === "fcm") {
-    $("push-desc").textContent = "已打通自有加密通道实时提醒（注：当前安卓浏览器熄屏离线推送走 Google FCM，国内未挂代理时保持本页在后台即可秒弹通知；iPhone/iPad 走苹果原生通道无需代理）。";
+    $("push-desc").textContent = "Android 锁屏推送使用浏览器的 FCM 通道，须能连接推送服务并允许系统通知。网页实时提醒不等于锁屏推送。";
   } else if (subbed) {
-    $("push-desc").textContent = "已绑定「" + dev.label + "」，有待办时会直接推送到手机锁屏与顶部横幅。";
+    $("push-desc").textContent = "已绑定「" + dev.label + "」，完工或需要协助时会发送系统通知，锁屏展示由系统设置决定。";
   } else if (iosNeedsHome) {
     $("push-desc").textContent = "添加到主屏幕后从桌面图标打开即可开启苹果原生锁屏推送（当前页面内也可直接收实时提醒）。";
   } else {
@@ -316,7 +318,7 @@ async function deliverLiveNotice(n) {
   try { navigator.vibrate?.([180, 80, 180]); } catch {}
 
   try {
-    if ("Notification" in window && Notification.permission === "granted") {
+    if (!pushSubscribed && "Notification" in window && Notification.permission === "granted") {
       if ("serviceWorker" in navigator) {
         const reg = await navigator.serviceWorker.getRegistration("./");
         if (reg && reg.showNotification) {
@@ -473,7 +475,7 @@ $("push-test-btn").onclick = async () => {
     }
     const r = await mapi("/push/test", "POST");
     if (r?.notice) await deliverLiveNotice(r.notice);
-    toast(r.ok ? "测试提醒已送达！" : "发送未成功，请重试");
+    toast(r.push_accepted > 0 ? "推送服务已接收，请锁屏确认是否显示" : "仅网页提醒，锁屏推送未获确认；请检查订阅和网络");
   } catch (e) { toast(e.message); }
 };
 

@@ -78,6 +78,13 @@ func TestRoutingPluginRealCalls(t *testing.T) {
 	if len(rows) != 2 || rows[0].Actor != "agent-a" || !rows[0].Routed || rows[0].Phase != "returned" || rows[1].Routed || rows[1].Phase != "failed" {
 		t.Fatalf("bad traces: %+v", rows)
 	}
+	if rows[0].ArgumentBytes == 0 || rows[0].ResponseTextBytes == 0 {
+		t.Fatal("missing gateway-visible size accounting")
+	}
+	if code, b := get("/api/v1/plugins/routing/activity", token); code != 200 || !strings.Contains(b, `"pid":`) {
+		t.Fatalf("activity PID projection missing: %d %s", code, b)
+	}
+
 }
 
 func TestExecutionTimelineUsesRealHandleAndLifecycle(t *testing.T) {

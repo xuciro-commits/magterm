@@ -346,7 +346,7 @@ func TestC28_V3CrossReviewCounterexamples(t *testing.T) {
 	if !st.HasDedicatedCollabWaiter("bob#1") {
 		t.Fatal("bob#1 listener did not register")
 	}
-	if _, err := st.CompleteWorkerTask(a, "bob#1", "spoofed done"); err == nil {
+	if _, _, err := st.CompleteWorkerTask(a, "bob#1", "spoofed done"); err == nil {
 		t.Fatal("expected unauthorized CompleteWorkerTask to fail")
 	}
 	if !st.HasDedicatedCollabWaiter("bob#1") {
@@ -476,7 +476,7 @@ func TestC29_DoneFailClosedPersistentPTYMCPJobAndUnverifiedOutcome(t *testing.T)
 	}
 
 	_ = st.DB.Close()
-	if _, err := st.CompleteWorkerTask(p, "coder#1", "after db close"); err == nil {
+	if _, _, err := st.CompleteWorkerTask(p, "coder#1", "after db close"); err == nil {
 		t.Fatal("expected fail-closed error when DB query fails")
 	}
 }

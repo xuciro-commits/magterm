@@ -68,7 +68,7 @@ export async function verifyActivityStability(page, call, existingCard, existing
     await route.fulfill({response,json:data});
   };
   await page.route("**/api/v1/plugins/routing/activity",filter);
-  await page.waitForResponse(r=>r.url().endsWith("/api/v1/plugins/routing/activity"));
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith("/api/v1/plugins/routing/activity")),page.locator(".rt-refresh").click()]);
   await page.waitForTimeout(700);
   assert.equal(await histGroup.getAttribute("data-key"),originalKey,"history window eviction changed group identity");
   await assertSame(outputNode,output,"history window eviction replaced opened output");

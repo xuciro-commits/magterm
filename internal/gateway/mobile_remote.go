@@ -1152,26 +1152,12 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 	}))
 
 	mux.HandleFunc("POST /m/api/push/test", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
-		notice := RecordMobileNotice(store.Dir, "test", "Magterm · 手机通知测试成功", "以后 AI 遇到验证码、扫码或需要确认时，你的手机会第一时间弹出提醒。", "")
-		webPushMu.Lock()
-		subs := append([]WebPushSubscription(nil), loadSubscriptionsLocked(store.Dir)...)
-		webPushMu.Unlock()
-		delivered := 0
-		for _, sub := range subs {
-			if dev.PushSubID != "" && sub.ID != dev.PushSubID {
-				continue
-			}
-			code, _, err := sendEncryptedPush(r.Context(), store.Dir, sub, map[string]any{
-				"kind":  "test",
-				"tag":   notice.ID,
-				"title": notice.Title,
-				"body":  notice.Body,
-			})
-			if err == nil && code >= 200 && code < 300 {
-				delivered++
-			}
+		notice := RecordMobileNotice(store.Dir, "test", "Magterm · 手机通知测试", "AI 完工、请求协助时将发出系统通知；实际锁屏展示由手机系统决定。", "")
+		accepted, attempted := 0, 0
+		if dev.PushSubID != "" {
+			accepted, attempted = dispatchMobileNotice(r.Context(), store.Dir, notice, dev.PushSubID)
 		}
-		write(w, 200, map[string]any{"ok": true, "delivered": delivered, "notice": notice})
+		write(w, 200, map[string]any{"ok": true, "delivered": accepted, "push_accepted": accepted, "push_attempted": attempted, "notice": notice})
 	}))
 
 	mux.HandleFunc("POST /m/api/push-reply", func(w http.ResponseWriter, r *http.Request) {

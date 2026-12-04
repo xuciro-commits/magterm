@@ -237,8 +237,8 @@ magterm.plugin("routing", ctx => {
     return groups.sort((a,b)=>Number(b.items.some(isActive))-Number(a.items.some(isActive))||b.last-a.last);
   }
   function isActive(c){return c.job?["starting","running","waiting_for_human"].includes(c.job.state):c.calls.some(r=>!r.ended);}
-  function needsAttn(c){const s=c.job?.state;return c.job?(s==='waiting_for_human'||s==='failed'||s==='lost'):c.calls.at(-1)?.phase==='failed';}
-  function isFailed(c){const s=c.job?.state;return c.job?(s==='failed'||s==='lost'):c.calls.at(-1)?.phase==='failed';}
+  function needsAttn(c){const s=c.job?.state;return c.job?(s==='waiting_for_human'||isFailed(c)):c.calls.at(-1)?.phase==='failed';}
+  function isFailed(c){const s=c.job?.state;return c.job?(['failed','lost','timed_out','interrupted'].includes(s)):c.calls.at(-1)?.phase==='failed';}
   function matches(c){
     if(rtFilter.st==='run'&&!isActive(c))return false;
     if(rtFilter.st==='attn'&&!needsAttn(c))return false;
@@ -249,7 +249,7 @@ magterm.plugin("routing", ctx => {
   function taskStatus(c){
     if(c.job){
       if(c.job.persistent&&isActive(c))return "会话在线";
-      return ({starting:"启动中",running:"后台运行中",waiting_for_human:"等待输入",succeeded:"已完成",failed:"失败",cancelled:"已取消",lost:"已失联"}[c.job.state]||c.job.state)+(c.job.exit!==undefined?" · Exit "+c.job.exit:"");
+      return ({starting:"启动中",running:"后台运行中",waiting_for_human:"等待输入",succeeded:"已完成",failed:"失败",cancelled:"已取消",lost:"已失联",timed_out:"已超时",interrupted:"已中断"}[c.job.state]||c.job.state)+(c.job.exit!==undefined?" · Exit "+c.job.exit:"");
     }
     if(isActive(c))return "调用等待中";
     const last=c.calls.at(-1);
@@ -330,11 +330,11 @@ magterm.plugin("routing", ctx => {
   function commandCard(c){
     let state=taskStatus(c), duration=c.job?fmt((isActive(c)?Date.now():c.job.updated)-c.job.created):"";
     const title=el("span","rt-command-title",c.command||(c.job?.persistent?"交互会话":c.calls[0]?.tool||"执行任务"));
-    const right=el("span","rt-command-status "+(isActive(c)?"pending":c.job?.state==="succeeded"?"ok":c.job?.state==="failed"||c.calls.at(-1)?.phase==="failed"?"bad":"pending"),state+(duration?" · "+duration:""));
+    const right=el("span","rt-command-status "+(isActive(c)?"pending":c.job?.state==="succeeded"?"ok":isFailed(c)?"bad":"pending"),state+(duration?" · "+duration:""));
     const pinBtn=el('button','quiet rt-pin','置顶');pinBtn.type='button';
     const d=accordion(c.key,'rt-command',[title,right,pinBtn]);
-    d.syncPin=()=>{const on=rtPins.has(c.key);pinBtn.textContent=on?'已置顶':'置顶';pinBtn.classList.toggle('pinned',on);pinBtn.title=on?'取消置顶':'固定在最上方';};
-    pinBtn.onclick=e=>{e.preventDefault();e.stopPropagation();if(rtPins.has(c.key))rtPins.delete(c.key);else rtPins.add(c.key);rtSavePins();d.syncPin();if(rtLast)renderActivity(rtLast);};
+    d.syncPin=()=>{const on=rtPins.has(c.key);pinBtn.disabled=!on&&(!c.job||rtPins.size>=32);pinBtn.textContent=on?'已置顶':'置顶';pinBtn.classList.toggle('pinned',on);pinBtn.title=on?'取消置顶':'固定在最上方';};
+    pinBtn.onclick=e=>{e.preventDefault();e.stopPropagation();if(rtPins.has(c.key))rtPins.delete(c.key);else{if(!c.job||rtPins.size>=32)return;rtPins.add(c.key);}rtSavePins();d.syncPin();if(rtLast)renderActivity(rtLast);scheduleRefresh(0);};
     d.syncPin();
     if(c.job&&isActive(c)){right.dataset.runningSince=String(c.job.created);right.dataset.state=state;}
     const content=el("div","rt-command-body");d.append(content);
@@ -431,7 +431,7 @@ magterm.plugin("routing", ctx => {
       c=next;state=taskStatus(c);duration=c.job?fmt((isActive(c)?Date.now():c.job.updated)-c.job.created):"";
       title.textContent=c.command||(c.job?.persistent?"交互会话":c.calls[0]?.tool||"执行任务");
       right.textContent=state+(duration?" · "+duration:"");
-      right.className="rt-command-status "+(isActive(c)?"pending":c.job?.state==="succeeded"?"ok":c.job?.state==="failed"||c.calls.at(-1)?.phase==="failed"?"bad":"pending");
+      right.className="rt-command-status "+(isActive(c)?"pending":c.job?.state==="succeeded"?"ok":isFailed(c)?"bad":"pending");
       if(c.job&&isActive(c)){right.dataset.runningSince=String(c.job.created);right.dataset.state=state;}
       else {delete right.dataset.runningSince;delete right.dataset.state;}
       if(d.open){
@@ -446,6 +446,12 @@ magterm.plugin("routing", ctx => {
   }
   function renderActivity(data){
     rtLast=data;
+    const metric=main?.querySelector(".rt-metrics");
+    if(metric){
+      const done=data.calls.filter(r=>r.ended);
+      const args=done.reduce((a,r)=>a+(r.argument_bytes||0),0),text=done.reduce((a,r)=>a+(r.response_text_bytes||0),0);
+      metric.textContent="最近 "+done.length+" 次调用 · 发现 "+done.filter(r=>r.discovery).length+" 次 · 请求 "+args.toLocaleString()+" B · 文本返回 "+text.toLocaleString()+" B（非模型 Token）";
+    }
     for(const n of ledger.querySelectorAll("[data-running-since]"))n.textContent=n.dataset.state+" · "+fmt(Date.now()-Number(n.dataset.runningSince));
     const groups=activityGroups(data);
     if(!activitySeeded&&groups.length){openKeys.add(groups[0].key);activitySeeded=true;}
@@ -501,15 +507,24 @@ magterm.plugin("routing", ctx => {
     restoreAnchor(anchor);
     refreshVisibleOutputs();
   }
+  let dirty=false,lastPoll=0,outputTick=0;
+  function scheduleRefresh(delay=250){
+    if(!shown())return;
+    if(dirty)return;
+    dirty=true;
+    if(busy===generation)return;
+    clearTimeout(timer);
+    timer=setTimeout(()=>poll(generation),Math.max(delay,250-(Date.now()-lastPoll)));
+  }
   async function poll(g){
     if(!shown()||busy===g||g!==generation)return;
-    busy=g;
-    try{const data=await ctx.api("/plugins/routing/activity");if(g!==generation||!shown())return;render(data.calls);renderActivity(data);indicator.textContent="● 实时";indicator.className="rt-live";}
+    busy=g;dirty=false;lastPoll=Date.now();
+    try{const data=await ctx.api("/plugins/routing/activity"+(rtPins.size?"?pins="+encodeURIComponent(JSON.stringify([...rtPins].slice(0,32))):""));if(g!==generation||!shown())return;render(data.calls);renderActivity(data);indicator.textContent="● 实时";indicator.className="rt-live";}
     catch(e){if(g===generation){indicator.textContent="连接异常";indicator.className="rt-live bad";summary.textContent=e.message;}}
-    finally{if(busy===g)busy=0;if(g===generation&&shown())timer=setTimeout(()=>poll(g),500);}
+    finally{if(busy===g)busy=0;if(g===generation&&shown())timer=setTimeout(()=>poll(g),dirty?250:10000);}
   }
-  function open(){if(!main||visible)return;visible=true;seeded=false;previous.clear();roster="";wireKey="";ledgerKey="";poll(++generation);}
-  function close(){visible=false;generation++;clearTimeout(timer);timer=0;stopFlight();busy=0;}
+  function open(){if(!main||visible)return;visible=true;seeded=false;previous.clear();roster="";wireKey="";ledgerKey="";poll(++generation);outputTick=setInterval(()=>{if(!shown())return;for(const n of ledger.querySelectorAll("[data-running-since]"))n.textContent=n.dataset.state+" · "+fmt(Date.now()-Number(n.dataset.runningSince));refreshVisibleOutputs();},1000);}
+  function close(){visible=false;generation++;clearTimeout(timer);timer=0;clearInterval(outputTick);outputTick=0;stopFlight();busy=0;dirty=false;}
   function mount(n){
     main=n;stage=n.querySelector(".rt-stage");agents=n.querySelector(".rt-srcs");terminals=n.querySelector(".rt-dsts");hub=n.querySelector(".rt-hub");carriers=n.querySelector(".rt-carriers");gateways=n.querySelector(".rt-gateways");wires=n.querySelector(".rt-wires");sky=n.querySelector(".rt-sky");
     ledger=n.querySelector(".rt-ledger");summary=n.querySelector(".rt-summary");indicator=n.querySelector(".rt-live");clock=n.querySelector(".rt-clock");delivery=n.querySelector(".rt-delivery");
@@ -521,18 +536,20 @@ magterm.plugin("routing", ctx => {
   }
   const visibility=()=>{if(document.hidden)close();else if(main?.isConnected&&!main.hidden)open();};
   const resize=()=>relayout();
+  const scheduleRefreshEvent=()=>scheduleRefresh();
   const onConnections=e=>{connectionSnapshot={data:e.detail,received:Date.now()};};
   document.addEventListener("magterm:connection-snapshot",onConnections);
+  document.addEventListener("magterm:activity-changed",scheduleRefreshEvent);
   document.addEventListener("visibilitychange",visibility);
   window.addEventListener("resize",resize);
-  ctx.onDispose(()=>{close();detailsCache.clear();outputCache.clear();liveReaders.clear();groupMembership.clear();openKeys.clear();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);});
+  ctx.onDispose(()=>{close();detailsCache.clear();outputCache.clear();liveReaders.clear();groupMembership.clear();openKeys.clear();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);document.removeEventListener("magterm:activity-changed",scheduleRefreshEvent);});
   ctx.slots.add("page",{
     key:"routing",title:"调用走向图",icon:'<path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
     html:`<div class="ag-lead"><span>实时观察智能体与执行终端之间的调用。</span><button class="secondary rt-refresh">刷新</button></div>
       <section class="rt"><div class="rt-head"><strong>每一次调用，都有迹可循</strong><span class="rt-live">等待连接</span></div>
       <div class="rt-summary">正在读取网关调用记录…</div><p class="rt-note rt-delivery">隧道交付：等待统计</p><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>这台电脑</small></div><div class="rt-carriers" hidden></div><div class="rt-gateways" hidden></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
       <div class="rt-foot"><span><i class="rt-legend-dot"></i> 请求　<i class="rt-legend-dot returned"></i> 返回　<i class="rt-legend-dot failed"></i> 失败</span><span class="rt-clock"></span></div></section>
-      <div class="ag-lead"><strong>执行记录</strong><span>按 AI、节点和工作目录归组 · 活动间隔 5 分钟 · 点开查看终端输出与每次调用</span></div><div class="rt-tools"><input type="search" class="rt-search" placeholder="搜索命令、任务号、目录、AI 或节点…" aria-label="搜索执行记录"><div class="seg-tabs rt-state-tabs"><button type="button" class="seg active" data-st="all">全部</button><button type="button" class="seg" data-st="run">运行中</button><button type="button" class="seg" data-st="attn">需处理</button><button type="button" class="seg" data-st="fail">失败</button></div></div><div class="rt-ledger"></div><p class="rt-note">命令和文本可能含敏感信息，仅管理员可查看。调用明细仅本次网关运行期间最近 256 条；环境变量、输入流、任意能力参数及非文本响应不记录。历史任务复用原有日志。</p>
+      <div class="ag-lead"><strong>执行记录</strong><span>按 AI、节点和工作目录归组 · 活动间隔 5 分钟 · 点开查看终端输出与每次调用</span></div><div class="rt-tools"><input type="search" class="rt-search" placeholder="搜索命令、任务号、PID、目录、AI 或节点…" aria-label="搜索执行记录"><div class="seg-tabs rt-state-tabs"><button type="button" class="seg active" data-st="all">全部</button><button type="button" class="seg" data-st="run">运行中</button><button type="button" class="seg" data-st="attn">需处理</button><button type="button" class="seg" data-st="fail">失败</button></div></div><p class="rt-note rt-metrics"></p><div class="rt-ledger"></div><p class="rt-note">命令和文本可能含敏感信息，仅管理员可查看。调用明细仅本次网关运行期间最近 256 条；环境变量、输入流、任意能力参数及非文本响应不记录。历史任务复用原有日志。</p>
       <p class="rt-note">飞行按实际选中的逻辑路由展示，并非逐包网络测量。节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期见下方执行记录。</p>`,
     mount,open,close
   });

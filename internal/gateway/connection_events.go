@@ -117,6 +117,8 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 		var previous []byte
 		refreshConnections := true
 		var sent map[string]json.RawMessage
+		var sentRoute uint64
+		routeInitialized := false
 		send := func(event string, b []byte) bool {
 			if modern && deadline == nil {
 				if rc.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil {
@@ -158,8 +160,18 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 				}
 			}
 			refreshConnections = true
-			var consoleWake <-chan struct{}
+			var consoleWake, routeWake <-chan struct{}
 			if modern {
+				routeSeq, wakeRoute := s.Store.Routes.Watch()
+				routeWake = wakeRoute
+				if !routeInitialized || routeSeq != sentRoute {
+					raw, _ := json.Marshal(map[string]uint64{"revision": routeSeq})
+					if !send("route", raw) {
+						return
+					}
+					sentRoute = routeSeq
+					routeInitialized = true
+				}
 				seq, state, wake := console.Snapshot()
 				consoleWake = wake
 				delta := map[string]json.RawMessage{}
@@ -203,6 +215,8 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 			case <-collabWake:
 			case <-ticker.C:
 			case <-consoleWake:
+				refreshConnections = false
+			case <-routeWake:
 				refreshConnections = false
 			case <-watch:
 				delay := time.NewTimer(time.Second)

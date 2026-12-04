@@ -15,10 +15,12 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   let collabBoard = { workers: [], messages: [], observed_meta: [] };
   let lastCollabSeq = null;
   const collabDrafts = new Map();
+  const sending = new Set();
   const collabReplyOpen = new Set();
   const collabRowsOpen = new Set();
   const collabDetailOpen = new Set();
   let collabFocusKey = "";
+  let pendingBoardRender = false;
 
   function collabFocusWorker(id) {
     collabFocusKey = "w:" + id;
@@ -33,8 +35,10 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     inp.dataset.composerKey = key;
     inp.value = collabDrafts.get(key) || "";
     inp.oninput = () => collabDrafts.set(key, inp.value);
+    inp.onblur = () => { if(pendingBoardRender) requestAnimationFrame(()=>renderCollabBoard()); };
     const btn = node("button", label, "primary");
     btn.type = "submit";
+    btn.disabled=sending.has(key);
     form.append(inp, btn);
     if (onClose) {
       const cancel = node("button", "取消", "quiet");
@@ -47,18 +51,19 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       const body = inp.value.trim();
       if (!body) return;
       if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
-      btn.disabled = true;
+      if(sending.has(key))return;
+      sending.add(key);btn.disabled = true;
       try {
         const r = await api("/collab/send", "POST", { ...submit, body });
-        collabDrafts.delete(key);
+        if((collabDrafts.get(key)||"").trim()===body){collabDrafts.delete(key);inp.value="";}
         toast(collabSendResultNotice(r));
         onClose?.();
         await refreshCollabBoard();
-      } catch (err) { showError(err); } finally { btn.disabled = false; }
+      } catch (err) { showError(err); } finally { sending.delete(key);btn.disabled = false; }
     };
     if (collabFocusKey === key) {
       collabFocusKey = "";
-      requestAnimationFrame(() => { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); });
+      requestAnimationFrame(() => { if(inp.isConnected){inp.focus();inp.setSelectionRange(inp.value.length,inp.value.length);} });
     }
     return form;
   }
@@ -187,7 +192,12 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const onActivityPage = getCurrentPanel() === "collab";
     if (!getMe()?.admin || !onActivityPage) { card.hidden = true; return; }
     const focused = document.activeElement;
-    if (focused && focused.dataset && focused.dataset.composerKey) collabFocusKey = focused.dataset.composerKey;
+    // Do not detach a composer during typing or IME composition.
+    if (focused?.dataset?.composerKey && focused.isConnected && card.contains(focused) && !collabFocusKey) {
+      pendingBoardRender=true;
+      return;
+    }
+    pendingBoardRender=false;
     const workers = collabBoard.workers || [];
     const messages = collabBoard.messages || [];
     renderCollabContinuity(workers,collabBoard.continuity_links||[]);
@@ -588,6 +598,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         }
         if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickCollabMention(st.items[st.index].id); return; }
       }
+      if(e.key==="Enter"&&st.open&&!st.items.length){e.preventDefault();toast("请先选择有效的 @ 会话");return;}
       if (e.key === "Escape" && st.open) { e.preventDefault(); closeCollabMention(); return; }
       if (e.key === "Backspace" && !collabBodyInput.value && collabMentions.length) { collabMentions.pop(); renderCollabMentionChips(); }
     });
@@ -599,7 +610,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       e.preventDefault();
       const inp = $("collab-send-body"), btn = $("collab-send-submit");
       const body = inp.value.trim();
-      if (!body) return;
+      if (!body || btn.disabled) return;
+      if (collabMentionQuery(inp)) {toast("请先选择有效的 @ 会话");return;}
       if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
       const live = new Set((collabBoard.workers || []).map(w => w.id));
       if (collabMentions.some(id => !live.has(id))) { toast("所 @ 的会话已不在岗，请重新选择"); return; }
@@ -621,6 +633,10 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
 
   function reset() {
     ownerInboxPanel.reset();
+    pendingBoardRender=false;collabSeenMsgs.clear();collabSeenReady=false;collabReceiptsOpen=false;
+    collabDrafts.clear();collabReplyOpen.clear();collabRowsOpen.clear();collabDetailOpen.clear();sending.clear();collabMentions.length=0;collabFocusKey="";
+    if($("collab-send-body"))$("collab-send-body").value="";
+    renderCollabMentionChips();closeCollabMention();
     lastCollabSeq = null;
     collabBoard = { workers: [], messages: [] };
     for (const id of ["collab-workers-list", "collab-messages-list"]) $(id)?.replaceChildren();

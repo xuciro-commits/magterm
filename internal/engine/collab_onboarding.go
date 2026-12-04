@@ -108,13 +108,13 @@ func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) 
 	return int(n)
 }
 
-func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (CollabWorker, error) {
+func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (CollabWorker, bool, error) {
 	workerID = strings.TrimSpace(workerID)
 	if s == nil || s.DB == nil || workerID == "" {
-		return CollabWorker{}, ErrNotFound
+		return CollabWorker{}, false, ErrNotFound
 	}
 	if p.Delegated {
-		return CollabWorker{}, ErrDenied
+		return CollabWorker{}, false, ErrDenied
 	}
 
 	s.Collab.taskMu.Lock()
@@ -125,18 +125,18 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 	wCheck, ok := s.Collab.workers[workerID]
 	if !ok || wCheck.DismissedAt > 0 {
 		s.Collab.mu.Unlock()
-		return CollabWorker{}, ErrNotFound
+		return CollabWorker{}, false, ErrNotFound
 	}
 	if !p.Admin && wCheck.Actor != p.Name {
 		s.Collab.mu.Unlock()
-		return CollabWorker{}, ErrDenied
+		return CollabWorker{}, false, ErrDenied
 	}
 	memActiveJob := wCheck.ActiveJob
 	inflightCnt := s.Collab.inflight[workerID]
 	s.Collab.mu.Unlock()
 
 	if inflightCnt > 1 {
-		return CollabWorker{}, WithEffect(errors.New("当前会话仍有并行执行中的工具调用，无法确认全部任务已结束，保留文件声明"), EffectNone)
+		return CollabWorker{}, false, WithEffect(errors.New("当前会话仍有并行执行中的工具调用，无法确认全部任务已结束，保留文件声明"), EffectNone)
 	}
 
 	var activeID string
@@ -151,19 +151,19 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 		WHERE b.worker_id=? AND m.state IN ('starting','running','waiting_for_human')
 	) ORDER BY created DESC LIMIT 1`, workerID, workerID).Scan(&activeID, &isPersistent)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return CollabWorker{}, err
+		return CollabWorker{}, false, err
 	}
 	if err == nil && activeID != "" {
 		if isPersistent != 0 {
-			return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有未关闭的持久终端会话 %s（可能正在运行命令），请先关闭会话后再交班释放声明", activeID), EffectNone)
+			return CollabWorker{}, false, WithEffect(fmt.Errorf("当前会话仍有未关闭的持久终端会话 %s（可能正在运行命令），请先关闭会话后再交班释放声明", activeID), EffectNone)
 		}
-		return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有运行中的后台任务 %s，请等待完成或停止后再标记已完工（保留文件声明）", activeID), EffectNone)
+		return CollabWorker{}, false, WithEffect(fmt.Errorf("当前会话仍有运行中的后台任务 %s，请等待完成或停止后再标记已完工（保留文件声明）", activeID), EffectNone)
 	}
 	if memActiveJob != "" {
 		var jState string
 		jErr := s.DB.QueryRow(`SELECT state FROM jobs WHERE id=? UNION ALL SELECT state FROM mcp_jobs WHERE id=? LIMIT 1`, memActiveJob, memActiveJob).Scan(&jState)
 		if jErr != nil || jState == "starting" || jState == "running" || jState == "waiting_for_human" {
-			return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有未确认结束的活跃任务 %s，暂不释放文件声明", memActiveJob), EffectNone)
+			return CollabWorker{}, false, WithEffect(fmt.Errorf("当前会话仍有未确认结束的活跃任务 %s，暂不释放文件声明", memActiveJob), EffectNone)
 		}
 	}
 
@@ -180,15 +180,20 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 	w, ok := s.Collab.workers[workerID]
 	if !ok || w.DismissedAt > 0 {
 		s.Collab.mu.Unlock()
-		return CollabWorker{}, ErrNotFound
+		return CollabWorker{}, false, ErrNotFound
 	}
 	if !p.Admin && w.Actor != p.Name {
 		s.Collab.mu.Unlock()
-		return CollabWorker{}, ErrDenied
+		return CollabWorker{}, false, ErrDenied
 	}
 	if s.Collab.inflight[workerID] > 1 {
 		s.Collab.mu.Unlock()
-		return CollabWorker{}, WithEffect(errors.New("当前会话仍有并行执行中的工具调用，保留文件声明"), EffectNone)
+		return CollabWorker{}, false, WithEffect(errors.New("当前会话仍有并行执行中的工具调用，保留文件声明"), EffectNone)
+	}
+	if w.DoneAt > 0 && w.DoneSummary == sum {
+		cp := *w
+		s.Collab.mu.Unlock()
+		return cp, false, nil
 	}
 	w.DoneAt = now
 	w.DoneSummary = sum
@@ -204,7 +209,7 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 
 	s.saveCollabWorker(cp)
 	_ = s.Audit(p.Name, "collab.worker.done", workerID)
-	return cp, nil
+	return cp, true, nil
 }
 
 func (s *Store) WithdrawCollabMessage(p Principal, selfWorker, messageID string) (CollabMessage, error) {

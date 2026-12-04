@@ -205,7 +205,7 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
     $("web-push-test-btn").onclick = async () => {
       try {
         const r = await api("/web-push/test", "POST");
-        toast(r.delivered ? ("已向 " + r.delivered + " 台设备发出加密测试通知") : "推送未送达，请检查网络");
+        toast(r.delivered ? ("推送服务已接收 " + r.delivered + " 条测试通知，请在手机锁屏核实") : "仅网页提醒或推送失败，请检查手机订阅与网络");
         await refreshWebPushConfig();
       } catch (e) { showError(e); }
     };

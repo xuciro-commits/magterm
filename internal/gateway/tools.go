@@ -284,6 +284,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			id := s.Routes.Begin(p.Name, node, name)
 			defer func() {
+				size := len(reply.Text)
+				if retErr != nil {
+					size = len(retErr.Error())
+				}
+				s.Routes.ObserveSizes(id, len(raw), size, true)
 				bindAXTrace(ctx, s, p, id, name, raw)
 				s.Routes.SetAXErrClass(id, axErrorClass(retErr, reply, name))
 				s.Routes.End(id, retErr != nil || reply.IsError)
@@ -389,6 +394,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 						s.Routes.Outcome(traceID, state, exit)
 					}
 				}
+				size := len(reply.Text)
+				if retErr != nil {
+					size = len(retErr.Error())
+				}
+				s.Routes.ObserveSizes(traceID, len(raw), size, isCatalog)
 				bindAXTrace(callerCtxForTrace, s, p, traceID, name, traceRaw)
 				s.Routes.SetAXErrClass(traceID, axErrorClass(retErr, reply, name))
 				s.Routes.End(traceID, retErr != nil || reply.IsError)
@@ -592,7 +602,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return ToolReply{}, err
 			}
 			if strings.TrimSpace(v.Done) != "" && strings.TrimSpace(v.Command) == "" && len(v.Argv) == 0 {
-				wDone, dErr := s.CompleteWorkerTask(p, collabWorker.ID, v.Done)
+				wDone, dErr := completeWorkerTask(s, p, collabWorker.ID, v.Done)
 				if dErr != nil {
 					return ToolReply{}, dErr
 				}

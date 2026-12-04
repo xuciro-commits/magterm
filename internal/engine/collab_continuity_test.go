@@ -259,7 +259,7 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 	if len(selfSucc.Claims) != 0 {
 		t.Fatalf("successor claims must not be auto-inherited: %v", selfSucc.Claims)
 	}
-	if _, err := s.CompleteWorkerTask(pChat, wPred.ID, "v1.2.14 已正式发布，待本机守护进程热切"); err != nil {
+	if _, _, err := s.CompleteWorkerTask(pChat, wPred.ID, "v1.2.14 已正式发布，待本机守护进程热切"); err != nil {
 		t.Fatal(err)
 	}
 	snapDone, err := s.InspectCollabContinuity(pChat, CollabContinuityQuery{

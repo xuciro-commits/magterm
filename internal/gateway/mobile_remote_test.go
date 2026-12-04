@@ -242,13 +242,18 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST web-push/test: %v", err)
 	}
+	var testReceipt map[string]any
+	_ = json.NewDecoder(tResp.Body).Decode(&testReceipt)
 	_ = tResp.Body.Close()
+	if testReceipt["push_accepted"] != float64(0) || testReceipt["paired_devices"] != float64(1) {
+		t.Fatalf("false system push receipt: %v", testReceipt)
+	}
 	if tResp.StatusCode != 200 {
 		t.Fatalf("expected 200 on web-push/test with paired mobile device, got %d", tResp.StatusCode)
 	}
 	select {
 	case gotTitle := <-waitCh:
-		if !strings.Contains(gotTitle, "手机通知测试成功") {
+		if !strings.Contains(gotTitle, "手机通知测试") {
 			t.Fatalf("unexpected direct notice title: %q", gotTitle)
 		}
 	case <-time.After(2 * time.Second):

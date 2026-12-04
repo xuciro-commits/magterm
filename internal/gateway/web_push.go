@@ -73,6 +73,7 @@ type WebPushSubscriptionView struct {
 
 var (
 	webPushMu         sync.Mutex
+	vapidMu           sync.Mutex
 	webPushHTTPClient = &http.Client{Timeout: 8 * time.Second}
 )
 
@@ -83,6 +84,8 @@ func hmacSHA256(key, data []byte) []byte {
 }
 
 func loadOrCreateVAPID(dir string) (*ecdsa.PrivateKey, string, error) {
+	vapidMu.Lock()
+	defer vapidMu.Unlock()
 	if strings.TrimSpace(dir) == "" {
 		return nil, "", errors.New("empty data dir")
 	}
@@ -484,6 +487,46 @@ func sendEncryptedPush(ctx context.Context, dir string, sub WebPushSubscription,
 	return resp.StatusCode, truncated, nil
 }
 
+func dispatchMobileNotice(ctx context.Context, dir string, notice MobileNotice, onlySub string) (accepted, attempted int) {
+	webPushMu.Lock()
+	subs := append([]WebPushSubscription(nil), loadSubscriptionsLocked(dir)...)
+	webPushMu.Unlock()
+	for _, sub := range subs {
+		if onlySub != "" && sub.ID != onlySub {
+			continue
+		}
+		attempted++
+		_, _, err := sendEncryptedPush(ctx, dir, sub, map[string]any{
+			"kind": notice.Kind, "tag": notice.ID, "title": notice.Title, "body": notice.Body, "created_at": notice.CreatedAt,
+		})
+		if err == nil {
+			accepted++
+		}
+	}
+	return
+}
+
+func completeWorkerTask(s *engine.Store, p engine.Principal, workerID, summary string) (engine.CollabWorker, error) {
+	w, changed, err := s.CompleteWorkerTask(p, workerID, summary)
+	if err != nil || !changed || !IsMobileRemoteEnabled(s.Dir) {
+		return w, err
+	}
+	label := w.ActorLabel
+	if label == "" {
+		label = w.Actor
+	}
+	title := fmt.Sprintf("Magterm · %s #%d 已交班", label, w.Slot)
+	n := RecordMobileNotice(s.Dir, "task_done", title, w.DoneSummary, "")
+	dir := s.Dir
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		accepted, attempted := dispatchMobileNotice(ctx, dir, n, "")
+		_ = s.Audit("webpush", "webpush.task_done", fmt.Sprintf("%s accepted=%d attempted=%d", n.ID, accepted, attempted))
+	}()
+	return w, nil
+}
+
 func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) (WebPushDeliveryStatus, error) {
 	if s == nil || strings.TrimSpace(s.Dir) == "" {
 		return WebPushDeliveryStatus{}, nil
@@ -491,13 +534,14 @@ func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) (WebPus
 	webPushMu.Lock()
 	subs := append([]WebPushSubscription(nil), loadSubscriptionsLocked(s.Dir)...)
 	webPushMu.Unlock()
+	if IsMobileRemoteEnabled(s.Dir) {
+		RecordMobileNotice(s.Dir, "human_ask", fmt.Sprintf("Magterm · 「%s」正在等你确认", ask.Actor), ask.Prompt, ask.JobID)
+	}
 	if len(subs) == 0 {
 		return WebPushDeliveryStatus{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	_ = RecordMobileNotice(s.Dir, "human_ask", fmt.Sprintf("Magterm · 「%s」正在等你确认", ask.Actor), ask.Prompt, ask.JobID)
 	var st WebPushDeliveryStatus
 	st.Attempted = len(subs)
 	var firstErr error
@@ -634,24 +678,9 @@ func (s Server) registerWebPushRoutes(mux *http.ServeMux) {
 			fail(w, engine.WithEffect(errors.New("尚未绑定任何手机或浏览器推送订阅"), engine.EffectNone))
 			return
 		}
-		notice := RecordMobileNotice(s.Store.Dir, "test", "Magterm · 手机通知测试成功", "当 AI 遇到验证码、扫码或需要确认时，你的手机会第一时间收到提醒。", "")
-		delivered := 0
-		for _, sub := range subs {
-			code, _, err := sendEncryptedPush(r.Context(), s.Store.Dir, sub, map[string]any{
-				"kind":  "test",
-				"tag":   notice.ID,
-				"title": notice.Title,
-				"body":  notice.Body,
-			})
-			if err == nil && code >= 200 && code < 300 {
-				delivered++
-			}
-		}
-		directCnt := len(devs)
-		if delivered == 0 && directCnt > 0 {
-			delivered = directCnt
-		}
-		write(w, 200, map[string]any{"ok": delivered > 0, "delivered": delivered, "total": max(len(subs), directCnt), "notice_id": notice.ID})
+		notice := RecordMobileNotice(s.Store.Dir, "test", "Magterm · 手机通知测试", "当 AI 遇到验证码、扫码或需要确认时，你的手机会第一时间收到提醒。", "")
+		accepted, attempted := dispatchMobileNotice(r.Context(), s.Store.Dir, notice, "")
+		write(w, 200, map[string]any{"ok": accepted > 0 || len(devs) > 0, "delivered": accepted, "push_accepted": accepted, "push_attempted": attempted, "paired_devices": len(devs), "notice_id": notice.ID})
 	}))
 	mux.HandleFunc("POST /api/v1/human-asks/{id}/push-reply", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

@@ -99,7 +99,7 @@ func TestSelfTerminalReceiptsAndHandoffSurviveRestart(t *testing.T) {
 		t.Fatal(j.State, e)
 	}
 	s.BindTaskWorker(j.ID, w.ID, false, ws)
-	if _, e = s.CompleteWorkerTask(p, w.ID, "publish blocked: fixture failed"); e != nil {
+	if _, _, e = s.CompleteWorkerTask(p, w.ID, "publish blocked: fixture failed"); e != nil {
 		t.Fatal(e)
 	}
 	if e = s.Close(); e != nil {

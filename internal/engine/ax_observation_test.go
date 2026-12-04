@@ -572,7 +572,7 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	wGem = s.TouchWorker(pGem, CollabTouchInput{SessionKey: "conn_g1", ConvHandle: wGem.SelfHandle()})
 
 	wDone := s.TouchWorker(pGem, CollabTouchInput{SessionKey: "conn_g2_done", Cwd: wsRoot, ExplicitCwd: true, Task: "已完工会话"})
-	if _, err := s.CompleteWorkerTask(pGem, wDone.ID, "全部完工"); err != nil {
+	if _, _, err := s.CompleteWorkerTask(pGem, wDone.ID, "全部完工"); err != nil {
 		t.Fatal(err)
 	}
 	wIso := s.TouchWorker(pIso, CollabTouchInput{SessionKey: "conn_iso", Cwd: wsRoot, ExplicitCwd: true, Task: "隔离会话"})

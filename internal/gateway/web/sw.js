@@ -45,6 +45,7 @@ self.addEventListener("push", event => {
       icon,
       badge: icon,
       tag: data.tag || data.job_id || "magterm-push",
+      timestamp: data.created_at || Date.now(),
       renotify: true,
       data,
       actions
@@ -74,7 +75,7 @@ self.addEventListener("notificationclick", event => {
           approved: event.action === "approve",
           reply: event.reply || ""
         })
-      }).catch(() => openOrFocusApp())
+      }).then(r => { if (!r.ok) return openOrFocusApp(); }).catch(() => openOrFocusApp())
     );
     return;
   }

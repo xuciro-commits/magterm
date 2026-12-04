@@ -9,9 +9,27 @@ import (
 )
 
 type RouteTrace struct {
-	mu   sync.Mutex
-	next uint64
-	rows []RouteCall
+	mu       sync.Mutex
+	next     uint64
+	rows     []RouteCall
+	revision uint64
+	changed  chan struct{}
+}
+
+func (t *RouteTrace) Watch() (uint64, <-chan struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.changed == nil {
+		t.changed = make(chan struct{})
+	}
+	return t.revision, t.changed
+}
+func (t *RouteTrace) bumpLocked() {
+	t.revision++
+	if t.changed != nil {
+		close(t.changed)
+		t.changed = nil
+	}
 }
 
 type RouteCall struct {
@@ -29,6 +47,9 @@ type RouteCall struct {
 	ReturnState       string   `json:"return_state,omitempty"`
 	ExitCode          *int     `json:"exit_code,omitempty"`
 	WaitedMs          *int64   `json:"waited_ms,omitempty"`
+	ArgumentBytes     int      `json:"argument_bytes,omitempty"`
+	ResponseTextBytes int      `json:"response_text_bytes,omitempty"`
+	Discovery         bool     `json:"discovery,omitempty"`
 	workerID          string
 	connScope         string
 	identityConfirmed bool
@@ -65,6 +86,7 @@ func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
 		t.rows = t.rows[:255]
 	}
 	t.rows = append(t.rows, RouteCall{ID: t.next, Actor: actor, Node: node, Tool: tool, Phase: "received", Started: time.Now().UnixMilli()})
+	t.bumpLocked()
 	return t.next
 }
 func (t *RouteTrace) Route(id uint64, hops ...string) {
@@ -76,6 +98,7 @@ func (t *RouteTrace) Route(id uint64, hops ...string) {
 			t.rows[i].Hops = append([]string(nil), hops...)
 			t.rows[i].RoutedAt = time.Now().UnixMilli()
 			t.rows[i].Phase = "routed"
+			t.bumpLocked()
 			return
 		}
 	}
@@ -90,6 +113,7 @@ func (t *RouteTrace) End(id uint64, failed bool) {
 			if failed {
 				t.rows[i].Phase = "failed"
 			}
+			t.bumpLocked()
 			return
 		}
 	}
@@ -98,6 +122,21 @@ func (t *RouteTrace) Snapshot() []RouteCall {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]RouteCall{}, t.rows...)
+}
+
+// The snapshot row carries immutable detail references from the same lock.
+func (r RouteCall) Detail() RouteDetail { return r.detail }
+func (t *RouteTrace) ObserveSizes(id uint64, requestBytes, textBytes int, discovery bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			t.rows[i].ArgumentBytes = requestBytes
+			t.rows[i].ResponseTextBytes = textBytes
+			t.rows[i].Discovery = discovery
+			return
+		}
+	}
 }
 
 type RouteDetail struct {
@@ -125,6 +164,7 @@ func (t *RouteTrace) Bind(id uint64, handle string) {
 	for i := len(t.rows) - 1; i >= 0; i-- {
 		if t.rows[i].ID == id {
 			t.rows[i].Handle = handle
+			t.bumpLocked()
 			return
 		}
 	}
@@ -177,6 +217,7 @@ func (t *RouteTrace) Request(id uint64, raw json.RawMessage) {
 	for i := len(t.rows) - 1; i >= 0; i-- {
 		if t.rows[i].ID == id {
 			t.rows[i].detail.Request = dst
+			t.bumpLocked()
 			return
 		}
 	}
@@ -189,6 +230,7 @@ func (t *RouteTrace) Response(id uint64, response string) {
 		if t.rows[i].ID == id {
 			t.rows[i].detail.Response = v
 			t.rows[i].detail.ResponseTruncated = truncated
+			t.bumpLocked()
 			return
 		}
 	}

@@ -157,7 +157,7 @@ function panel(name, view = "") {
   currentPanel = name;
   currentView = name === "workspaces" ? (view === "directories" ? "directories" : "") : name === "capabilities" ? (view || "skills") : "";
   for (const el of document.querySelectorAll(".panel")) {
-    const show = el.id === name || (name === "jobs" && el.id === "routing" && !!me?.admin);
+    const show = el.id === name || (name === "jobs" && el.id === "routing" && !!me?.admin && activeNode === "local");
     el.hidden = !show;
     if (show && (prevPanel !== name || prevView !== currentView)) triggerEnterMotion(el);
   }
@@ -186,7 +186,7 @@ function panel(name, view = "") {
     capabilitiesCtl.refreshCapabilities().catch(showError);
     if (currentView === "system") storageView.refreshStorage().catch(() => {});
   }
-  window.magterm?.navigate(name === "jobs" && me?.admin ? "routing" : name);
+  window.magterm?.navigate(name === "jobs" && me?.admin && activeNode === "local" ? "routing" : name);
   if(name==="jobs"&&prevPanel!=="jobs")taskView.resumeJobStream();
 }
 
@@ -199,6 +199,7 @@ if ($("system-check-update-btn")) $("system-check-update-btn").onclick = () => u
 
 function syncActiveNodeChrome() {
   const isRemote = activeNode !== "local";
+  document.documentElement.classList.toggle("is-remote-node",isRemote);
   const info = topologyCtl.fleetNodes().find(n => n.name === activeNode);
   $("active-node-dot").className = "node-dot " + (!info || info.online ? (isRemote ? "remote" : "online") : "offline");
   $("daemon-pill").classList.toggle("is-remote", isRemote);
@@ -226,6 +227,7 @@ async function switchActiveNode(nextNode) {
   $("active-node-select").value = activeNode;
   resetTaskView();
   syncActiveNodeChrome();
+  if(currentPanel==="jobs")panel("jobs");
   topologyCtl.renderNodesMatrix();
   try {
     await refresh(true);
@@ -246,7 +248,7 @@ function logout() {
   capabilitiesCtl.reset();
   collab.reset();
   for(const id of ["job-list","workspace-cards","agents-wired","agents-unwired","device-tree","node-cards","gateway-cards","routed-device-detail","output","rpc-result"])$(id)?.replaceChildren();
-  humanGate.reset();$("term-stdin-input").value="";document.documentElement.classList.remove("is-admin");
+  humanGate.reset();$("term-stdin-input").value="";document.documentElement.classList.remove("is-admin","is-remote-node");
 
   connectionsCtl.closeEditClient();
   connectionsCtl.closeRotate();
@@ -396,6 +398,7 @@ function applyConsoleSections(sections){
   const first=!consoleStreamReady;
   consoleEpoch++;
   Object.assign(consoleSections,sections);
+  if(Array.isArray(sections.jobs))document.dispatchEvent(new CustomEvent("magterm:activity-changed"));
   consoleStreamReady=["jobs","workspaces","asks"].every(k=>Array.isArray(consoleSections[k]))&&!!consoleSections.gate;
   if(first&&activeNode==="local"){taskView.renderWorkspaces();taskView.renderJobs();}
   if(activeNode==="local")applyTaskProjection(Array.isArray(sections.workspaces)?sections.workspaces:undefined,Array.isArray(sections.jobs)?sections.jobs:undefined);
