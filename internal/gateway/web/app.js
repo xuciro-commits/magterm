@@ -1,5 +1,6 @@
 import {createCollabBoard} from "./modules/collab-board.js";
 import {createJobCalls} from "./modules/job-calls.js";
+import {createHumanGate} from "./modules/human-gate.js";
 import {createMemoPanel} from "./modules/memo-panel.js";
 import {refreshCollabBadges} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
@@ -17,8 +18,6 @@ const $ = id => document.getElementById(id);
 
 let token = "", me = null, activeNode = "local";
 let workspaces = [], jobs = [], fleetNodes = [], sshHosts = [], desktopInfo = null;
-const sudoRequests = new Set();
-let sudoTarget = null;
 let clientsCache = [], tunnels = [], locals = [], mcpIngressState = { ingress_id: "", bridges: [], tokens: {} };
 let connectionAbort = null, connectionSeen = 0, lastRelaySeq = 0, tunnelStale = true, localStale = true, connectionRetry = 0, observations = {}, protocols = {};
 let consoleStreamReady = false, consoleEpoch = 0, consoleSections = {};
@@ -218,7 +217,7 @@ function syncActiveNodeChrome() {
 function resetTaskView(){
   stopJobSSE();selected="";offset=0;logDrained=false;lastRPCView="";
   $("detail").hidden=true;$("output").textContent="";$("term-stdin-input").value="";
-  jobs=[];workspaces=[];renderWorkspaces();renderJobs();updateActivityBadge();
+  jobs=[];workspaces=[];renderWorkspaces();renderJobs();humanGate.updateActivityBadge();
   if(activeNode==="local"&&consoleStreamReady)applyTaskProjection(consoleSections.workspaces,consoleSections.jobs);
   lastMetaFetch=0;
 }
@@ -245,15 +244,15 @@ function logout() {
   api.reset();paints.clear();clearInterval(inviteWatchTimer);inviteWatchTimer=0;clearInterval(shortJoinCountdownTimer);shortJoinCountdownTimer=0;pendingInvite=null;
   clearTimeout(updatePollTimer);
   window.magterm?.reset();
-  stopConnectionEvents(); connectionSeen = 0; consoleSections = {}; consoleEpoch++; workspaces=[]; jobs=[]; pendingHumanAsks=[]; tunnelStale = localStale = true; observations = {}; protocols = {};
+  stopConnectionEvents(); connectionSeen = 0; consoleSections = {}; consoleEpoch++; workspaces=[]; jobs=[]; tunnelStale = localStale = true; observations = {}; protocols = {};
   rememberToken("");
   clientsCache=[];tunnels=[];locals=[];mcpIngressState={ingress_id:"",bridges:[],tokens:{}};
   fleetNodes=[];routedDevices=[];relayGroups={};topologyErrors={};sshHosts=[];nodeTelemetry={};nodeTelemetryLoading.clear();
   configuredRelay="";embeddedRelay=null;relayStatus=null;deviceSelection="local";lastMetaFetch=0;
   capData=null;skillData=[];sharedMCP=[];capEpoch++;oauthDrafts.clear();expandedAgents.clear();mcpProbes.clear();
-  lastRelaySeq=0;collab.reset();humanGateState={paused:false,stopped:false};
+  lastRelaySeq=0;collab.reset();
   for(const id of ["job-list","workspace-cards","agents-wired","agents-unwired","device-tree","node-cards","gateway-cards","routed-device-detail","output","rpc-result"])$(id)?.replaceChildren();
-  renderHumanAsks();$("term-stdin-input").value="";
+  humanGate.reset();$("term-stdin-input").value="";
 
   closeEditClient();
   closeRotate();
@@ -356,7 +355,7 @@ $("login-form").onsubmit = e => {
 };
 $("refresh").onclick = async () => {
   try {
-    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve(), me?.admin ? refreshHumanGate() : Promise.resolve(), me?.admin ? refreshHumanAsks() : Promise.resolve(), me?.admin ? collab.refresh() : Promise.resolve()]);
+    await Promise.all([refresh(true), me?.admin ? checkForUpdates(true) : Promise.resolve(), me?.admin ? humanGate.refreshGate() : Promise.resolve(), me?.admin ? humanGate.refreshAsks() : Promise.resolve(), me?.admin ? collab.refresh() : Promise.resolve()]);
     if (!me?.admin) toast("状态已刷新");
   } catch (e) { showError(e); }
 };
@@ -904,8 +903,8 @@ function renderNodesMatrix(force=true) {
       const sudoBtn = node("button", undefined, "sudo-toggle" + (n.sudo_enabled ? " on" : ""));
       sudoBtn.type = "button";
       sudoBtn.append(node("i", undefined, "sudo-dot"), node("span", n.sudo_enabled ? "免输密码管理 · 已开" : "免输密码管理"));
-      sudoBtn.disabled = sudoRequests.has(n.name);
-      sudoBtn.onclick = () => toggleNodeSudo(n);
+      sudoBtn.disabled = humanGate.sudoBusy(n.name);
+      sudoBtn.onclick = () => humanGate.toggleNodeSudo(n);
       foot.append(sudoBtn);
     } else {
       foot.append(document.createElement("span"));
@@ -3355,7 +3354,7 @@ function applyTaskProjection(nextWS,nextJobs){
   const jobsChanged=nextJobs!==undefined&&!sameProjection(jobs,nextJobs);
   if(wsChanged){workspaces=nextWS;renderWorkspaces();}
   if(jobsChanged)jobs=nextJobs;
-  if(wsChanged||jobsChanged){renderJobs();updateActivityBadge();}
+  if(wsChanged||jobsChanged){renderJobs();humanGate.updateActivityBadge();}
   if(wsChanged&&me?.admin)renderClients(clientsCache,false);
 }
 function applyConsoleSections(sections){
@@ -3365,8 +3364,8 @@ function applyConsoleSections(sections){
   consoleStreamReady=["jobs","workspaces","asks"].every(k=>Array.isArray(consoleSections[k]))&&!!consoleSections.gate;
   if(first&&activeNode==="local"){renderWorkspaces();renderJobs();}
   if(activeNode==="local")applyTaskProjection(Array.isArray(sections.workspaces)?sections.workspaces:undefined,Array.isArray(sections.jobs)?sections.jobs:undefined);
-  if(Array.isArray(sections.asks)&&(first||!sameProjection(pendingHumanAsks,sections.asks))){pendingHumanAsks=sections.asks;renderHumanAsks();}
-  if(sections.gate&&(first||!sameProjection(humanGateState,sections.gate))){humanGateState=sections.gate;renderHumanGate();}
+  if(Array.isArray(sections.asks))humanGate.setAsks(sections.asks,first);
+  if(sections.gate)humanGate.setGate(sections.gate,first);
 }
 
 function refreshMeta(force=false){
@@ -3383,7 +3382,7 @@ async function refresh(forceMeta = false) {
   if(jobRes.status!=="fulfilled")throw jobRes.reason;
   // An SSE update may have overtaken a manual HTTP read. Do not overwrite
   // the newer projection with the old response.
-  if(target!=="local"||epoch===consoleEpoch){applyTaskProjection(wsRes.value,jobRes.value);if(forceMeta){renderWorkspaces();renderJobs();updateActivityBadge();}}
+  if(target!=="local"||epoch===consoleEpoch){applyTaskProjection(wsRes.value,jobRes.value);if(forceMeta){renderWorkspaces();renderJobs();humanGate.updateActivityBadge();}}
   await refreshMeta(forceMeta);
 }
 
@@ -3408,7 +3407,7 @@ setInterval(() => {
   if (me && !document.hidden) {
     if (me.admin) refreshCollabBadges($("collab-workers-list"));
     if(!refreshTick){refreshTick=(!consoleStreamReady||activeNode!=="local"?refresh():refreshMeta()).catch(()=>{}).finally(()=>{refreshTick=null;});}
-    if(me.admin&&!consoleStreamReady){refreshHumanAsks().catch(()=>{});refreshHumanGate().catch(()=>{});}
+    if(me.admin&&!consoleStreamReady){humanGate.refreshAsks().catch(()=>{});humanGate.refreshGate().catch(()=>{});}
     if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(() => {});
   }
 }, 2000);
@@ -4011,83 +4010,8 @@ try {
   }
 } catch {}
 
-/* ==================== NODE SUDO PRIVILEGE TOGGLE ==================== */
-function closeSudoModal() {
-  const b = $("sudo-backdrop");
-  if (b) b.hidden = true;
-  sudoTarget = null;
-  if ($("sudo-password")) $("sudo-password").value = "";
-  if ($("sudo-status")) { $("sudo-status").textContent = ""; $("sudo-status").style.color = ""; }
-}
-
-function openSudoModal(n) {
-  const b = $("sudo-backdrop");
-  if (!b) return;
-  sudoTarget = n.name;
-  $("sudo-title").textContent = "开启「" + (n.label || n.name) + "」管理员权限";
-  if ($("sudo-node")) $("sudo-node").textContent = n.name;
-  $("sudo-password").value = "";
-  $("sudo-status").textContent = "";
-  $("sudo-status").style.color = "";
-  $("sudo-confirm").disabled = false;
-  $("sudo-cancel").disabled = false;
-  b.hidden = false;
-  setTimeout(() => $("sudo-password")?.focus(), 30);
-}
-
-async function toggleNodeSudo(n) {
-  if (!n || sudoRequests.has(n.name)) return;
-  const next = !n.sudo_enabled;
-  sudoRequests.add(n.name);
-  clearError();
-  renderNodesMatrix();
-  try {
-    const res = await api("/nodes/" + encodeURIComponent(n.name) + "/sudo", "PUT", { enabled: next });
-    if (res?.needs_password) {
-      openSudoModal(n);
-      return;
-    }
-    const current = fleetNodes.find(x => x.name === n.name);
-    if (current) current.sudo_enabled = !!res.enabled;
-    toast(res.enabled ? ("已开启「" + (n.label || n.name) + "」管理员权限") : ("已关闭「" + (n.label || n.name) + "」管理员权限"));
-  } catch (e) {
-    showError(e);
-  } finally {
-    sudoRequests.delete(n.name);
-    renderNodesMatrix();
-  }
-}
-
-$("sudo-cancel").onclick = () => { if (!sudoRequests.has(sudoTarget)) closeSudoModal(); };
-$("sudo-backdrop").onclick = e => { if (e.target === $("sudo-backdrop") && !sudoRequests.has(sudoTarget)) closeSudoModal(); };
-$("sudo-form").onsubmit = async e => {
-  e.preventDefault();
-  const name = sudoTarget;
-  if (!name || sudoRequests.has(name)) return;
-  const pw = $("sudo-password").value;
-  if (!pw) return;
-  sudoRequests.add(name);
-  $("sudo-confirm").disabled = true;
-  $("sudo-cancel").disabled = true;
-  $("sudo-status").style.color = "";
-  $("sudo-status").textContent = "正在验证管理员密码…";
-  try {
-    const res = await api("/nodes/" + encodeURIComponent(name) + "/sudo", "PUT", { enabled: true, password: pw });
-    const current = fleetNodes.find(x => x.name === name);
-    if (current) current.sudo_enabled = !!res.enabled;
-    closeSudoModal();
-    toast("已验证并开启管理员权限");
-  } catch (err) {
-    $("sudo-status").style.color = "var(--red)";
-    $("sudo-status").textContent = err.message || "验证失败，请重试";
-    $("sudo-password").select();
-  } finally {
-    sudoRequests.delete(name);
-    $("sudo-confirm").disabled = false;
-    $("sudo-cancel").disabled = false;
-    renderNodesMatrix();
-  }
-};
+/* ==================== 人工确认与权限（实现见 modules/human-gate.js） ==================== */
+const humanGate=createHumanGate({api,toast,showError,friendlyNodeName,clearError:()=>clearError(),renderNodesMatrix:()=>renderNodesMatrix(),getMe:()=>me,getToken:()=>token,getConsoleEpoch:()=>consoleEpoch,getJobs:()=>jobs,getFleetNodes:()=>fleetNodes});
 
 // Fix ⌘R / Ctrl+R page reload inside native WKWebView desktop window.
 window.addEventListener("keydown", e => {
@@ -4109,190 +4033,6 @@ if ($("wall-sync-btn")) {
       window.magterm?.load(api, panel).catch(() => {});
     } catch (e) { showError(e); } finally { btn.disabled = false; }
   };
-}
-
-
-/* ==================== HUMAN GATE (PAUSE / STOP) ==================== */
-let humanGateState = { paused: false, stopped: false };
-
-function renderHumanGate() {
-  const bar = $("human-gate-bar"), pill = $("gate-state-pill"), tbtn = $("gate-toggle-btn"), sbtn = $("gate-stop-btn");
-  if (!bar || !tbtn || !sbtn) return;
-  if (!me?.admin) { bar.hidden = true; return; }
-  bar.hidden = false;
-  if (humanGateState.stopped) {
-    if (pill) { pill.hidden = false; pill.textContent = "已全部停用"; pill.classList.remove("ok"); pill.classList.add("stopped"); }
-    tbtn.textContent = "重新允许 AI 操作";
-    sbtn.disabled = true;
-  } else if (humanGateState.paused) {
-    if (pill) { pill.hidden = false; pill.textContent = "已暂停 AI 操作"; pill.classList.remove("ok", "stopped"); }
-    tbtn.textContent = "恢复 AI 操作";
-    sbtn.disabled = false;
-  } else {
-    if (pill) { pill.hidden = true; pill.classList.remove("stopped"); }
-    tbtn.textContent = "暂停 AI 操作";
-    sbtn.disabled = false;
-  }
-}
-
-async function refreshHumanGate() {
-  if (!me?.admin) return;
-  const epoch=consoleEpoch,sessionToken=token;
-  const value=await api("/human-gate");
-  if(epoch!==consoleEpoch||sessionToken!==token||!me?.admin)return;
-  humanGateState=value;renderHumanGate();
-}
-
-if ($("gate-toggle-btn")) {
-  $("gate-toggle-btn").onclick = async () => {
-    const op = humanGateState.stopped ? "allow" : (humanGateState.paused ? "resume" : "pause");
-    try {
-      humanGateState = await api("/human-gate", "POST", { op });
-      renderHumanGate();
-      toast(op === "pause" ? "已暂停，AI 暂时不能执行新操作" : "已恢复，AI 现在可以正常操作");
-    } catch (e) { showError(e); }
-  };
-}
-
-if ($("gate-stop-btn")) {
-  $("gate-stop-btn").onclick = async () => {
-    try {
-      humanGateState = await api("/human-gate", "POST", { op: "stop" });
-      renderHumanGate();
-      toast("已立即停止所有正在运行的任务，并停用 AI 操作");
-    } catch (e) { showError(e); }
-  };
-}
-
-
-/* ==================== WAITING_FOR_HUMAN CARDS ==================== */
-let pendingHumanAsks = [];
-
-async function submitHumanAskAnswer(jobId, approved, reply) {
-  try {
-    const res = await api("/human-asks/" + encodeURIComponent(jobId) + "/answer", "POST", { approved: !!approved, reply: reply || "" });
-    toast(res.won_cas ? (approved ? "已发送批复，智能体将自动续跑" : "已拒绝该请求") : "该请求已在其他设备处理");
-    await refreshHumanAsks();
-  } catch (e) { showError(e); }
-}
-
-function updateActivityBadge() {
-  const badge = $("badge-jobs");
-  if (!badge) return;
-  const askCount = pendingHumanAsks.length;
-  const runCount = jobs.filter(active).length;
-  if (askCount > 0) {
-    badge.textContent = "待办 " + askCount;
-    badge.classList.add("alert");
-  } else {
-    badge.textContent = String(runCount);
-    badge.classList.remove("alert");
-  }
-}
-
-function renderHumanAsks() {
-  if (typeof updateActivityBadge === "function") updateActivityBadge();
-  const box = $("human-asks-banner");
-  if (!box) return;
-  if (!me?.admin || !pendingHumanAsks.length) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  box.hidden = false;
-  const existingByJob = new Map();
-  for (const child of Array.from(box.children)) {
-    const jid = child.dataset?.jobId;
-    if (jid) existingByJob.set(jid, child);
-  }
-  const activeIDs = new Set(pendingHumanAsks.map(a => a.job_id));
-  for (const [jid, el] of existingByJob) {
-    if (!activeIDs.has(jid)) el.remove();
-  }
-  for (const a of pendingHumanAsks) {
-    let card = existingByJob.get(a.job_id);
-    const kindLabel = a.kind === "confirm" ? "请你确认是否继续" : (a.kind === "handoff" ? "需要你搭把手操作" : "正在等你回复");
-    const actorTitle = "「" + a.actor + "」" + kindLabel + " · " + (typeof friendlyNodeName === "function" ? friendlyNodeName(a.node) : a.node);
-    if (card) {
-      const actorEl = card.querySelector(".ask-actor");
-      if (actorEl && actorEl.textContent !== actorTitle) actorEl.textContent = actorTitle;
-      const promptEl = card.querySelector(".ask-prompt");
-      if (promptEl && promptEl.textContent !== a.prompt) promptEl.textContent = a.prompt;
-      const controls = card.querySelector(".ask-controls");
-      let link = card.querySelector(".ask-glass-link");
-      if (a.takeover_url) {
-        if (!link && controls) {
-          link = document.createElement("a");
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          link.className = "chip-btn ask-glass-link";
-          link.textContent = "打开电脑画面亲自操作 ↗";
-          controls.prepend(link);
-        }
-        if (link && link.href !== a.takeover_url) link.href = a.takeover_url;
-      } else if (link) {
-        link.remove();
-      }
-      continue;
-    }
-
-    card = node("div", undefined, "ask-card");
-    card.dataset.jobId = a.job_id;
-    const head = node("div", undefined, "ask-head");
-    head.append(node("span", actorTitle, "ask-actor"));
-    card.append(head, node("div", a.prompt, "ask-prompt"));
-
-    const controls = node("div", undefined, "ask-controls");
-    if (a.takeover_url) {
-      const link = document.createElement("a");
-      link.href = a.takeover_url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.className = "chip-btn ask-glass-link";
-      link.textContent = "打开电脑画面亲自操作 ↗";
-      controls.append(link);
-    }
-    let inp = null;
-    if (a.allow_input) {
-      inp = document.createElement("input");
-      inp.type = "text";
-      inp.className = "ask-input";
-      inp.placeholder = "在这里填验证码或回复内容…";
-      inp.addEventListener("keydown", ev => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          submitHumanAskAnswer(a.job_id, true, inp.value.trim());
-        }
-      });
-      controls.append(inp);
-    }
-    if (Array.isArray(a.choices) && a.choices.length) {
-      for (const ch of a.choices) {
-        const cb = node("button", ch, "chip-btn");
-        cb.type = "button";
-        cb.onclick = () => submitHumanAskAnswer(a.job_id, true, ch);
-        controls.append(cb);
-      }
-    }
-    const okBtn = node("button", a.allow_input ? "同意并发送" : "同意继续", "primary");
-    okBtn.type = "button";
-    okBtn.onclick = () => submitHumanAskAnswer(a.job_id, true, inp ? inp.value.trim() : "");
-    const denyBtn = node("button", "不同意", "chip-btn gate-stop-btn");
-    denyBtn.type = "button";
-    denyBtn.onclick = () => submitHumanAskAnswer(a.job_id, false, inp ? inp.value.trim() : "");
-    controls.append(okBtn, denyBtn);
-    card.append(controls);
-    box.append(card);
-  }
-}
-
-async function refreshHumanAsks() {
-  if (!me?.admin) return;
-  const epoch=consoleEpoch,sessionToken=token;
-  const res = await api("/human-asks");
-  if(epoch!==consoleEpoch||sessionToken!==token||!me?.admin)return;
-  const next=res?.asks||[];
-  if(!sameProjection(pendingHumanAsks,next)){pendingHumanAsks=next;renderHumanAsks();}
 }
 
 
