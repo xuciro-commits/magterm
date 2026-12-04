@@ -4,8 +4,10 @@ package tcc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -241,19 +243,101 @@ func Inspect(request bool) (Status, error) {
 		screenOK = cgPreflightScreenCaptureAccess()
 	}
 
+	fdaState, fdaNote := probeFullDiskAccessPath(systemTCCDBProbePath)
+	axState := boolToVerifiedState(axOK)
+	screenState := boolToVerifiedState(screenOK)
 	st := Status{
 		Supported:             true,
 		Platform:              runtime.GOOS,
 		PID:                   int(pid),
 		ResponsiblePID:        int(rpid),
 		ResponsibleExecutable: pidExecutablePath(rpid),
+		FullDiskAccess:        fdaState == StateGranted,
+		FullDiskAccessState:   fdaState,
 		Accessibility:         axOK,
+		AccessibilityState:    axState,
 		ScreenCapture:         screenOK,
+		ScreenCaptureState:    screenState,
+		DesktopReady:          axOK && screenOK,
 		Requested:             request,
+		Items:                 buildPermissionItems(fdaState, fdaNote, axOK, screenOK),
 	}
 	if _, err := os.Stat(defaultAppBundle); err == nil {
 		st.AppBundle = defaultAppBundle
 		st.SigningIdentifier, st.TeamIdentifier = inspectBundleSignature(defaultAppBundle)
 	}
 	return st, nil
+}
+
+const systemTCCDBProbePath = "/Library/Application Support/com.apple.TCC/TCC.db"
+
+// probeFullDiskAccessPath performs a conservative, descriptor-only O_RDONLY open
+// against systemTCCDBProbePath without reading a single byte or touching user
+// home folders (avoiding any TCC folder prompt). Because macOS exposes no public
+// Full Disk Access preflight API, EPERM maps to "not_verified" and missing/other
+// errors map to "unknown" rather than claiming definitive denial.
+func probeFullDiskAccessPath(path string) (state string, limitation string) {
+	const baseLimitation = "macOS 无公开 FDA 预检 API，仅通过系统路径只读句柄做保守探测；开启 FDA 仍不替代自动化(AppleEvents)、本地网络或可移动卷等独立授权"
+	f, err := os.Open(path)
+	if err == nil {
+		_ = f.Close()
+		return StateGranted, baseLimitation
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return StateNotVerified, baseLimitation + "（当前探针返回 EPERM，尚未确认已开启或重启生效）"
+	}
+	return StateUnknown, baseLimitation + "（当前系统缺少标准探针路径或受其他策略限制，状态未知）"
+}
+
+func buildPermissionItems(fdaState, fdaLimitation string, axOK, screenOK bool) []PermissionItem {
+	axState := boolToVerifiedState(axOK)
+	screenState := boolToVerifiedState(screenOK)
+	return []PermissionItem{
+		{
+			ID:          "full_disk_access",
+			Title:       "完全磁盘访问权限 (Full Disk Access)",
+			Tier:        "recommended",
+			State:       fdaState,
+			Granted:     fdaState == StateGranted,
+			CanPrompt:   false,
+			SettingsURL: SettingsURLFullDiskAccess,
+			Purpose:     "建议跨目录文件管理或磁盘盘点节点按需开启，减少桌面/文稿/下载等受保护目录的重复访问确认",
+			Limitation:  fdaLimitation,
+		},
+		{
+			ID:          "accessibility",
+			Title:       "辅助功能 (Accessibility)",
+			Tier:        "optional_desktop",
+			State:       axState,
+			Granted:     axOK,
+			CanPrompt:   true,
+			SettingsURL: SettingsURLAccessibility,
+			Purpose:     "按需启用：仅桌面控件树读取与键鼠自动化需要",
+			Limitation:  "修改授权后若仍显示 not_verified，可能需重启责任宿主进程生效",
+		},
+		{
+			ID:          "screen_capture",
+			Title:       "屏幕录制 (Screen Recording)",
+			Tier:        "optional_desktop",
+			State:       screenState,
+			Granted:     screenOK,
+			CanPrompt:   true,
+			SettingsURL: SettingsURLScreenCapture,
+			Purpose:     "按需启用：仅桌面窗口截图与视觉观测需要",
+			Limitation:  "macOS 预检接口在刚开启授权但未重启进程前可能仍返回 not_verified",
+		},
+	}
+}
+
+// OpenSettings opens an allowlisted macOS System Settings Privacy & Security pane
+// strictly when requested by an explicit user action.
+func OpenSettings(item string) (string, error) {
+	url, ok := SettingsURL(item)
+	if !ok {
+		return "", fmt.Errorf("未知的权限项 %q（支持 full_disk_access | accessibility | screen_capture）", item)
+	}
+	if err := exec.Command("/usr/bin/open", url).Run(); err != nil {
+		return "", err
+	}
+	return url, nil
 }

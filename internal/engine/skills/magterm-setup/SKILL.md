@@ -31,15 +31,17 @@ Fetch the matching release archive from `https://github.com/xuciro-commits/magte
 
 For zero-binary containers or restricted hosts, run the polymorphic Python 3 or Node.js agent command bound to the active blind relay (`~/.magterm/relay.url`).
 
-## Step 3: Check Desktop & Visual Takeover Readiness (macOS / Linux)
+## Step 3: Consolidated Node Permissions & Desktop Readiness (macOS / Linux)
 
-On macOS targets intended for desktop automation:
+On macOS targets, run a conservative, zero-popup permission check up front so common Privacy & Security switches can be reviewed in one pass instead of interrupting tasks piecemeal:
 
 ```sh
-ssh -o BatchMode=yes <user>@<host> '/opt/homebrew/bin/cua-driver permissions status 2>/dev/null || cua-driver permissions status 2>/dev/null || echo cua-not-installed'
+ssh -o BatchMode=yes <user>@<host> 'magterm permissions 2>/dev/null || true; /opt/homebrew/bin/cua-driver permissions status 2>/dev/null || cua-driver permissions status 2>/dev/null || echo cua-not-installed'
 ```
 
-- If `Accessibility` or `Screen Recording` is off, trigger `/opt/homebrew/bin/cua-driver permissions grant` (or tell the owner the exact switch under **System Settings -> Privacy & Security**) via `exec(capability="human", operation="ask", ...)`, then re-check once the owner replies.
+- Inspect `items` (`state`: `"granted" | "not_verified" | "unknown"` — never treat `"not_verified"` or `"unknown"` on the indirect Full Disk Access probe as proof of explicit refusal) and ask the owner once via `exec(capability="human", operation="ask", ...)` only for switches the intended workload actually needs:
+  1. **Protected Folder / Disk Work (`full_disk_access`, `tier="recommended"`)**: Suggest **System Settings -> Privacy & Security -> Full Disk Access** (`magterm permissions --open full_disk_access`) to reduce repeated Desktop/Documents/Downloads prompts (note: does not replace Automation/AppleEvents, Local Network, or Removable Volume prompts).
+  2. **Optional GUI Automation (`accessibility`, `screen_capture`, `tier="optional_desktop"`)**: Request only when desktop UI control or screen capture is needed (`magterm permissions --open accessibility` / `--open screen_capture` or `cua-driver permissions grant`).
 - If `glass` (`~/.glass/bin/glass`) is installed, run `glass status --json` to confirm optional 20ms browser visual takeover readiness.
 
 ## Step 4: Verify Real Execution Loop
