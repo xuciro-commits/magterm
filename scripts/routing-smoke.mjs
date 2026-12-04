@@ -117,7 +117,7 @@ try {
   await page.locator('[data-rt="ps1_cmd"]').click();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /FromBase64String/);
   await page.locator('[data-rt="ps1_install_cmd"]').click();
-  assert.match(await page.locator("#poly-cmd-box").textContent(), /magterm-windows-\$arch\.zip/);
+  assert.match(await page.locator("#poly-cmd-box").textContent(), /magterm-agent-windows-\$arch\.zip/);
   await page.locator('[data-rt="python_cmd"]').click();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /python3 -c/);
   await page.locator("#cancel-node-edit").click();

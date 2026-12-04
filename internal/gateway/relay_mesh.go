@@ -320,7 +320,41 @@ func RunJoinedRelayAgentWithMode(ctx context.Context, store *engine.Store, agent
 }
 
 func buildInstallAndJoinCmd(encodedBundle string) string {
-	return `set -eu; B='` + encodedBundle + `'; if command -v magterm >/dev/null 2>&1; then magterm join --autostart "$B"; else OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; curl -fsSL "https://github.com/xuciro-commits/magterm/releases/latest/download/magterm-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz"; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name magterm | head -n 1)" "$HOME/.local/bin/magterm"; chmod 0755 "$HOME/.local/bin/magterm"; "$HOME/.local/bin/magterm" join --autostart "$B"; fi`
+	return buildInstallAndJoinCmdWithRole(encodedBundle, "", "terminal")
+}
+
+func buildInstallAndJoinCmdWithRole(encodedBundle, relayURL, role string) string {
+	relayBase, hasPin := trimRelayURLPin(relayURL)
+	isGw := strings.TrimSpace(role) == "gateway"
+	binName := "magterm-agent"
+	pkgPrefix := "magterm-agent"
+	checkExisting := `if command -v magterm-agent >/dev/null 2>&1; then magterm-agent join --autostart "$B"; elif command -v magterm >/dev/null 2>&1; then magterm join --autostart "$B"; else `
+	if isGw {
+		binName = "magterm"
+		pkgPrefix = "magterm"
+		checkExisting = `if command -v magterm >/dev/null 2>&1; then magterm join --autostart "$B"; else `
+	}
+	ghURL := `https://github.com/xuciro-commits/magterm/releases/latest/download/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz`
+	dlCmd := `curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"`
+	if relayBase != "" {
+		curlTLS := "-fsSL"
+		if hasPin {
+			curlTLS = "-fsSLk"
+		}
+		dlCmd = `if ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 20 "` + relayBase + `/dl/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null && ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 25 "` + relayBase + `/mcp?dl=` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null; then curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"; fi`
+	}
+	return `set -eu; B='` + encodedBundle + `'; ` + checkExisting + `OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; ` + dlCmd + `; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name ` + binName + ` | head -n 1)" "$HOME/.local/bin/` + binName + `"; chmod 0755 "$HOME/.local/bin/` + binName + `"; "$HOME/.local/bin/` + binName + `" join --autostart "$B"; fi`
+}
+
+func trimRelayURLPin(relayURL string) (string, bool) {
+	relayBase := strings.TrimSpace(relayURL)
+	hasPin := false
+	if idx := strings.IndexByte(relayBase, '#'); idx >= 0 {
+		relayBase = relayBase[:idx]
+		hasPin = true
+	}
+	relayBase = strings.TrimRight(relayBase, "/")
+	return relayBase, hasPin
 }
 
 func (s Server) MintRelayJoin(p engine.Principal, name, label, relayOverride, defaultCwd string) (map[string]any, error) {
@@ -419,8 +453,12 @@ func (s Server) MintRelayJoinWithRole(p engine.Principal, name, label, role, rel
 		KeyPEM:   string(keyPEM),
 	}
 	bundle := EncodeJoinBundle(jb)
-	nativeCmd := "magterm join --autostart " + bundle
-	installCmd := buildInstallAndJoinCmd(bundle)
+	nativeBin := "magterm-agent"
+	if jb.IsGatewayRole() {
+		nativeBin = "magterm"
+	}
+	nativeCmd := nativeBin + " join --autostart " + bundle
+	installCmd := buildInstallAndJoinCmdWithRole(bundle, normRelay, jb.Role)
 	cmds := map[string]string{
 		"native_cmd":  nativeCmd,
 		"install_cmd": installCmd,
@@ -519,9 +557,13 @@ func (s Server) reissueRelayJoinForExistingNode(p engine.Principal, name string)
 		KeyPEM:   string(keyPEM),
 	}
 	bundle := EncodeJoinBundle(jb)
+	nativeBin2 := "magterm-agent"
+	if jb.IsGatewayRole() {
+		nativeBin2 = "magterm"
+	}
 	cmds := map[string]string{
-		"native_cmd":  "magterm join --autostart " + bundle,
-		"install_cmd": buildInstallAndJoinCmd(bundle),
+		"native_cmd":  nativeBin2 + " join --autostart " + bundle,
+		"install_cmd": buildInstallAndJoinCmdWithRole(bundle, normRelay, jb.Role),
 	}
 	for k, v := range buildPolyJoinScripts(jb, normRelay, bundle, s.Store.NearbyEnabled()) {
 		cmds[k] = v

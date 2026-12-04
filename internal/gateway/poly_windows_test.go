@@ -39,8 +39,20 @@ func TestWindowsPolyJoinMintAndScriptSyntax(t *testing.T) {
 		t.Fatalf("ps1_cmd missing multi-runtime detection: %s", ps1Cmd)
 	}
 	ps1Install := minted["ps1_install_cmd"].(string)
-	if !strings.Contains(ps1Install, "magterm-windows-$arch.zip") || !strings.Contains(ps1Install, "/dl/magterm-windows-$arch.zip") {
-		t.Fatalf("ps1_install_cmd missing Windows zip download URL: %s", ps1Install)
+	if !strings.Contains(ps1Install, "magterm-agent-windows-$arch.zip") || !strings.Contains(ps1Install, "/dl/magterm-agent-windows-$arch.zip") || !strings.Contains(ps1Install, "magterm-agent.exe") {
+		t.Fatalf("terminal ps1_install_cmd must bind pure magterm-agent Windows zip: %s", ps1Install)
+	}
+	unixInstall := minted["install_cmd"].(string)
+	if !strings.Contains(unixInstall, "magterm-agent-${OS}-${ARCH}.tar.gz") || !strings.Contains(unixInstall, "/dl/magterm-agent-${OS}-${ARCH}.tar.gz") {
+		t.Fatalf("terminal install_cmd must bind pure magterm-agent tarball: %s", unixInstall)
+	}
+	// Gateway role must continue binding the full magterm controller binary.
+	mintedGw, err := gw.MintRelayJoinWithRole(engine.Admin, "gw-peer", "二级网关", "gateway", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(mintedGw["ps1_install_cmd"].(string), "magterm-windows-$arch.zip") || !strings.Contains(mintedGw["install_cmd"].(string), "magterm-${OS}-${ARCH}.tar.gz") {
+		t.Fatalf("gateway role must bind full magterm archive: ps1=%s sh=%s", mintedGw["ps1_install_cmd"], mintedGw["install_cmd"])
 	}
 
 	// Verify embedded poly_agent.py compiles cleanly even when fcntl/pty/termios are absent (simulated Windows Python)

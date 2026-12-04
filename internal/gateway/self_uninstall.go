@@ -123,7 +123,7 @@ func spawnDetachedSelfCleaner(selfPID int, storeDir string) {
 				exeInstallRoot = candidate
 			}
 		}
-		if exeInstallRoot == "" && strings.EqualFold(filepath.Base(exe), "magterm.exe") {
+		if exeInstallRoot == "" && (strings.EqualFold(filepath.Base(exe), "magterm.exe") || strings.EqualFold(filepath.Base(exe), "magterm-agent.exe")) {
 			singleExe = exe
 		}
 		batch := "ping 127.0.0.1 -n 2 >nul"
@@ -153,8 +153,10 @@ func spawnDetachedSelfCleaner(selfPID int, storeDir string) {
 	if strings.Contains(exe, ".app/Contents/MacOS/") {
 		exe = ""
 	} else if home, _ := os.UserHomeDir(); home != "" {
-		joinedBin := filepath.Join(home, ".local", "bin", "magterm")
-		if filepath.Clean(exe) != filepath.Clean(joinedBin) {
+		cleanExe := filepath.Clean(exe)
+		joinedBin := filepath.Clean(filepath.Join(home, ".local", "bin", "magterm"))
+		joinedAgentBin := filepath.Clean(filepath.Join(home, ".local", "bin", "magterm-agent"))
+		if cleanExe != joinedBin && cleanExe != joinedAgentBin {
 			exe = ""
 		}
 	} else {

@@ -1020,3 +1020,118 @@ func UnregisterAutostart() {
 		}
 	}
 }
+
+// CleanRuntimeResidue removes endpoint runtime artifacts (service.log, run/daemon.lock,
+// run/daemon.info, run/windows-task.owned, empty run/) and removes dir itself ONLY
+// when no controller database (magterm.db) exists and dir is empty.
+func CleanRuntimeResidue(dir string) {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." || clean == string(filepath.Separator) {
+		return
+	}
+	if vol := filepath.VolumeName(clean); vol != "" && strings.EqualFold(clean, vol+string(filepath.Separator)) {
+		return
+	}
+	for _, rel := range []string{
+		filepath.Join("run", "daemon.info"),
+		filepath.Join("run", "daemon.lock"),
+		filepath.Join("run", "windows-task.owned"),
+	} {
+		_ = os.Remove(filepath.Join(clean, rel))
+	}
+	_ = os.Remove(filepath.Join(clean, "run"))
+
+	// Only remove service.log and the home directory if no gateway/controller SQLite DB lives here.
+	if _, err := os.Stat(filepath.Join(clean, "magterm.db")); errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(filepath.Join(clean, "service.log"))
+		_ = os.Remove(clean)
+	}
+}
+
+func SpawnDetachedAgentSelfCleaner(selfPID int, dir string) {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." || clean == string(filepath.Separator) {
+		return
+	}
+	if vol := filepath.VolumeName(clean); vol != "" && strings.EqualFold(clean, vol+string(filepath.Separator)) {
+		return
+	}
+	hasControllerDB := false
+	if _, err := os.Stat(filepath.Join(clean, "magterm.db")); err == nil {
+		hasControllerDB = true
+	}
+
+	exe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		exe = resolved
+	}
+
+	if runtime.GOOS == "windows" {
+		var exeInstallRoot, singleExe string
+		if !hasControllerDB {
+			if la := os.Getenv("LOCALAPPDATA"); la != "" {
+				cand := filepath.Clean(filepath.Join(la, "Magterm"))
+				if strings.HasPrefix(strings.ToLower(filepath.Clean(exe)), strings.ToLower(cand)+string(filepath.Separator)) {
+					exeInstallRoot = cand
+				}
+			}
+			if exeInstallRoot == "" && strings.EqualFold(filepath.Base(exe), "magterm-agent.exe") {
+				singleExe = exe
+			}
+		}
+		batch := "ping 127.0.0.1 -n 2 >nul"
+		if selfPID > 0 {
+			batch += fmt.Sprintf(" & taskkill /F /PID %d >nul 2>&1 & ping 127.0.0.1 -n 2 >nul", selfPID)
+		}
+		batch += ` & if defined MT_PURGE_ROOT rmdir /s /q "%MT_PURGE_ROOT%" >nul 2>&1`
+		batch += ` & if defined MT_PURGE_EXE del /f /q "%MT_PURGE_EXE%" >nul 2>&1`
+		if !hasControllerDB {
+			batch += ` & if defined MT_PURGE_DIR rmdir /s /q "%MT_PURGE_DIR%" >nul 2>&1`
+		}
+		cmd := exec.Command("cmd.exe", "/d", "/c", batch)
+		cmd.Dir = os.TempDir()
+		cmd.Env = append(os.Environ(),
+			"MT_PURGE_ROOT="+exeInstallRoot,
+			"MT_PURGE_EXE="+singleExe,
+			"MT_PURGE_DIR="+clean,
+		)
+		ptycore.SetPgidAttr(cmd)
+		if cmd.Start() == nil {
+			_ = cmd.Process.Release()
+		}
+		return
+	}
+
+	managedExe := ""
+	if !hasControllerDB && !strings.Contains(exe, ".app/Contents/MacOS/") {
+		if home, _ := os.UserHomeDir(); home != "" {
+			cand := filepath.Clean(filepath.Join(home, ".local", "bin", "magterm-agent"))
+			if filepath.Clean(exe) == cand {
+				managedExe = cand
+			}
+		}
+	}
+
+	var script strings.Builder
+	script.WriteString("sleep 0.35; ")
+	if selfPID > 0 {
+		fmt.Fprintf(&script, "kill -TERM %d 2>/dev/null || true; sleep 0.35; ", selfPID)
+	}
+	if managedExe != "" {
+		fmt.Fprintf(&script, "rm -f %s 2>/dev/null || true; ", strconv.Quote(managedExe))
+	}
+	for _, rel := range []string{"run/daemon.info", "run/daemon.lock", "run/windows-task.owned"} {
+		fmt.Fprintf(&script, "rm -f %s 2>/dev/null || true; ", strconv.Quote(filepath.Join(clean, rel)))
+	}
+	fmt.Fprintf(&script, "rmdir %s 2>/dev/null || true; ", strconv.Quote(filepath.Join(clean, "run")))
+	if !hasControllerDB {
+		fmt.Fprintf(&script, "rm -f %s 2>/dev/null || true; ", strconv.Quote(filepath.Join(clean, "service.log")))
+		fmt.Fprintf(&script, "rmdir %s 2>/dev/null || true; ", strconv.Quote(clean))
+	}
+	cmd := exec.Command("/bin/sh", "-c", script.String())
+	cmd.Dir = os.TempDir()
+	ptycore.SetPgidAttr(cmd)
+	if cmd.Start() == nil {
+		_ = cmd.Process.Release()
+	}
+}

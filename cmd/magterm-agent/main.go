@@ -125,6 +125,7 @@ func run(args []string) error {
 		endpoint.UnregisterAutostart()
 		err := endpoint.RemoveBundle(dir)
 		endpoint.StopRunningAgent(dir)
+		endpoint.CleanRuntimeResidue(dir)
 		return err
 	default:
 		usage()
@@ -158,10 +159,13 @@ func runAgentDaemon(dir string) error {
 		_ = endpoint.RemoveBundle(dir)
 		endpoint.UnregisterAutostart()
 		if allowExit {
+			endpoint.SpawnDetachedAgentSelfCleaner(os.Getpid(), dir)
 			go func() {
 				time.Sleep(200 * time.Millisecond)
 				os.Exit(0)
 			}()
+		} else {
+			endpoint.CleanRuntimeResidue(dir)
 		}
 		return "full_uninstall"
 	})
