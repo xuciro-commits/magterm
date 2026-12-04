@@ -726,12 +726,42 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(b)
 	})
+	mux.HandleFunc("GET /m/modules/memo-panel.js", func(w http.ResponseWriter, r *http.Request) {
+		if !requireEnabled(w) {
+			return
+		}
+		b, err := assets.ReadFile("web/modules/memo-panel.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", mobileCSP)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b)
+	})
 
 	mux.HandleFunc("GET /m/modules/status.css", func(w http.ResponseWriter, r *http.Request) {
 		if !requireEnabled(w) {
 			return
 		}
 		b, err := assets.ReadFile("web/modules/status.css")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", mobileCSP)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b)
+	})
+	mux.HandleFunc("GET /m/modules/memo-panel.css", func(w http.ResponseWriter, r *http.Request) {
+		if !requireEnabled(w) {
+			return
+		}
+		b, err := assets.ReadFile("web/modules/memo-panel.css")
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -878,6 +908,13 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			}
 			fn(w, r, dev)
 		}
+	}
+
+	memoHandler := withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		memoHTTP(store, w, r, engine.Admin, "mobile:"+dev.ID)
+	})
+	for _, pattern := range []string{"GET /m/api/memos", "POST /m/api/memos", "GET /m/api/memos/{id}", "PATCH /m/api/memos/{id}"} {
+		mux.HandleFunc(pattern, memoHandler)
 	}
 
 	mux.HandleFunc("GET /m/api/status", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {

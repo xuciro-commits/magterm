@@ -1,3 +1,4 @@
+import {createMemoPanel} from "./modules/memo-panel.js";
 import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
 import {skillDisplayInfo} from "./modules/library.js";
@@ -238,6 +239,7 @@ $("switch-back-local").onclick = () => switchActiveNode("local");
 
 /* ==================== AUTH & BOOTSTRAP ==================== */
 function logout() {
+  memoPanel.reset();
   api.reset();paints.clear();clearInterval(inviteWatchTimer);inviteWatchTimer=0;clearInterval(shortJoinCountdownTimer);shortJoinCountdownTimer=0;pendingInvite=null;
   clearTimeout(updatePollTimer);
   window.magterm?.reset();
@@ -4827,6 +4829,8 @@ if ($("collab-send-form")) {
     } catch (err) { showError(err); } finally { btn.disabled = false; }
   };
 }
+
+const memoPanel=createMemoPanel({root:$("memo-panel"),request:(...args)=>api(...args),notify:toast});
 
 const previousSession=savedToken();
 if(previousSession)loginWith(previousSession,true);

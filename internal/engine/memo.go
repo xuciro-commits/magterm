@@ -209,6 +209,7 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	node := strings.TrimSpace(in.Node)
 
 	var authorKind, authorActor, sourceWorker, sendKeyActor string
+	effective := p
 	if p.IsOwner() {
 		authorKind = "owner"
 		authorActor = "owner"
@@ -221,6 +222,7 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 		if err != nil {
 			return Memo{}, false, WithEffect(err, EffectNone)
 		}
+		effective = fresh
 		if fresh.Workspace != "" {
 			if ws != "" && ws != fresh.Workspace {
 				return Memo{}, false, WithEffect(ErrDenied, EffectNone)
@@ -255,6 +257,9 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 			return Memo{}, false, err
 		}
 		if ok {
+			if !memoCanAccess(effective, existing) {
+				return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+			}
 			if prevFP != fp {
 				return Memo{}, false, WithEffect(errors.New("同一 request_id 不能用于不同内容的备忘提交"), EffectNone)
 			}
@@ -300,6 +305,9 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	if err != nil {
 		if sendKey != "" {
 			if existing, prevFP, ok, qErr := s.memoBySendKey(ctx, sendKey); qErr == nil && ok {
+				if !memoCanAccess(effective, existing) {
+					return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+				}
 				if prevFP != fp {
 					return Memo{}, false, WithEffect(errors.New("同一 request_id 不能用于不同内容的备忘提交"), EffectNone)
 				}
@@ -631,7 +639,8 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 		cur.Node = n
 	}
 
-	now := time.Now().UnixMilli()
+	previousUpdate := cur.UpdatedAt
+	now := max(time.Now().UnixMilli(), previousUpdate+1)
 	cur.UpdatedAt = now
 	if eff.IsOwner() {
 		cur.UpdatedByActor = "owner"
@@ -651,14 +660,22 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 	if cur.Redacted {
 		redInt = 1
 	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE memos SET
+	res, err := s.DB.ExecContext(ctx, `UPDATE memos SET
 		kind=?, status=?, title=?, body=?, when_hint=?, workspace=?, node=?, cwd=?,
 		updated_by_actor=?, resolution=?, redacted=?, updated_at=?, closed_at=?
-		WHERE id=?`,
+		WHERE id=? AND updated_at=?`,
 		cur.Kind, cur.Status, cur.Title, cur.Body, cur.WhenHint, cur.Workspace, cur.Node, cur.Cwd,
-		cur.UpdatedByActor, cur.Resolution, redInt, cur.UpdatedAt, cur.ClosedAt, cur.ID,
-	); err != nil {
+		cur.UpdatedByActor, cur.Resolution, redInt, cur.UpdatedAt, cur.ClosedAt, cur.ID, previousUpdate,
+	)
+	if err != nil {
 		return Memo{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return Memo{}, err
+	}
+	if affected != 1 {
+		return Memo{}, WithEffect(errors.New("备忘已被其他操作修改，请重新读取再更新"), EffectNone)
 	}
 	_ = s.Audit(p.Name, "memo.update", cur.ID+":"+cur.Status)
 	return cur, nil

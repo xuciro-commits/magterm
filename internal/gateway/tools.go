@@ -252,6 +252,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			p = fresh
 		}
+		if handled, rep, err := memoDispatch(ctx, s, p, name, raw); handled {
+			return rep, err
+		}
 		if handled, rep, err := axSelfDispatch(ctx, s, p, name, raw); handled {
 			return rep, err
 		}

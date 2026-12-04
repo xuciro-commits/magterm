@@ -69,7 +69,7 @@ func fail(w http.ResponseWriter, err error) {
 		status = 403
 	case errors.Is(err, engine.ErrNotFound):
 		status = 404
-	case errors.Is(err, engine.ErrCapacity), errors.Is(err, engine.ErrAXRateLimited):
+	case errors.Is(err, engine.ErrCapacity), errors.Is(err, engine.ErrAXRateLimited), errors.Is(err, engine.ErrMemoRateLimited):
 		status = 429
 	}
 	v := map[string]string{"error": err.Error()}
@@ -494,6 +494,7 @@ func (s Server) Handler() http.Handler {
 	s.registerDesktop(mux)
 	s.registerHumanGate(mux)
 	s.registerCollabAdminRoutes(mux)
+	s.registerMemoRoutes(mux)
 	s.registerAXRoutes(mux)
 	s.registerMobileRemoteAdminRoutes(mux)
 	mountMobileCompanionRoutes(mux, s.Store, s.BaseURL)

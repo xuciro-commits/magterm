@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/kernel.js" defer></script>
   <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/modules/memo-panel.css">
 </head>
 <body>
   <!-- ==================== MINIMAL LOGIN DIALOG ==================== -->
@@ -250,6 +251,11 @@
       </div>
       <template data-slot="page"></template>
       <section id="jobs" class="panel" hidden>
+        <details class="editor-card admin-only memo-section" id="memo-card" hidden>
+          <summary>随身备忘 · 需求收件箱</summary>
+          <p class="memo-meta">灵感、问题与运维待办随时记下，不会自动执行。</p>
+          <div id="memo-panel"></div>
+        </details>
         <div class="ag-lead">
           <span>AI 执行过的命令与打开的终端窗口</span>
           <div class="ag-lead-acts">

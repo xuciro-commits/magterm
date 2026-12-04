@@ -1,3 +1,4 @@
+import {createMemoPanel} from "./modules/memo-panel.js";
 import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
@@ -9,6 +10,7 @@ let pushPublicKey = "";
 const draftInputs = new Map();
 
 function saveToken(t) {
+  if(token!==t)memoPanel.reset();
   token = t || "";
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -50,6 +52,8 @@ async function mapi(path, method = "GET", body) {
   }
   return data;
 }
+
+const memoPanel=createMemoPanel({root:$("memo-panel"),request:mapi,notify:toast});
 
 function isIOS() {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);

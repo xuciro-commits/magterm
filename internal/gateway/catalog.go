@@ -101,6 +101,12 @@ func validateCatalogExec(v ExecArgs) error {
 }
 
 var catalogHelp = []struct{ key, title, terms, example string }{
+	{"memo.add", "Capture a memo / 记录随身备忘", "memo backlog idea ops followup bug research 需求 收件箱 待办 备忘 灵感 运维 记录", `exec(capability="memo",operation="add",request_id="unique-id",arguments={"title":"...","body":"...","kind":"idea|ops|followup|bug|research","node":"...","cwd":"...","when_hint":"..."}) — only title required; capture is not task execution. Keep the same request_id for retry.`},
+	{"memo.list", "Find saved memos / 查询备忘", "memo backlog list search 收件箱 待办 查询 备忘", `exec(capability="memo",operation="list",arguments={"status":"active","query":"...","node":"...","workspace":"...","limit":10}) — summaries, bounded pagination via before_seq; get full body using memo/get.`},
+	{"memo.get", "Read a memo / 查看备忘详情", "memo get detail 备忘 详情", `exec(capability="memo",operation="get",arguments={"id":"mm_..."})`},
+	{"memo.update", "Update or archive a memo / 修改归档备忘", "memo update archive reopen triage 修改 归档 备忘", `exec(capability="memo",operation="update",arguments={"id":"mm_...","status":"triaged|archived|open","title":"...","body":"..."}) — send only changed fields.`},
+	{"memo.done", "Finish a memo / 备忘结项", "memo done complete 完成 结项 待办 备忘", `exec(capability="memo",operation="done",arguments={"id":"mm_...","resolution":"verified result"}) — mark completed only after actual work; no dispatch.`},
+
 	{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `On an authorized local shell: magterm update-diagnostics. Owner HTTP: GET /api/v1/update/diagnostics. Records persist across daemon restarts; never bypass platform signature checks.`},
 
 	{"feedback.submit", "Report actual friction / 反馈体验摩擦", "feedback friction observation 反馈 摩擦 体验", `exec(capability="feedback",operation="submit",arguments={"body":"实际遇到的问题"}) — optional; omit secrets and private business data; no task creation.`},

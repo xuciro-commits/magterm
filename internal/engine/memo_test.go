@@ -213,3 +213,20 @@ func TestMemoWorkspaceAndNodeGrantBoundaries(t *testing.T) {
 		t.Fatalf("expected macserver memo hidden after node grant revocation, got %+v", otherAfterRevoke.Items)
 	}
 }
+
+func TestMemoReplayAfterOwnerRescopeDenied(t *testing.T) {
+	s, _, p, _ := setupAXTestStore(t)
+	in := MemoAddInput{RequestID: "replay-after-move", Title: "original"}
+	m, _, err := s.AddMemo(p, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := "other-workspace"
+	secret := "other scope content"
+	if _, err = s.UpdateMemo(Admin, m.ID, MemoUpdateInput{Workspace: &moved, Body: &secret}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.AddMemo(p, in); !errors.Is(err, ErrDenied) {
+		t.Fatalf("replay leaked moved memo: %v", err)
+	}
+}
