@@ -111,7 +111,8 @@ func backupTargetOnce(storeDir, agentKey, srcPath string) {
 	if os.MkdirAll(bDir, 0700) != nil {
 		return
 	}
-	dst := filepath.Join(bDir, filepath.Base(srcPath)+".before-magterm")
+	sum := sha256.Sum256([]byte(filepath.Clean(srcPath)))
+	dst := filepath.Join(bDir, fmt.Sprintf("%s.%x.before-magterm", filepath.Base(srcPath), sum[:6]))
 	if _, err := os.Stat(dst); err == nil {
 		return
 	}
@@ -252,6 +253,9 @@ func (s Server) agentWiringTargets(v engine.LocalClient) []wiringTarget {
 		if strings.Contains(v.Name, "zed") {
 			key = "context_servers"
 		}
+		if key == "mcpServers" && !strings.Contains(v.Name, "opencode") {
+			return s.claudeWiringTargets(home, v, path)
+		}
 		return []wiringTarget{jsonTarget(path, key)}
 	case "cursor":
 		return []wiringTarget{jsonTarget(path, "mcpServers")}
@@ -328,6 +332,9 @@ func (s Server) wireLocalAgent(view LocalView) (wired bool, cfgPath string) {
 		return false, cfgPath
 	}
 	sig := fmt.Sprintf("%s|%s", view.Name, view.Command)
+	for _, p := range plans {
+		sig += "|" + p.target.path
+	}
 	saveWiringRecord(s.Store.Dir, view.Name, sig, true)
 	return true, cfgPath
 }
@@ -344,8 +351,16 @@ func (s Server) unwireLocalAgent(v engine.LocalClient) []wiringOutcome {
 				priorRestored = true
 			}
 		}
-		_, exists, _ := readJournal(journalPath(s.Store.Dir, t))
-		if priorRestored && !exists {
+		_, exists, journalErr := readJournal(journalPath(s.Store.Dir, t))
+		// A profile discovered after registration may never have been wired.
+		// Do not block removal on an additional target with no Magterm entry.
+		if v.Provider == "claude" && t.path != agentConfigTargetPath(s.wiringHome(), v) && !exists && journalErr == nil {
+			if cur, err := t.read(); err == nil && !cur.Present {
+				out = append(out, wiringOutcome{Target: t.path, State: "restored"})
+				continue
+			}
+		}
+		if priorRestored && !exists && journalErr == nil {
 			out = append(out, wiringOutcome{Target: t.path, State: "restored"})
 			continue
 		}
@@ -573,6 +588,18 @@ func (s Server) populateAgentLifecycle(view *LocalView) {
 		view.EffectMode = "manual"
 		view.EffectHint = "接入配置未完成 · 查看冲突或失败详情"
 		return
+	}
+
+	// A successful historical write is not proof that a newly discovered
+	// Claude profile contains our entry (or that an existing one still does).
+	if home != "" && rec.Wired && view.Provider == "claude" {
+		if issues := s.claudeWiringIssues(view.LocalClient); len(issues) > 0 {
+			view.WiringOutcomes = issues
+			view.WireStatus = "conflict"
+			view.EffectMode = "manual"
+			view.EffectHint = "Claude 配置缺失或已变化 · 重新接入以检查和补齐"
+			return
+		}
 	}
 
 	changedAt := rec.ChangedAt

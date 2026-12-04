@@ -134,6 +134,26 @@ func (s Server) registerLocalClients(mux *http.ServeMux) {
 		lv = s.localView(r, v)
 		write(w, 200, lv)
 	}))
+	// Reapply the existing client without rotating its identity or grants.
+	mux.HandleFunc("POST /api/v1/integrations/local/{name}/rewire", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		vs, e := s.Store.LocalClients(p)
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		for _, item := range vs {
+			if item.Name == r.PathValue("name") && !item.Revoked {
+				s.wireLocalAgent(s.localView(r, item))
+				write(w, 200, s.localView(r, item))
+				return
+			}
+		}
+		fail(w, engine.ErrNotFound)
+	}))
 	mux.HandleFunc("POST /api/v1/integrations/local/{name}/restart", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
 			fail(w, engine.ErrDenied)

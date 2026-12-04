@@ -2768,7 +2768,7 @@ function renderClients(clients,force=true) {
     if (t) activePresetKeys.add("chatgpt");
     else if (local) {
       for (const pr of agentPresets) {
-        if (c.name === pr.defaultId || c.name.startsWith(pr.key)) activePresetKeys.add(pr.key);
+        if (c.name === pr.defaultId || c.name.startsWith(pr.defaultId + "#") || (pr.key !== "claude" && c.name.startsWith(pr.key))) activePresetKeys.add(pr.key);
       }
     } else if (c.name === "remote-mcp" || g.allow_remote_ingress) {
       activePresetKeys.add("remote-mcp");
@@ -2781,7 +2781,7 @@ function renderClients(clients,force=true) {
     const who = node("div", undefined, "who");
     const tLine = node("div", undefined, "title-line");
     const relayBridgeOnline = Boolean(g.allow_remote_ingress && mcpIngressState?.bridges?.some(b => b.kind === "relay" && b.online));
-    const kindText = t ? "OpenAI 官方通道" : local ? (localGuides[local.provider]?.[0] || "本机软件") : g.allow_remote_ingress ? (relayBridgeOnline ? "支持网页版与外网连入 · 在线" : "支持网页版与外网连入") : "专属口令连接";
+    const kindText = t ? "OpenAI 官方通道" : local ? ((local.name.startsWith("claude-code") ? "Claude Code" : localGuides[local.provider]?.[0]) || "本机软件") : g.allow_remote_ingress ? (relayBridgeOnline ? "支持网页版与外网连入 · 在线" : "支持网页版与外网连入") : "专属口令连接";
     tLine.append(node("span", c.label || c.name, "name"), node("span", kindText, "ag-ver"));
 
     const stale = t ? tunnelStale : local ? localStale : Date.now()-connectionSeen>15000;
@@ -2804,7 +2804,21 @@ function renderClients(clients,force=true) {
     who.append(tLine, st);
     row.append(who);
 
-    if (local && !c.revoked && local.restart_needed) {
+    if (local && !c.revoked && local.wire_status === "conflict") {
+      const repair = node("button", "重新接入", "ag-restart");
+      repair.type = "button";
+      repair.onclick = async () => {
+        repair.disabled = true;
+        try {
+          const v = await api("/integrations/local/" + encodeURIComponent(local.name) + "/rewire", "POST");
+          if (v.wire_status === "wired") toast("接入配置已补齐 · 新会话或重启后生效");
+          else reportWiring(v);
+          await refreshClients(true);
+        } catch (e) { showError(e); }
+        finally { repair.disabled = false; }
+      };
+      row.append(repair);
+    } else if (local && !c.revoked && local.restart_needed) {
       row.append(buildAgentRestartButton(local));
     }
 
