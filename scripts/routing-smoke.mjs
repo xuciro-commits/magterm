@@ -337,6 +337,27 @@ try {
   await page.locator('#collab-board-card:not([hidden])').waitFor();
   const wChip1 = page.locator(".collab-worker-chip", { hasText: "remote-mcp#1 · 前端联调" });
   await wChip1.waitFor();
+  // Exercise the actual cascade in both themes: online must not be painted gray.
+  for(const theme of ["light","dark"]){
+    await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+    const colors=await wChip1.locator(".collab-connection-dot").evaluate(e=>{
+      const previous=e.dataset.connection;
+      const expected=getComputedStyle(e).getPropertyValue("--status-normal").trim();
+      const original=getComputedStyle(e).backgroundColor;
+      e.dataset.connection="online";
+      const online=getComputedStyle(e).backgroundColor;
+      e.dataset.connection="offline";
+      const offline=getComputedStyle(e).backgroundColor;
+      e.dataset.connection=previous;
+      return {online,offline,expected,original,previous};
+    });
+    const hex=colors.expected.slice(1);
+    assert.equal(colors.online,"rgb("+[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)).join(", ")+")");
+    assert.equal(colors.offline,"rgba(0, 0, 0, 0)");
+    if(colors.previous!=="online")assert.notEqual(colors.original,colors.online);
+  }
+  await page.evaluate(()=>delete document.documentElement.dataset.theme);
+
   await page.locator(".collab-worker-chip", { hasText: "remote-mcp#2" }).waitFor();
   await wChip1.getByRole("button", { name: "捎句话" }).click();
   await page.locator("#collab-send-body").fill("来自电脑面板的顺风口信");
@@ -363,8 +384,17 @@ try {
   const desktopMail=page.locator(".collab-msg-row",{hasText:"来自电脑面板的顺风口信"});
   const mobileMail=mobPage.locator(".collab-recent-item",{hasText:"来自电脑面板的顺风口信"});
   await desktopMail.locator('[data-status-tone="attention"]',{hasText:"待确认"}).waitFor({timeout:5000});
+  const checkAccent=async locator=>locator.evaluate(e=>{
+    const c=getComputedStyle(e);
+    const hex=c.getPropertyValue("--status-attention").trim().slice(1);
+    return c.color==="rgb("+[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)).join(", ")+")"&&c.backgroundColor!=="rgba(0, 0, 0, 0)";
+  });
+  assert.equal(await checkAccent(desktopMail.locator('[data-status-tone="attention"]')),true);
+
   await mobPage.locator("#refresh-btn").click();
   await mobileMail.locator('[data-status-tone="attention"]',{hasText:"待确认"}).waitFor({timeout:5000});
+  assert.equal(await checkAccent(mobileMail.locator('[data-status-tone="attention"]')),true);
+
   const pending=await agentTool("smoke_tab_1","jobs",{});
   assert.match(pending.text,/owner_unacked=2/);
   await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"ack",arguments:{message_ids:[ids[1]]}});
