@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import net from "node:net";
 
 const bin = join(process.cwd(), "bin/magterm");
@@ -21,6 +21,13 @@ const waitHealth = async (url) => {
 
 const root = mkdtempSync(join(tmpdir(), "magterm-smoke-"));
 const procs = [];
+const agentBin = join(process.cwd(), "bin/magterm-agent");
+let agentEnv;
+const waitFor = async (predicate, label, ms=10000) => {
+  const deadline=Date.now()+ms;
+  while(Date.now()<deadline){if(await predicate())return; await new Promise(r=>setTimeout(r,100));}
+  throw new Error("timeout: "+label);
+};
 const spawnBg = (cmd, args, env = {}) => {
   const p = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: "pipe" });
   procs.push(p);
@@ -87,8 +94,45 @@ try {
     await api(`/nodes/${name}`, "DELETE");
   }
 
-  console.log("✔ smoke verification passed (local PTY, lossless binary, E2EE relay + Python/Node zero-binary endpoints)");
+  // 3. Real separately compiled endpoint; no service-manager mutation.
+  // A foreign service fixture deliberately forces background fallback.
+  const epHome=join(root,"native"), fakeHome=join(root,"native-user");
+  agentEnv={...process.env,HOME:fakeHome,XDG_CONFIG_HOME:join(fakeHome,".config"),MAGTERM_HOME:epHome};
+  const serviceFile=process.platform==="darwin"
+    ? join(fakeHome,"Library","LaunchAgents","dev.magterm.plist")
+    : join(fakeHome,".config","systemd","user","magterm.service");
+  mkdirSync(dirname(serviceFile),{recursive:true});
+  const foreign="foreign controller service: do not touch";
+  writeFileSync(serviceFile,foreign);
+  const native=await api("/relay/join","POST",{name:"native-edge",label:"native-edge"});
+  assert.equal(typeof native.bundle,"string");
+  const joined=execFileSync(agentBin,["join","--autostart",native.bundle],{env:agentEnv,encoding:"utf8",timeout:18000});
+  assert.match(joined,/已绑定并启动/);
+  assert.equal(readFileSync(serviceFile,"utf8"),foreign,"join overwrote foreign service");
+  const online=async()=> (await api("/nodes")).some(n=>n.name==="native-edge"&&n.online);
+  await waitFor(online,"standalone endpoint join");
+  assert.match((await api("/tools/exec","POST",{node:"native-edge",command:"printf NATIVE_ENDPOINT_OK"})).text,/NATIVE_ENDPOINT_OK/);
+  assert.equal(existsSync(join(epHome,"magterm.db")),false,"pure endpoint created gateway database");
+  const daemonInfo=join(epHome,"run","daemon.info");
+  const pid=Number(readFileSync(daemonInfo,"utf8").split(" ")[0]);
+  assert.ok(Number.isInteger(pid)&&pid>1);
+  process.kill(pid,"SIGTERM");
+  await waitFor(()=>!existsSync(daemonInfo),"standalone daemon shutdown");
+  spawnBg(agentBin,["agent"],agentEnv);
+  await waitFor(()=>existsSync(daemonInfo),"standalone daemon restart");
+  await waitFor(online,"same identity reconnect");
+  await waitFor(async()=>{
+    try{return /NATIVE_RECONNECTED/.test((await api("/tools/exec","POST",{node:"native-edge",command:"printf NATIVE_RECONNECTED"})).text);}
+    catch{return false;}
+  },"real execution after reconnect");
+  await api("/nodes/native-edge","DELETE");
+  await waitFor(()=>!existsSync(epHome),"remote self-uninstall removes endpoint runtime");
+  assert.equal(readFileSync(serviceFile,"utf8"),foreign,"uninstall modified foreign service");
+  await waitHealth(baseUrl);
+  console.log("✔ standalone endpoint smoke: real binary join, foreign service preserved, reconnect, remote uninstall, no gateway database or runtime residue");
+  console.log("✔ smoke verification passed (local PTY, lossless binary, E2EE relay + native/Python/Node endpoints)");
 } finally {
+  if(agentEnv){try{execFileSync(agentBin,["uninstall"],{env:agentEnv,stdio:"ignore",timeout:8000});}catch{}}
   for (const p of procs) { try { p.kill("SIGTERM"); } catch {} }
   try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
 }

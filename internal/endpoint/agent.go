@@ -917,112 +917,6 @@ func StartBackgroundAgent(ctx context.Context, exe, dir string) error {
 	return errors.New("后台终端代理未在预期时间内就绪，请检查 service.log")
 }
 
-func RegisterAutostart(exe, dir string) error {
-	if exe == "" {
-		var err error
-		exe, err = os.Executable()
-		if err != nil {
-			return err
-		}
-	}
-	if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
-		exe = resolved
-	}
-	absDir, err := filepath.Abs(dir)
-	if err == nil {
-		dir = absDir
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	switch runtime.GOOS {
-	case "windows":
-		runCmd := fmt.Sprintf(`"%s" agent`, exe)
-		backend := ""
-		if exec.CommandContext(ctx, "schtasks.exe", "/Create", "/F", "/TN", "Magterm", "/SC", "ONLOGON", "/TR", runCmd).Run() == nil {
-			backend = "task"
-			_ = exec.CommandContext(ctx, "reg.exe", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Magterm", "/f").Run()
-		} else if exec.CommandContext(ctx, "reg.exe", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Magterm", "/t", "REG_SZ", "/d", runCmd, "/f").Run() == nil {
-			backend = "registry"
-		} else {
-			return errors.New("注册 Windows 登录自启动失败")
-		}
-		marker := filepath.Join(dir, "run", "windows-task.owned")
-		_ = os.MkdirAll(filepath.Dir(marker), 0700)
-		_ = os.WriteFile(marker, []byte(exe+"\nagent\n"+backend+"\n"), 0600)
-		return nil
-	case "linux":
-		cfgDir, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		unitPath := filepath.Join(cfgDir, "systemd", "user", "magterm.service")
-		if err := os.MkdirAll(filepath.Dir(unitPath), 0700); err != nil {
-			return err
-		}
-		unit := fmt.Sprintf("# Managed by Magterm\n[Unit]\nDescription=Magterm Endpoint Agent\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=MAGTERM_HOME=%s\nExecStart=%s agent\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n", dir, exe)
-		if err := os.WriteFile(unitPath, []byte(unit), 0600); err != nil {
-			return err
-		}
-		_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
-		return exec.CommandContext(ctx, "systemctl", "--user", "enable", "--now", "magterm.service").Run()
-	case "darwin":
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		plistPath := filepath.Join(home, "Library", "LaunchAgents", "dev.magterm.plist")
-		if err := os.MkdirAll(filepath.Dir(plistPath), 0700); err != nil {
-			return err
-		}
-		logPath := filepath.Join(dir, "service.log")
-		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>dev.magterm</string>
-<key>ProgramArguments</key><array><string>%s</string><string>agent</string></array>
-<key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>AbandonProcessGroup</key><true/>
-<key>StandardOutPath</key><string>%s</string>
-<key>StandardErrorPath</key><string>%s</string>
-</dict></plist>`, exe, dir, logPath, logPath)
-		if err := os.WriteFile(plistPath, []byte(plist), 0600); err != nil {
-			return err
-		}
-		uid := strconv.Itoa(os.Getuid())
-		_ = exec.CommandContext(ctx, "/bin/launchctl", "bootout", "gui/"+uid+"/dev.magterm").Run()
-		return exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", "gui/"+uid, plistPath).Run()
-	default:
-		return nil
-	}
-}
-
-func UnregisterAutostart() {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	switch runtime.GOOS {
-	case "windows":
-		dir := ptycore.DefaultDir()
-		_ = os.Remove(filepath.Join(dir, "run", "windows-task.owned"))
-		_ = exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/F", "/TN", "Magterm").Run()
-		_ = exec.CommandContext(ctx, "reg.exe", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Magterm", "/f").Run()
-	case "linux":
-		home, _ := os.UserHomeDir()
-		_ = exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", "magterm.service").Run()
-		if home != "" {
-			_ = os.Remove(filepath.Join(home, ".config", "systemd", "user", "magterm.service"))
-		}
-		_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
-	case "darwin":
-		home, _ := os.UserHomeDir()
-		uid := strconv.Itoa(os.Getuid())
-		_ = exec.CommandContext(ctx, "launchctl", "bootout", "gui/"+uid+"/dev.magterm").Run()
-		if home != "" {
-			_ = os.Remove(filepath.Join(home, "Library", "LaunchAgents", "dev.magterm.plist"))
-		}
-	}
-}
-
 // CanCleanEndpointHome refuses controller stores, roots, relative paths and
 // symlinked directories. A pure terminal must never remove controller locks.
 func CanCleanEndpointHome(dir string) bool {
@@ -1063,9 +957,9 @@ func CleanRuntimeResidue(dir string) {
 	_ = os.Remove(clean)
 }
 
-func SpawnDetachedAgentSelfCleaner(_ int, dir string) {
+func SpawnDetachedAgentSelfCleaner(dir string) bool {
 	if !CanCleanEndpointHome(dir) {
-		return
+		return false
 	}
 	clean := filepath.Clean(dir)
 	exe, _ := os.Executable()
@@ -1082,15 +976,16 @@ func SpawnDetachedAgentSelfCleaner(_ int, dir string) {
 				managedExe = cand
 			}
 		}
-		script := `ping 127.0.0.1 -n 3 >nul & if exist "%MT_AGENT_HOME%\magterm.db" exit /b 0 & if defined MT_AGENT_EXE del /f /q "%MT_AGENT_EXE%" >nul 2>&1 & del /q "%MT_AGENT_HOME%\service.log" "%MT_AGENT_HOME%\run\daemon.info" "%MT_AGENT_HOME%\run\daemon.lock" "%MT_AGENT_HOME%\run\windows-task.owned" >nul 2>&1 & rmdir "%MT_AGENT_HOME%\run" >nul 2>&1 & rmdir "%MT_AGENT_HOME%" >nul 2>&1`
+		script := `ping 127.0.0.1 -n 3 >nul & if exist "%MAGTERM_HOME%\magterm.db" exit /b 1 & "%MT_AGENT_SELF%" uninstall & if errorlevel 1 exit /b 1 & if defined MT_AGENT_EXE del /f /q "%MT_AGENT_EXE%" >nul 2>&1`
 		cmd := exec.Command("cmd.exe", "/d", "/v:off", "/c", script)
-		cmd.Env = append(os.Environ(), "MT_AGENT_HOME="+clean, "MT_AGENT_EXE="+managedExe)
+		cmd.Env = append(os.Environ(), "MAGTERM_HOME="+clean, "MT_AGENT_SELF="+exe, "MT_AGENT_EXE="+managedExe)
 		cmd.Dir = os.TempDir()
 		ptycore.SetPgidAttr(cmd)
-		if cmd.Start() == nil {
-			_ = cmd.Process.Release()
+		if cmd.Start() != nil {
+			return false
 		}
-		return
+		_ = cmd.Process.Release()
+		return true
 	}
 	managedExe := ""
 	if home, e := os.UserHomeDir(); e == nil {
@@ -1101,11 +996,13 @@ func SpawnDetachedAgentSelfCleaner(_ int, dir string) {
 	}
 	// No shell interpolation of paths and no PID killing: the daemon exits on
 	// its existing shutdown path. Recheck the controller boundary after delay.
-	script := `sleep 1; d="$1"; b="$2"; [ -d "$d" ] && [ ! -L "$d" ] && [ ! -e "$d/magterm.db" ] && [ ! -L "$d/magterm.db" ] && [ ! -L "$d/run" ] || exit 0; if [ -n "$b" ]; then rm -f -- "$b"; fi; rm -f -- "$d/service.log" "$d/run/daemon.info" "$d/run/daemon.lock" "$d/run/windows-task.owned"; rmdir -- "$d/run" "$d" 2>/dev/null || true`
-	cmd := exec.Command("/bin/sh", "-c", script, "magterm-agent-cleaner", clean, managedExe)
+	script := `sleep 1; d="$1"; b="$2"; [ -d "$d" ] && [ ! -L "$d" ] && [ ! -e "$d/magterm.db" ] && [ ! -L "$d/magterm.db" ] && [ ! -L "$d/run" ] || exit 1; MAGTERM_HOME="$d" "$3" uninstall || exit 1; if [ -n "$b" ]; then rm -f -- "$b"; fi`
+	cmd := exec.Command("/bin/sh", "-c", script, "magterm-agent-cleaner", clean, managedExe, exe)
 	cmd.Dir = os.TempDir()
 	ptycore.SetPgidAttr(cmd)
-	if cmd.Start() == nil {
-		_ = cmd.Process.Release()
+	if cmd.Start() != nil {
+		return false
 	}
+	_ = cmd.Process.Release()
+	return true
 }

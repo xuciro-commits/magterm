@@ -35,6 +35,7 @@ check:
 verify: check test
 	mkdir -p bin
 	CGO_ENABLED=0 go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o bin/magterm ./cmd/magterm
+	CGO_ENABLED=0 go build -tags nethttpomithttp2 -trimpath -ldflags="-s -w" -o bin/magterm-agent ./cmd/magterm-agent
 	node scripts/smoke.mjs
 	@if [ -n "$$MAGTERM_PLAYWRIGHT" ]; then node scripts/routing-smoke.mjs; else echo "缺少 MAGTERM_PLAYWRIGHT，浏览器验收未运行"; exit 1; fi
 

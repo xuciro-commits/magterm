@@ -49,6 +49,9 @@ func run(args []string) error {
 		fmt.Println(version.Version)
 		return nil
 	case "join":
+		if !endpoint.CanCleanEndpointHome(dir) {
+			return errors.New("不是独立受控端目录；拒绝修改主控端或其他目录")
+		}
 		f := flag.NewFlagSet("join", flag.ContinueOnError)
 		background := f.Bool("background", false, "登记后后台运行")
 		autostart := f.Bool("autostart", false, "注册为开机自启动")
@@ -114,10 +117,16 @@ func run(args []string) error {
 		fmt.Println("已绑定受控终端节点 " + jb.Name)
 		return runAgentDaemon(dir)
 	case "agent":
+		if !endpoint.CanCleanEndpointHome(dir) {
+			return errors.New("不是独立受控端目录；拒绝启动")
+		}
 		debug.SetGCPercent(35)
 		debug.SetMemoryLimit(14 << 20)
 		return runAgentDaemon(dir)
 	case "leave":
+		if !endpoint.CanCleanEndpointHome(dir) {
+			return errors.New("不是独立受控端目录；拒绝修改")
+		}
 		err := endpoint.RemoveBundle(dir)
 		endpoint.StopRunningAgent(dir)
 		return err
@@ -125,7 +134,9 @@ func run(args []string) error {
 		if !endpoint.CanCleanEndpointHome(dir) {
 			return errors.New("不是独立受控端目录；拒绝清理主控端或其他目录")
 		}
-		endpoint.UnregisterAutostart()
+		if err := endpoint.UnregisterAutostart(dir); err != nil {
+			return err
+		}
 		err := endpoint.RemoveBundle(dir)
 		endpoint.StopRunningAgent(dir)
 		endpoint.CleanRuntimeResidue(dir)
@@ -162,15 +173,19 @@ func runAgentDaemon(dir string) error {
 		if !endpoint.CanCleanEndpointHome(dir) {
 			return "controller_preserved"
 		}
-		_ = endpoint.RemoveBundle(dir)
-		endpoint.UnregisterAutostart()
-		if allowExit {
-			endpoint.SpawnDetachedAgentSelfCleaner(os.Getpid(), dir)
-			go func() {
-				time.Sleep(200 * time.Millisecond)
-				os.Exit(0)
-			}()
+		if err := endpoint.RemoveBundle(dir); err != nil {
+			return "unbind_only"
 		}
+		// Do not stop a launchd/systemd service from inside itself before the
+		// authenticated uninstall response is sent. The detached child invokes
+		// the same ownership-checked uninstall command after this daemon exits.
+		if !allowExit || !endpoint.SpawnDetachedAgentSelfCleaner(dir) {
+			return "unbind_only"
+		}
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			os.Exit(0)
+		}()
 		return "full_uninstall"
 	})
 	return nil
