@@ -69,7 +69,7 @@ test("event decoder preserves chunk boundaries and releases reader; rejects over
 });
 
 
-import {collabStateInfo,collabMailText,collabSummary,collabSendNotice} from "../internal/gateway/web/modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice} from "../internal/gateway/web/modules/collab-state.js";
 
 test("collab badge keeps idle, unread, acknowledgement and actual wake separate",()=>{
   const base={state:"idle",connection_state:"online",reception_state:"dormant_queued",inflight:0,active_waiter:false};
@@ -92,4 +92,22 @@ test("collab badge keeps idle, unread, acknowledgement and actual wake separate"
     assert.match(js,/from "\.\/modules\/collab-state\.js"/);
     assert.doesNotMatch(js,/暂无即时接收通道|text:"待激活"|○ 待激活/);
   }
+});
+
+test("collab v3 five-state lifecycle decouples mailbox and auto-archives done/disconnected",()=>{
+  assert.equal(collabStateInfo({lifecycle:"onboarding",onboard_reminds:1}).text,"待入职");
+  assert.equal(collabStateInfo({lifecycle:"onboarding",onboard_reminds:3}).text,"未登记");
+  assert.equal(collabStateInfo({lifecycle:"working",executing:true,active_waiter:false}).text,"干活中 · 执行");
+  assert.equal(collabStateInfo({lifecycle:"working",executing:false,active_waiter:true}).text,"干活中 · 监听");
+  assert.equal(collabStateInfo({lifecycle:"working",executing:false,active_waiter:false}).text,"干活中");
+  assert.equal(collabStateInfo({lifecycle:"standby",queued_count:2}).text,"等指令");
+  assert.equal(collabStateInfo({lifecycle:"done"}).text,"已完工 ✓");
+  assert.equal(collabStateInfo({lifecycle:"disconnected"}).text,"已断开");
+
+  const wWork={id:"gemini#3",lifecycle:"working",archived:false};
+  const wDoneOld={id:"gemini#1",lifecycle:"done",archived:true,queued_count:0};
+  const wDiscWithMail={id:"chatgpt#2",lifecycle:"disconnected",archived:true,queued_count:1};
+  const {primary,archived}=collabPartitionWorkers([wWork,wDoneOld,wDiscWithMail]);
+  assert.deepEqual(primary.map(x=>x.id),["gemini#3","chatgpt#2"]);
+  assert.deepEqual(archived.map(x=>x.id),["gemini#1"]);
 });

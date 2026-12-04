@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -209,6 +210,13 @@ type CollabWorker struct {
 	Executing       bool     `json:"executing"`
 	RecentActivity  bool     `json:"recent_activity"`
 	WakeState       string   `json:"wake_state,omitempty"`
+	ExplicitCwd     bool     `json:"explicit_cwd,omitempty"`
+	OnboardReminds  int      `json:"onboard_reminds,omitempty"`
+	DoneAt          int64    `json:"done_at,omitempty"`
+	DoneSummary     string   `json:"done_summary,omitempty"`
+	Lifecycle       string   `json:"lifecycle,omitempty"`
+	ActivityDetail  string   `json:"activity_detail,omitempty"`
+	Archived        bool     `json:"archived,omitempty"`
 }
 
 func (w CollabWorker) SelfHandle() string {
@@ -245,6 +253,7 @@ type CollabMessage struct {
 	InflightSeq     uint64 `json:"inflight_seq,omitempty"`
 	InflightAt      int64  `json:"inflight_at,omitempty"`
 	DeliveredWorker string `json:"delivered_worker,omitempty"`
+	DeliveredSeq    uint64 `json:"delivered_seq,omitempty"`
 	DeliveredAt     int64  `json:"delivered_at,omitempty"`
 	AcknowledgedAt  int64  `json:"acknowledged_at,omitempty"`
 	AckRequired     bool   `json:"ack_required"`
@@ -263,25 +272,31 @@ type CollabSendSpec struct {
 }
 
 type CollabCheckinSpec struct {
-	Worker  string
-	Handle  string
-	Role    string
-	Summary string
-	Claims  []string
-	Cwd     string
-	Node    string
+	Worker      string
+	Handle      string
+	Role        string
+	Summary     string
+	Claims      []string
+	Cwd         string
+	ExplicitCwd bool
+	FallbackCwd string
+	Node        string
 }
 
 type CollabTouchInput struct {
-	SessionKey     string
-	CallMeta       map[string]any
-	ConvHandle     string
-	ExplicitWorker string
-	TaskID         string
-	Node           string
-	Cwd            string
-	Tool           string
-	Command        string
+	SessionKey      string
+	CallMeta        map[string]any
+	ConvHandle      string
+	ExplicitWorker  string
+	TaskID          string
+	Node            string
+	Cwd             string
+	ExplicitCwd     bool
+	FallbackCwd     string
+	Task            string
+	ClearDoneOnWork bool
+	Tool            string
+	Command         string
 }
 
 type collabConnLease struct {
@@ -311,6 +326,7 @@ type CollabRuntime struct {
 	adapters      map[string]CollabResumeAdapter
 	listenIntent  map[string]int64
 	controlSent   map[string]int64
+	causalSeq     atomic.Uint64
 	nextWaiterSeq uint64
 	boardSeq      uint64
 	boardWake     chan struct{}
@@ -444,6 +460,11 @@ func (s *Store) ensureCollabTable() error {
 	ensureColumn(s.DB, "collab_budgets", "ttl_s INTEGER NOT NULL DEFAULT 28800")
 	ensureColumn(s.DB, "collab_wake_requests", "updated_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_wake_requests", "attempt_id TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_workers", "explicit_cwd INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "collab_workers", "onboard_reminds INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "collab_workers", "done_at INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "collab_workers", "done_summary TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_messages", "delivered_seq INTEGER NOT NULL DEFAULT 0")
 	return s.loadCollabWorkers()
 }
 
@@ -458,7 +479,8 @@ func (s *Store) loadCollabWorkers() error {
 
 	rows, err := s.DB.Query(`SELECT cw.id, cw.actor, COALESCE(m.label, cw.actor), cw.slot, cw.identity_kind,
 		cw.native_conv_id, cw.conv_handle, cw.bound_conn_id, cw.handle_confirmed, cw.role, cw.summary,
-		cw.owner_alias, cw.claims_json, cw.node, cw.cwd, cw.last_tool, cw.last_command,
+		cw.owner_alias, cw.claims_json, cw.node, cw.cwd, cw.explicit_cwd, cw.onboard_reminds, cw.done_at, cw.done_summary,
+		cw.last_tool, cw.last_command,
 		cw.call_seq, cw.created_at, cw.last_seen_at, cw.dismissed_at
 		FROM collab_workers cw
 		LEFT JOIN client_metadata m ON m.name = cw.actor`)
@@ -468,15 +490,17 @@ func (s *Store) loadCollabWorkers() error {
 	var loaded []CollabWorker
 	for rows.Next() {
 		var w CollabWorker
-		var hc int
+		var hc, expCwd int
 		var claimsRaw string
 		if sErr := rows.Scan(&w.ID, &w.Actor, &w.ActorLabel, &w.Slot, &w.IdentityKind,
 			&w.NativeConvID, &w.ConvHandle, &w.BoundConnID, &hc, &w.Role, &w.Summary,
-			&w.OwnerAlias, &claimsRaw, &w.Node, &w.Cwd, &w.LastTool, &w.LastCommand,
+			&w.OwnerAlias, &claimsRaw, &w.Node, &w.Cwd, &expCwd, &w.OnboardReminds, &w.DoneAt, &w.DoneSummary,
+			&w.LastTool, &w.LastCommand,
 			&w.CallSeq, &w.CreatedAt, &w.LastSeenAt, &w.DismissedAt); sErr != nil {
 			continue
 		}
 		w.HandleConfirmed = hc != 0
+		w.ExplicitCwd = expCwd != 0
 		_ = json.Unmarshal([]byte(claimsRaw), &w.Claims)
 		if w.ConvHandle == "" {
 			w.ConvHandle = mintConvHandle()
@@ -527,11 +551,16 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 	if w.HandleConfirmed {
 		hc = 1
 	}
+	expCwd := 0
+	if w.ExplicitCwd {
+		expCwd = 1
+	}
 	_, _ = s.DB.Exec(`INSERT INTO collab_workers(
 		id, actor, slot, identity_kind, native_conv_id, conv_handle, bound_conn_id,
 		handle_confirmed, role, summary, owner_alias, claims_json, node, cwd,
+		explicit_cwd, onboard_reminds, done_at, done_summary,
 		last_tool, last_command, call_seq, created_at, last_seen_at, dismissed_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET
 		identity_kind=excluded.identity_kind,
 		native_conv_id=excluded.native_conv_id,
@@ -544,6 +573,10 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 		claims_json=excluded.claims_json,
 		node=excluded.node,
 		cwd=excluded.cwd,
+		explicit_cwd=excluded.explicit_cwd,
+		onboard_reminds=excluded.onboard_reminds,
+		done_at=excluded.done_at,
+		done_summary=excluded.done_summary,
 		last_tool=excluded.last_tool,
 		last_command=excluded.last_command,
 		call_seq=excluded.call_seq,
@@ -551,6 +584,7 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 		dismissed_at=excluded.dismissed_at WHERE excluded.call_seq>=collab_workers.call_seq`,
 		w.ID, w.Actor, w.Slot, w.IdentityKind, w.NativeConvID, w.ConvHandle, w.BoundConnID,
 		hc, w.Role, w.Summary, w.OwnerAlias, string(claimsRaw), w.Node, w.Cwd,
+		expCwd, w.OnboardReminds, w.DoneAt, w.DoneSummary,
 		w.LastTool, w.LastCommand, w.CallSeq, w.CreatedAt, w.LastSeenAt, w.DismissedAt,
 	)
 }
@@ -681,7 +715,11 @@ func normCollabCwd(cwd string) string {
 	if cwd == "" || cwd == "~" {
 		return ""
 	}
-	return filepath.Clean(cwd)
+	cleaned := filepath.Clean(cwd)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
 }
 
 func truncateCollabLine(v string, maxRunes int) string {
@@ -701,7 +739,10 @@ func formatWorkerTitle(w CollabWorker) string {
 	if role != "" {
 		return w.ID + " · " + role
 	}
-	if w.Cwd != "" {
+	if w.DoneAt > 0 && strings.TrimSpace(w.DoneSummary) != "" {
+		return w.ID + " · " + truncateCollabLine(w.DoneSummary, 32)
+	}
+	if w.Cwd != "" && (w.ExplicitCwd || strings.TrimSpace(w.LastCommand) != "") {
 		base := filepath.Base(w.Cwd)
 		if base != "" && base != "." && base != "/" {
 			return w.ID + " · " + base
@@ -911,8 +952,25 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 	if node != "" {
 		w.Node = node
 	}
-	if cwd != "" {
+	if cwd != "" && in.ExplicitCwd {
 		w.Cwd = cwd
+		w.ExplicitCwd = true
+	} else if cwd != "" && w.Cwd == "" {
+		w.Cwd = cwd
+	} else if w.Cwd == "" && in.FallbackCwd != "" {
+		w.Cwd = normCollabCwd(in.FallbackCwd)
+	}
+	if task := strings.TrimSpace(in.Task); task != "" {
+		w.Summary = truncateCollabLine(task, 80)
+		if strings.TrimSpace(w.Role) == "" {
+			w.Role = truncateCollabLine(task, 32)
+		}
+		w.DoneAt = 0
+		w.DoneSummary = ""
+		w.OnboardReminds = 0
+	} else if in.ClearDoneOnWork && w.DoneAt > 0 {
+		w.DoneAt = 0
+		w.DoneSummary = ""
 	}
 	if in.Tool != "" {
 		w.LastTool = in.Tool
@@ -924,6 +982,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		w.State = "active"
 	}
 	w.DisplayTitle = formatWorkerTitle(*w)
+	w.Lifecycle, w.ActivityDetail = s.Collab.computeWorkerLifecycleLocked(w, false, s.Collab.inflight[w.ID], now)
 	snap := *w
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
@@ -981,10 +1040,13 @@ func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string
 	if w := s.Collab.workers[workerID]; w != nil {
 		if norm := normCollabCwd(cwd); norm != "" {
 			w.Cwd = norm
+			w.ExplicitCwd = true
 		}
 		if running {
 			w.State = "running"
 			w.ActiveJob = taskID
+			w.DoneAt = 0
+			w.DoneSummary = ""
 		} else if w.ActiveJob == taskID {
 			w.ActiveJob = ""
 			w.State = "active"
@@ -1011,6 +1073,8 @@ func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[strin
 		ExplicitWorker: spec.Worker,
 		Node:           spec.Node,
 		Cwd:            spec.Cwd,
+		ExplicitCwd:    spec.ExplicitCwd,
+		FallbackCwd:    spec.FallbackCwd,
 		Tool:           "collab/checkin",
 	})
 	if w.ID == "" {
@@ -1019,11 +1083,18 @@ func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[strin
 	var toSave *CollabWorker
 	s.Collab.mu.Lock()
 	if live := s.Collab.workers[w.ID]; live != nil {
+		live.DoneAt = 0
+		live.DoneSummary = ""
 		if r := truncateCollabLine(spec.Role, 32); r != "" {
 			live.Role = r
+			live.OnboardReminds = 0
 		}
 		if sum := truncateCollabLine(spec.Summary, 80); sum != "" {
 			live.Summary = sum
+			if strings.TrimSpace(live.Role) == "" {
+				live.Role = truncateCollabLine(spec.Summary, 32)
+			}
+			live.OnboardReminds = 0
 		}
 		if spec.Claims != nil {
 			cleaned := make([]string, 0, min(len(spec.Claims), 12))
@@ -1039,6 +1110,7 @@ func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[strin
 			live.Claims = cleaned
 		}
 		live.DisplayTitle = formatWorkerTitle(*live)
+		live.Lifecycle, live.ActivityDetail = s.Collab.computeWorkerLifecycleLocked(live, false, s.Collab.inflight[live.ID], time.Now().UnixMilli())
 		w = *live
 		cp := *live
 		toSave = &cp
@@ -1060,6 +1132,9 @@ func (s *Store) SetWorkerOwnerAlias(workerID, alias string) (CollabWorker, error
 		return CollabWorker{}, ErrNotFound
 	}
 	w.OwnerAlias = truncateCollabLine(alias, 32)
+	if w.OwnerAlias != "" {
+		w.OnboardReminds = 0
+	}
 	w.DisplayTitle = formatWorkerTitle(*w)
 	cp := *w
 	s.Collab.bumpBoardLocked()
@@ -1420,9 +1495,10 @@ func (s *Store) FinalizeCollabClaims(claims []CollabMessage, workerID string, ab
 		if aborted {
 			res, err = s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0 WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, m.ID, workerID, m.InflightSeq)
 		} else {
-			res, err = s.DB.Exec(`UPDATE collab_messages SET state='delivered', delivered_at=?, delivered_worker=?, ack_required=1,
+			dseq := s.NextCollabCausalSeq()
+			res, err = s.DB.Exec(`UPDATE collab_messages SET state='delivered', delivered_at=?, delivered_worker=?, delivered_seq=?, ack_required=1,
      to_worker=CASE WHEN to_worker='' AND to_actor<>'*' THEN ? ELSE to_worker END
-     WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, time.Now().UnixMilli(), workerID, workerID, m.ID, workerID, m.InflightSeq)
+     WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, time.Now().UnixMilli(), workerID, dseq, workerID, m.ID, workerID, m.InflightSeq)
 		}
 		if err == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
@@ -1861,10 +1937,11 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 	}
 	now := time.Now().UnixMilli()
 	type peerHit struct {
-		id     string
-		role   string
-		cmd    string
-		claims []string
+		id          string
+		role        string
+		cmd         string
+		claims      []string
+		doneSummary string
 	}
 	var hits []peerHit
 
@@ -1876,10 +1953,23 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 		}
 	}
 	for _, other := range s.Collab.workers {
-		if other.ID == self.ID || other.DismissedAt > 0 || now-other.LastSeenAt > CollabRadarActiveWindow.Milliseconds() {
+		if other.ID == self.ID || other.DismissedAt > 0 {
 			continue
 		}
-		if !s.Collab.isConnOnlineLocked(other.Actor, other.BoundConnID, other.LastSeenAt, now) {
+		if other.DoneAt > 0 {
+			if now-other.DoneAt <= CollabRadarActiveWindow.Milliseconds() && other.Cwd != "" && other.Cwd == self.Cwd {
+				dedupKey := fmt.Sprintf("%s->%s@done:%d", self.ID, other.ID, other.DoneAt)
+				if _, ok := s.Collab.radarSent[dedupKey]; !ok {
+					hits = append(hits, peerHit{id: other.ID, role: firstRoleOrAlias(*other), doneSummary: other.DoneSummary})
+					s.Collab.radarSent[dedupKey] = now
+				}
+			}
+			continue
+		}
+		if now-other.LastSeenAt > CollabRadarActiveWindow.Milliseconds() || !s.Collab.isConnOnlineLocked(other.Actor, other.BoundConnID, other.LastSeenAt, now) {
+			continue
+		}
+		if !isWorkerOnboarded(other) && !other.ExplicitCwd {
 			continue
 		}
 		sameCwd := other.Cwd != "" && other.Cwd == self.Cwd
@@ -1899,7 +1989,7 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 		}
 		hits = append(hits, peerHit{
 			id:     other.ID,
-			role:   other.Role,
+			role:   firstRoleOrAlias(*other),
 			cmd:    other.LastCommand,
 			claims: slices.Clone(other.Claims),
 		})
@@ -1918,6 +2008,10 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 		desc := h.id
 		if h.role != "" {
 			desc += "(" + h.role + ")"
+		}
+		if h.doneSummary != "" {
+			lines = append(lines, fmt.Sprintf("[magterm.radar] 同目录同伴 %s 已完工交班：%q。", desc, h.doneSummary))
+			continue
 		}
 		extra := ""
 		if len(h.claims) > 0 {
@@ -2243,6 +2337,8 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		cp.State = s.Collab.computeWorkerStateLocked(&cp, cp.ActiveWaiter, now)
 		cp.QueuedCount = qCnt
 		cp.PendingAckCount = ackCounts[w.ID]
+		cp.Lifecycle, cp.ActivityDetail = s.Collab.computeWorkerLifecycleLocked(&cp, cp.ActiveWaiter, cp.InFlight, now)
+		cp.Archived = isWorkerArchived(cp, now)
 		cp.DisplayTitle = formatWorkerTitle(cp)
 		workers = append(workers, cp)
 	}
@@ -2272,6 +2368,9 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		}
 	}
 	sort.Slice(workers, func(i, j int) bool {
+		if workers[i].Archived != workers[j].Archived {
+			return !workers[i].Archived
+		}
 		ri, rj := stateRank(workers[i].State), stateRank(workers[j].State)
 		if ri != rj {
 			return ri < rj

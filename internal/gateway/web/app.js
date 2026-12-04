@@ -1,4 +1,4 @@
-import {collabStateInfo,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
 import {skillDisplayInfo} from "./modules/library.js";
 import {createAPI} from "./modules/api.js";
@@ -4506,9 +4506,10 @@ function collabIdentityTag(w) {
 
 function collabMsgStateInfo(m) {
   if (m.state === "replied") return { text: "已回复 ↩", cls: "active", tip: m.replied_by_id ? ("已由 " + m.replied_by_id + " 引用回复") : "已被引用回复" };
-  if (m.state === "acknowledged") return { text: "已确认", cls: "succeeded", tip: "接收方明确确认消息 ID" };
-  if (m.state === "delivered") return { text: m.ack_required ? "待确认" : "历史已投递", cls: "", tip: "网关已准备工具响应；只有明确 ACK 才表示模型确认" };
+  if (m.state === "acknowledged") return { text: "已确认", cls: "succeeded", tip: "接收方明确调用 ACK 确认消息 ID" };
+  if (m.state === "delivered") return { text: m.ack_required ? "待确认" : "已送达", cls: "", tip: m.ack_required ? "已随响应发出，等待该会话下一条调用或显式确认" : "已随响应送达且该会话已有后续调用" };
   if (m.state === "inflight") return { text: "投递中", cls: "", tip: "消息已被领取，正在准备响应" };
+  if (m.state === "withdrawn") return { text: "已撤回", cls: "", tip: "发送方在投递前撤回了此消息" };
   if (m.state === "expired") return { text: "已过期", cls: "failed", tip: "超时未领取或目标工牌已移除" };
   return { text: "待领取", cls: "", tip: "已存入该会话信箱，将在其下一条命令返回首行自动带上" };
 }
@@ -4588,10 +4589,9 @@ function renderCollabBoard() {
     else sel.value = "*";
   }
 
-  wBox.replaceChildren();
-  for (const w of workers) {
+  const buildWorkerChip = w => {
     const stInfo = collabStateInfo(w);
-    const chip = node("div", undefined, "collab-worker-chip" + (sel.value === w.id ? " selected" : "") + (w.state === "offline" ? " offline" : ""));
+    const chip = node("div", undefined, "collab-worker-chip" + (sel.value === w.id ? " selected" : "") + (w.state === "offline" || w.lifecycle === "disconnected" ? " offline" : ""));
     const top = node("div", undefined, "collab-w-top");
     const titleWrap = node("div", undefined, "collab-w-title");
     titleWrap.append(node("span", undefined, "node-dot " + stInfo.dot), node("span", w.display_title || w.id));
@@ -4646,7 +4646,9 @@ function renderCollabBoard() {
     acts.append(disBtn);
     top.append(titleWrap, acts);
 
-    const metaParts = [friendlyNodeName(w.node || "local"), collabIdentityTag(w), w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知"];
+    const metaParts = [];
+    if (w.activity_detail) metaParts.push(w.activity_detail);
+    metaParts.push(friendlyNodeName(w.node || "local"), collabIdentityTag(w), w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知");
     if (w.host_kind) metaParts.push(w.host_kind + (w.locator_verified ? " 已确认" : " 待确认"));
     if (w.last_seen_at) metaParts.push("最后调用 " + new Date(w.last_seen_at).toLocaleTimeString());
     if (w.cwd) metaParts.push(w.cwd);
@@ -4657,7 +4659,22 @@ function renderCollabBoard() {
     if (Array.isArray(w.claims) && w.claims.length) {
       chip.append(node("div", "关注文件：" + w.claims.join(", "), "collab-w-meta"));
     }
-    wBox.append(chip);
+    return chip;
+  };
+
+  wBox.replaceChildren();
+  const {primary: primaryWorkers, archived: archivedWorkers} = collabPartitionWorkers(workers);
+  for (const w of primaryWorkers) wBox.append(buildWorkerChip(w));
+  if (archivedWorkers.length) {
+    const fold = document.createElement("details");
+    fold.className = "collab-archive-fold";
+    const foldSum = document.createElement("summary");
+    foldSum.className = "collab-w-meta";
+    foldSum.style.cursor = "pointer";
+    foldSum.textContent = "已归档与完工会话 (" + archivedWorkers.length + ")";
+    fold.append(foldSum);
+    for (const w of archivedWorkers) fold.append(buildWorkerChip(w));
+    wBox.append(fold);
   }
 
   const recent = messages.slice(0, 12);
@@ -4688,6 +4705,19 @@ function renderCollabBoard() {
         $("collab-send-body")?.focus();
       };
       right.append(rBtn);
+    }
+    if (m.state === "queued") {
+      const wdBtn = node("button", "撤回", "quiet");
+      wdBtn.type = "button";
+      wdBtn.title = "在接收方领取前撤回此条待收口信";
+      wdBtn.onclick = async () => {
+        try {
+          await api("/collab/withdraw", "POST", { message_id: m.id });
+          toast("已撤回消息 " + m.id);
+          await refreshCollabBoard();
+        } catch (e) { showError(e); }
+      };
+      right.append(wdBtn);
     }
     if(m.to_worker && (m.state==="queued" || m.state==="inflight" || m.state==="delivered"&&m.ack_required)){
       const wakeBtn=node("button","请求激活","quiet");wakeBtn.type="button";

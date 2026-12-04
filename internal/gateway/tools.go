@@ -32,9 +32,11 @@ type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
 type ExecArgs struct {
 	AckIDs      []string          `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle      string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat to preserve worker identity; omit on first call of a new conversation"`
+	Task        string            `json:"task,omitempty" jsonschema:"一句话登记本会话正在干什么（首条命令顺手带上即可自动完成入职挂牌，例如 '修复登录页样式'）"`
+	Done        string            `json:"done,omitempty" jsonschema:"本会话任务完工交班小结（最后一条命令顺手带上，或单独调 exec(done='...') 自动释放文件占用并标记已完工）"`
 	ReplyTo     string            `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline alongside this call"`
 	ReplyBody   string            `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
-	Capability  string            `json:"capability,omitempty" jsonschema:"optional builtin/approved capability: collab (checkin|board|send|reply|ack|inbox|wait|wake), human (ask|confirm|handoff), glass, cua-driver, or mcp-<id>; mutually exclusive with command/argv"`
+	Capability  string            `json:"capability,omitempty" jsonschema:"optional builtin/approved capability: collab (checkin|done|board|send|reply|withdraw|ack|inbox|wait|wake), human (ask|confirm|handoff), glass, cua-driver, or mcp-<id>; mutually exclusive with command/argv"`
 	Operation   string            `json:"operation,omitempty"`
 	Arguments   map[string]any    `json:"arguments,omitempty"`
 	Node        string            `json:"node,omitempty"`
@@ -61,6 +63,8 @@ type ExecArgs struct {
 type SessionArgs struct {
 	AckIDs    []string          `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle    string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat"`
+	Task      string            `json:"task,omitempty" jsonschema:"一句话登记本会话正在干什么（顺手完成入职挂牌）"`
+	Done      string            `json:"done,omitempty" jsonschema:"任务完工交班小结（顺手标记已完工）"`
 	ReplyTo   string            `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline"`
 	ReplyBody string            `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
 	Node      string            `json:"node,omitempty"`
@@ -332,6 +336,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		defer func() {
 			if retErr == nil {
 				recordCollabExecutionProgress(s, p, collabWorker, name, raw, reply)
+				completeCollabDoneIfRequested(s, p, &collabWorker, name, traceRaw, &reply)
 				applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply)
 			}
 		}()
@@ -514,6 +519,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			var v ExecArgs
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return ToolReply{}, err
+			}
+			if strings.TrimSpace(v.Done) != "" && strings.TrimSpace(v.Command) == "" && len(v.Argv) == 0 {
+				wDone, dErr := s.CompleteWorkerTask(p, collabWorker.ID, v.Done)
+				if dErr != nil {
+					return ToolReply{}, dErr
+				}
+				collabWorker = wDone
+				return ToolReply{
+					Text:       fmt.Sprintf("state=ok lifecycle=done summary=%q", wDone.DoneSummary),
+					Structured: map[string]any{"worker": wDone},
+				}, nil
 			}
 			if typedEncoding(v.Encoding) && (v.PTY || v.KeepStdin) {
 				return ToolReply{}, errors.New("typed output requires non-PTY exec")
@@ -1032,7 +1048,7 @@ func NewMCPWithWall(d Dispatch, opts *mcp.ServerOptions, wallSignboard string) *
 	copyOpts.Capabilities.Tools = &mcp.ToolCapabilities{ListChanged: true}
 	copyOpts.Capabilities.AddExtension(SkillsExtensionID, map[string]any{})
 	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, &copyOpts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)执行原生 Shell(command)、程序(argv)或内置/共享能力(capability=collab|human|glass|cua-driver|mcp-<id>)。若返回首行含 handle=ch_...，同会话后续调用原样传入 handle 保持工牌稳定；收到 [magterm.mail] 可带 reply_to+reply_body 顺风回复或调 capability=collab(board|checkin|send|reply|ack|inbox|wait|wake)。默认 15s 自动让出返回 job 与 next_cursor 供 io 续读。", false, false)
+	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)执行原生 Shell(command)、程序(argv)或内置/共享能力(capability=collab|human|glass|cua-driver|mcp-<id>)。首条调用可顺手带 task=\"你在干什么\" 自动挂牌入职，收工带 done=\"交班小结\" 自动标记完工；返回首行含 handle=ch_... 时本会话后续原样传入 handle；收到 [magterm.mail] 可调 capability=collab(reply|board|checkin|done|send|withdraw|ack|inbox|wait|wake) 或带 reply_to+reply_body 顺风回复。默认 15s 自动让出返回 job 与 next_cursor 供 io 续读。", false, false)
 	addPrimitive[SessionArgs](s, d, "session", "管理本机或远端节点的持久化交互式 PTY 会话(open / exec / resize / list / close)，支持传 handle 保持会话工牌与 reply_to+reply_body 顺风回复，默认 15s 自动让出。", false, false)
 	addPrimitive[IOArgs](s, d, "io", "按 cursor 续读任务或会话输出、写入 stdin/EOF、发送信号，支持传 handle 保持会话工牌与 reply_to+reply_body 顺风回复。", false, false)
 	addPrimitive[JobsArgs](s, d, "jobs", "列出活跃或近期的任务与持久会话状态。", true, false)

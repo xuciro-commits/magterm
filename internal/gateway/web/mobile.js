@@ -1,4 +1,4 @@
-import {collabStateInfo,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
@@ -494,12 +494,11 @@ function renderCollab(workers, messages) {
     else sel.value = "*";
   }
 
-  wBox.replaceChildren();
-  for (const w of workers) {
+  const buildMobilePill = w => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "worker-pill" + (sel.value === w.id ? " active" : "");
-    if (w.state === "offline") btn.style.opacity = "0.72";
+    if (w.state === "offline" || w.lifecycle === "disconnected") btn.style.opacity = "0.72";
     const top = document.createElement("div");
     top.className = "worker-pill-top";
     const left = document.createElement("span");
@@ -513,7 +512,9 @@ function renderCollab(workers, messages) {
     const sub = document.createElement("div");
     sub.className = "worker-pill-sub";
     const idLabel = w.identity_kind === "native" ? "原生会话" : (w.handle_confirmed ? "会话票据" : "连接级");
-    const parts = [w.node === "local" ? "家里电脑" : w.node, idLabel];
+    const parts = [];
+    if (w.activity_detail) parts.push(w.activity_detail);
+    parts.push(w.node === "local" ? "家里电脑" : w.node, idLabel);
     parts.push(w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知");
     if(w.host_kind) parts.push(w.host_kind+(w.locator_verified?" 已确认":" 待确认"));
     if (w.cwd) parts.push(w.cwd.split("/").slice(-2).join("/"));
@@ -525,7 +526,21 @@ function renderCollab(workers, messages) {
       renderCollab(workers, messages);
       $("collab-input")?.focus();
     };
-    wBox.append(btn);
+    return btn;
+  };
+
+  wBox.replaceChildren();
+  const {primary: primaryWorkers, archived: archivedWorkers} = collabPartitionWorkers(workers);
+  for (const w of primaryWorkers) wBox.append(buildMobilePill(w));
+  if (archivedWorkers.length) {
+    const fold = document.createElement("details");
+    const foldSum = document.createElement("summary");
+    foldSum.className = "worker-pill-sub";
+    foldSum.style.cursor = "pointer";
+    foldSum.textContent = "已归档与完工会话 (" + archivedWorkers.length + ")";
+    fold.append(foldSum);
+    for (const w of archivedWorkers) fold.append(buildMobilePill(w));
+    wBox.append(fold);
   }
 
   if (recBox) {
@@ -544,7 +559,7 @@ function renderCollab(workers, messages) {
       const st = document.createElement("span");
       st.style.flex = "none";
       st.style.color = (m.state === "replied" || m.state === "acknowledged") ? "var(--green)" : "var(--amber)";
-      st.textContent = ({replied:"已回复 ↩",acknowledged:"已确认",delivered:m.ack_required?"待确认":"历史已投递",inflight:"投递中",expired:"已过期"})[m.state] || "待领取";
+      st.textContent = ({replied:"已回复 ↩",acknowledged:"已确认",delivered:m.ack_required?"待确认":"已送达",inflight:"投递中",withdrawn:"已撤回",expired:"已过期"})[m.state] || "待领取";
       head.append(route, st);
       const bodyEl = document.createElement("div");
       bodyEl.className = "collab-recent-body";

@@ -20,23 +20,24 @@ const (
 	mcpCallMetaHeader   = "X-Magterm-MCP-Meta"
 )
 
-const collabSessionInstructions = `Session Identity & Multi-Agent Collaboration:
-1. Own Identity Continuity: Every conversation has a unique worker badge (<client>#<n>). When a tool status line includes handle=ch_..., pass handle="ch_..." in subsequent exec/session/io calls within THIS chat conversation so your identity and mailbox stay stable across MCP reconnects; omit handle on the first call of a brand-new conversation.
-2. Peer & Owner Messaging (no extra MCP tools needed):
-   -Piggyback mail arrives above the status line as [magterm.mail id=cm_...]. Reply inline on your next command via reply_to="cm_...", reply_body="..." on exec/session/io, OR call exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}).
-   -Proactive ops: exec(capability="collab", operation="board"|"checkin"|"send"|"reply"|"ack"|"inbox"|"wait"|"wake", arguments={...}). From is strictly derived by the gateway (never specify from); to accepts an exact worker ("chatgpt#1"), unambiguous client ("chatgpt"), "owner", "*", or "cwd:/path".
-   -Listening Lifecycle: While working, keep one bounded collab/wait outstanding when your host supports independent parallel results. Renew on receive/timeout; on failure use normal calls as fallback. Acknowledge received message IDs with collab/ack, ack_ids on the next ordinary tool call, or reply_to. Do not start an infinite blocking loop on hosts that wait for a whole tool batch. On finishing, stop renewal and checkin(listen=false) if needed. Messages remain queued when no call is active.`
+const collabSessionInstructions = `会话身份与多智能体协作（极简规则）：
+1. 身份锚定：返回首行出现 handle=ch_... 时，本对话后续 exec/session/io 必传 handle="ch_..."；新对话首条不传。
+2. 顺风入职与交班：首条 exec 顺手带 task="一句话说明你在干什么"（或调 capability="collab", operation="checkin"）；任务收工带 done="交班小结"（或调 capability="collab", operation="done"）。单机只读查询不强制。
+3. 收发消息：收到 [magterm.mail id=cm_...] 时，可调 exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."})（或顺风带 reply_to+reply_body）；发错未读消息可调 operation="withdraw" 撤回。`
 
 const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra MCP tools needed):
 - Identity: Pass handle="ch_..." from your first status line to preserve your logical conversation badge across MCP restarts. From is verified by the gateway (never pass from).
+- Inline Onboarding & Handoff: Pass task="what you are working on" on your first exec, and done="handoff summary" on your final exec (or standalone exec(done="...")).
 - exec(capability="collab", operation="checkin", arguments={"role":"前端开发","summary":"负责扫码页","claims":["internal/gateway/web/mobile.js"]})
-- exec(capability="collab", operation="board") -> inspect peer workers (<actor>#<slot>, state, role, cwd, running command, claims)
+- exec(capability="collab", operation="done", arguments={"summary":"扫码页已完成并过测"})
+- exec(capability="collab", operation="board") -> inspect peer workers (<actor>#<slot>, lifecycle, state, role, cwd, running command, claims)
 - exec(capability="collab", operation="send", arguments={"to":"chatgpt#1"|"chatgpt"|"owner"|"*","kind":"review"|"task"|"question"|"contract"|"reply"|"note","body":"..."})
-- exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}) -> quote-reply to original sender & auto-link thread (or pass reply_to + reply_body directly on exec/session/io)
-- exec(capability="collab", operation="ack", arguments={"message_ids":["cm_..."]}) -> explicitly acknowledge received IDs; reply_to also acknowledges
+- exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}) -> quote-reply to original sender & auto-link thread
+- exec(capability="collab", operation="withdraw", arguments={"message_id":"cm_..."}) -> withdraw an undelivered (queued) message sent by this conversation
+- exec(capability="collab", operation="ack", arguments={"message_ids":["cm_..."]}) -> explicitly acknowledge received IDs
 - exec(capability="collab", operation="inbox") -> claim pending messages explicitly
-- exec(capability="collab", operation="wake", arguments={"worker":"chatgpt#1","message_id":"cm_..."}) -> request delivery of an existing pending message; owner notification if no verified host adapter is installed
-- exec(capability="collab", operation="wait", yield_ms=12000) -> stand by in listening state (12s default tail window); returns state=received immediately on mail, or state=timeout (exiting listening) when window ends; messages arriving after your turn ends remain queued`
+- exec(capability="collab", operation="wake", arguments={"worker":"chatgpt#1","message_id":"cm_..."}) -> request delivery of an existing pending message
+- exec(capability="collab", operation="wait", yield_ms=12000) -> stand by in listening state (12s default tail window)`
 
 func extractRequestCallMeta(req *mcp.CallToolRequest) map[string]any {
 	if req == nil {
@@ -130,6 +131,7 @@ func statusHeaderLine(text string) string {
 		if strings.HasPrefix(trimmed, "[magterm.mail.more]") ||
 			strings.HasPrefix(trimmed, "[magterm.radar]") ||
 			strings.HasPrefix(trimmed, "[magterm.control]") ||
+			strings.HasPrefix(trimmed, "[magterm.lifecycle]") ||
 			strings.HasPrefix(trimmed, "[magterm.reply ") {
 			if !hasNL {
 				return ""
@@ -166,8 +168,12 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 	sessKey := engine.CollabSessionFromContext(ctx)
 	callMeta := engine.CollabCallMetaFromContext(ctx)
 
+	callStartSeq := s.NextCollabCausalSeq()
+
 	var meta struct {
 		Handle     string         `json:"handle"`
+		Task       string         `json:"task"`
+		Done       string         `json:"done"`
 		ReplyTo    string         `json:"reply_to"`
 		ReplyBody  string         `json:"reply_body"`
 		RequestID  string         `json:"request_id"`
@@ -194,15 +200,18 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		return engine.CollabWorker{}, false, false, "", nil
 	}
 
+	explicitCwd := strings.TrimSpace(meta.Cwd) != ""
 	cwd := strings.TrimSpace(meta.Cwd)
 	if cwd == "" && meta.ID != "" && !engine.IsRPCTask(meta.ID) {
 		if j, err := s.Job(p, meta.ID); err == nil && j.Cwd != "" {
 			cwd = j.Cwd
+			explicitCwd = true
 		}
 	}
+	fallbackCwd := ""
 	if cwd == "" && isLocalNode(node) && p.Workspace != "" {
 		if w, err := s.Workspace(p, p.Workspace); err == nil && w.Root != "" {
-			cwd = w.Root
+			fallbackCwd = w.Root
 		}
 	}
 
@@ -228,17 +237,33 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 	if convHandle == "" && meta.Arguments != nil {
 		convHandle, _ = meta.Arguments["handle"].(string)
 	}
+	taskSummary := strings.TrimSpace(meta.Task)
+	if taskSummary == "" && meta.Arguments != nil {
+		taskSummary, _ = meta.Arguments["task"].(string)
+	}
+	isRealWork := (tool == "exec" && capName == "" && (strings.TrimSpace(meta.Command) != "" || len(meta.Argv) > 0)) ||
+		(tool == "session" && (meta.Action == "exec" || (meta.Action == "open" && strings.TrimSpace(meta.Command) != "")))
 
 	w := s.TouchWorker(p, engine.CollabTouchInput{
-		SessionKey: sessKey,
-		CallMeta:   callMeta,
-		ConvHandle: convHandle,
-		TaskID:     meta.ID,
-		Node:       node,
-		Cwd:        cwd,
-		Tool:       toolLabel,
-		Command:    cmdSummary,
+		SessionKey:      sessKey,
+		CallMeta:        callMeta,
+		ConvHandle:      convHandle,
+		TaskID:          meta.ID,
+		Node:            node,
+		Cwd:             cwd,
+		ExplicitCwd:     explicitCwd,
+		FallbackCwd:     fallbackCwd,
+		Task:            taskSummary,
+		ClearDoneOnWork: isRealWork && strings.TrimSpace(meta.Done) == "",
+		Tool:            toolLabel,
+		Command:         cmdSummary,
 	})
+	s.AutoAckPriorDelivered(w, callStartSeq)
+	if (tool == "exec" || tool == "session") && capName == "" && strings.TrimSpace(meta.Done) == "" {
+		if gErr := s.CheckUnonboardedGate(w, false, cmdSummary); gErr != nil {
+			return w, false, false, "", gErr
+		}
+	}
 
 	if len(meta.AckIDs) > 0 {
 		if ids, err := s.AcknowledgeCollabMessages(w, meta.AckIDs); err != nil {
@@ -338,7 +363,13 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 		prefixes = append(prefixes, banner)
 	}
 	if len(claimed) > 0 {
-		prefixes = append(prefixes, `[magterm.control] receipt=ack_required action=collab/ack args.message_ids=received_message_ids; or ack_ids on next ordinary tool call; reply_to also confirms receipt`)
+		lastID := claimed[len(claimed)-1].ID
+		prefixes = append(prefixes, fmt.Sprintf(`[magterm.control] receipt=ack_required reply_example=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"..."}); action=collab/ack args.message_ids=received_message_ids; next_call_auto_confirms_delivery`, lastID))
+	}
+	if worker.LastTool == "exec" || strings.HasPrefix(worker.LastTool, "session") {
+		if _, onboardMsg := s.NextOnboardingPrompt(worker.ID); onboardMsg != "" {
+			prefixes = append(prefixes, "[magterm.control] "+onboardMsg)
+		}
 	}
 	if hint := s.CollabControlHint(worker, p.AllowsCollab()); hint != "" {
 		// A control-only hint belongs to the extensible status header, never in
@@ -457,31 +488,46 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 	if convHandle == "" && args != nil {
 		convHandle, _ = args["handle"].(string)
 	}
+	callStartSeq := s.NextCollabCausalSeq()
 	explicitWorker, _ := args["worker"].(string)
 	argCwd := strings.TrimSpace(v.Cwd)
-	if argCwd == "" {
+	if argCwd == "" && args != nil {
 		argCwd, _ = args["cwd"].(string)
 	}
+	explicitCwd := strings.TrimSpace(argCwd) != ""
+	fallbackCwd := ""
 	if argCwd == "" && !p.Admin && isLocalNode(node) && p.Workspace != "" {
 		if ws, err := s.Workspace(p, p.Workspace); err == nil && ws.Root != "" {
-			argCwd = ws.Root
+			fallbackCwd = ws.Root
 		}
+	}
+	argTask := strings.TrimSpace(v.Task)
+	if argTask == "" && args != nil {
+		argTask, _ = args["task"].(string)
 	}
 
 	switch op {
 	case "checkin":
 		role, _ := args["role"].(string)
 		summary, _ := args["summary"].(string)
+		if role == "" && argTask != "" {
+			role = argTask
+		}
 		claims := stringSliceArg(args["claims"])
 		w, err := s.CheckinWorker(p, sessKey, callMeta, engine.CollabCheckinSpec{
-			Worker:  explicitWorker,
-			Handle:  convHandle,
-			Role:    role,
-			Summary: summary,
-			Claims:  claims,
-			Cwd:     argCwd,
-			Node:    node,
+			Worker:      explicitWorker,
+			Handle:      convHandle,
+			Role:        role,
+			Summary:     summary,
+			Claims:      claims,
+			Cwd:         argCwd,
+			ExplicitCwd: explicitCwd,
+			FallbackCwd: fallbackCwd,
+			Node:        node,
 		})
+		if err == nil {
+			s.AutoAckPriorDelivered(w, callStartSeq)
+		}
 		if err != nil {
 			return ToolReply{}, err
 		}
@@ -521,6 +567,73 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		applyPiggybackReply(ctx, s, p, w, true, false, "", &rep)
 		return rep, nil
 
+	case "done":
+		if p.Admin || p.Delegated {
+			return ToolReply{}, engine.WithEffect(errors.New("管理员无需调用 collab/done"), engine.EffectNone)
+		}
+		self := s.TouchWorker(p, engine.CollabTouchInput{
+			SessionKey:     sessKey,
+			CallMeta:       callMeta,
+			ConvHandle:     convHandle,
+			ExplicitWorker: explicitWorker,
+			Node:           node,
+			Cwd:            argCwd,
+			ExplicitCwd:    explicitCwd,
+			FallbackCwd:    fallbackCwd,
+			Task:           argTask,
+			Tool:           "collab/done",
+		})
+		s.AutoAckPriorDelivered(self, callStartSeq)
+		sum, _ := args["summary"].(string)
+		if sum == "" {
+			sum, _ = args["done"].(string)
+		}
+		if sum == "" {
+			sum = v.Done
+		}
+		wDone, err := s.CompleteWorkerTask(p, self.ID, sum)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		rep := ToolReply{
+			Text:       fmt.Sprintf("state=ok op=done lifecycle=done worker=%s summary=%q", wDone.ID, wDone.DoneSummary),
+			Structured: map[string]any{"worker": wDone},
+		}
+		applyPiggybackReply(ctx, s, p, wDone, true, false, "", &rep)
+		return rep, nil
+
+	case "withdraw":
+		var self engine.CollabWorker
+		if !p.Admin && !p.Delegated {
+			self = s.TouchWorker(p, engine.CollabTouchInput{
+				SessionKey:     sessKey,
+				CallMeta:       callMeta,
+				ConvHandle:     convHandle,
+				ExplicitWorker: explicitWorker,
+				Node:           node,
+				Cwd:            argCwd,
+				ExplicitCwd:    explicitCwd,
+				FallbackCwd:    fallbackCwd,
+				Task:           argTask,
+				Tool:           "collab/withdraw",
+			})
+			s.AutoAckPriorDelivered(self, callStartSeq)
+		}
+		msgID, _ := args["message_id"].(string)
+		if msgID == "" {
+			msgID, _ = args["id"].(string)
+		}
+		m, err := s.WithdrawCollabMessage(p, self.ID, msgID)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		rep := ToolReply{
+			Text:       fmt.Sprintf("state=withdrawn id=%s to=%s", m.ID, firstNonEmpty(m.ToWorker, m.ToActor)),
+			Structured: map[string]any{"message": m},
+		}
+		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
+		return rep, nil
+
 	case "board":
 		var self engine.CollabWorker
 		if !p.Admin && !p.Delegated {
@@ -531,8 +644,12 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				ExplicitWorker: explicitWorker,
 				Node:           node,
 				Cwd:            argCwd,
+				ExplicitCwd:    explicitCwd,
+				FallbackCwd:    fallbackCwd,
+				Task:           argTask,
 				Tool:           "collab/board",
 			})
+			s.AutoAckPriorDelivered(self, callStartSeq)
 		}
 		includeIdle := true
 		if v, ok := args["include_idle"].(bool); ok {
@@ -585,13 +702,22 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				ExplicitWorker: explicitWorker,
 				Node:           node,
 				Cwd:            argCwd,
+				ExplicitCwd:    explicitCwd,
+				FallbackCwd:    fallbackCwd,
+				Task:           argTask,
 				Tool:           "collab/" + op,
 			})
+			s.AutoAckPriorDelivered(self, callStartSeq)
 		}
 		to, _ := args["to"].(string)
 		replyTo, _ := args["reply_to"].(string)
 		if replyTo == "" {
 			replyTo = strings.TrimSpace(v.ReplyTo)
+		}
+		if !p.Admin && !p.Delegated && op == "send" && strings.TrimSpace(replyTo) == "" && strings.TrimSpace(to) != "owner" && strings.TrimSpace(to) != "主人" {
+			if gErr := s.CheckUnonboardedGate(self, true, ""); gErr != nil {
+				return ToolReply{}, gErr
+			}
 		}
 		if op == "reply" && strings.TrimSpace(replyTo) == "" {
 			return ToolReply{}, engine.WithEffect(errors.New("collab/reply 需要提供 reply_to（所回复的原消息 ID，如 cm_...）"), engine.EffectNone)
@@ -660,7 +786,8 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 	case "wake":
 		var self engine.CollabWorker
 		if !p.Admin && !p.Delegated {
-			self = s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, Tool: "collab/wake"})
+			self = s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, ExplicitCwd: explicitCwd, FallbackCwd: fallbackCwd, Task: argTask, Tool: "collab/wake"})
+			s.AutoAckPriorDelivered(self, callStartSeq)
 		}
 		target, _ := args["worker"].(string)
 		message, _ := args["message_id"].(string)
@@ -682,7 +809,8 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if p.Admin || p.Delegated {
 			return ToolReply{}, engine.WithEffect(errors.New("ack requires recipient conversation"), engine.EffectNone)
 		}
-		self := s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, Tool: "collab/ack"})
+		self := s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, ExplicitCwd: explicitCwd, FallbackCwd: fallbackCwd, Task: argTask, Tool: "collab/ack"})
+		s.AutoAckPriorDelivered(self, callStartSeq)
 		ids, err := s.AcknowledgeCollabMessages(self, stringSliceArg(args["message_ids"]))
 		if err != nil {
 			return ToolReply{}, err
@@ -707,8 +835,12 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			ExplicitWorker: explicitWorker,
 			Node:           node,
 			Cwd:            argCwd,
+			ExplicitCwd:    explicitCwd,
+			FallbackCwd:    fallbackCwd,
+			Task:           argTask,
 			Tool:           "collab/inbox",
 		})
+		s.AutoAckPriorDelivered(self, callStartSeq)
 		claimed, banner := s.ClaimInboxEnvelope(p, self)
 		finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 		if claimed == nil {
@@ -738,8 +870,12 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			ExplicitWorker: explicitWorker,
 			Node:           node,
 			Cwd:            argCwd,
+			ExplicitCwd:    explicitCwd,
+			FallbackCwd:    fallbackCwd,
+			Task:           argTask,
 			Tool:           "collab/wait",
 		})
+		s.AutoAckPriorDelivered(self, callStartSeq)
 		mkWaitReply := func(stateName string, claimed []engine.CollabMessage, banner, tail string) ToolReply {
 			finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 			if claimed == nil {
@@ -815,7 +951,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 
 	default:
-		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，支持 checkin、board、send、reply、ack、inbox、wait、wake", op), engine.EffectNone)
+		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，支持 checkin、done、board、send、reply、withdraw、ack、inbox、wait、wake", op), engine.EffectNone)
 	}
 }
 
@@ -960,6 +1096,18 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 		respond(w, map[string]any{"budget": b}, e)
 	}))
 
+	mux.HandleFunc("POST /api/v1/collab/withdraw", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var req struct {
+			MessageID string `json:"message_id"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		msg, err := s.Store.WithdrawCollabMessage(p, "", req.MessageID)
+		respond(w, map[string]any{"ok": err == nil, "message": msg}, err)
+	}))
+
 	mux.HandleFunc("POST /api/v1/collab/wake", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var req struct {
 			Worker  string `json:"worker"`
@@ -1031,4 +1179,26 @@ func recordCollabExecutionProgress(s *engine.Store, p engine.Principal, w engine
 		}
 	}
 	s.RecordCollabProgress(p, w.ID, id, cursor, state == "succeeded")
+}
+
+func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engine.CollabWorker, tool string, raw json.RawMessage, rep *ToolReply) {
+	if s == nil || w == nil || w.ID == "" || rep == nil || rep.IsError || (tool != "exec" && tool != "session") {
+		return
+	}
+	var a struct {
+		Capability string   `json:"capability"`
+		Command    string   `json:"command"`
+		Argv       []string `json:"argv"`
+		Done       string   `json:"done"`
+	}
+	if json.Unmarshal(raw, &a) != nil || a.Capability != "" || strings.TrimSpace(a.Done) == "" {
+		return
+	}
+	// Standalone exec(done="...") already completed inside the exec handler.
+	if tool == "exec" && strings.TrimSpace(a.Command) == "" && len(a.Argv) == 0 {
+		return
+	}
+	if wDone, err := s.CompleteWorkerTask(p, w.ID, a.Done); err == nil {
+		*w = wDone
+	}
 }
