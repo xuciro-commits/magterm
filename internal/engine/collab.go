@@ -517,6 +517,9 @@ func (s *Store) loadCollabWorkers() error {
 		return rErr
 	}
 
+	var maxDeliveredSeq uint64
+	_ = s.DB.QueryRow(`SELECT COALESCE(MAX(delivered_seq), 0) FROM collab_messages`).Scan(&maxDeliveredSeq)
+
 	s.Collab.mu.Lock()
 	defer s.Collab.mu.Unlock()
 	s.Collab.initLocked()
@@ -524,6 +527,9 @@ func (s *Store) loadCollabWorkers() error {
 		return nil
 	}
 	s.Collab.loaded = true
+	if s.Collab.causalSeq.Load() < maxDeliveredSeq {
+		s.Collab.causalSeq.Store(maxDeliveredSeq)
+	}
 	for _, w := range loaded {
 		cp := w
 		s.Collab.workers[cp.ID] = &cp
@@ -1953,7 +1959,7 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 		}
 	}
 	for _, other := range s.Collab.workers {
-		if other.ID == self.ID || other.DismissedAt > 0 {
+		if other.ID == self.ID || other.DismissedAt > 0 || other.Node != self.Node {
 			continue
 		}
 		if other.DoneAt > 0 {

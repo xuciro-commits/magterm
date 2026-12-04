@@ -123,7 +123,7 @@ func TestC24_FiveStateLifecycleTransitionsCwdRetentionAndAutoArchive(t *testing.
 	}
 }
 
-func TestC25_ThreeStrikeOnboardingRemindersAndDeterministicHardGate(t *testing.T) {
+func TestC25_ThreeStrikeOnboardingRemindersRadarAndInlineSendOnboarding(t *testing.T) {
 	st, wsDir := openCollabTestEnv(t)
 	lead := reliabilityClient(t, st, "lead")
 	weak := reliabilityClient(t, st, "weak")
@@ -167,44 +167,29 @@ func TestC25_ThreeStrikeOnboardingRemindersAndDeterministicHardGate(t *testing.T
 		}
 	}
 
-	// Post-3-strike Hard Gate 1: proactive peer collab/send is blocked, while owner send is ALWAYS allowed!
-	rawPeerSend, _ := json.Marshal(map[string]any{
-		"capability": "collab",
-		"operation":  "send",
-		"handle":     handle,
-		"arguments":  map[string]any{"to": "lead#1", "body": "未登记乱发消息"},
-	})
-	if _, err := dWeak(cWeak, "exec", rawPeerSend); err == nil || !strings.Contains(err.Error(), "硬门禁拦截") {
-		t.Fatalf("expected un-onboarded peer send after 3 reminders to be blocked, got err=%v", err)
-	}
-	reliabilityCall(t, dWeak, cWeak, "exec", map[string]any{
-		"capability": "collab",
-		"operation":  "send",
-		"handle":     handle,
-		"arguments":  map[string]any{"to": "owner", "body": "向主人汇报永远放行"},
-	})
-
-	// Post-3-strike Hard Gate 2: touching lead#1's explicitly claimed path is blocked until task="..." is supplied!
-	rawTouchClaim, _ := json.Marshal(map[string]any{
-		"handle":  handle,
-		"command": "cat internal/gateway/collab.go",
-	})
-	if _, err := dWeak(cWeak, "exec", rawTouchClaim); err == nil || !strings.Contains(err.Error(), "硬门禁拦截") {
-		t.Fatalf("expected touching claimed path after 3 reminders to hit hard gate, got err=%v", err)
-	}
-
-	// Self-healing in 0 extra turns: adding task="..." on that exact exec unblocks immediately!
+	// Claims are advisory radar, NEVER a shell text block: legitimate read-only inspection still succeeds!
 	reliabilityCall(t, dWeak, cWeak, "exec", map[string]any{
 		"handle":  handle,
-		"task":    "协助排查网关代码",
-		"command": "printf SELF_HEALED_OK",
+		"command": "printf CHECK_internal/gateway/collab.go",
 	})
+
+	// Inline onboarding right inside collab/send (preserving p.AllowsCollab() without extra turn)
 	reliabilityCall(t, dWeak, cWeak, "exec", map[string]any{
 		"capability": "collab",
 		"operation":  "send",
 		"handle":     handle,
-		"arguments":  map[string]any{"to": "lead#1", "body": "已挂牌入职，开始协同"},
+		"arguments":  map[string]any{"to": "lead#1", "task": "协助排查网关", "body": "已顺风挂牌并对齐"},
 	})
+	b, _ := st.CollabBoard(engine.Admin, true, 0)
+	found := false
+	for _, w := range b.Workers {
+		if w.ID == "weak#1" && w.Lifecycle == "working" && strings.Contains(w.DisplayTitle, "协助排查网关") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected weak#1 onboarded via inline task on collab/send, got %+v", b.Workers)
+	}
 }
 
 func TestC26_CausalNextCallAutoDeliveryReceiptWithoutParallelFalseAck(t *testing.T) {
@@ -338,5 +323,133 @@ func TestC27_WithdrawQueuedMessageAndCompletionHandoffRadar(t *testing.T) {
 	rHandoff2 := reliabilityCall(t, db, cb, "exec", map[string]any{"cwd": wsDir, "command": "pwd"})
 	if strings.Contains(rHandoff2.Text, "已完工交班") {
 		t.Fatalf("completion radar must not repeat on subsequent call:\n%s", rHandoff2.Text)
+	}
+}
+
+func TestC28_V3CrossReviewCounterexamples(t *testing.T) {
+	st, wsDir := openCollabTestEnv(t)
+	a := reliabilityClient(t, st, "alice")
+	b := reliabilityClient(t, st, "bob")
+	db := Local(st, b)
+	cb := v2Context("bob")
+
+	// 1. Cross-node isolation: worker on a remote node must NOT leak claims/radar to local worker!
+	st.TouchWorker(a, engine.CollabTouchInput{
+		CallMeta:    map[string]any{"openai/session": "v2-alice"},
+		Node:        "remote-linux",
+		Cwd:         wsDir,
+		ExplicitCwd: true,
+		Task:        "远端部署",
+		Tool:        "exec",
+		Command:     "ls",
+	})
+	_, _ = st.CheckinWorker(a, "mux_alice", map[string]any{"openai/session": "v2-alice"}, engine.CollabCheckinSpec{
+		Role:        "远端部署",
+		Cwd:         wsDir,
+		ExplicitCwd: true,
+		Node:        "remote-linux",
+		Claims:      []string{"secret-remote-path.yaml"},
+	})
+	rLocal := reliabilityCall(t, db, cb, "exec", map[string]any{
+		"cwd":     wsDir,
+		"task":    "本地开发",
+		"command": "printf secret-remote-path.yaml",
+	})
+	if strings.Contains(rLocal.Text, "secret-remote-path.yaml\n") || strings.Contains(rLocal.Text, "[magterm.radar]") {
+		t.Fatalf("cross-node claims leaked into local radar:\n%s", rLocal.Text)
+	}
+
+	// 2. Unauthorized CompleteWorkerTask MUST NOT stop victim's dedicated collab/wait listener!
+	waitCh := make(chan ToolReply, 1)
+	go func() {
+		rep, _ := db(cb, "exec", json.RawMessage(`{"capability":"collab","operation":"wait","yield_ms":4000}`))
+		waitCh <- rep
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !st.HasDedicatedCollabWaiter("bob#1") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !st.HasDedicatedCollabWaiter("bob#1") {
+		t.Fatal("bob#1 listener did not register")
+	}
+	if _, err := st.CompleteWorkerTask(a, "bob#1", "spoofed done"); err == nil {
+		t.Fatal("expected unauthorized CompleteWorkerTask to fail")
+	}
+	if !st.HasDedicatedCollabWaiter("bob#1") {
+		t.Fatal("CRITICAL: unauthorized CompleteWorkerTask killed bob#1's active wait listener!")
+	}
+	st.SetCollabListenIntent("bob#1", false)
+	<-waitCh
+
+	// 3. Background/running job MUST defer piggybacked done AND reject premature explicit collab/done without dropping claims!
+	reliabilityCall(t, db, cb, "exec", map[string]any{
+		"capability": "collab",
+		"operation":  "checkin",
+		"arguments":  map[string]any{"cwd": wsDir, "role": "本地开发", "claims": []string{"app.js"}},
+	})
+	bgRep := reliabilityCall(t, db, cb, "exec", map[string]any{
+		"cwd":        wsDir,
+		"command":    "sleep 4",
+		"background": true,
+		"done":       "企图提前交班",
+	})
+	jobID := extractHeaderToken(bgRep.Text, "job=")
+	if !strings.Contains(bgRep.Text, "done=deferred") {
+		t.Fatalf("expected running job to defer done, got:\n%s", bgRep.Text)
+	}
+	rawPrematureDone, _ := json.Marshal(map[string]any{
+		"capability": "collab",
+		"operation":  "done",
+		"arguments":  map[string]any{"summary": "后台还没跑完就想交班"},
+	})
+	if _, err := db(cb, "exec", rawPrematureDone); err == nil || !strings.Contains(err.Error(), "运行中的后台任务") {
+		t.Fatalf("expected explicit collab/done during active background job to be refused, got err=%v", err)
+	}
+	bMid, _ := st.CollabBoard(engine.Admin, true, 0)
+	for _, w := range bMid.Workers {
+		if w.ID == "bob#1" && (w.Lifecycle == "done" || len(w.Claims) != 1) {
+			t.Fatalf("bob#1 prematurely marked done or lost claims while job active: %+v", w)
+		}
+	}
+	// Terminate background job -> now collab/done succeeds and releases claims!
+	_, _ = db(cb, "io", json.RawMessage(`{"id":"`+jobID+`","signal":"SIGTERM","wait_ms":500}`))
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if j, e := st.Job(b, jobID); e == nil && !j.Active() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	reliabilityCall(t, db, cb, "exec", map[string]any{
+		"capability": "collab",
+		"operation":  "done",
+		"arguments":  map[string]any{"summary": "后台已收尾，正式交班"},
+	})
+
+	// 4. causalSeq persistence across Store restart: delivered_seq seeded on Open so post-restart next call still clears ack_required!
+	for i := 0; i < 10; i++ {
+		_ = st.NextCollabCausalSeq()
+	}
+	mRestart, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: "bob#1", Body: "重启前送达消息"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reliabilityCall(t, db, cb, "exec", map[string]any{"command": "true"})
+	if !reliabilityState(t, st, mRestart.ID).AckRequired {
+		t.Fatal("expected ack_required=true right after delivery before restart")
+	}
+	dir := st.Dir
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	// Next call on bob#1 after restart MUST have callStartSeq > persisted delivered_seq and clear ack_required!
+	reliabilityCall(t, Local(reopened, b), cb, "exec", map[string]any{"command": "true"})
+	if reliabilityState(t, reopened, mRestart.ID).AckRequired {
+		t.Fatal("post-restart next call failed to clear ack_required (causalSeq was not seeded from persisted delivered_seq!)")
 	}
 }

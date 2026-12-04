@@ -108,18 +108,46 @@ func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) 
 
 // CompleteWorkerTask transitions a worker into the 'done' lifecycle state,
 // records its handoff summary, releases file claims, and stops listen intent.
+// It verifies caller authorization BEFORE any listener side effect, and refuses
+// premature handoff while a non-persistent background job is still running.
 func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (CollabWorker, error) {
 	workerID = strings.TrimSpace(workerID)
 	if workerID == "" {
 		return CollabWorker{}, ErrNotFound
 	}
+	if p.Delegated {
+		return CollabWorker{}, ErrDenied
+	}
+
+	s.Collab.mu.Lock()
+	s.Collab.initLocked()
+	wCheck, ok := s.Collab.workers[workerID]
+	if !ok || wCheck.DismissedAt > 0 {
+		s.Collab.mu.Unlock()
+		return CollabWorker{}, ErrNotFound
+	}
+	if !p.Admin && wCheck.Actor != p.Name {
+		s.Collab.mu.Unlock()
+		return CollabWorker{}, ErrDenied
+	}
+	s.Collab.mu.Unlock()
+
+	if s.DB != nil {
+		var runningJob string
+		err := s.DB.QueryRow(`SELECT j.id FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE b.worker_id=? AND j.state IN ('starting','running') AND j.persistent=0 ORDER BY j.created DESC LIMIT 1`, workerID).Scan(&runningJob)
+		if err == nil && runningJob != "" {
+			return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有运行中的后台任务 %s，请等待其完成或停止后再标记已完工（以免提前释放文件声明）", runningJob), EffectNone)
+		}
+	}
+
+	// Stop dedicated listener only AFTER ownership and active-job checks pass.
+	s.SetCollabListenIntent(workerID, false)
+
 	now := time.Now().UnixMilli()
 	sum := truncateCollabLine(summary, 80)
 	if sum == "" {
 		sum = "已完成当前任务"
 	}
-
-	s.SetCollabListenIntent(workerID, false)
 
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
@@ -128,17 +156,16 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 		s.Collab.mu.Unlock()
 		return CollabWorker{}, ErrNotFound
 	}
-	if !p.Admin && (p.Delegated || w.Actor != p.Name) {
+	if !p.Admin && w.Actor != p.Name {
 		s.Collab.mu.Unlock()
 		return CollabWorker{}, ErrDenied
 	}
 	w.DoneAt = now
 	w.DoneSummary = sum
 	w.Claims = nil
+	w.ActiveJob = ""
 	w.OnboardReminds = 0
-	if w.ActiveJob == "" {
-		w.State = "idle"
-	}
+	w.State = "idle"
 	w.DisplayTitle = formatWorkerTitle(*w)
 	w.Lifecycle, w.ActivityDetail = s.Collab.computeWorkerLifecycleLocked(w, false, s.Collab.inflight[w.ID], now)
 	cp := *w
@@ -243,69 +270,6 @@ func (s *Store) NextOnboardingPrompt(workerID string) (int, string) {
 	}
 	return n, fmt.Sprintf(`入职提醒(%d/%d): 请在下一条 exec 补传 {"task":"一句话说明你在干什么"}（或调 exec(capability="collab", operation="checkin", arguments={"role":"你在干什么"})；收工传 {"done":"交班小结"}）`,
 		n, CollabMaxOnboardReminders)
-}
-
-// CheckUnonboardedGate enforces deterministic post-3-reminder boundaries:
-// (1) proactive peer collab/send (to != owner) requires task/checkin first;
-// (2) touching explicitly claimed peer paths (Claims) after ignoring 3 reminders
-//
-//	requires task/checkin first, without heuristically blocking ordinary solo shell work.
-func (s *Store) CheckUnonboardedGate(worker CollabWorker, isPeerSend bool, command string) error {
-	if s == nil || worker.ID == "" {
-		return nil
-	}
-	now := time.Now().UnixMilli()
-	s.Collab.mu.Lock()
-	s.Collab.initLocked()
-	w := s.Collab.workers[worker.ID]
-	if w == nil || w.DismissedAt > 0 || isWorkerOnboarded(w) || w.OnboardReminds < CollabMaxOnboardReminders {
-		s.Collab.mu.Unlock()
-		return nil
-	}
-	h := w.ConvHandle
-	idKind := w.IdentityKind
-	if isPeerSend {
-		s.Collab.mu.Unlock()
-		if idKind != "native" && h != "" {
-			return WithEffect(fmt.Errorf(`硬门禁拦截：你已连续 %d 次未登记任务身份，禁止向同伴发起跨会话消息；请先调用 exec(capability="collab", operation="checkin", arguments={"handle":%q, "role":"一句话说明你在干什么"}) 或在 exec 中传 task="..." 完成入职`, CollabMaxOnboardReminders, h), EffectNone)
-		}
-		return WithEffect(fmt.Errorf(`硬门禁拦截：你已连续 %d 次未登记任务身份，禁止向同伴发起跨会话消息；请先调用 exec(capability="collab", operation="checkin", arguments={"role":"一句话说明你在干什么"}) 或在 exec 中传 task="..." 完成入职`, CollabMaxOnboardReminders), EffectNone)
-	}
-	cmd := strings.TrimSpace(command)
-	if cmd == "" {
-		s.Collab.mu.Unlock()
-		return nil
-	}
-	var hitPeer, hitClaim string
-	for _, other := range s.Collab.workers {
-		if other.ID == w.ID || other.DismissedAt > 0 || other.DoneAt > 0 || !isWorkerOnboarded(other) {
-			continue
-		}
-		if now-other.LastSeenAt > CollabRadarActiveWindow.Milliseconds() || !s.Collab.isConnOnlineLocked(other.Actor, other.BoundConnID, other.LastSeenAt, now) {
-			continue
-		}
-		for _, cl := range other.Claims {
-			if cl != "" && strings.Contains(cmd, cl) {
-				hitPeer = other.ID
-				if r := firstRoleOrAlias(*other); r != "" {
-					hitPeer += "(" + r + ")"
-				}
-				hitClaim = cl
-				break
-			}
-		}
-		if hitClaim != "" {
-			break
-		}
-	}
-	s.Collab.mu.Unlock()
-	if hitClaim == "" {
-		return nil
-	}
-	if idKind != "native" && h != "" {
-		return WithEffect(fmt.Errorf(`硬门禁拦截：命令涉及在岗同伴 %s 声明负责的路径 %q，且你已连续 %d 次未登记任务；请在本条 exec 补传 {"task":"一句话说明你在干什么","handle":%q}（或先调 collab/checkin）后再操作`, hitPeer, hitClaim, CollabMaxOnboardReminders, h), EffectNone)
-	}
-	return WithEffect(fmt.Errorf(`硬门禁拦截：命令涉及在岗同伴 %s 声明负责的路径 %q，且你已连续 %d 次未登记任务；请在本条 exec 补传 task="一句话说明你在干什么"（或先调 collab/checkin）后再操作`, hitPeer, hitClaim, CollabMaxOnboardReminders), EffectNone)
 }
 
 func firstRoleOrAlias(w CollabWorker) string {

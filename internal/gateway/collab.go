@@ -259,11 +259,6 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		Command:         cmdSummary,
 	})
 	s.AutoAckPriorDelivered(w, callStartSeq)
-	if (tool == "exec" || tool == "session") && capName == "" && strings.TrimSpace(meta.Done) == "" {
-		if gErr := s.CheckUnonboardedGate(w, false, cmdSummary); gErr != nil {
-			return w, false, false, "", gErr
-		}
-	}
 
 	if len(meta.AckIDs) > 0 {
 		if ids, err := s.AcknowledgeCollabMessages(w, meta.AckIDs); err != nil {
@@ -504,6 +499,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 	argTask := strings.TrimSpace(v.Task)
 	if argTask == "" && args != nil {
 		argTask, _ = args["task"].(string)
+		if argTask == "" {
+			argTask, _ = args["role"].(string)
+		}
 	}
 
 	switch op {
@@ -714,9 +712,10 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if replyTo == "" {
 			replyTo = strings.TrimSpace(v.ReplyTo)
 		}
-		if !p.Admin && !p.Delegated && op == "send" && strings.TrimSpace(replyTo) == "" && strings.TrimSpace(to) != "owner" && strings.TrimSpace(to) != "主人" {
-			if gErr := s.CheckUnonboardedGate(self, true, ""); gErr != nil {
-				return ToolReply{}, gErr
+		onboardHint := ""
+		if !p.Admin && !p.Delegated && op == "send" && strings.TrimSpace(replyTo) == "" && strings.TrimSpace(to) != "owner" && strings.TrimSpace(to) != "主人" && strings.TrimSpace(self.Role) == "" && strings.TrimSpace(self.OwnerAlias) == "" {
+			if _, mHint := s.NextOnboardingPrompt(self.ID); mHint != "" {
+				onboardHint = "[magterm.control] " + mHint
 			}
 		}
 		if op == "reply" && strings.TrimSpace(replyTo) == "" {
@@ -780,7 +779,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				"idle_hop":       msg.Hop,
 			},
 		}
-		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
+		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, onboardHint, &rep)
 		return rep, nil
 
 	case "wake":
@@ -1198,7 +1197,23 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 	if tool == "exec" && strings.TrimSpace(a.Command) == "" && len(a.Argv) == 0 {
 		return
 	}
+	hdr := statusHeaderLine(rep.Text)
+	// Only finalize handoff when the command reached a clean terminal exit=0;
+	// background/yielded jobs (state=running) or non-zero exits must NEVER prematurely release claims!
+	if strings.HasPrefix(hdr, "state=running ") || strings.Contains(hdr, " state=running ") ||
+		(strings.HasPrefix(hdr, "exit=") && !strings.HasPrefix(hdr, "exit=0 ")) {
+		deferNote := `[magterm.control] done=deferred reason=job_still_running action=wait_until_exit_then_call_collab_done`
+		if rep.Text != "" {
+			rep.Text = deferNote + "\n" + rep.Text
+		} else {
+			rep.Text = deferNote
+		}
+		return
+	}
 	if wDone, err := s.CompleteWorkerTask(p, w.ID, a.Done); err == nil {
 		*w = wDone
+	} else {
+		deferNote := fmt.Sprintf("[magterm.control] done=deferred reason=%q", err.Error())
+		rep.Text = deferNote + "\n" + rep.Text
 	}
 }
