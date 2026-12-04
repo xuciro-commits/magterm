@@ -93,6 +93,84 @@ code, pre, kbd{font: 400 11.5px var(--code);}
 .ag-st.wait .ag-st-t{color: var(--amber);}
 .ag-st.bad .ag-dot, .node-dot.offline{background: var(--red); -webkit-mask: var(--x-mark) center / contain no-repeat; mask: var(--x-mark) center / contain no-repeat; border-radius: 0; transform: scale(1.35);}
 .ag-st.bad .ag-st-t{color: var(--red);}
+
+.job-pinned-rail{margin-bottom: 10px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 10px; overflow: hidden;}
+.job-pinned-rail[hidden]{display: none !important;}
+.job-pinned-rail .row{background: color-mix(in srgb, var(--accent) 6%, transparent);}
+.pin-btn{width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; color: var(--faint); background: transparent; border: none; cursor: pointer; flex: none;}
+.pin-btn:hover{color: var(--fg); background: var(--pill);}
+.pin-btn.pinned{color: var(--accent);}
+.job-group{border-top: 1px solid var(--line-2);}
+.job-group:first-child{border-top: none;}
+.job-group-head{display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer; user-select: none;}
+.job-group-head:hover{background: var(--card-2);}
+.job-group-head .chev{display: inline-flex; color: var(--faint); transition: transform .22s var(--ease-out); flex: none;}
+.job-group-head.open .chev{transform: rotate(90deg);}
+.job-group-title{font-weight: 500; font-size: 13px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+.job-group-meta{font-size: 11.5px; color: var(--muted); white-space: nowrap;}
+.job-group-count{margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;}
+.job-group-body{display: grid; grid-template-rows: 0fr; transition: grid-template-rows .26s var(--ease-out);}
+.job-group-body.open{grid-template-rows: 1fr;}
+.job-group-body-inner{min-height: 0; overflow: hidden;}
+
+/* ==================== 五原子通用视觉语法 ====================
+   全系统唯一一套：Fact 事实 / Reference 引用 / Outstanding 未决 / Action 动作 / Receipt 回执。
+   任何域（AI/活动/协同/设备/远程）渲染信息时只能用这五种，不得为单个域发明新样式。 */
+
+/* Fact：灰色文字，无交互 */
+.atom-fact{display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted);}
+.atom-fact-ic{width: 12px; height: 12px; flex: none; opacity: .7;}
+
+/* Reference：下划线链接，点击跳转但不离开当前上下文 */
+.atom-ref{font-size: 12px; color: var(--fg-2); background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px;}
+.atom-ref:hover{color: var(--accent); text-decoration-color: var(--accent);}
+
+/* Outstanding：永远带色强调，永远可钉 */
+.atom-outstanding{display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; font-size: 13px;}
+.atom-outstanding.normal{background: var(--amber-soft); color: var(--amber);}
+.atom-outstanding.blocking{background: var(--red-soft); color: var(--red);}
+.atom-outstanding-dot{width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none;}
+.atom-outstanding-text{flex: 1 1 auto; color: var(--fg); min-width: 0;}
+.atom-outstanding.pinned{box-shadow: inset 0 0 0 1px currentColor;}
+.atom-pin{width: 24px; height: 24px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--faint); background: transparent; border: none; cursor: pointer;}
+.atom-pin:hover{color: var(--fg); background: var(--pill);}
+.atom-pin.pinned{color: var(--accent);}
+
+/* Action：主/次两级样式，全局唯一 */
+.atom-action{height: 26px; padding: 0 11px; border-radius: 7px; font-size: 12.5px; font-weight: 500; cursor: pointer; border: 1px solid transparent;}
+.atom-action.primary{background: var(--accent); color: var(--accent-fg);}
+.atom-action.secondary{background: var(--pill); color: var(--fg-2); border-color: var(--line);}
+.atom-action.danger{color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--line));}
+.atom-action:disabled{opacity: .5; cursor: default;}
+
+/* Receipt：带时间戳的折叠条目，默认收进历史不占空间 */
+.atom-receipt{display: flex; align-items: baseline; gap: 8px; padding: 6px 10px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line-2);}
+.atom-receipt:first-child{border-top: none;}
+.atom-receipt-domain{flex: none; font-weight: 600; color: var(--fg-2); font-size: 11px;}
+.atom-receipt-text{flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.atom-receipt-time{flex: none; font-variant-numeric: tabular-nums; color: var(--faint);}
+
+/* 通用分组折叠骨架（活动/协同/设备等域共用，不得各自发明一套） */
+.fold-group{border-top: 1px solid var(--line-2);}
+.fold-group:first-child{border-top: none;}
+.fold-group-head{display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer; user-select: none;}
+.fold-group-head:hover{background: var(--card-2);}
+.fold-group-head .chev{display: inline-flex; color: var(--faint); transition: transform .22s var(--ease-out); flex: none;}
+.fold-group-head.open .chev{transform: rotate(90deg);}
+.fold-group-title{font-weight: 500; font-size: 13px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+.fold-group-meta{font-size: 11.5px; color: var(--muted); white-space: nowrap;}
+.fold-group-count{margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;}
+.fold-group-body{display: grid; grid-template-rows: 0fr; transition: grid-template-rows .26s var(--ease-out);}
+.fold-group-body.open{grid-template-rows: 1fr;}
+.fold-group-body-inner{min-height: 0; overflow: hidden;}
+
+/* 边沿触发入场：新事件首次出现时"跳到眼前"，同一事件绝不重放 */
+@keyframes atom-enter-kf{
+  0%{opacity: 0; transform: translateY(-4px) scale(.985);}
+  100%{opacity: 1; transform: translateY(0) scale(1);}
+}
+.atom-enter{animation: atom-enter-kf .36s var(--ease-out);}
+@media (prefers-reduced-motion: reduce){.atom-enter{animation: none;}}
 .node-dot{width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: none;}
 .ag-acc{display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--fg-2); font-size: 11.5px; line-height: 1;}
 .field{display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 7px 0 8px; border-radius: 6px; background: var(--pill); color: var(--fg); font-size: 12.5px; transition: background .12s, box-shadow .12s;}

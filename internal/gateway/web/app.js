@@ -1974,6 +1974,60 @@ function commandLabel(j) {
   return j.spec.command || j.spec.argv?.join(" ") || "";
 }
 
+let pinnedJobs = new Set(JSON.parse(localStorage.getItem("magterm.console.pins") || "[]"));
+let openGroups = new Set();
+function persistPins() { localStorage.setItem("magterm.console.pins", JSON.stringify([...pinnedJobs])); }
+function jobGroupKey(j) { return j.mode === "mcp" ? ("mcp·" + j.node + "·" + j.actor) : ("local·" + (j.cwd || j.spec.workspace || "~")); }
+function jobGroupLabel(j) { return j.mode === "mcp" ? (j.node + " · " + j.actor) : (j.cwd || j.spec.workspace || "~"); }
+function needsAttention(j) { return (active(j) && j.state === "waiting_for_human") || (!active(j) && j.state !== "succeeded" && j.state !== "cancelled"); }
+
+function buildJobRow(j) {
+  const row = node("div", undefined, "row conn");
+  row.style.cursor = "pointer";
+  if (j.id === selected) row.style.background = "var(--card-2)";
+  row.append(brandIcon("", {
+    fallbackSvg: j.persistent
+      ? '<svg viewBox="0 0 20 20" fill="none"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      : '<svg viewBox="0 0 20 20" fill="none"><path d="M6 5l9 5-9 5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+  }));
+  const who = node("div", undefined, "who");
+  const tLine = node("div", undefined, "title-line");
+  tLine.append(
+    node("span", commandLabel(j), "name"),
+    node("span", (j.persistent ? "SESSION·" : "") + (j.mode || "exec").toUpperCase(), "ag-ver")
+  );
+  const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
+  const stCls = active(j) || j.state === "succeeded" ? "on" : j.state === "cancelled" ? "wait" : "bad";
+  const st = node("div", undefined, "ag-st " + stCls);
+  st.append(node("i", undefined, "ag-dot"));
+  let stMsg = active(j) && j.persistent ? "在线交互" : stateLabel(j.state);
+  if (!active(j) && j.exit_code !== undefined) stMsg += " (exit=" + j.exit_code + ")";
+  if (j.signal) stMsg += " [" + j.signal + "]";
+  stMsg += " · " + (j.mode === "mcp" ? (j.node + " · " + j.actor) : (j.cwd || j.spec.workspace)) + (dur ? " · " + dur : "");
+  st.append(node("span", stMsg, "ag-st-t"));
+  who.append(tLine, st);
+  row.append(who);
+
+  const pinBtn = node("button", "", "pin-btn" + (pinnedJobs.has(j.id) ? " pinned" : ""));
+  pinBtn.type = "button";
+  pinBtn.title = pinnedJobs.has(j.id) ? "取消常显" : "始终显示在最上方";
+  pinBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 20 20" fill="none"><path d="M6 2h8l-1 6 3 3v2H5v-2l3-3-1-6z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 13v5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+  pinBtn.onclick = e => {
+    e.stopPropagation();
+    if (pinnedJobs.has(j.id)) pinnedJobs.delete(j.id); else pinnedJobs.add(j.id);
+    persistPins();
+    renderJobs();
+  };
+  row.append(pinBtn);
+
+  const openBtn = node("button", j.mode === "mcp" ? "查看调用" : active(j) ? "接入终端" : "查看输出", active(j) ? "primary" : "secondary");
+  openBtn.type = "button";
+  openBtn.onclick = e => { e.stopPropagation(); openJob(j.id); };
+  row.append(openBtn);
+  row.onclick = () => openJob(j.id);
+  return row;
+}
+
 function renderJobs() {
   const activeJobs = jobs.filter(active);
   $("badge-jobs").textContent = activeJobs.length || jobs.length;
@@ -1989,42 +2043,53 @@ function renderJobs() {
     return commandLabel(j).toLowerCase().includes(q) || j.id.includes(q) || String(j.pid || "").includes(q) || (j.cwd || "").toLowerCase().includes(q);
   });
 
+  for (const id of [...pinnedJobs]) if (!jobs.some(j => j.id === id)) pinnedJobs.delete(id);
+
+  const pinnedBox = $("job-pinned");
+  const pinnedList = filtered.filter(j => pinnedJobs.has(j.id));
+  pinnedBox.replaceChildren();
+  pinnedBox.hidden = pinnedList.length === 0;
+  for (const j of pinnedList) pinnedBox.append(buildJobRow(j));
+
+  const rest = filtered.filter(j => !pinnedJobs.has(j.id));
+  const groups = new Map();
+  for (const j of rest) {
+    const key = jobGroupKey(j);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(j);
+  }
+  const groupEntries = [...groups.entries()].sort((a, b) => {
+    const aAttn = a[1].some(needsAttention), bAttn = b[1].some(needsAttention);
+    if (aAttn !== bAttn) return aAttn ? -1 : 1;
+    const aT = Math.max(...a[1].map(j => j.updated)), bT = Math.max(...b[1].map(j => j.updated));
+    return bT - aT;
+  });
+
   const jobList = $("job-list");
   jobList.replaceChildren();
   $("jobs-empty").hidden = filtered.length > 0;
-  for (const j of filtered) {
-    const row = node("div", undefined, "row conn");
-    row.style.cursor = "pointer";
-    if (j.id === selected) row.style.background = "var(--card-2)";
-    row.append(brandIcon("", {
-      fallbackSvg: j.persistent
-        ? '<svg viewBox="0 0 20 20" fill="none"><path d="M4 6l4 4-4 4M10 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        : '<svg viewBox="0 0 20 20" fill="none"><path d="M6 5l9 5-9 5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
-    }));
-    const who = node("div", undefined, "who");
-    const tLine = node("div", undefined, "title-line");
-    tLine.append(
-      node("span", commandLabel(j), "name"),
-      node("span", (j.persistent ? "SESSION·" : "") + (j.mode || "exec").toUpperCase(), "ag-ver")
-    );
-    const dur = formatDuration((active(j) ? Date.now() : j.updated) - j.created);
-    const stCls = active(j) || j.state === "succeeded" ? "on" : j.state === "cancelled" ? "wait" : "bad";
-    const st = node("div", undefined, "ag-st " + stCls);
-    st.append(node("i", undefined, "ag-dot"));
-    let stMsg = active(j) && j.persistent ? "在线交互" : stateLabel(j.state);
-    if (!active(j) && j.exit_code !== undefined) stMsg += " (exit=" + j.exit_code + ")";
-    if (j.signal) stMsg += " [" + j.signal + "]";
-    stMsg += " · " + (j.mode==="mcp"?(j.node+" · "+j.actor):(j.cwd || j.spec.workspace)) + (dur ? " · " + dur : "");
-    st.append(node("span", stMsg, "ag-st-t"));
-    who.append(tLine, st);
-    row.append(who);
 
-    const openBtn = node("button", j.mode==="mcp"?"查看调用":active(j) ? "接入终端" : "查看输出", active(j) ? "primary" : "secondary");
-    openBtn.type = "button";
-    openBtn.onclick = e => { e.stopPropagation(); openJob(j.id); };
-    row.append(openBtn);
-    row.onclick = () => openJob(j.id);
-    jobList.append(row);
+  for (const [key, groupJobs] of groupEntries) {
+    groupJobs.sort((a, b) => b.updated - a.updated);
+    const attn = groupJobs.some(needsAttention);
+    const isOpen = openGroups.has(key) || attn || groupEntries.length === 1;
+    const wrap = node("div", undefined, "job-group");
+    const head = node("div", undefined, "job-group-head" + (isOpen ? " open" : ""));
+    head.append(node("span", "▸", "chev"));
+    head.append(node("span", jobGroupLabel(groupJobs[0]), "job-group-title"));
+    const runningN = groupJobs.filter(active).length;
+    head.append(node("span", runningN ? (runningN + " 个正在运行") : (formatDuration(Date.now() - groupJobs[0].updated) + "前"), "job-group-meta"));
+    head.append(node("span", String(groupJobs.length), "job-group-count"));
+    const body = node("div", undefined, "job-group-body" + (isOpen ? " open" : ""));
+    const inner = node("div", undefined, "job-group-body-inner");
+    for (const j of groupJobs) inner.append(buildJobRow(j));
+    body.append(inner);
+    head.onclick = () => {
+      if (openGroups.has(key)) openGroups.delete(key); else openGroups.add(key);
+      renderJobs();
+    };
+    wrap.append(head, body);
+    jobList.append(wrap);
   }
 }
 
