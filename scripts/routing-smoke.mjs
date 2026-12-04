@@ -96,7 +96,21 @@ try {
   await winPage.locator("#code-input").fill(refreshedCode.toLowerCase());
   await winPage.locator("#claim-btn").click();
   await winPage.locator('#result-box:not([hidden])').waitFor();
-  assert.match(await winPage.locator("#cmd-pre").textContent(), /FromBase64String/);
+  // The short-code flow now returns a compact native fetch command, not
+  // the legacy embedded polyglot. Actually fetch and verify its one-use script.
+  const winCommand = (await winPage.locator("#cmd-pre").textContent()).trim();
+  const winScriptURL = winCommand.match(/irm\s+['"]?(https?:\/\/[^'\s"]+)['"]?\s*\|\s*iex/i)?.[1];
+  assert.ok(winScriptURL, "expected native short-code PowerShell fetch command");
+  const scriptURL = new URL(winScriptURL);
+  assert.equal(scriptURL.origin,new URL(claimUrl).origin);
+  assert.match(scriptURL.pathname,/\/j\/[2-9A-HJ-NP-Z]{8}$/);
+  scriptURL.searchParams.set("os","windows");
+  const scriptResponse=await winCtx.request.get(scriptURL.href,{headers:{"User-Agent":"PowerShell/7.5"}});
+  assert.equal(scriptResponse.status(),200);
+  const scriptBody=await scriptResponse.text();
+  assert.ok(scriptBody.length>100 && Buffer.byteLength(scriptBody)<8192, "script bytes="+Buffer.byteLength(scriptBody)+" type="+scriptResponse.headers()["content-type"]+" hasWindows="+/magterm-(?:agent-)?windows/i.test(scriptBody));
+  assert.match(scriptBody,/magterm-agent|magterm-windows/i);
+  assert.equal((await winCtx.request.get(scriptURL.href)).status(),410);
   await winCtx.close();
   await page.locator("#poly-offline-details summary").click();
   assert.match(await page.locator("#poly-cmd-box").textContent(), /mtjoin1_/);
@@ -131,7 +145,12 @@ try {
   await page.locator("#agent-fold-btn").click();
   const remoteRow = page.locator('#agents-unwired .row', { hasText: "标准远程 MCP" });
   await remoteRow.locator('button[role="switch"]').click();
-  await page.locator('#agents-wired .ag-exp', { hasText: "专属远程连接网址" }).waitFor();
+  try { await page.locator('#agents-wired .ag-exp', { hasText: "专属远程连接网址" }).waitFor(); }
+  catch(e){
+    const err=await page.locator("#error").textContent();
+    const c=await (await fetch(base+"/api/v1/clients",{headers:{Authorization:"Bearer "+admin}})).json();
+    throw new Error("remote MCP entry did not render: "+err+"; clients="+JSON.stringify((Array.isArray(c)?c:[]).map(x=>({name:x.name,workspace:x.workspace,revoked:x.revoked,grants:x.grants}))),{cause:e});
+  }
   assert.match(await page.locator('#agents-wired .ag-exp').textContent(), /\/mcp\/in_[a-f0-9]+\/mt_/);
 
   // 4. Navigate Capabilities, Activity, Settings (verify #pk_ embedded URL shown & 0 JS errors)
@@ -333,13 +352,23 @@ try {
   await mobPage.locator("#collab-submit").click();
   await mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" }).waitFor();
 
-  // Agent Tab 1 executes next command -> receives BOTH desktop & mobile owner mails & immediately transitions to 已投递!
+  // Both owner messages are delivered but stay explicitly unacknowledged.
   const claimRep = await agentTool("smoke_tab_1", "exec", { command: "printf GOT_PIGGYBACK" });
   assert.match(claimRep.text, /来自电脑面板的顺风口信/);
   assert.match(claimRep.text, /来自手机遥控的顺风口信/);
   const msgIdMatch = claimRep.text.match(/\[magterm\.mail id=(cm_[a-f0-9]+)/);
   assert.ok(msgIdMatch, "expected cm_ message ID in envelope");
-  await page.locator(".collab-msg-row", { hasText: "已投递" }).first().waitFor({ timeout: 5000 });
+  const ids=[...claimRep.text.matchAll(/\[magterm\.mail id=(cm_[a-f0-9]+)/g)].map(m=>m[1]);
+  assert.equal(ids.length,2);
+  const desktopMail=page.locator(".collab-msg-row",{hasText:"来自电脑面板的顺风口信"});
+  const mobileMail=mobPage.locator(".collab-recent-item",{hasText:"来自电脑面板的顺风口信"});
+  await desktopMail.locator('[data-status-tone="attention"]',{hasText:"待确认"}).waitFor({timeout:5000});
+  await mobPage.locator("#refresh-btn").click();
+  await mobileMail.locator('[data-status-tone="attention"]',{hasText:"待确认"}).waitFor({timeout:5000});
+  const pending=await agentTool("smoke_tab_1","jobs",{});
+  assert.match(pending.text,/owner_unacked=2/);
+  await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"ack",arguments:{message_ids:[ids[1]]}});
+  await page.locator(".collab-msg-row",{hasText:"已确认"}).first().waitFor({timeout:5000});
 
   // Agent Tab 1 piggybacks reply_to + reply_body -> original transitions to 已回复 ↩ and owner reply appears!
   await agentTool("smoke_tab_1", "exec", { command: "printf REPLIED_OK", reply_to: msgIdMatch[1], reply_body: "收到主人口信，前端联调已完成" });
@@ -366,7 +395,7 @@ try {
   assert.match(await page.locator('#storage-summary').textContent(), /总计/);
   await page.locator('#resource-tabs [data-panel="desktop"]').click();
   await page.locator('#desktop-list .row', { hasText: "远程桌面画面临时接管" }).waitFor();
-  console.log("✔ C11 Collab UI real browser: 4-layer badges, immediate 已投递 -> 已回复 ↩, badge dismiss, storage & Glass cards");
+  console.log("✔ C11 Collab UI real browser: shared status tokens, explicit owner ACK and reply, badge dismiss, storage & Glass cards");
 
   if (process.env.MAGTERM_SCREENSHOT_DIR) {
     await page.waitForTimeout(250);
