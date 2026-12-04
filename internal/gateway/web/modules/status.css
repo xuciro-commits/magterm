@@ -1,20 +1,22 @@
 /* One palette for desktop and mobile. State labels describe facts; color only
    marks live work, attention or faults. Metric hues identify data, not status. */
 :root {
+  --interaction-accent: #625999;
+  --interaction-soft: #eeebf6;
   --status-neutral: var(--fg-2, var(--fg2, var(--fg)));
-  --status-normal: #426b54;
-  --status-normal-soft: #e6eee8;
-  --status-attention: #78552f;
-  --status-attention-soft: #f4ebdd;
-  --status-error: #98494b;
+  --status-normal: #316b51;
+  --status-normal-soft: #e4efe7;
+  --status-attention: #805822;
+  --status-attention-soft: #f6ebd9;
+  --status-error: #a14651;
   --status-error-soft: #f4e5e5;
   --metric-cpu: #6d839d;
   --metric-memory: #719584;
   --metric-disk: #9586a7;
   --metric-gpu: #58828a;
   --metric-rx: #54758f;
-  --metric-tx: #78552f;
-  --terminal-normal: #9ebba9;
+  --metric-tx: #805822;
+  --terminal-normal: #a4c9af;
   --green: var(--status-normal);
   --green-soft: var(--status-normal-soft);
   --amber: var(--status-attention);
@@ -24,35 +26,50 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --status-normal: #9ebba9;
-    --status-normal-soft: #2b3b32;
-    --status-attention: #d3b58a;
-    --status-attention-soft: #40372c;
-    --status-error: #d9a0a0;
-    --status-error-soft: #423033;
+    --interaction-accent: #b5ace5;
+    --interaction-soft: #353047;
+    --status-normal: #a4c9af;
+    --status-normal-soft: #2d4035;
+    --status-attention: #e0ba7d;
+    --status-attention-soft: #473b2b;
+    --status-error: #e3a2aa;
+    --status-error-soft: #493137;
     --metric-cpu: #8fa7c0;
-    --metric-memory: #9ebba9;
+    --metric-memory: #a4c9af;
     --metric-disk: #b6a7c5;
     --metric-gpu: #8eb2b8;
     --metric-rx: #9cb9cf;
-    --metric-tx: #d3b58a;
+    --metric-tx: #e0ba7d;
   }
 }
 :root[data-theme="dark"] {
-  --status-normal: #9ebba9;
-  --status-normal-soft: #2b3b32;
-  --status-attention: #d3b58a;
-  --status-attention-soft: #40372c;
-  --status-error: #d9a0a0;
-  --status-error-soft: #423033;
+  --interaction-accent: #b5ace5;
+  --interaction-soft: #353047;
+  --status-normal: #a4c9af;
+  --status-normal-soft: #2d4035;
+  --status-attention: #e0ba7d;
+  --status-attention-soft: #473b2b;
+  --status-error: #e3a2aa;
+  --status-error-soft: #493137;
   --metric-cpu: #8fa7c0;
-  --metric-memory: #9ebba9;
+  --metric-memory: #a4c9af;
   --metric-disk: #b6a7c5;
   --metric-gpu: #8eb2b8;
   --metric-rx: #9cb9cf;
-  --metric-tx: #d3b58a;
+  --metric-tx: #e0ba7d;
 }
 [data-status-tone="neutral"] { color: var(--status-neutral); }
 [data-status-tone="normal"] { color: var(--status-normal); }
 [data-status-tone="attention"] { color: var(--status-attention); }
 [data-status-tone="error"] { color: var(--status-error); }
+
+/* A connection indicator is distinct from a work-activity badge. */
+.collab-connection-dot { display:inline-block; width:7px; height:7px; flex:none; border-radius:50%; background:var(--status-neutral); }
+.collab-connection-dot[data-connection="online"] { background:var(--status-normal); }
+.collab-connection-dot[data-connection="offline"] { background:transparent; border:1px solid var(--status-neutral); }
+.collab-mail-state[data-status-tone="normal"] { color:var(--status-normal); }
+.collab-mail-state[data-status-tone="attention"], .collab-mail-state[data-status-tone="error"] { padding:2px 6px; border-radius:5px; font-weight:550; }
+.collab-mail-state[data-status-tone="attention"] { background:var(--status-attention-soft); }
+.collab-mail-state[data-status-tone="error"] { background:var(--status-error-soft); }
+[data-collab-status][data-status-tone="attention"] { color:var(--status-attention); background:var(--status-attention-soft); border-radius:5px; padding:2px 6px; font-weight:550; }
+[data-collab-status][data-status-tone="error"] { color:var(--status-error); background:var(--status-error-soft); border-radius:5px; padding:2px 6px; }

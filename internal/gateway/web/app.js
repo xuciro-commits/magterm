@@ -4589,7 +4589,10 @@ function renderCollabBoard() {
     const chip = node("div", undefined, "collab-worker-chip" + (collabSelectedTargets(sel).includes(w.id) ? " selected" : "") + (w.state === "offline" || w.lifecycle === "disconnected" ? " offline" : ""));
     const top = node("div", undefined, "collab-w-top");
     const titleWrap = node("div", undefined, "collab-w-title");
-    titleWrap.append(node("span", undefined, "node-dot collab-worker-dot " + stInfo.dot), node("span", w.display_title || w.id));
+    const connectionDot=node("span",undefined,"collab-connection-dot");
+    connectionDot.dataset.connection=w.connection_state||"unknown";
+    connectionDot.title=({online:"连接在线（不代表正在推理）",offline:"连接离线",unknown:"连接未知"})[connectionDot.dataset.connection]||"连接未知";
+    titleWrap.append(connectionDot,node("span",w.display_title||w.id));
 
     const acts = node("div", undefined, "collab-w-acts");
     const statusBadge = node("span", undefined, "tag " + stInfo.tagCls);
@@ -4725,7 +4728,7 @@ function renderCollabBoard() {
       right.append(copyWake);
     }
     const stMeta = collabMsgStateInfo(m);
-    const pill = node("span", stMeta.text, "tag");
+    const pill = node("span", stMeta.text, "tag collab-mail-state");
     pill.dataset.statusTone = stMeta.tone;
     pill.title = stMeta.tip;
     right.append(pill);

@@ -100,19 +100,19 @@ export function collabSendNotice(state) {
 // waiting and completed work do not compete for the operator's attention.
 export function collabWorkerTone(w) {
   if (w.wake_pending && w.wake_state === "uncertain") return "error";
-  if (w.pending_ack_count || (w.wake_pending && w.wake_state === "manual_notified") || w.lifecycle === "onboarding") return "attention";
-  if (w.executing || w.inflight > 0 || w.state === "running") return "normal";
+  if (w.queued_count || w.pending_ack_count || (w.wake_pending && w.wake_state === "manual_notified") || w.lifecycle === "onboarding") return "attention";
+  if (w.executing || w.active_waiter || w.inflight > 0 || w.state === "running") return "normal";
   return "neutral";
 }
 
 export function collabMsgStateInfo(m) {
-  if (m.state === "replied") return {text:"已回复 ↩",tone:"neutral",tip:m.replied_by_id ? "已由 "+m.replied_by_id+" 引用回复" : "已被引用回复"};
-  if (m.state === "acknowledged") return {text:"已确认",tone:"neutral",tip:["question","task","review"].includes(m.kind)?"已确认收到，尚待业务回复":"接收方显式确认消息 ID"};
-  if (m.state === "delivered") return {text:m.ack_required?"待确认":"已送达",tone:m.ack_required?"attention":"neutral",tip:m.ack_required?"已随响应发出，尚待回执":"网关已发出；不等于模型已读"};
-  if (m.state === "inflight") return {text:"投递中",tone:"neutral",tip:"消息已被领取，正在准备响应"};
+  if (m.state === "replied") return {text:"已回复 ↩",tone:"normal",tip:m.replied_by_id ? "已由 "+m.replied_by_id+" 引用回复" : "已被引用回复"};
+  if (m.state === "acknowledged") return {text:"已确认",tone:"normal",tip:["question","task","review"].includes(m.kind)?"已确认收到，尚待业务回复":"接收方显式确认消息 ID"};
+  if (m.state === "delivered") return {text:m.ack_required?"待确认":"已送达",tone:m.ack_required?"attention":"normal",tip:m.ack_required?"已随响应发出，尚待回执":"网关已发出；不等于模型已读"};
+  if (m.state === "inflight") return {text:"投递中",tone:"normal",tip:"消息已被领取，正在准备响应"};
   if (m.state === "withdrawn") return {text:"已撤回",tone:"neutral",tip:"发送方在领取前撤回消息"};
   if (m.state === "expired") return {text:"已过期",tone:"error",tip:"超时未领取或目标工牌已移除"};
-  return {text:"待领取",tone:"neutral",tip:"消息已存入信箱，等待接收方领取"};
+  return {text:"待领取",tone:"attention",tip:"消息已存入信箱，等待接收方领取"};
 }
 
 // Recipient selection is a presentation concern. Exact worker IDs are used

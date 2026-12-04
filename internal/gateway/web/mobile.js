@@ -508,7 +508,11 @@ function renderCollab(workers, messages) {
     const top = document.createElement("div");
     top.className = "worker-pill-top";
     const left = document.createElement("span");
-    left.textContent = w.display_title || w.id;
+    const dot=document.createElement("span");
+    dot.className="collab-connection-dot";
+    dot.dataset.connection=w.connection_state||"unknown";
+    left.className="collab-mobile-name";
+    left.append(dot,document.createTextNode(w.display_title||w.id));
     const right = document.createElement("span");
     right.style.fontSize = "12px";
     bindCollabBadge(right, w);
@@ -562,6 +566,7 @@ function renderCollab(workers, messages) {
       route.textContent = fromLabel + " → " + toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : "");
       const st = document.createElement("span");
       st.style.flex = "none";
+      st.className="collab-mail-state";
       const state = collabMsgStateInfo(m);
       st.dataset.statusTone = state.tone;
       st.textContent = state.text;

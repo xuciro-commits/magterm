@@ -131,16 +131,20 @@ test("collab badge ages without new gateway events and never labels recent calls
 });
 
 test("status palette uses one shared semantic projection, with neutral history",()=>{
-  for(const state of ["queued","inflight","withdrawn","acknowledged","replied"]){
+  for(const state of ["withdrawn"]){
     assert.equal(collabMsgStateInfo({state}).tone,"neutral");
   }
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true}).tone,"attention");
-  assert.equal(collabMsgStateInfo({state:"delivered",ack_required:false}).tone,"neutral");
+  assert.equal(collabMsgStateInfo({state:"delivered",ack_required:false}).tone,"normal");
+  assert.equal(collabMsgStateInfo({state:"queued"}).tone,"attention");
+  for(const state of ["inflight","acknowledged","replied"])assert.equal(collabMsgStateInfo({state}).tone,"normal");
   assert.equal(collabMsgStateInfo({state:"expired"}).tone,"error");
   assert.equal(collabWorkerTone({lifecycle:"done"}),"neutral");
   assert.equal(collabWorkerTone({lifecycle:"disconnected"}),"neutral");
   assert.equal(collabWorkerTone({lifecycle:"working",executing:true}),"normal");
-  assert.equal(collabWorkerTone({lifecycle:"working",active_waiter:true}),"neutral");
+  assert.equal(collabWorkerTone({lifecycle:"working",active_waiter:true}),"normal");
+  assert.equal(collabWorkerTone({lifecycle:"working",queued_count:1}),"attention");
+  assert.equal(collabWorkerTone({lifecycle:"working",connection_state:"online"}),"neutral");
   assert.equal(collabWorkerTone({lifecycle:"working",pending_ack_count:1}),"attention");
   assert.equal(collabWorkerTone({wake_pending:true,wake_state:"uncertain"}),"error");
   for(const f of ["index.html","mobile.html"]){
