@@ -476,6 +476,9 @@ func (s *Store) ensureCollabTable() error {
 	if err := s.ensureAXObservationTable(); err != nil {
 		return err
 	}
+	if err := s.ensureCollabContinuityTable(); err != nil {
+		return err
+	}
 	return s.loadCollabWorkers()
 }
 
