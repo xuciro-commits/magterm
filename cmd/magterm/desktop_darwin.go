@@ -60,7 +60,6 @@ type desktopHost struct {
 	hiddenTimer                                                            *time.Timer
 }
 
-// The desktop shell only trusts a loopback gateway with its local admin token.
 func desktopBase() string {
 	base, err := parseBase()
 	if err != nil {
@@ -220,7 +219,6 @@ func ensureDesktopDaemon() {
 	if exec.Command("launchctl", "kickstart", domain()+"/"+label).Run() == nil {
 		return
 	}
-	// A directly opened bundle can start its own daemon if no LaunchAgent is installed.
 	exe, e := os.Executable()
 	if e != nil {
 		return
@@ -243,8 +241,6 @@ func ensureDesktopDaemon() {
 	}
 }
 
-// A separate short-lived renderer process is the resource boundary. The tray
-// never loads WebKit, and quitting the renderer releases its XPC processes.
 func desktopLaunch(args []string) error {
 	if len(args) > 1 || (len(args) == 1 && args[0] != "--tray" && args[0] != "--window") {
 		return fmt.Errorf("desktop [--tray|--window]")
@@ -292,7 +288,7 @@ func desktopLaunch(args []string) error {
 	pool := cls("NSAutoreleasePool").Send(sel("new"))
 	defer pool.Send(sel("drain"))
 	h := &desktopHost{app: cls("NSApplication").Send(sel("sharedApplication")), windowOnly: windowOnly}
-	h.app.Send(sel("setActivationPolicy:"), 1) // accessory: no Dock icon
+	h.app.Send(sel("setActivationPolicy:"), 1)
 	dragViewClass, err := objc.RegisterClass("MagtermDragView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
 		{Cmd: sel("acceptsFirstMouse:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool { return true }},
 		{Cmd: sel("mouseDown:"), Fn: func(view objc.ID, _ objc.SEL, event objc.ID) {
@@ -418,7 +414,6 @@ func desktopLaunch(args []string) error {
 	return nil
 }
 
-// Route standard edit actions through AppKit's responder chain to WKWebView.
 func (h *desktopHost) installMainMenu() {
 	main := cls("NSMenu").Send(sel("new"))
 	add := func(menu objc.ID, title, action, key string, modifiers uint64) {
@@ -538,7 +533,7 @@ func (h *desktopHost) refresh() {
 }
 func (h *desktopHost) createPanel() {
 	h.panel = cls("NSPopover").Send(sel("new"))
-	h.panel.Send(sel("setBehavior:"), uint64(1)) // transient
+	h.panel.Send(sel("setBehavior:"), uint64(1))
 	h.panel.Send(sel("setContentSize:"), nativeSize{W: 340, H: 232})
 	vc := cls("NSViewController").Send(sel("new"))
 	view := cls("NSView").Send(sel("alloc")).Send(sel("initWithFrame:"), rect(0, 0, 340, 232))
@@ -574,7 +569,6 @@ func (h *desktopHost) openWindow() {
 		if h.panel != 0 {
 			h.panel.Send(sel("performClose:"), objc.ID(0))
 		}
-		// If already running, activate the existing renderer instead of spawning duplicates.
 		if pid := desktopWindowPID(); pid > 0 {
 			if os.Getenv("MAGTERM_DESKTOP_BACKGROUND") != "1" {
 				app := cls("NSRunningApplication").Send(sel("runningApplicationWithProcessIdentifier:"), int32(pid))
@@ -598,8 +592,6 @@ func (h *desktopHost) openWindow() {
 		h.window.Send(sel("setTitleVisibility:"), uint64(1))
 		h.window.Send(sel("setTitlebarAppearsTransparent:"), true)
 		h.window.Send(sel("setMovableByWindowBackground:"), false)
-		// Keep AppKit's traffic lights and use a full-size content view.
-		// A transparent toolbar gives the standard inset titlebar height.
 		toolbar := cls("NSToolbar").Send(sel("alloc")).Send(sel("initWithIdentifier:"), str("magterm.titlebar"))
 		toolbar.Send(sel("setShowsBaselineSeparator:"), false)
 		h.window.Send(sel("setToolbar:"), toolbar)
@@ -624,7 +616,6 @@ func (h *desktopHost) openWindow() {
 		h.window.Send(sel("setContentView:"), h.container)
 		h.window.Send(sel("center"))
 	}
-	// Reload if opening after a previous daemon outage; existing window otherwise keeps UI state.
 	loaded := h.web.Send(sel("URL")) != 0 && daemonReady()
 	if !loaded {
 		u := cls("NSURL").Send(sel("URLWithString:"), str(localDashboardURL()))
@@ -633,21 +624,17 @@ func (h *desktopHost) openWindow() {
 	}
 	h.app.Send(sel("setActivationPolicy:"), 0)
 	if os.Getenv("MAGTERM_DESKTOP_BACKGROUND") == "1" {
-		// One-shot developer/automation launch: do not front the window.
 		_ = os.Unsetenv("MAGTERM_DESKTOP_BACKGROUND")
 		h.window.Send(sel("orderBack:"), objc.ID(0))
 		return
 	}
 	h.app.Send(sel("activateIgnoringOtherApps:"), true)
 	h.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
-	// Existing WebViews keep their state when reopened. Ask the console to
-	// check releases once on explicit reopen, not on a timer or every focus.
 	if loaded {
 		h.web.Send(sel("evaluateJavaScript:completionHandler:"), str("document.dispatchEvent(new Event('magterm:console-open'))"), objc.ID(0))
 	}
 }
 
-// A locked PID file identifies a live tray or renderer without probing unrelated apps.
 func lockedDesktopPID(lockFile string) int {
 	f, err := os.OpenFile(filepath.Join(engine.DefaultDir(), lockFile), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -718,8 +705,6 @@ func (h *desktopHost) openBrowser() {
 	}()
 }
 
-// The webview reports geometry only. The actual drag starts synchronously from
-// a real AppKit mouse-down; buttons, links and editable content remain WebKit's.
 func (h *desktopHost) setDragRegions(message objc.ID) {
 	pool := cls("NSAutoreleasePool").Send(sel("new"))
 	defer pool.Send(sel("drain"))

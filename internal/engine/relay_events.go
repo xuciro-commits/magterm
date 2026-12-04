@@ -11,9 +11,6 @@ import (
 	"magterm/internal/relay"
 )
 
-// RelayEvents owns one long poll per configured URL per Store, only while
-// at least one console subscribes. Its events invalidate observations;
-// relay metadata itself never confers authorization or proves connectivity.
 type RelayEvents struct {
 	mu       sync.Mutex
 	watchers map[string]*relayWatch

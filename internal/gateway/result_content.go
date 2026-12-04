@@ -14,8 +14,6 @@ import (
 	"magterm/internal/mcp"
 )
 
-// Explicit typed stdout is opt-in. No implicit filesystem reads, data URI
-// inference, or automatic conversion of arbitrary shell output.
 const maxTypedBytes = 4 << 20
 
 type ReplyContent struct {
@@ -99,7 +97,6 @@ func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encod
 			return rep, errors.New("json encoding requires one valid JSON object")
 		}
 		rep.Structured = value
-		// Standard text fallback for clients without structuredContent support.
 		rep.Text += "\n" + string(data)
 	}
 	if len(rep.Contents) > 0 {

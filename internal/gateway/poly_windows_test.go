@@ -46,7 +46,6 @@ func TestWindowsPolyJoinMintAndScriptSyntax(t *testing.T) {
 	if !strings.Contains(unixInstall, "magterm-agent-${OS}-${ARCH}.tar.gz") || !strings.Contains(unixInstall, "/dl/magterm-agent-${OS}-${ARCH}.tar.gz") {
 		t.Fatalf("terminal install_cmd must bind pure magterm-agent tarball: %s", unixInstall)
 	}
-	// Gateway role must continue binding the full magterm controller binary.
 	mintedGw, err := gw.MintRelayJoinWithRole(engine.Admin, "gw-peer", "二级网关", "gateway", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +54,6 @@ func TestWindowsPolyJoinMintAndScriptSyntax(t *testing.T) {
 		t.Fatalf("gateway role must bind full magterm archive: ps1=%s sh=%s", mintedGw["ps1_install_cmd"], mintedGw["install_cmd"])
 	}
 
-	// Verify embedded poly_agent.py compiles cleanly even when fcntl/pty/termios are absent (simulated Windows Python)
 	if py, err := exec.LookPath("python3"); err == nil {
 		out, cErr := exec.Command(py, "-c", "import ast; ast.parse(open('poly_agent.py').read())").CombinedOutput()
 		if cErr != nil {

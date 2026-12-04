@@ -38,7 +38,6 @@ func TestEndpointServiceOwnership(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	// Symlinks are never treated as owned, even when their contents match.
 	target := filepath.Join(dir, "target")
 	if err := os.WriteFile(target, []byte("endpoint agent"), 0600); err != nil {
 		t.Fatal(err)

@@ -15,8 +15,6 @@ import (
 	"magterm/internal/testfixture"
 )
 
-// Exercise the production HTTP dispatch/Effect boundary without executing a
-// shell. A single in-memory fake endpoint survives all path switches.
 func TestExecutionMemoryFaultMatrix(t *testing.T) {
 	for _, fault := range []string{"preconnect", "drop-reply", "truncated-reply", "half-open"} {
 		t.Run(fault, func(t *testing.T) {
@@ -108,8 +106,6 @@ func TestExecutionMemoryFaultMatrix(t *testing.T) {
 			if n != expected || x != expected {
 				t.Fatalf("unexpected automatic replay: deliveries=%d effects=%d", n, x)
 			}
-			// Reconnect with an independent transport, retaining exactly the same
-			// RequestID. Only this explicit retry is allowed to reach the fake endpoint.
 			r.HTTP.Transport = &http.Transport{DialContext: endpoint.DialContext, DisableKeepAlives: true}
 			rep, e := r.Dispatch(context.Background(), "exec", raw)
 			if e != nil || rep.Text != "job-1" {

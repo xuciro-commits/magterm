@@ -20,8 +20,6 @@ import (
 	"time"
 )
 
-// Candidates are hints, not authority. The endpoint's existing pinned TLS
-// identity signs the address list and authenticates every winning connection.
 type Candidates struct {
 	Addresses []string `json:"addresses"`
 	Cert      string   `json:"cert"`
@@ -137,8 +135,6 @@ func verifiedCandidates(node, pin string, c *Candidates) []string {
 	return c.Addresses
 }
 
-// Start a pinned direct listener for its authenticated enrollment lifetime.
-// Closing it also closes outstanding direct streams.
 func directListener(ctx context.Context, node string, self Identity, peer string, serve func(context.Context, net.Conn) error, nearby ...NearbyOptions) (*Candidates, func()) {
 	ln, e := net.Listen("tcp4", "0.0.0.0:0")
 	if e != nil {
@@ -223,8 +219,6 @@ type candidateCache struct {
 	nearby    bool
 }
 
-// Share discovery only, never the authenticated connection or application
-// request. A caller cancelling cannot cancel the other callers' discovery.
 type candidateFlight struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
@@ -278,8 +272,6 @@ func (d *PathDialer) sharedDiscovery(ctx context.Context, key string, source fun
 
 func (d *PathDialer) Last(key string) PathInfo { d.mu.Lock(); defer d.mu.Unlock(); return d.paths[key] }
 
-// Race only authenticated connections. No application request is sent until one
-// path wins, and the loser is always closed. Never retry a dispatched operation.
 func (d *PathDialer) Dial(ctx context.Context, gateway string, key FabricKey, id Identity, node, pin string) (net.Conn, error) {
 	return d.DialWithNearby(ctx, gateway, key, id, node, pin, false)
 }
@@ -349,8 +341,6 @@ func (d *PathDialer) DialWithNearby(ctx context.Context, gateway string, key Fab
 	return d.race(ctx, cacheKey, sources)
 }
 
-// pathSources is deliberately private: tests exercise the production race using
-// in-memory transports and a manually released head-start gate.
 type pathSources struct {
 	discover  func(context.Context) candidateCache
 	nearby    func(context.Context) candidateCache
@@ -494,9 +484,6 @@ func (d *PathDialer) race(ctx context.Context, cacheKey string, sources pathSour
 					d.paths = map[string]PathInfo{}
 				}
 				d.paths[cacheKey] = p
-				// Only a successful authenticated direct dial updates the cache.
-				// Discovery goroutines never write, so late stale hints cannot
-				// overwrite a working address after the race has returned.
 				if r.path == "direct" {
 					if d.hints == nil {
 						d.hints = map[string]candidateCache{}

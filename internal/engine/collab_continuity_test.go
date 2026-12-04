@@ -31,7 +31,6 @@ func TestCollabContinuityOwnerExplicitBindAndCycleGuard(t *testing.T) {
 		Task:       "第二跳分支",
 	})
 
-	// Non-owner and delegated callers must be rejected with EffectNone.
 	if _, err := s.BindCollabContinuity(pChat, CollabContinuityBindSpec{Predecessor: w1.ID, Successor: w2.ID}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("expected ErrDenied for non-owner bind, got %v", err)
 	}
@@ -41,7 +40,6 @@ func TestCollabContinuityOwnerExplicitBindAndCycleGuard(t *testing.T) {
 		t.Fatalf("expected ErrDenied for delegated bind, got %v", err)
 	}
 
-	// Self-bind and missing workers must be rejected.
 	if _, err := s.BindCollabContinuity(Admin, CollabContinuityBindSpec{Predecessor: w1.ID, Successor: w1.ID}); err == nil {
 		t.Fatal("expected self-bind rejection")
 	}
@@ -49,7 +47,6 @@ func TestCollabContinuityOwnerExplicitBindAndCycleGuard(t *testing.T) {
 		t.Fatal("expected missing predecessor rejection")
 	}
 
-	// Valid owner bind w1 -> w2 and w2 -> w3; cycle w3 -> w1 must be rejected!
 	link12, err := s.BindCollabContinuity(Admin, CollabContinuityBindSpec{
 		Predecessor: w1.ID,
 		Successor:   w2.ID,
@@ -68,7 +65,6 @@ func TestCollabContinuityOwnerExplicitBindAndCycleGuard(t *testing.T) {
 		t.Fatal("expected transitive cycle w3 -> w1 to be rejected")
 	}
 
-	// Verify durable persistence across Store reopen.
 	_ = s.Close()
 	s2, err := Open(dir)
 	if err != nil {
@@ -109,8 +105,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Predecessor chatgpt#1 checks in with claims, executes release jobs, sends an outbound reply,
-	// and accumulates unread/unacked obligations before hitting host turn limit.
 	predMeta := map[string]any{"openai/session": "https://chatgpt.com/c/aaaa1111-1111-1111-1111-111111111111"}
 	wPred, err := s.CheckinWorker(pChat, "mux_chat", predMeta, CollabCheckinSpec{
 		Role:        "主干集成与发布",
@@ -145,7 +139,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		}
 	}
 
-	// Predecessor outbound note & delivered owner message (unacked) + delivered peer task (awaiting reply) + stranded queued owner steer.
 	if _, _, err := s.SendCollabMessage(pChat, "", CollabSendSpec{
 		FromWorker: wPred.ID,
 		To:         wGem.ID,
@@ -176,7 +169,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		t.Fatalf("expected 2 claimed messages on predecessor, got %d", len(claimed))
 	}
 	s.FinalizeCollabClaims(claimed, wPred.ID, false)
-	// Stranded owner steer sent AFTER predecessor hit turn cap (stays queued on wPred).
 	strandedSteer, _, err := s.SendCollabMessage(Admin, "desktop", CollabSendSpec{
 		To:   wPred.ID,
 		Kind: "steer",
@@ -186,7 +178,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Branched session chatgpt#2 enters with a new native session URL.
 	succMeta := map[string]any{"openai/session": "https://chatgpt.com/c/bbbb2222-2222-2222-2222-222222222222"}
 	wSucc := s.TouchWorker(pChat, CollabTouchInput{
 		SessionKey: "mux_chat",
@@ -197,7 +188,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		t.Fatal("expected distinct worker badge for branched native session")
 	}
 
-	// 1. Unresolved mux caller without native ID or handle must return unresolved without allocating a worker.
 	unres, err := s.InspectCollabContinuity(pChat, CollabContinuityQuery{
 		Identity: CollabReadOnlyIdentityInput{SessionKey: "mux_chat"},
 	})
@@ -205,7 +195,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		t.Fatalf("expected unresolved unlinked snapshot, got %+v err=%v", unres, err)
 	}
 
-	// 2. Before owner bind: same actor MUST NOT auto-guess predecessor! Explicit predecessor probe must fail closed.
 	unlinked, err := s.InspectCollabContinuity(pChat, CollabContinuityQuery{
 		Identity: CollabReadOnlyIdentityInput{SessionKey: "mux_chat", CallMeta: succMeta},
 	})
@@ -219,7 +208,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		t.Fatalf("expected ErrDenied when probing unlinked predecessor, got %v", err)
 	}
 
-	// 3. Owner explicitly binds wPred -> wSucc.
 	if _, err := s.BindCollabContinuity(Admin, CollabContinuityBindSpec{
 		Predecessor: wPred.ID,
 		Successor:   wSucc.ID,
@@ -257,7 +245,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 		t.Fatalf("expected recent outbound to %s, got %+v", wGem.ID, snap.RecentOutbound)
 	}
 
-	// Zero secret/handle/command leakage & zero mutation of successor claims or predecessor mailbox!
 	rawJSON, _ := json.Marshal(snap)
 	if strings.Contains(string(rawJSON), "release_secret_") {
 		t.Fatal("raw command/stdout leaked in continuity snapshot")
@@ -272,7 +259,6 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 	if len(selfSucc.Claims) != 0 {
 		t.Fatalf("successor claims must not be auto-inherited: %v", selfSucc.Claims)
 	}
-	// When predecessor completes with DoneSummary, continuity reflects DoneSummary and released claims.
 	if _, err := s.CompleteWorkerTask(pChat, wPred.ID, "v1.2.14 已正式发布，待本机守护进程热切"); err != nil {
 		t.Fatal(err)
 	}
@@ -337,8 +323,6 @@ func TestCollabContinuityCrossModelAndDynamicGrantRevocation(t *testing.T) {
 		Cwd:        wsRoot,
 	})
 
-	// Shared-workspace local job (visible to gemini), disallowed-node job (hidden), other-workspace job (hidden),
-	// claude's private RPC job (hidden from gemini!), and persistent PTY session (visible until AllowPTY=false).
 	jLocal, err := s.Start(pClaude, Spec{Workspace: "ws", Command: "echo ok"})
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +377,6 @@ func TestCollabContinuityCrossModelAndDynamicGrantRevocation(t *testing.T) {
 		t.Fatalf("expected open PTY session visible while AllowPTY=true, got %+v", snap.OpenSessions)
 	}
 
-	// Revoke AllowPTY on gemini -> PTY session must vanish immediately.
 	if err := s.EditClientWithGrants(Admin, "gemini", "Gemini", "ws", &ClientGrants{
 		AllowPTY:       false,
 		DisallowCollab: false,
@@ -409,7 +392,6 @@ func TestCollabContinuityCrossModelAndDynamicGrantRevocation(t *testing.T) {
 		t.Fatalf("expected PTY session hidden after AllowPTY=false, got %+v", snapNoPTY.OpenSessions)
 	}
 
-	// DisallowCollab on cross-actor successor -> AI cross-actor continuity read must fail closed with ErrDenied.
 	if err := s.EditClientWithGrants(Admin, "gemini", "Gemini", "ws", &ClientGrants{
 		AllowPTY:       false,
 		DisallowCollab: true,

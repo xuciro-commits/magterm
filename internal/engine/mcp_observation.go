@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// Authenticated metadata only. A completed gateway call is distinct from a
-// completed MCP call, and neither alone proves upstream response delivery.
 type PayloadObservation struct {
 	Count uint64 `json:"count"`
 	At    int64  `json:"at"`
@@ -63,7 +61,6 @@ func (o *MCPObservations) RecordCatalog(actor, method string, failed bool, catal
 	default:
 		return
 	}
-	// Limit inactive historical entries; no command, payload or credential is retained.
 	if len(o.byActor) >= 2048 {
 		for k, x := range o.byActor {
 			if max(x.DiscoveredAt, x.InitializedAt, x.ToolsListedAt, x.LastCallAt, x.LastGatewayCallAt) < now-86400000 {
@@ -105,7 +102,6 @@ func (o *MCPObservations) Reset(actor string) {
 	o.notifyLocked()
 }
 
-// Records prepared result metadata, not evidence of model delivery.
 func (o *MCPObservations) RecordPayload(actor string, kinds []string) {
 	if actor == "" || len(kinds) == 0 {
 		return

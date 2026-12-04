@@ -67,9 +67,6 @@ func isWindowsDaemonLockHeld(dir string) bool {
 	return true
 }
 
-// readDaemonLockPID reads daemon.info first because Windows LockFileEx places a
-// mandatory byte-range lock on byte 0 of daemon.lock, causing os.ReadFile on
-// daemon.lock to fail with ERROR_LOCK_VIOLATION while the daemon is running.
 func readDaemonLockPID(dir string) (int, string) {
 	for _, name := range []string{"daemon.info", "daemon.lock"} {
 		raw, err := os.ReadFile(filepath.Join(dir, "run", name))

@@ -45,8 +45,6 @@ func skillDispatch(ctx context.Context, s *engine.Store, p engine.Principal, v N
 		if e != nil {
 			return ToolReply{}, e
 		}
-		// Standard resources/read gets exact bytes from structured payload.
-		// Text-only fallback gets text when it fits the bounded response.
 		rep := ToolReply{Structured: map[string]any{"file": f}}
 		if f.IsText() && len(f.Data) <= 512<<10 {
 			rep.Text = string(f.Data)
@@ -124,8 +122,6 @@ func dispatchSkillValue(ctx context.Context, d Dispatch, action string, p *Skill
 }
 
 func addSkillsExtension(s *mcp.Server, d Dispatch) {
-	// Both modern and older MCP hosts use the same authenticated dispatch;
-	// no separate filesystem access or secondary credentials are introduced.
 	if e := mcp.AddReceivingCustomMethod(s, "skills/list", func(ctx context.Context, _ *mcp.ServerSession, p *SkillParams) (*SkillListResult, error) {
 		v := &SkillListResult{ResultType: "complete", Cacheable: privateSkillCache, Skills: []engine.SkillEntry{}}
 		if e := dispatchSkillValue(ctx, d, "skills/list", p, v); e != nil {
@@ -166,8 +162,6 @@ func addSkillsExtension(s *mcp.Server, d Dispatch) {
 		}
 		return &mcp.ReadResourceResult{Cacheable: privateSkillCache, Contents: []*mcp.ResourceContents{c}}, nil
 	})
-	// List only assigned skill roots. Supporting files are addressable through
-	// their complete manifest; no URI or metadata for another actor is exposed.
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method != "resources/list" {

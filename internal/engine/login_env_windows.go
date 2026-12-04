@@ -157,7 +157,6 @@ func probeUserLoginEnv() []string {
 	for _, b := range cleanEnv() {
 		k, v, _ := strings.Cut(b, "=")
 		if strings.EqualFold(k, "PATH") {
-			// Ensure essential system & user tool paths are always present
 			parsed["PATH"] = v
 			continue
 		}

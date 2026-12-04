@@ -120,7 +120,6 @@ func TestUpdateManagerLifecycleAndBusyWait(t *testing.T) {
 		t.Fatal("restarted while jobs still busy")
 	}
 
-	// Clear busy jobs; manager should settle and switch automatically.
 	busy.Store(0)
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -257,7 +256,6 @@ func TestUpdateCheckCoalescesAndPreservesInstallState(t *testing.T) {
 	if !mgr.Snapshot().Checking {
 		t.Fatal("missing checking status")
 	}
-	// Hold the first network request until a second caller is waiting.
 	secondCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { v, e := mgr.Check(secondCtx); done <- outcome{v, e} }()

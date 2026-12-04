@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// A grant is scoped to two exact, persistent conversation identities. A round
-// is two peer messages; a resume attempt has a separate counter. No thread ID,
-// execution progress, or restart can mint extra budget.
 type CollabBudget struct {
 	A            string `json:"a"`
 	B            string `json:"b"`
@@ -63,9 +60,6 @@ func (s *Store) SetCollabBudget(p Principal, a, b string, rounds, ttlS int) (Col
 		return CollabBudget{}, WithEffect(errors.New("协作额度需要已确认身份的工牌"), EffectNone)
 	}
 	now := time.Now().UnixMilli()
-	// Every explicit owner renewal creates a new generation. An identical
-	// HTTP retry must not reset a budget: renew is a separate, explicit action.
-	// Setting an existing unchanged limit preserves usage and expiry.
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return CollabBudget{}, e
@@ -95,7 +89,6 @@ func (s *Store) SetCollabBudget(p Principal, a, b string, rounds, ttlS int) (Col
 	return out, nil
 }
 
-// Renewal is compare-and-swap. Replayed requests cannot renew twice.
 func (s *Store) RenewCollabBudget(p Principal, a, b string, generation int64) (CollabBudget, error) {
 	if !p.Admin || p.Delegated {
 		return CollabBudget{}, ErrDenied
@@ -158,7 +151,7 @@ func consumeCollabMessageBudget(tx *sql.Tx, from, to string, now int64) error {
 	budget, e := scanCollabBudget(tx.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil
-	} // preexisting unbudgeted peer messaging remains compatible
+	}
 	if e != nil {
 		return e
 	}
@@ -184,11 +177,6 @@ func (s *Store) collabLifecycleChanged() {
 	s.Collab.mu.Unlock()
 }
 
-// Only trusted gateway integration code can register an adapter. There is no
-// shell command, URL navigation, arbitrary prompt, or adapter selection in a
-// caller's MCP arguments. Verify must be read-only and establish the exact
-// existing session, account, workspace, authorization and availability.
-// Resume must preserve the host's existing permission policy.
 type CollabResumeTarget struct {
 	Worker    string
 	Actor     string
@@ -215,8 +203,6 @@ func (s *Store) RegisterCollabResumeAdapter(kind string, adapter CollabResumeAda
 
 const collabWakeTimeout = 30 * time.Second
 
-// Wake lifecycle states are durable, distinct from mailbox delivery states.
-// A crash after reservation is uncertain, not retryable automatically.
 func (s *Store) maintainCollabWakeLifecycle(now int64) {
 	_, _ = s.DB.Exec(`UPDATE collab_wake_requests SET lifecycle='confirmed',updated_at=? WHERE lifecycle<>'confirmed' AND EXISTS (SELECT 1 FROM collab_messages m WHERE m.id=collab_wake_requests.message_id AND m.state IN ('acknowledged','replied') AND m.delivered_worker=collab_wake_requests.worker_id)`, now)
 	_, _ = s.DB.Exec(`UPDATE collab_wake_requests SET lifecycle='expired',updated_at=? WHERE lifecycle NOT IN ('confirmed','expired') AND EXISTS(SELECT 1 FROM collab_messages m WHERE m.id=collab_wake_requests.message_id AND (m.expires_at<=? OR m.state='expired'))`, now, now)
@@ -246,8 +232,6 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 		r.State = lifecycle
 		return r, nil
 	}
-	// Only the original exact peer pair may spend its grant. Owner-originated
-	// mail and unsupported hosts remain manual, never automatically activated.
 	var from string
 	if e = s.DB.QueryRow("SELECT from_worker FROM collab_messages WHERE id=?", message).Scan(&from); e != nil {
 		return r, e
@@ -283,7 +267,6 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 	if adapter == nil || target.Actor == "" {
 		return r, nil
 	}
-	// Prevent two callers from both verifying/dispatching a single request.
 	attempt, e := Random(12)
 	if e != nil {
 		return r, e
@@ -307,8 +290,6 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 		s.setWakeLifecycle(message, attempt, "verifying", "manual_notified")
 		return r, nil
 	}
-	// Recheck exact binding, original grant generation, live worker and pending
-	// mailbox immediately before reserving the irreversible resume attempt.
 	s.Collab.sendMu.Lock()
 	if !s.actorAllowsCollab(target.Actor) || s.HasDedicatedCollabWaiter(worker) || s.collabDeliveryOpportunity("", worker, "", "") == "inflight_opportunity" {
 		s.Collab.sendMu.Unlock()
@@ -353,7 +334,6 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 		return r, e
 	}
 	s.collabLifecycleChanged()
-	// The payload is a fixed receipt request, not the peer's task body.
 	prompt := "请调用 collab/inbox 查收 " + message + "，确认原会话的待处理消息。"
 	if callCtx.Err() != nil {
 		s.setWakeLifecycle(message, attempt, "dispatching", "uncertain")
@@ -367,7 +347,6 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 	}
 	s.setWakeLifecycle(message, attempt, "dispatching", "wake_dispatched")
 	r.State = "wake_dispatched"
-	// ACK may have raced with the adapter result; never overwrite a confirmed state.
 	s.maintainCollabWakeLifecycle(time.Now().UnixMilli())
 	if e = s.DB.QueryRow("SELECT lifecycle FROM collab_wake_requests WHERE message_id=?", message).Scan(&lifecycle); e == nil {
 		r.State = lifecycle

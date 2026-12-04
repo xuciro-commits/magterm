@@ -111,7 +111,7 @@ func loadOrCreateVAPID(dir string) (*ecdsa.PrivateKey, string, error) {
 		return nil, "", err
 	}
 	dBytes := ecdhPriv.Bytes()
-	pubBytes := ecdhPriv.PublicKey().Bytes() // 65-byte uncompressed 0x04 || X || Y
+	pubBytes := ecdhPriv.PublicKey().Bytes()
 	pubB64 := base64.RawURLEncoding.EncodeToString(pubBytes)
 	saved := vapidKeyFile{
 		PrivateD: base64.RawURLEncoding.EncodeToString(dBytes),
@@ -139,7 +139,6 @@ func loadOrCreateVAPID(dir string) (*ecdsa.PrivateKey, string, error) {
 	return priv, pubB64, nil
 }
 
-// buildVAPIDAuthHeader creates an RFC 8292 ES256 VAPID Authorization header.
 func buildVAPIDAuthHeader(endpoint string, priv *ecdsa.PrivateKey, pubB64 string) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -175,7 +174,6 @@ func decodeBase64Any(s string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(s)
 }
 
-// EncryptRFC8291WebPush encrypts plaintext using RFC 8291 + RFC 8188 (aes128gcm).
 func EncryptRFC8291WebPush(uaPubB64, authSecretB64 string, plaintext []byte) ([]byte, error) {
 	if len(plaintext) > 3500 {
 		return nil, errors.New("web push payload exceeds 3500 bytes")
@@ -209,7 +207,6 @@ func EncryptRFC8291WebPush(uaPubB64, authSecretB64 string, plaintext []byte) ([]
 		return nil, err
 	}
 
-	// RFC 8291 Section 3.3: IKM = HKDF(salt=auth_secret, ikm=ecdh_secret, info="WebPush: info\x00"||ua_pub||as_pub, L=32)
 	prkKey := hmacSHA256(authSecret, sharedSecret)
 	keyInfo := make([]byte, 0, 14+65+65+1)
 	keyInfo = append(keyInfo, []byte("WebPush: info\x00")...)
@@ -218,7 +215,6 @@ func EncryptRFC8291WebPush(uaPubB64, authSecretB64 string, plaintext []byte) ([]
 	keyInfo = append(keyInfo, 0x01)
 	ikm := hmacSHA256(prkKey, keyInfo)
 
-	// RFC 8188 Section 2.2: CEK (16B) & NONCE (12B) from salt + IKM
 	prk := hmacSHA256(salt, ikm)
 	cek := hmacSHA256(prk, []byte("Content-Encoding: aes128gcm\x00\x01"))[:16]
 	nonce := hmacSHA256(prk, []byte("Content-Encoding: nonce\x00\x01"))[:12]
@@ -232,13 +228,11 @@ func EncryptRFC8291WebPush(uaPubB64, authSecretB64 string, plaintext []byte) ([]
 		return nil, err
 	}
 
-	// Single final record terminated with 0x02 delimiter
 	padded := make([]byte, len(plaintext)+1)
 	copy(padded, plaintext)
 	padded[len(plaintext)] = 0x02
 	ciphertext := gcm.Seal(nil, nonce, padded, nil)
 
-	// 86-byte aes128gcm header: salt(16) || rs(4) || idlen(1) || keyid(65)
 	out := make([]byte, 86+len(ciphertext))
 	copy(out[0:16], salt)
 	binary.BigEndian.PutUint32(out[16:20], webPushRecordSize)
@@ -398,9 +392,6 @@ func GetWebPushDeliveryStatus(jobID string) (WebPushDeliveryStatus, bool) {
 	return st, ok
 }
 
-// fitWebPushPayload guarantees json.Marshal(payload) fits strictly within maxBytes
-// (<= 3200 bytes for RFC 8291 single-record aes128gcm) by cleanly trimming UTF-8
-// runes on body/choices rather than failing encryption and dropping the push.
 func fitWebPushPayload(payload map[string]any, maxBytes int) ([]byte, bool, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) <= maxBytes {
@@ -493,8 +484,6 @@ func sendEncryptedPush(ctx context.Context, dir string, sub WebPushSubscription,
 	return resp.StatusCode, truncated, nil
 }
 
-// DispatchHumanAskWebPush encrypts and dispatches a waiting_for_human ask to all
-// subscribed devices, recording delivery status and auditing failures explicitly.
 func DispatchHumanAskWebPush(s *engine.Store, ask engine.HumanAskRecord) (WebPushDeliveryStatus, error) {
 	if s == nil || strings.TrimSpace(s.Dir) == "" {
 		return WebPushDeliveryStatus{}, nil

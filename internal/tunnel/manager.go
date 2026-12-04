@@ -377,8 +377,6 @@ func discoveryStatus(base string) Status {
 	return deriveStatus(status, engine.MCPObservation{})
 }
 
-// Evidence sources intentionally have separate semantics. Official aggregate
-// delivery counters are not per-tool acknowledgements.
 type ConnectionEvidence struct {
 	ChildGeneration     string `json:"child_generation,omitempty"`
 	EvidenceSince       int64  `json:"evidence_since,omitempty"`

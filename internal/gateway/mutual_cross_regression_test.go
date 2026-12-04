@@ -305,7 +305,6 @@ func TestMutualGPT6_7_PolyAgentPreSpawnAndStdinBoundaries(t *testing.T) {
 }
 
 func TestMutualGPT8_9_10_PortPreviewChildReapCookiesAndSSHReopen(t *testing.T) {
-	// 8: Two-hop deleted child reaped
 	leafSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c, e := r.Cookie("csrftoken"); e == nil {
 			_, _ = w.Write([]byte("csrf=" + c.Value))
@@ -338,7 +337,6 @@ func TestMutualGPT8_9_10_PortPreviewChildReapCookiesAndSSHReopen(t *testing.T) {
 		t.Fatalf("Start two-hop preview failed: %v", err)
 	}
 
-	// 9: Client-side document.cookie forwarded cleanly
 	jar, _ := cookiejar.New(nil)
 	pu, _ := url.Parse(p.URL)
 	hc := &http.Client{
@@ -373,7 +371,6 @@ func TestMutualGPT8_9_10_PortPreviewChildReapCookiesAndSSHReopen(t *testing.T) {
 		t.Fatalf("deleted two-hop child preview remained active: %+v", rem)
 	}
 
-	// 10: SSH non-HEAD server + /reopen endpoint
 	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

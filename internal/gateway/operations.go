@@ -8,7 +8,6 @@ import (
 	"magterm/internal/engine"
 )
 
-// Operation inventory: static, named, discoverable paths through five public primitives.
 type operationSpec struct{ key, title, terms, example string }
 
 var catalogHelp = []operationSpec{
@@ -77,8 +76,6 @@ var helpIndex = sync.OnceValue(func() map[string]int {
 	return out
 })
 
-// Static operation documentation is not authorization to execute it. Only
-// show scoped operations for the current authenticated principal.
 func helpVisible(s *engine.Store, p, fresh engine.Principal, key string) bool {
 	switch {
 	case strings.HasPrefix(key, "collab."):
@@ -130,7 +127,6 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 			items = append(items, helpItem(i))
 		}
 	} else {
-		// Resolve workspace authority only once for the whole help directory.
 		collab := helpVisible(s, p, fresh, "collab.self")
 		human := helpVisible(s, p, fresh, "human.ask")
 		for i, h := range catalogHelp {

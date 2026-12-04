@@ -186,7 +186,6 @@ func bootstrapWithRetry(ctx context.Context, plistPath string) error {
 			return nil
 		}
 		lastOut, lastErr = out, err
-		// Already bootstrapped by another concurrent caller.
 		if exec.CommandContext(ctx, "/bin/launchctl", "print", domain()+"/"+label).Run() == nil {
 			return nil
 		}
@@ -208,9 +207,6 @@ func waitLaunchdUnloaded(ctx context.Context, target string) {
 	}
 }
 
-// Disconnect is explicitly opt-in: it revokes all local gateway clients
-// through the same audited API as the console. Never send the admin token
-// to an arbitrary MAGTERM_URL or overwrite conflicting host config.
 func runUninstall(args []string) error {
 	if len(args) == 0 {
 		return uninstall()
@@ -284,9 +280,6 @@ func disconnectLocalIntegrations(ctx context.Context, remote gateway.Remote) err
 	return errors.Join(failed...)
 }
 
-// The service plist is the explicit installation decision. Removing it first
-// prevents a later MCP self-heal from bootstrapping an intentionally removed
-// service. Data and client configuration are deliberately retained.
 func uninstall() error {
 	p, e := servicePath()
 	if e != nil {
@@ -344,8 +337,6 @@ func requireInstalledService(plist string) error {
 	return nil
 }
 
-// ensureLocalDaemon attempts to self-heal a stopped local gateway so MCP
-// bridges recover transparently instead of failing with connection refused.
 func ensureLocalDaemon(ctx context.Context, base string) error {
 	if healthzOK(ctx, base, "") {
 		return nil
@@ -388,8 +379,6 @@ func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string)
 	if strings.HasSuffix(targetPath, ".app") {
 		exe = filepath.Join(targetPath, "Contents", "MacOS", "magterm")
 	}
-	// After SwapAtomic, the path identifies the verified candidate. It
-	// contains the new watchdog and does not require changing its signature.
 	cmd := exec.Command(exe, "_upgrade-watchdog",
 		"--receipt-dir", engine.DefaultDir(),
 		"--parent-pid", strconv.Itoa(os.Getpid()),
@@ -406,9 +395,6 @@ func spawnUpgradeWatchdog(baseURL, targetPath, backupPath, expectVersion string)
 	return nil
 }
 
-// Only re-register the standard installed service, never an arbitrary plist
-// or remote URL. launchd retains executable launch constraints on kickstart;
-// bootout/bootstrap refreshes them through the normal OS registration path.
 func upgradeServiceRebindNeeded(base, target string) bool {
 	if base != defaultURL || target != "/Applications/Magterm.app" {
 		return false
@@ -437,8 +423,6 @@ func waitUpgradeParent(ctx context.Context, pid int) error {
 	}
 }
 
-// Extract only OS status fields, never environment, program arguments,
-// inherited descriptors or arbitrary log text.
 func upgradeServiceEvidence(ctx context.Context) string {
 	c, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -473,8 +457,6 @@ func rebindUpgradeService(ctx context.Context) error {
 	return bootstrapWithRetry(ctx, p)
 }
 
-// Reload the installed service without changing its plist, credentials, grants,
-// or state directory. The new daemon reconciles managed tunnels by revision.
 func reload() error {
 	p, err := servicePath()
 	if err != nil {

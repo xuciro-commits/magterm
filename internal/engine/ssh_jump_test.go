@@ -50,7 +50,6 @@ func TestSSHJumpNodeProxyCommandAndCycleGuard(t *testing.T) {
 		t.Fatalf("expected ProxyCommand reusing router SSH config, got: %s", joined)
 	}
 
-	// Self-jump must be rejected cleanly at validation time.
 	if _, err := s.AddNode(Admin, NodeCreate{
 		Name:      "self-loop",
 		Mode:      "ssh",
@@ -60,7 +59,6 @@ func TestSSHJumpNodeProxyCommandAndCycleGuard(t *testing.T) {
 		t.Fatal("expected self jump_host to fail validation")
 	}
 
-	// Mutual 2-node cycle must terminate cleanly via depth cap without infinite recursion.
 	_, err = s.UpdateNode(Admin, "router", NodeCreate{
 		Label:       "路由器",
 		Mode:        "reliable_ssh",

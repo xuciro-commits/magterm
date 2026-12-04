@@ -42,7 +42,6 @@ func setupAXTestStore(t *testing.T) (*Store, string, Principal, string) {
 func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 	s, _, p, _ := setupAXTestStore(t)
 
-	// Two separate conversation workers under the same actor 'chatgpt'
 	s.CollabConnHeartbeat(p.Name, "conn_a")
 	s.CollabConnHeartbeat(p.Name, "conn_b")
 	w1 := s.TouchWorker(p, CollabTouchInput{
@@ -59,8 +58,6 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 		t.Fatalf("expected distinct workers, got %s", w1.ID)
 	}
 
-	// Simulate post-auth route traces: w1 has 1 denied call, w2 has 1 exec_nonzero call.
-	// Also record sensitive RouteDetail to verify zero payload leakage into AXObservation.
 	t1 := s.Routes.Begin(p.Name, "local", "exec")
 	s.Routes.Request(t1, json.RawMessage(`{"command":"echo SECRET_CMD_PAYLOAD","capability":"collab","operation":"reply"}`))
 	s.Routes.BindAXScope(t1, w1.ID, "conn_a", true, "collab", "reply")
@@ -73,7 +70,6 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 	s.Routes.Outcome(t2, "failed", &exitCode)
 	s.Routes.End(t2, true)
 
-	// Verify public RouteTrace JSON does not expose private workerID or connScope fields.
 	pubSnap, err := json.Marshal(s.Routes.Snapshot())
 	if err != nil {
 		t.Fatal(err)
@@ -82,10 +78,8 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 		t.Fatalf("private AX scope leaked into public RouteTrace snapshot: %s", pubSnap)
 	}
 
-	// Record catalog mismatch observation on MCP bridge
 	s.MCP.RecordCatalog(p.Name, "tools/list", false, "sha256:oldbridgehash")
 
-	// Reject PEM private key with EffectNone
 	_, _, keyErr := s.RecordAXObservation(p, AXSubmitInput{
 		Body: "不小心贴了 -----BEGIN OPENSSH PRIVATE KEY----- 块",
 	})
@@ -93,7 +87,6 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 		t.Fatalf("expected EffectNone rejection on private key, got %v (effect=%s)", keyErr, ErrorEffect(keyErr))
 	}
 
-	// Submit minimal + structured report with secret tokens that must be scrubbed
 	in := AXSubmitInput{
 		RequestID:           "req-ax-001",
 		SessionKey:          "conn_a",
@@ -125,7 +118,6 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 	if obs.GatewayContext.CatalogState != "bridge_mismatch" {
 		t.Fatalf("expected bridge_mismatch, got %s", obs.GatewayContext.CatalogState)
 	}
-	// Trace window must contain ONLY w1's call (not w2's call!) and zero raw payload/error strings
 	if len(obs.SanitizedTraces.Calls) != 1 {
 		t.Fatalf("expected exactly 1 worker-isolated trace for %s, got %+v", w1.ID, obs.SanitizedTraces.Calls)
 	}
@@ -141,13 +133,11 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 		t.Fatalf("unexpected signature_hint: %s", obs.OwnerTriage.SignatureHint)
 	}
 
-	// Idempotent replay returns same AX-F0001 with reused=true and does NOT consume rate-limit quota
 	obs2, reused2, err := s.RecordAXObservation(p, in)
 	if err != nil || !reused2 || obs2.ID != obs.ID {
 		t.Fatalf("expected idempotent reuse of %s, got id=%s reused=%v err=%v", obs.ID, obs2.ID, reused2, err)
 	}
 
-	// Conflicting payload with same request_id fails with ErrRequestConflict & EffectNone
 	inConflict := in
 	inConflict.Body = "完全不同的摩擦内容"
 	_, _, cErr := s.RecordAXObservation(p, inConflict)
@@ -155,7 +145,6 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 		t.Fatalf("expected ErrRequestConflict with EffectNone, got %v (effect=%s)", cErr, ErrorEffect(cErr))
 	}
 
-	// Piggyback namespace is isolated from standalone submit namespace for the same outer request_id
 	inPiggy := in
 	inPiggy.Piggyback = true
 	inPiggy.Body = "顺风捎带的一句话体验反馈"
@@ -168,7 +157,6 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 	s, _, p, wsRoot := setupAXTestStore(t)
 
-	// Worker 1 is created on shared local stdio bridge mux_local1 and confirms its handle
 	s.CollabConnHeartbeat(p.Name, "mux_local1")
 	w1 := s.TouchWorker(p, CollabTouchInput{
 		SessionKey:  "mux_local1",
@@ -176,7 +164,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 		Cwd:         wsRoot,
 		ExplicitCwd: true,
 	})
-	// Confirm handle by calling TouchWorker with ConvHandle
 	w1 = s.TouchWorker(p, CollabTouchInput{
 		SessionKey: "mux_local1",
 		ConvHandle: w1.SelfHandle(),
@@ -184,7 +171,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 	beforeSeq := w1.CallSeq
 	beforeSeen := w1.LastSeenAt
 
-	// Bind a real active exec job, an active persistent PTY session, and a queued + delivered message
 	bgJob, err := s.Start(p, Spec{Workspace: "ws", Command: "sleep 5"})
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +190,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 	defer s.Cancel(Admin, ptySess.ID)
 	s.BindTaskWorker(ptySess.ID, w1.ID, false, wsRoot)
 
-	// Send one message that stays queued, and one task message that gets delivered (awaiting reply)
 	msgDelivered, _, err := s.SendCollabMessage(Admin, "admin", CollabSendSpec{
 		To:   w1.ID,
 		Kind: "task",
@@ -225,8 +210,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Counterexample P0-1: Another conversation sharing mux_local1 WITHOUT handle or native session
-	// MUST resolve to "unresolved" and MUST NOT see w1's handle, jobs, sessions, or traces!
 	unresSnap, err := s.InspectSelfContext(p, CollabReadOnlyIdentityInput{
 		SessionKey: "mux_local1",
 	})
@@ -237,7 +220,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 		t.Fatalf("mux_ shared bridge leaked worker state without handle: %+v", unresSnap)
 	}
 
-	// Unresolved AX submission on mux_local1 records actor only and 0 traces
 	trID := s.Routes.Begin(p.Name, "local", "exec")
 	s.Routes.BindAXScope(trID, w1.ID, "mux_local1", true, "collab", "board")
 	s.Routes.End(trID, false)
@@ -253,7 +235,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 		t.Fatalf("expected unresolved identity and 0 traces on mux_ without handle, got ctx=%+v traces=%+v", unresObs.GatewayContext, unresObs.SanitizedTraces)
 	}
 
-	// Spoofing ExplicitWorker without matching proof MUST return ErrDenied + EffectNone
 	if _, spoofErr := s.InspectSelfContext(p, CollabReadOnlyIdentityInput{
 		SessionKey:     "mux_local1",
 		ExplicitWorker: w1.ID,
@@ -261,7 +242,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 		t.Fatalf("expected ErrDenied with EffectNone on spoofed ExplicitWorker, got %v", spoofErr)
 	}
 
-	// Now inspect with valid handle: pure read-only continuity snapshot
 	snap, err := s.InspectSelfContext(p, CollabReadOnlyIdentityInput{
 		SessionKey: "mux_local1",
 		ConvHandle: w1.SelfHandle(),
@@ -294,7 +274,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 		t.Fatalf("unexpected mail counts: unread=%d awaiting=%+v", snap.UnreadCount, snap.AwaitingReplies)
 	}
 
-	// Verify ZERO side effects: CallSeq & LastSeenAt unchanged, and queued message is STILL queued!
 	recheck, err := s.ResolveCollabIdentityReadOnly(p, CollabReadOnlyIdentityInput{ConvHandle: w1.SelfHandle()})
 	if err != nil || recheck.Worker.CallSeq != beforeSeq || recheck.Worker.LastSeenAt != beforeSeen {
 		t.Fatalf("InspectSelfContext mutated worker state: before=(%d,%d) after=(%d,%d)", beforeSeq, beforeSeen, recheck.Worker.CallSeq, recheck.Worker.LastSeenAt)
@@ -304,7 +283,6 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 		t.Fatalf("expected queued message %s untouched, got state=%s err=%v", msgQueued.ID, msgState, err)
 	}
 
-	// Counterexample P0-3: Revoking AllowPTY immediately hides the PTY session from InspectSelfContext
 	if err := s.EditClientWithGrants(Admin, p.Name, "chatgpt", "ws", &ClientGrants{
 		AllowPTY:     false,
 		AllowedNodes: []string{"local"},
@@ -344,7 +322,6 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		Task:       "压测限流",
 	})
 
-	// Worker limit: max 3 per 60s
 	for i := 0; i < AXWorkerPerMinuteLimit; i++ {
 		if _, _, err := s.RecordAXObservation(p, AXSubmitInput{
 			SessionKey: "conn_g1",
@@ -362,7 +339,6 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		t.Fatalf("expected ErrAXRateLimited with EffectNone, got %v (effect=%s)", err, ErrorEffect(err))
 	}
 
-	// Reopen Store on same directory: SQLite rolling window persists across daemon restart!
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +358,6 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		t.Fatalf("expected SQLite rolling rate limit to survive restart, got %v", err)
 	}
 
-	// Client cannot read or triage AX observations (Admin-only)
 	if _, err := s.ListAXObservations(p, AXQueryFilter{}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("expected ErrDenied for non-admin ListAXObservations, got %v", err)
 	}
@@ -390,7 +365,6 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		t.Fatalf("expected ErrDenied for non-admin UpdateAXObservationTriage, got %v", err)
 	}
 
-	// Admin triage & Markdown export
 	stAccepted := "accepted"
 	ck := "reply-discoverability"
 	loop := "loop2_simplify"
@@ -412,8 +386,6 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		t.Fatalf("unexpected Markdown export: %s err=%v", md, err)
 	}
 
-	// Hard cap 2,000 protection & eviction test:
-	// Fill up to 2,000 rows using 2 expired dismissed rows + 1,995 accepted rows (plus existing 3 rows = 2,000).
 	oldTs := time.Now().Add(-40 * 24 * time.Hour).UnixMilli()
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -438,8 +410,6 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Concurrent Admin submissions under -race: 2 succeed by evicting the 2 old dismissed rows,
-	// and once all 2,000 rows are non-evictable, remaining calls fail cleanly with ErrCapacity!
 	var wg sync.WaitGroup
 	errs := make([]error, 6)
 	for i := 0; i < 6; i++ {
@@ -468,7 +438,6 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		t.Fatalf("expected 2 successes (evicting 2 old dismissed) and 4 ErrCapacity, got ok=%d cap=%d", okCount, capCount)
 	}
 
-	// Fail-closed SQL check: closing DB makes InspectSelfContext return error, never empty success
 	_ = context.Background()
 	_ = s.DB.Close()
 	if _, closedErr := s.InspectSelfContext(p, CollabReadOnlyIdentityInput{ConvHandle: w.SelfHandle()}); closedErr == nil {
@@ -489,9 +458,6 @@ func TestAXContextTimeoutAndStrictTraceAllowlists(t *testing.T) {
 		ConvHandle: w.SelfHandle(),
 	})
 
-	// Register one real MCP server ("github") and bind two traces:
-	// 1) valid mcp-github + known operation "mcp/tools"
-	// 2) unregistered mcp-secretToken123 + arbitrary token-like operation "mt_cli_leak999"
 	if _, err := s.AddMCPServer(Admin, MCPServer{Name: "github", Command: "echo"}); err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +487,6 @@ func TestAXContextTimeoutAndStrictTraceAllowlists(t *testing.T) {
 		t.Fatalf("expected unverified capability/operation mapped to unknown/other, got %+v", obs.SanitizedTraces.Calls[1])
 	}
 
-	// Hold axSem to simulate lock contention; a 15ms piggyback context MUST return immediately with EffectNone.
 	unlock, err := s.lockAX(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -544,9 +509,6 @@ func TestAXContextTimeoutAndStrictTraceAllowlists(t *testing.T) {
 	}
 	unlock()
 
-	// Occupy the single SQLite pool connection BEFORE RecordAXObservationContext runs
-	// (testing CurrentPrincipalContext / validObservedNodeContext / validObservedCapabilityContext
-	// pre-tx pool contention!). Must fail closed within ctx budget with EffectNone!
 	heldConn, err := s.DB.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -615,9 +577,6 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	}
 	wIso := s.TouchWorker(pIso, CollabTouchInput{SessionKey: "conn_iso", Cwd: wsRoot, ExplicitCwd: true, Task: "隔离会话"})
 
-	// 1. Owner 'steer' message: NOT cleared by implicit AutoAckPriorDelivered;
-	//    surfaces in BOTH HUD (OwnerUnacked) and Self (OwnerUnacked + Preview);
-	//    cleared cleanly by explicit collab/ack with 0 AwaitingReply!
 	steerMsg, _, err := s.SendCollabMessage(Admin, "owner", CollabSendSpec{
 		To:   wGem.ID,
 		Kind: "steer",
@@ -629,7 +588,6 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	claimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
 	s.FinalizeCollabClaims(claimed, wGem.ID, false)
 
-	// Simulate next ordinary tool call advancing causal sequence -> AutoAckPriorDelivered MUST NOT clear owner steer!
 	nextStartSeq := s.NextCollabCausalSeq()
 	wGem = s.TouchWorker(pGem, CollabTouchInput{SessionKey: "conn_g1", ConvHandle: wGem.SelfHandle(), Tool: "exec"})
 	if cleared := s.AutoAckPriorDelivered(wGem, nextStartSeq); cleared != 0 {
@@ -652,8 +610,6 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 		t.Fatalf("expected Self.OwnerUnacked with preview, got %+v", self1.OwnerUnacked)
 	}
 
-	// The owner instruction has been causally observed, but no explicit ACK
-	// was sent: timeout must not flood the same text back into the inbox.
 	s.RequeueExpiredInflightAt(time.Now().Add(CollabInflightTimeout + time.Second).UnixMilli())
 	var state string
 	var ackRequired int
@@ -661,7 +617,6 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 		t.Fatalf("observed owner instruction requeued or falsely ACKed: %s %d %v", state, ackRequired, err)
 	}
 
-	// Explicit collab/ack confirms receipt of owner steer -> clears OwnerUnacked completely!
 	if _, err := s.AcknowledgeCollabMessages(wGem, []string{steerMsg.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -669,8 +624,6 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 		t.Fatalf("expected empty HUD after explicit ack of owner steer, got %+v (%s)", hudAfterAck, hudAfterAck.Format())
 	}
 
-	// 2. Owner 'task' message: explicit collab/ack clears OwnerUnacked (receipt),
-	//    while preserving AwaitingReply=1 until business collab/reply!
 	taskMsg, _, err := s.SendCollabMessage(Admin, "owner", CollabSendSpec{
 		To:   wGem.ID,
 		Kind: "task",
@@ -709,9 +662,6 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 		t.Fatalf("expected empty HUD after business reply, got %+v", hudTaskReplied)
 	}
 
-	// 3. Broadcast to="*" live-room fan-out: both wChat and wGem receive independent copies
-	//    (first reader never steals from peer!), while done & DisallowCollab workers get 0 copies,
-	//    and request_id replay is strictly idempotent!
 	bSpec := CollabSendSpec{
 		RequestID: "bcast-req-01",
 		To:        "*",
@@ -740,7 +690,6 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	if len(dClaimed) != 0 {
 		t.Fatalf("done worker should not receive room broadcast, got %+v", dClaimed)
 	}
-	// Note: owner direct messages bypass DisallowCollab, whereas peer broadcast must NOT reach DisallowCollab!
 	_ = iClaimed
 	if _, _, err := s.SendCollabMessage(pChat, "", CollabSendSpec{
 		FromWorker: wChat.ID,

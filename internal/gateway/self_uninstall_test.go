@@ -34,7 +34,6 @@ func TestDeleteNodeTriggersRemoteSelfUninstallAndProtectsIndependentController(t
 	defer ctrlSrv.Close()
 	ctrlGW := Server{Store: ctrlStore, AdminToken: adminTok}
 
-	// Case 1: Pure controlled endpoint -> DELETE /api/v1/nodes/{name} triggers remote_uninstall="started" & removes joined_relay.json
 	minted1, err := ctrlGW.MintRelayJoin(engine.Admin, "win-terminal", "深圳 Windows 本", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +88,6 @@ func TestDeleteNodeTriggersRemoteSelfUninstallAndProtectsIndependentController(t
 		t.Fatalf("expected joined_relay.json removed on pure terminal, err=%v", err)
 	}
 
-	// Case 2: Independent multi-head server with its own workspace -> unbind_only, never wipes local data
 	minted2, err := ctrlGW.MintRelayJoinWithRole(engine.Admin, "peer-server", "多头服务器", "gateway", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +152,6 @@ func TestDeleteNodeTriggersRemoteSelfUninstallAndProtectsIndependentController(t
 		t.Fatal("independent server workspace 'projects' must remain intact")
 	}
 
-	// Case 3: Offline terminal deleted while asleep -> queued_on_relay -> wakes up and immediately exits RunJoinedRelayAgentWithMode
 	minted3, err := ctrlGW.MintRelayJoin(engine.Admin, "sleeping-laptop", "合盖笔记本", "", "")
 	if err != nil {
 		t.Fatal(err)

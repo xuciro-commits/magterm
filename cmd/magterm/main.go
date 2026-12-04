@@ -31,8 +31,6 @@ import (
 const defaultAddr = "127.0.0.1:18780"
 const defaultURL = "http://" + defaultAddr
 
-// An explicitly requested background join starts the existing service binary
-// in a separate session. No invitation secret appears in its process arguments.
 func startJoinedDaemonMode(ctx context.Context, mode string) error {
 	if mode != "agent" {
 		mode = "serve"
@@ -810,8 +808,6 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		CurrentVersion: engine.Version,
 		WorkDir:        store.Dir,
 	}, targetPath, isAppBundle, socketActivated, func(backupPath, targetVersion string) error {
-		// Spawn an independent watchdog before draining so if the new binary
-		// fails to come up healthy, the backup is rolled back automatically.
 		if backupPath != "" {
 			if e := spawnUpgradeWatchdog(baseURL, targetPath, backupPath, targetVersion); e != nil {
 				return e
@@ -946,8 +942,6 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	// The helper is also invoked by an older installed daemon. The canonical
-	// launch agent is recognized only from the exact local installation.
 	rebind := upgradeServiceRebindNeeded(*base, *target)
 	if rebind && *receiptDir == "" {
 		*receiptDir = engine.DefaultDir()
@@ -967,7 +961,6 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 	}
 	rebindErr := error(nil)
 	if rebind {
-		// Capture the prior launch constraint before replacing its registration.
 		r.Evidence = upgradeServiceEvidence(ctx)
 		if r.From == "" && *backup != "" {
 			old := filepath.Join(*backup, "Contents", "MacOS", "magterm")
@@ -978,8 +971,6 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 			cancel()
 		}
 		record("service_registration", "pending", "")
-		// Wait for the previous daemon to drain when its PID is known. The
-		// helper is detached and never changes the installed plist.
 		rebindErr = waitUpgradeParent(ctx, *parentPID)
 		if rebindErr == nil && !healthzOK(ctx, *base, *expect) {
 			rebindErr = rebindUpgradeService(ctx)
@@ -999,8 +990,6 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 	for {
 		if healthzOK(ctx, *base, *expect) {
 			record("health_check", "succeeded", "")
-			// Keep the previous installed version for manual rollback. The next
-			// swap replaces this single sibling; the cache pruner never touches it.
 			return nil
 		}
 		select {
@@ -1033,7 +1022,6 @@ func runUpgradeWatchdogWithTimeout(args []string, timeout time.Duration) error {
 					return e
 				}
 			}
-			// Never call the production service manager for arbitrary test URLs.
 			if *base == defaultURL {
 				_ = ensureLocalDaemon(hctx, *base)
 			}

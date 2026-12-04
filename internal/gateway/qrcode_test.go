@@ -82,9 +82,6 @@ for r in (req.results ?? []) {
 }`
 			swiftFile := filepath.Join(t.TempDir(), "decode.swift")
 			_ = os.WriteFile(swiftFile, []byte(swiftSrc), 0600)
-			// Vision may emit hardware fallback diagnostics on stderr inside a VM.
-			// Only stdout carries decoded payloads; keep exact equality and
-			// retain stderr for diagnosing decoder failures.
 			cmd := exec.Command("swift", swiftFile, pngPath)
 			var diagnostics bytes.Buffer
 			cmd.Stderr = &diagnostics

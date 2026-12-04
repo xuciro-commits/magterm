@@ -54,7 +54,6 @@ func TestC01_ThreeTierWorkerIdentityAndRelaySessionSplit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Spin up real #pk_ HTTPS Public Relay + Gateway + MCPIngressManager
 	tlsDir := filepath.Join(t.TempDir(), "relay-tls")
 	mTLS, err := relay.OpenManagedTLS(tlsDir)
 	if err != nil {
@@ -141,7 +140,6 @@ func TestC01_ThreeTierWorkerIdentityAndRelaySessionSplit(t *testing.T) {
 		return resp.Header.Get("Mcp-Session-Id"), string(raw)
 	}
 
-	// Tier 2a: Two concurrent ChatGPT tabs initialize over the same Public Relay URL and get distinct Mcp-Session-Id
 	sidTab1, _ := postRelayMCP("", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"chatgpt-tab1","version":"1.0"}}}`)
 	sidTab2, _ := postRelayMCP("", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"chatgpt-tab2","version":"1.0"}}}`)
 	if !strings.HasPrefix(sidTab1, "mcs_") || !strings.HasPrefix(sidTab2, "mcs_") || sidTab1 == sidTab2 {
@@ -151,7 +149,6 @@ func TestC01_ThreeTierWorkerIdentityAndRelaySessionSplit(t *testing.T) {
 	_, _ = postRelayMCP(sidTab1, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec","arguments":{"command":"printf TAB1"}}}`)
 	_, _ = postRelayMCP(sidTab2, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec","arguments":{"command":"printf TAB2"}}}`)
 
-	// Tier 2b: Two local stdio processes under claude-code get distinct X-Magterm-Worker-Session IDs
 	claudeP := engine.Principal{Name: "claude-code", Workspace: "main", Grants: engine.DefaultClientGrants()}
 	disp := Local(st, claudeP)
 	if _, err := disp(engine.WithCollabSession(ctx, "stdio_proc_a"), "exec", json.RawMessage(`{"command":"printf CLAUDE_A"}`)); err != nil {
@@ -175,7 +172,6 @@ func TestC01_ThreeTierWorkerIdentityAndRelaySessionSplit(t *testing.T) {
 		}
 	}
 
-	// Targeted owner mail to chatgpt#2 must ONLY be delivered to Tab 2, never leaked to Tab 1!
 	if _, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{
 		To:   "chatgpt#2",
 		Body: "只发给第二个会话窗口的口信",
@@ -191,7 +187,6 @@ func TestC01_ThreeTierWorkerIdentityAndRelaySessionSplit(t *testing.T) {
 		t.Fatalf("expected chatgpt#2 to receive targeted mail, got: %s", outTab2)
 	}
 
-	// Tier 3: Session handle inheritance when subsequent call omits transport session header
 	sessRep, err := disp(engine.WithCollabSession(ctx, "stdio_proc_b"), "session", json.RawMessage(`{"action":"open"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +199,7 @@ func TestC01_ThreeTierWorkerIdentityAndRelaySessionSplit(t *testing.T) {
 		t.Fatal(err)
 	}
 	ioRaw, _ := json.Marshal(map[string]any{"id": sessID, "stdin": "printf HI\n", "wait_ms": 150})
-	ioRep, err := disp(ctx, "io", ioRaw) // no WithCollabSession -> inherits claude-code#2 via sessID!
+	ioRep, err := disp(ctx, "io", ioRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +231,6 @@ func TestC02_ClientCollabGrantIsolationAndOwnerOverride(t *testing.T) {
 	}
 	chatP := engine.Principal{Name: "chatgpt", Workspace: "main", Grants: engine.DefaultClientGrants()}
 
-	// 1. Isolated client cannot call collab/board, collab/checkin, or collab/send
 	for _, op := range []string{"board", "checkin", "send"} {
 		_, err := Local(st, isoP)(engine.WithCollabSession(ctx, "s_gem"), "exec", json.RawMessage(`{"capability":"collab","operation":"`+op+`","arguments":{"to":"chatgpt","body":"hi"}}`))
 		if err == nil {
@@ -244,7 +238,6 @@ func TestC02_ClientCollabGrantIsolationAndOwnerOverride(t *testing.T) {
 		}
 	}
 
-	// 2. Peer client cannot send direct message to isolated client, nor leak broadcast '*' to it
 	if _, err := Local(st, chatP)(engine.WithCollabSession(ctx, "s_chat"), "exec", json.RawMessage(`{"capability":"collab","operation":"send","arguments":{"to":"gemini","body":"peer direct"}}`)); err == nil {
 		t.Fatalf("expected peer send to DisallowCollab target to fail")
 	}
@@ -259,7 +252,6 @@ func TestC02_ClientCollabGrantIsolationAndOwnerOverride(t *testing.T) {
 		t.Fatalf("peer broadcast leaked to DisallowCollab client: %s", repPeer.Text)
 	}
 
-	// 3. Owner message STILL delivers unconditionally to DisallowCollab client!
 	if _, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{
 		To:   "gemini",
 		Body: "主人最高指令不受跨AI开关限制",
@@ -284,7 +276,6 @@ func TestC03_LiveWorkerBadgesCheckinAliasAndIdleFold(t *testing.T) {
 	codexP := engine.Principal{Name: "codex", Workspace: "main", Grants: engine.DefaultClientGrants()}
 	disp := Local(st, codexP)
 
-	// Auto-synthesized badge from plain exec: codex#1 · proj
 	if _, err := disp(engine.WithCollabSession(ctx, "s_c1"), "exec", json.RawMessage(`{"command":"go test ./..."}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +287,6 @@ func TestC03_LiveWorkerBadgesCheckinAliasAndIdleFold(t *testing.T) {
 		t.Fatalf("unexpected auto badge: %+v", b1.Workers[0])
 	}
 
-	// Self-declared role & claims via collab.checkin
 	if _, err := disp(engine.WithCollabSession(ctx, "s_c1"), "exec", json.RawMessage(`{"capability":"collab","operation":"checkin","arguments":{"role":"后端开发","summary":"重构网关信箱","claims":["internal/gateway/collab.go"]}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +295,6 @@ func TestC03_LiveWorkerBadgesCheckinAliasAndIdleFold(t *testing.T) {
 		t.Fatalf("unexpected checkin badge: %+v", b2.Workers[0])
 	}
 
-	// Owner alias overrides role in DisplayTitle
 	if _, err := st.SetWorkerOwnerAlias("codex#1", "主刀架构"); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +303,6 @@ func TestC03_LiveWorkerBadgesCheckinAliasAndIdleFold(t *testing.T) {
 		t.Fatalf("expected owner alias in DisplayTitle, got %q", b3.Workers[0].DisplayTitle)
 	}
 
-	// Simulate >15m silence -> folded out when include_idle=false, visible when include_idle=true
 	st.BackdateWorkerSeenForTest("codex#1", 16*time.Minute)
 	bFolded, _ := st.CollabBoard(engine.Admin, false, 0)
 	if len(bFolded.Workers) != 0 {
@@ -344,7 +332,6 @@ func TestC04_CollisionRadarSingleShotAndCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First command by claude-code in same workspace triggers [magterm.radar] once
 	r1, err := Local(st, claudeP)(engine.WithCollabSession(ctx, "s2"), "exec", json.RawMessage(`{"command":"pwd"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +340,6 @@ func TestC04_CollisionRadarSingleShotAndCooldown(t *testing.T) {
 		t.Fatalf("expected collision radar on first shared-cwd command, got: %s", r1.Text)
 	}
 
-	// Immediate second command in same cwd must NOT spam [magterm.radar] again
 	r2, err := Local(st, claudeP)(engine.WithCollabSession(ctx, "s2"), "exec", json.RawMessage(`{"command":"pwd"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -380,7 +366,6 @@ func TestC05_PersistentMailboxImmediateCommitAndAbortRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Simulate aborted RPC mid-flight: ClaimPiggybackEnvelope + RollbackInflightMessages on canceled ctx
 	w := st.TouchWorker(chatP, engine.CollabTouchInput{SessionKey: "s_ack", Node: "local", Tool: "exec"})
 	claimed, _ := st.ClaimPiggybackEnvelope(chatP, w, false)
 	if len(claimed) != 1 || claimed[0].ID != msg.ID {
@@ -394,7 +379,6 @@ func TestC05_PersistentMailboxImmediateCommitAndAbortRollback(t *testing.T) {
 		t.Fatalf("expected canceled RPC to rollback inflight -> queued immediately, got %s", boardRequeued.Messages[0].State)
 	}
 
-	// 2. Normal completed RPC commits queued -> delivered immediately on the SAME call (no stuck 待领取!)
 	rep1, err := disp(engine.WithCollabSession(ctx, "s_ack"), "exec", json.RawMessage(`{"command":"printf STEP1"}`))
 	if err != nil || !strings.Contains(rep1.Text, "两阶段投递防丢信测试") {
 		t.Fatalf("Call 1 did not piggyback mail: err=%v text=%s", err, rep1.Text)
@@ -404,7 +388,6 @@ func TestC05_PersistentMailboxImmediateCommitAndAbortRollback(t *testing.T) {
 		t.Fatalf("expected completed RPC to mark message 'delivered' immediately, got %+v", boardDone.Messages[0])
 	}
 
-	// 3. Subsequent call never repeats an already delivered message
 	rep2, err := disp(engine.WithCollabSession(ctx, "s_ack"), "exec", json.RawMessage(`{"command":"printf STEP2"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +409,6 @@ func TestC06_ZeroPollutionEnvelopeCursorAndBinarySafety(t *testing.T) {
 	gemP := engine.Principal{Name: "gemini", Workspace: "main", Grants: engine.DefaultClientGrants()}
 	chatDisp := Local(st, chatP)
 
-	// Emit deterministic 11 bytes: "ALPHA\nBETA\n" via non-PTY exec
 	execRep, err := chatDisp(engine.WithCollabSession(ctx, "s_zero"), "exec", json.RawMessage(`{"command":"printf 'ALPHA\\nBETA\\n'"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -436,7 +418,6 @@ func TestC06_ZeroPollutionEnvelopeCursorAndBinarySafety(t *testing.T) {
 		t.Fatalf("missing job= in %q", execRep.Text)
 	}
 
-	// Queue both a peer message and an owner message (owner must sort first!)
 	if _, _, err := st.SendCollabMessage(gemP, "", engine.CollabSendSpec{
 		FromWorker: "gemini#1",
 		To:         "chatgpt#1",
@@ -452,7 +433,6 @@ func TestC06_ZeroPollutionEnvelopeCursorAndBinarySafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Binary / base64 call MUST NOT consume or pollute output!
 	b64Rep, err := chatDisp(engine.WithCollabSession(ctx, "s_zero"), "io", json.RawMessage(`{"id":"`+jobID+`","cursor":0,"encoding":"base64","wait_ms":50}`))
 	if err != nil {
 		t.Fatal(err)
@@ -471,8 +451,6 @@ func TestC06_ZeroPollutionEnvelopeCursorAndBinarySafety(t *testing.T) {
 		t.Fatalf("expected non-zero next_cursor on base64 read, got %q", b64Next)
 	}
 
-	// 2. UTF-8 text io(cursor=0) prepends [magterm.mail] (owner before peer) ABOVE status header,
-	// while underlying job stream and next_cursor remain byte-exact with zero offset shift!
 	txtRep, err := chatDisp(engine.WithCollabSession(ctx, "s_zero"), "io", json.RawMessage(`{"id":"`+jobID+`","cursor":0,"wait_ms":50}`))
 	if err != nil {
 		t.Fatal(err)
@@ -502,7 +480,6 @@ func TestC07_Sub100msEarlyWakeupWithoutKillingProcess(t *testing.T) {
 	chatP := engine.Principal{Name: "chatgpt", Workspace: "main", Grants: engine.DefaultClientGrants()}
 	disp := Local(st, chatP)
 
-	// Touch worker once so chatgpt#1 exists
 	_, _ = disp(engine.WithCollabSession(ctx, "s_wake"), "exec", json.RawMessage(`{"command":"true"}`))
 
 	type callRes struct {
@@ -517,8 +494,6 @@ func TestC07_Sub100msEarlyWakeupWithoutKillingProcess(t *testing.T) {
 		resCh <- callRes{rep: rep, err: cErr, elapsed: time.Since(t0)}
 	}()
 
-	// Synchronize on the actual waiter rather than assuming process startup
-	// and SQLite work always finish within 120ms on a busy host.
 	deadline := time.Now().Add(3 * time.Second)
 	for !st.HasOrdinaryCollabWaiter("chatgpt#1") {
 		if time.Now().After(deadline) {
@@ -550,7 +525,6 @@ func TestC07_Sub100msEarlyWakeupWithoutKillingProcess(t *testing.T) {
 		t.Fatalf("expected woken exec to carry mail + state=running, got:\n%s", res.rep.Text)
 	}
 
-	// Verify background process was NOT interrupted and finishes cleanly with STILL_ALIVE_OK!
 	jobID := extractHeaderToken(res.rep.Text, "job=")
 	ioRep, err := disp(engine.WithCollabSession(ctx, "s_wake"), "io", json.RawMessage(`{"id":"`+jobID+`","cursor":0,"wait_ms":2500}`))
 	if err != nil {
@@ -572,14 +546,12 @@ func TestC08_CollabCapabilityFiveOpsAndCatalogStability(t *testing.T) {
 	masterP := engine.Principal{Name: "master", Workspace: "main", Grants: engine.DefaultClientGrants()}
 	workerP := engine.Principal{Name: "worker", Workspace: "main", Grants: engine.DefaultClientGrants()}
 
-	// Strictly 5 top-level MCP primitives preserved
 	mcpSrv := StoreMCP(st, masterP, Local(st, masterP))
 	tools := mcpSrv.Tools()
 	if len(tools) != 5 {
 		t.Fatalf("expected strictly 5 top-level MCP primitives, got %d", len(tools))
 	}
 
-	// Worker enters standby via exec(capability="collab", operation="wait")
 	waitDone := make(chan ToolReply, 1)
 	go func() {
 		rep, _ := Local(st, workerP)(engine.WithCollabSession(ctx, "s_w1"), "exec", json.RawMessage(`{"capability":"collab","operation":"wait","yield_ms":5000}`))
@@ -587,7 +559,6 @@ func TestC08_CollabCapabilityFiveOpsAndCatalogStability(t *testing.T) {
 	}()
 	time.Sleep(80 * time.Millisecond)
 
-	// Master inspects board -> sees worker#1 in 'listening' state, then dispatches task
 	boardRep, err := Local(st, masterP)(engine.WithCollabSession(ctx, "s_m1"), "exec", json.RawMessage(`{"capability":"collab","operation":"board"}`))
 	if err != nil || !strings.Contains(boardRep.Text, "worker=worker#1") || !strings.Contains(boardRep.Text, "state=listening") {
 		t.Fatalf("expected master board to show worker#1 state=listening, got err=%v text=%s", err, boardRep.Text)
@@ -607,7 +578,6 @@ func TestC08_CollabCapabilityFiveOpsAndCatalogStability(t *testing.T) {
 		t.Fatalf("unexpected collab.wait wakeup reply: %s", wRep.Text)
 	}
 
-	// Timeout lifecycle: when wait window expires, unreg() runs before reply and returns state=timeout (not listening)
 	tRep, err := Local(st, workerP)(engine.WithCollabSession(ctx, "s_w1"), "exec", json.RawMessage(`{"capability":"collab","operation":"wait","yield_ms":60}`))
 	if err != nil || !strings.Contains(tRep.Text, "state=timeout") {
 		t.Fatalf("expected wait expiry to return state=timeout, got err=%v text=%s", err, tRep.Text)
@@ -628,7 +598,6 @@ func TestC09_PeerLoopBreakerAndOwnerReset(t *testing.T) {
 	pA := engine.Principal{Name: "agent-a", Workspace: "main", Grants: engine.DefaultClientGrants()}
 	pB := engine.Principal{Name: "agent-b", Workspace: "main", Grants: engine.DefaultClientGrants()}
 
-	// The configured idle-hop budget succeeds without new execution evidence
 	for i := 1; i <= engine.CollabMaxPeerHops; i++ {
 		sender, target := pA, "agent-b"
 		if i%2 == 0 {
@@ -647,7 +616,6 @@ func TestC09_PeerLoopBreakerAndOwnerReset(t *testing.T) {
 		}
 	}
 
-	// The next idle hop MUST be blocked by the loop breaker!
 	if _, _, err := st.SendCollabMessage(pA, "", engine.CollabSendSpec{
 		To:   "agent-b",
 		Kind: "reply",
@@ -656,7 +624,6 @@ func TestC09_PeerLoopBreakerAndOwnerReset(t *testing.T) {
 		t.Fatalf("expected 9th consecutive peer hop to trigger loop breaker, got err=%v", err)
 	}
 
-	// Owner steps in with a steering message -> resets hop budget back to 1!
 	time.Sleep(2 * time.Millisecond)
 	if _, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{
 		To:   "agent-a",
@@ -692,7 +659,6 @@ func TestC10_AdminHTTPMobileCompanionAndSSESeq(t *testing.T) {
 
 	seqBefore, _ := st.CollabBoardWatch()
 
-	// 1. Admin PATCH worker alias + POST /api/v1/collab/send + GET /api/v1/collab/board
 	adminReq := func(method, path, body string) (int, map[string]any) {
 		var rdr io.Reader
 		if body != "" {
@@ -725,7 +691,6 @@ func TestC10_AdminHTTPMobileCompanionAndSSESeq(t *testing.T) {
 		t.Fatalf("expected CollabBoardWatch seq to advance for SSE push (%d -> %d)", seqBefore, seqAfter)
 	}
 
-	// 2. Pair a Mobile Companion device and test /m/api/status + /m/api/collab/send
 	_ = st.SetRelayAddress("https://mcp.msru.cn")
 	_, mobAdmin := adminReq(http.MethodGet, "/api/v1/mobile-remote", "")
 	pin := mobAdmin["pin_code"].(string)
@@ -766,7 +731,6 @@ func TestC10_AdminHTTPMobileCompanionAndSSESeq(t *testing.T) {
 		t.Fatalf("POST /m/api/collab/send failed: %d", mSendCode)
 	}
 
-	// Verify chatgpt#1 receives BOTH desktop ("主人电脑") and mobile ("主人手机") owner messages!
 	rep, err := Local(st, chatP)(engine.WithCollabSession(context.Background(), "s_http"), "exec", json.RawMessage(`{"command":"printf GOT_BOTH"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -790,7 +754,6 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 	chatDisp := Local(st, chatP)
 	gemDisp := Local(st, gemP)
 
-	// 1. Tier 1 Native Conversation ID (_meta["openai/session"]) survives connection disconnect/reconnect
 	metaConv1 := map[string]any{"openai/session": "anon_conv_111", "openai/locale": "zh-CN"}
 	metaConv2 := map[string]any{"openai/session": "anon_conv_222"}
 	c1a, err := chatDisp(engine.WithCollabCallMeta(engine.WithCollabSession(ctx, "mux_a"), metaConv1), "exec", json.RawMessage(`{"command":"printf C1A"}`))
@@ -798,18 +761,15 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 		t.Fatalf("expected native session chatgpt#1 without handle prompt, got err=%v text=%s", err, c1a.Text)
 	}
 	st.CollabConnDisconnect("chatgpt", "mux_a")
-	// Reconnect on brand-new mux_b with same openai/session -> MUST stay chatgpt#1!
 	c1b, err := chatDisp(engine.WithCollabCallMeta(engine.WithCollabSession(ctx, "mux_b"), metaConv1), "exec", json.RawMessage(`{"command":"printf C1B"}`))
 	if err != nil || !strings.Contains(c1b.Text, "worker=chatgpt#1") {
 		t.Fatalf("expected native openai/session reconnect to keep chatgpt#1, got err=%v text=%s", err, c1b.Text)
 	}
-	// Parallel ChatGPT conversation gets chatgpt#2
 	c2, err := chatDisp(engine.WithCollabCallMeta(engine.WithCollabSession(ctx, "mux_c"), metaConv2), "exec", json.RawMessage(`{"command":"printf C2"}`))
 	if err != nil || !strings.Contains(c2.Text, "worker=chatgpt#2") {
 		t.Fatalf("expected second openai/session to get chatgpt#2, got err=%v text=%s", err, c2.Text)
 	}
 
-	// 2. Tier 2 Handle Continuity vs Strict Connection Isolation (no blind unread-mail transfer!)
 	g1a, err := gemDisp(engine.WithCollabSession(ctx, "stdio_proc1"), "exec", json.RawMessage(`{"command":"printf G1A"}`))
 	if err != nil || !strings.Contains(g1a.Text, "worker=gemini#1") {
 		t.Fatalf("expected gemini#1 on first stdio_proc1, got err=%v text=%s", err, g1a.Text)
@@ -818,7 +778,6 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 	if !strings.HasPrefix(gem1Handle, "ch_") {
 		t.Fatalf("expected ch_ handle on non-native worker header, got %q in %s", gem1Handle, g1a.Text)
 	}
-	// Send mail to gemini#1, then disconnect stdio_proc1 -> gemini#1 becomes offline
 	peerMsg, _, err := st.SendCollabMessage(chatP, "", engine.CollabSendSpec{
 		FromWorker: "chatgpt#1",
 		To:         "gemini#1",
@@ -843,7 +802,6 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 		t.Fatalf("expected ObservedMeta to capture openai/session, got %+v", boardOff.ObservedMeta)
 	}
 
-	// A DIFFERENT Gemini conversation opens stdio_proc2 WITHOUT handle -> MUST become gemini#2 and NEVER steal gemini#1's mail!
 	g2, err := gemDisp(engine.WithCollabSession(ctx, "stdio_proc2"), "exec", json.RawMessage(`{"command":"printf G2_OTHER_PROJECT"}`))
 	if err != nil || !strings.Contains(g2.Text, "worker=gemini#2") {
 		t.Fatalf("expected unproven new connection to allocate gemini#2, got err=%v text=%s", err, g2.Text)
@@ -852,13 +810,11 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 		t.Fatalf("CRITICAL CROSS-TALK: gemini#1 mail leaked into unproven gemini#2 connection! %s", g2.Text)
 	}
 
-	// Original Gemini conversation spawns stdio_proc3 and echoes its handle -> resumes gemini#1 and receives its mail!
 	g1b, err := gemDisp(engine.WithCollabSession(ctx, "stdio_proc3"), "exec", json.RawMessage(`{"command":"printf G1_RESUMED","handle":"`+gem1Handle+`"}`))
 	if err != nil || !strings.Contains(g1b.Text, "worker=gemini#1") || !strings.Contains(g1b.Text, "四层会话身份字段名") {
 		t.Fatalf("expected handle=%s on new stdio_proc3 to resume gemini#1 and claim mail, got err=%v text=%s", gem1Handle, err, g1b.Text)
 	}
 
-	// 3. Reject manual From spoofing & ambiguous client-level To when >=2 workers are online
 	if _, err := gemDisp(engine.WithCollabSession(ctx, "stdio_proc3"), "exec", json.RawMessage(`{"capability":"collab","operation":"send","handle":"`+gem1Handle+`","arguments":{"from":"chatgpt#1","to":"chatgpt#1","body":"spoof"}}`)); err == nil || !strings.Contains(err.Error(), "禁止手动指定") {
 		t.Fatalf("expected manual from spoofing to be rejected, got err=%v", err)
 	}
@@ -866,7 +822,6 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 		t.Fatalf("expected client-level to='chatgpt' with 2 active workers to require disambiguation, got err=%v", err)
 	}
 
-	// 4. Piggybacked reply_to + reply_body auto-routes to chatgpt#1, inherits thread, and marks original 'replied'
 	gReply, err := gemDisp(engine.WithCollabSession(ctx, "stdio_proc3"), "exec", json.RawMessage(`{"command":"printf DONE","handle":"`+gem1Handle+`","reply_to":"`+peerMsg.ID+`","reply_body":"已确认为 identity_kind 与 handle"}`))
 	if err != nil || !strings.Contains(gReply.Text, "[magterm.reply ") || !strings.Contains(gReply.Text, "to=chatgpt#1") {
 		t.Fatalf("expected piggybacked reply banner to chatgpt#1, got err=%v text=%s", err, gReply.Text)
@@ -882,7 +837,6 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 		t.Fatalf("expected original peer message state='replied', got %+v", origAfter)
 	}
 
-	// 5. Owner sends message -> AI replies via collab/reply -> auto-routes to owner!
 	ownerMsg, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{
 		To:   "gemini#1",
 		Body: "做完后顺手回复我一下进度",
@@ -896,7 +850,6 @@ func TestC11_FourLayerSessionIdentityReplyDisambiguationAndCleanup(t *testing.T)
 		t.Fatalf("expected collab/reply to owner message to auto-route to=owner, got err=%v text=%s", err, repToOwner.Text)
 	}
 
-	// 6. Prune idle/offline badges & ResetCollabState
 	st.CollabConnDisconnect("gemini", "stdio_proc2")
 	removed, err := st.PruneCollabWorkers(true)
 	if err != nil || removed < 1 {

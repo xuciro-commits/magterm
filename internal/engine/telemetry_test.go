@@ -148,8 +148,6 @@ func TestNativeRSSMatchesSystem(t *testing.T) {
 	t.Logf("native RSS %.3f MiB; ps %.3f MiB", *v, mb)
 }
 
-// Exercise the actual probe pipeline, not just the parsed key/value result.
-// macOS awk used to compare idle percentage as a string (8043adb).
 func TestDarwinCPUProbeNumericIdle(t *testing.T) {
 	sh, e := exec.LookPath("sh")
 	if e != nil {

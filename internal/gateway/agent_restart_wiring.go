@@ -23,7 +23,6 @@ import (
 	"magterm/internal/mcp"
 )
 
-// Exact 219-byte NSKeyedArchiver empty NSArray produced by Gemini.app's SwiftData store.
 const geminiEmptyArgsHex = "62706c6973743030d4010203040506070a582476657273696f6e592461726368697665725424746f7058246f626a6563747312000186a05f100f4e534b657965644172636869766572d1080954726f6f748001a30b0c1155246e756c6cd20d0e0f105a4e532e6f626a656374735624636c617373a08002d2121314155a24636c6173736e616d655824636c6173736573574e534172726179a21416584e534f626a65637408111a24293237494c5153575d626d7475777c8790989b00000000000001010000000000000017000000000000000000000000000000a4"
 
 const (
@@ -224,8 +223,6 @@ func agentConfigTargetPath(homeDir string, v engine.LocalClient) string {
 	return ""
 }
 
-// The same targets are used for apply and restore. Keep the journal bound
-// to the logical entry and actual client, not the display name of the host.
 func (s Server) agentWiringTargets(v engine.LocalClient) []wiringTarget {
 	home := s.wiringHome()
 	if home == "" {
@@ -283,7 +280,6 @@ func (s Server) wireLocalAgent(view LocalView) (wired bool, cfgPath string) {
 		return false, ""
 	}
 	cfgPath = agentConfigTargetPath(home, view.LocalClient)
-	// Recheck authoritative identity after acquiring the wiring lock.
 	clients, e := s.Store.LocalClients(engine.Admin)
 	if e != nil {
 		return false, cfgPath
@@ -341,7 +337,6 @@ func (s Server) wireLocalAgent(view LocalView) (wired bool, cfgPath string) {
 func (s Server) unwireLocalAgent(v engine.LocalClient) []wiringOutcome {
 	wiringMu.Lock()
 	defer wiringMu.Unlock()
-	// Remember already-restored targets so a retry can finish a partial restore.
 	prev := loadWiringOutcomes(s.Store.Dir, v.Name)
 	var out []wiringOutcome
 	for _, t := range s.agentWiringTargets(v) {
@@ -352,8 +347,6 @@ func (s Server) unwireLocalAgent(v engine.LocalClient) []wiringOutcome {
 			}
 		}
 		_, exists, journalErr := readJournal(journalPath(s.Store.Dir, t))
-		// A profile discovered after registration may never have been wired.
-		// Do not block removal on an additional target with no Magterm entry.
 		if v.Provider == "claude" && t.path != agentConfigTargetPath(s.wiringHome(), v) && !exists && journalErr == nil {
 			if cur, err := t.read(); err == nil && !cur.Present {
 				out = append(out, wiringOutcome{Target: t.path, State: "restored"})
@@ -371,7 +364,6 @@ func (s Server) unwireLocalAgent(v engine.LocalClient) []wiringOutcome {
 	return out
 }
 
-// parseElapsed parses ps etime [[dd-]hh:]mm:ss (same format as Magpie's apprestart.go).
 func parseElapsed(s string) (time.Duration, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -400,7 +392,6 @@ func parseElapsed(s string) (time.Duration, bool) {
 	return time.Duration(days)*24*time.Hour + time.Duration(secs)*time.Second, true
 }
 
-// runsNodeScript filters out detached Electron/Node script helpers (Magpie's runsScript rule).
 func runsNodeScript(cmd, exe string) bool {
 	cmd = strings.TrimSpace(cmd)
 	for _, f := range strings.Fields(cmd) {
@@ -525,7 +516,6 @@ func findStaleCodexAppServers(procs []runningProcInfo, changedAtMs int64) ([]run
 		if !strings.Contains(p.cmd, "codex") || !strings.Contains(p.cmd, "app-server") {
 			continue
 		}
-		// Ignore pid-update-loop helper (Magpie #1461)
 		if strings.Contains(p.cmd, "pid-update-loop") {
 			continue
 		}
@@ -590,8 +580,6 @@ func (s Server) populateAgentLifecycle(view *LocalView) {
 		return
 	}
 
-	// A successful historical write is not proof that a newly discovered
-	// Claude profile contains our entry (or that an existing one still does).
 	if home != "" && rec.Wired && view.Provider == "claude" {
 		if issues := s.claudeWiringIssues(view.LocalClient); len(issues) > 0 {
 			view.WiringOutcomes = issues
@@ -604,7 +592,6 @@ func (s Server) populateAgentLifecycle(view *LocalView) {
 
 	changedAt := rec.ChangedAt
 	if changedAt == 0 {
-		// Fall back to token file mtime if wired before wiring-state.json existed
 		if tp, err := engine.LocalTokenPath(s.Store.Dir, view.Name); err == nil {
 			if st, err := os.Stat(tp); err == nil {
 				changedAt = st.ModTime().UnixMilli()
@@ -616,8 +603,6 @@ func (s Server) populateAgentLifecycle(view *LocalView) {
 		view.EffectMode = "restart_app"
 		procs := listRunningProcs()
 		sinceMs, _ := findRunningBundleMain(procs, spec)
-		// Upgrades can change the exported tool schema without changing the
-		// launch command or client settings. Detect the older host process.
 		refreshAt := changedAt
 		if st, err := os.Stat(view.Executable); err == nil && st.ModTime().UnixMilli() > refreshAt {
 			refreshAt = st.ModTime().UnixMilli()
@@ -710,8 +695,6 @@ func (s Server) restartLocalAgentApp(ctx context.Context, v LocalView) error {
 	deadline := time.Now().Add(appQuitWaitLimit)
 	for {
 		invalidateProcCache()
-		// Finder extensions and crash reporters may outlive the main app.
-		// They must not prevent a normal user-requested restart.
 		sinceMs, _ := findRunningBundleMain(listRunningProcs(), spec)
 		if sinceMs == 0 {
 			break

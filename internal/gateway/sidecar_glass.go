@@ -54,8 +54,6 @@ func init() {
 	})
 }
 
-// SQLite is the sole lease authority. No package-global copy of owner
-// links survives a Store close or leaks into another Store.
 func persistGlassLease(s *engine.Store, l GlassTakeoverLease) error {
 	if s == nil || s.DB == nil || l.JobID == "" {
 		return engine.ErrDenied
@@ -81,9 +79,6 @@ func GetGlassLeaseForJob(jobID string, s *engine.Store) (GlassTakeoverLease, boo
 	return l, true
 }
 
-// extractGlassLinkHash extracts the secret code from a real Glass link URL
-// (".../#l=<code>" or ".../app/#r=<pub>&l=<code>") and computes SHA-256 hex,
-// matching crates/glass-host/src/access.rs::fingerprint(&code) exactly.
 func extractGlassLinkHash(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -114,8 +109,6 @@ func resolveGlassAccessFile() string {
 	return ""
 }
 
-// pruneLocalGlassAccessByLinkHash removes any unopened link matching linkHash in
-// Glass's access.json and returns the 8-char short IDs of any passes minted by it.
 func pruneLocalGlassAccessByLinkHash(linkHash string) ([]string, bool) {
 	if linkHash == "" {
 		return nil, false
@@ -346,7 +339,6 @@ func sanitizeGlassDuration(d string) string {
 	return "30m"
 }
 
-// CreateGlassTakeoverLink mints a bounded one-time Glass viewer link for the owner.
 func CreateGlassTakeoverLink(ctx context.Context, s *engine.Store, node, jobID, duration string, anywhere, viewOnly bool) (GlassTakeoverLease, error) {
 	if node == "" {
 		node = "local"
@@ -404,8 +396,6 @@ func CreateGlassTakeoverLink(ctx context.Context, s *engine.Store, node, jobID, 
 		LinkExpires: parsed.LinkExpires,
 	}
 	if e := persistGlassLease(s, lease); e != nil {
-		// Do not pretend a minted link was safely registered. Try the exact
-		// returned ID only; never revoke unrelated passes as compensation.
 		if lease.ID != "" {
 			cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
 			_, _ = runGlassCLI(cleanup, s, node, "link", "--revoke", lease.ID, "--json")
@@ -422,8 +412,6 @@ func CreateGlassTakeoverLink(ctx context.Context, s *engine.Store, node, jobID, 
 	return lease, nil
 }
 
-// RevokeGlassTakeoverForJob revokes ONLY the Glass link/passes belonging to jobID,
-// never falling back to global `glass link --revoke` (which would cut off all devices).
 func RevokeGlassTakeoverForJob(s *engine.Store, jobID string) error {
 	if jobID == "" {
 		return nil
@@ -457,7 +445,6 @@ func RevokeGlassTakeoverForJob(s *engine.Store, jobID string) error {
 					diff = append(diff, id)
 				}
 			}
-			// Revoke newly minted pass(es) rather than wiping pre-existing device passes.
 			targetIDs = append(targetIDs, diff...)
 		}
 	}

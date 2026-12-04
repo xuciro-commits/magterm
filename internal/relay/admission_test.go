@@ -62,7 +62,6 @@ func TestRelayConnectionCapacity(t *testing.T) {
 	}
 }
 
-// Registered, authenticated agents and encrypted streams, not just sockets.
 func TestRelayAuthenticatedFleet(t *testing.T) {
 	const count = 128
 	h := NewHub()

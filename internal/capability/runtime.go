@@ -12,9 +12,6 @@ import (
 	"magterm/internal/mcp"
 )
 
-// Identity is scoped to an authenticated actor, resource, node and runtime
-// revision. Generation is internal (e.g. SSH config or executable identity).
-// It is intentionally not exposed to management or downstream clients.
 type Identity struct {
 	Actor, Resource, Node, Transport, Revision, Generation string
 }
@@ -34,10 +31,10 @@ type View struct {
 }
 type lease struct {
 	gate    chan struct{}
-	session *mcp.ClientSession // protected by gate
+	session *mcp.ClientSession
 	timer   *time.Timer
 	epoch   uint64
-	view    View // protected by Runtime.mu
+	view    View
 	cancel  context.CancelFunc
 }
 type Runtime struct {
@@ -50,8 +47,6 @@ type Runtime struct {
 const idleTTL = 90 * time.Second
 const maxLeases = 12
 
-// WithTransport serializes operations per owner/resource/revision. The
-// callback must use the supplied context so invalidation cancels in-flight RPC.
 func (r *Runtime) WithTransport(ctx context.Context, key Identity, transport func() (mcp.Transport, error), authorize func() error, fn func(context.Context, *mcp.ClientSession) error) (err error) {
 	r.mu.Lock()
 	if r.closed {
@@ -77,7 +72,6 @@ func (r *Runtime) WithTransport(ctx context.Context, key Identity, transport fun
 	case <-ctx.Done():
 		r.mu.Lock()
 		l.view.Queued--
-		// A never-started lease has no timer; remove it when its last waiter leaves.
 		if r.leases[key] == l && l.view.Queued == 0 && l.view.State == "queued" {
 			delete(r.leases, key)
 		}
@@ -232,9 +226,6 @@ func (r *Runtime) expire(key Identity, l *lease, epoch uint64) {
 	}
 }
 
-// Invalidate immediately removes matching leases from admission, cancels
-// active requests and closes the old connection once its gate is released.
-// Empty fields select all actors or resources; no RPC is replayed.
 func (r *Runtime) Invalidate(actor, resource string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

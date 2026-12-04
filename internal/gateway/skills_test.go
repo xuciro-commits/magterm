@@ -121,7 +121,6 @@ func TestSkillsExtension(t *testing.T) {
 	if e != nil || res.IsError || res.Content[0].(*mcp.TextContent).Text != string(text) {
 		t.Fatal("legacy fallback", res, e)
 	}
-	// Default nodes exposes a short discovery summary, not skill descriptions.
 	summary, e := legacy.CallTool(ctx, &mcp.CallToolParams{Name: "nodes", Arguments: map[string]any{}})
 	if e != nil || summary.IsError {
 		t.Fatal(summary, e)
@@ -210,7 +209,6 @@ func TestSkillsExtension(t *testing.T) {
 	if e != nil || len(tools.Tools) != 5 {
 		t.Fatal("primitives changed")
 	}
-	// Verify wire result fields, not just SDK structs.
 	b, _ := json.Marshal(list)
 	if !bytes.Contains(b, []byte(`"resultType":"complete"`)) {
 		t.Fatal(string(b))

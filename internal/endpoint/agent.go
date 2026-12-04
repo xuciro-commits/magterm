@@ -195,9 +195,6 @@ type httpStartSpec struct {
 	Label          string            `json:"label,omitempty"`
 }
 
-// NewHandler mounts ONLY the minimal execution, telemetry, and lifecycle surface required
-// by a Controlled Endpoint over a mutually-authenticated mTLS E2EE stream (zero SQLite,
-// zero UI, zero MCP/OAuth, zero fleet routing, zero plugin runtime, zero client management).
 func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -761,7 +758,6 @@ func RunDaemonLoop(ctx context.Context, runner *Runner, onSelfUninstall func(all
 			}
 		}
 
-		// Isolate a clean Runner per bound enrollment so unbinding/rebinding never leaks jobs.
 		sessionRunner := NewRunner(dir)
 		sessionCtx, stop := context.WithCancel(ctx)
 		watchDone := make(chan struct{})
@@ -917,8 +913,6 @@ func StartBackgroundAgent(ctx context.Context, exe, dir string) error {
 	return errors.New("后台终端代理未在预期时间内就绪，请检查 service.log")
 }
 
-// CanCleanEndpointHome refuses controller stores, roots, relative paths and
-// symlinked directories. A pure terminal must never remove controller locks.
 func CanCleanEndpointHome(dir string) bool {
 	clean := filepath.Clean(strings.TrimSpace(dir))
 	if !filepath.IsAbs(clean) || clean == string(filepath.Separator) {
@@ -943,8 +937,6 @@ func CanCleanEndpointHome(dir string) bool {
 	return true
 }
 
-// Only known endpoint artifacts and empty directories; never recursively
-// remove a configurable home or an installation directory.
 func CleanRuntimeResidue(dir string) {
 	if !CanCleanEndpointHome(dir) || IsDaemonLockHeld(dir) {
 		return
@@ -967,8 +959,6 @@ func SpawnDetachedAgentSelfCleaner(dir string) bool {
 		exe = resolved
 	}
 	if runtime.GOOS == "windows" {
-		// The managed binary shares bin/ with the gateway: delete only the agent,
-		// never the entire installation root or user data directory.
 		managedExe := ""
 		if la := os.Getenv("LOCALAPPDATA"); la != "" {
 			cand := filepath.Join(la, "Magterm", "bin", "magterm-agent.exe")
@@ -994,8 +984,6 @@ func SpawnDetachedAgentSelfCleaner(dir string) bool {
 			managedExe = cand
 		}
 	}
-	// No shell interpolation of paths and no PID killing: the daemon exits on
-	// its existing shutdown path. Recheck the controller boundary after delay.
 	script := `sleep 1; d="$1"; b="$2"; [ -d "$d" ] && [ ! -L "$d" ] && [ ! -e "$d/magterm.db" ] && [ ! -L "$d/magterm.db" ] && [ ! -L "$d/run" ] || exit 1; MAGTERM_HOME="$d" "$3" uninstall || exit 1; if [ -n "$b" ]; then rm -f -- "$b"; fi`
 	cmd := exec.Command("/bin/sh", "-c", script, "magterm-agent-cleaner", clean, managedExe, exe)
 	cmd.Dir = os.TempDir()

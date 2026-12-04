@@ -28,8 +28,6 @@ func (s Server) rpcJobHTTP(w http.ResponseWriter, r *http.Request, p engine.Prin
 		_, e = s.Store.CancelTask(p, id, node)
 		respond(w, map[string]any{"cancel_requested": e == nil}, e)
 	case "result":
-		// Admin may inspect metadata and cancel even a revoked/deleted resource,
-		// but result payload remains subject to the same live authorization as io.
 		if !rpcJobAuthorized(s.Store, p, j) {
 			write(w, 200, map[string]any{"job": task, "result_unavailable": true, "message": "资源授权或版本已变化，结果不可读取"})
 			return true

@@ -107,7 +107,6 @@ func TestExecutionGatewayOverRelayWithChildDevicesAndRoutedExec(t *testing.T) {
 	_ = ctrlStore.SetRelayAddress(st.URL)
 	ctrlGW := Server{Store: ctrlStore, AdminToken: adminTok, EmbeddedRelay: emb}
 
-	// 1. Mint an Execution Gateway invitation (role="gateway") and bring up remote Home Gateway over E2EE Relay
 	gwMinted, err := ctrlGW.MintRelayJoinWithRole(engine.Admin, "home-gw", "家里网关", "gateway", st.URL, "")
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +145,6 @@ func TestExecutionGatewayOverRelayWithChildDevicesAndRoutedExec(t *testing.T) {
 		t.Fatal("home-gw failed to come online")
 	}
 
-	// 2. Mint a no-SSH child invitation ON home-gw (for LAN child device "nas-box") via Controller's child-gateway proxy!
 	rem, err := ctrlGW.childGateway(engine.Admin, "home-gw")
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +167,6 @@ func TestExecutionGatewayOverRelayWithChildDevicesAndRoutedExec(t *testing.T) {
 		_ = cmd.Wait()
 	}()
 
-	// 3. Verify Controller's /api/v1/topology discovers child route "home-gw/nas-box" online!
 	var childOnline bool
 	for i := 0; i < 60; i++ {
 		snap, sErr := ctrlGW.buildTopology(ctx, engine.Admin, "http://127.0.0.1:18780")
@@ -190,7 +187,6 @@ func TestExecutionGatewayOverRelayWithChildDevicesAndRoutedExec(t *testing.T) {
 		t.Fatal("expected child device home-gw/nas-box to appear online in topology.Routed")
 	}
 
-	// 4. Verify 2-hop MCP tool execution: Controller -> #pk_ Relay -> home-gw -> #pk_ Relay -> nas-box!
 	nodesRep, err := Local(ctrlStore, engine.Admin)(ctx, "nodes", nil)
 	if err != nil || !strings.Contains(nodesRep.Text, "node=home-gw/nas-box") {
 		t.Fatalf("expected nodes() to list home-gw/nas-box, got: %s (err=%v)", nodesRep.Text, err)

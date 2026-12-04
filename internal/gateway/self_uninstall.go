@@ -24,17 +24,10 @@ var (
 	selfUninstallOnce              sync.Once
 )
 
-// EnableProductionSelfUninstall is called by real daemon entrypoints (serve /
-// agent) so OS-level autostart removal, file purge, and os.Exit only run in
-// standalone daemon processes, never inside in-process unit test runners.
 func EnableProductionSelfUninstall() {
 	productionSelfUninstallEnabled.Store(true)
 }
 
-// IsPureControlledEndpoint returns true only when this Store has zero child
-// nodes, zero configured AI clients, and no local workspaces other than the
-// auto-created "remote" workspace. Independent multi-head controllers never
-// wipe their own data or binaries on node removal.
 func IsPureControlledEndpoint(store *engine.Store) bool {
 	if store == nil {
 		return false
@@ -185,9 +178,6 @@ func spawnDetachedSelfCleaner(selfPID int, storeDir string) {
 	}
 }
 
-// TriggerEndpointSelfUninstall unbinds the endpoint immediately; if it is a
-// pure controlled terminal, it also removes autostart, schedules directory &
-// binary removal, and (in production daemon processes) terminates cleanly.
 func TriggerEndpointSelfUninstall(store *engine.Store, allowExit bool) string {
 	if store == nil {
 		return "unbind_only"
@@ -212,9 +202,6 @@ func TriggerEndpointSelfUninstall(store *engine.Store, allowExit bool) string {
 	return "full_uninstall"
 }
 
-// remoteUninstallBeforeDelete attempts an immediate authenticated E2EE
-// self-uninstall on a Relay node before its controller record is deleted,
-// including a backwards-compatible fallback for <= 1.2.8 endpoints.
 func (s Server) remoteUninstallBeforeDelete(ctx context.Context, existing engine.Node) string {
 	if existing.IsNativeSSH() {
 		return "ssh_zero_footprint"
@@ -244,8 +231,6 @@ func (s Server) remoteUninstallBeforeDelete(ctx context.Context, existing engine
 		return "started"
 	}
 
-	// Backwards-compatibility fallback for <= 1.2.8 pure terminal endpoints
-	// that are online over E2EE right now but predate /api/v1/agent/self-uninstall.
 	if !existing.IsGateway() && strings.Contains(err.Error(), "404") {
 		if s.legacyRemoteUninstallOverExec(uctx, rem) {
 			return "started"

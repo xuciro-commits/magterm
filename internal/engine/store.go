@@ -135,7 +135,6 @@ type Principal struct {
 	Workspace string
 	Admin     bool
 	Grants    ClientGrants
-	// Delegated is an internal, authenticated transport principal, not a client token.
 	Delegated bool
 }
 
@@ -182,8 +181,8 @@ type Spec struct {
 	Node           string            `json:"node,omitempty"`
 	Workspace      string            `json:"workspace,omitempty"`
 	RequestID      string            `json:"request_id,omitempty"`
-	Mode           string            `json:"mode,omitempty"`       // "exec" | "stream" | "pty"
-	Persistent     bool              `json:"persistent,omitempty"` // true = persistent shell session
+	Mode           string            `json:"mode,omitempty"`
+	Persistent     bool              `json:"persistent,omitempty"`
 	Cwd            string            `json:"cwd,omitempty"`
 	Command        string            `json:"command,omitempty"`
 	InitialCommand string            `json:"initial_command,omitempty"`
@@ -459,8 +458,6 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-// OpenWorker opens an existing initialized Store directory for a job supervisor subprocess
-// without re-running schema DDL / ALTER TABLE write locks on magterm.db.
 func OpenWorker(dir string) (*Store, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {

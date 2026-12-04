@@ -16,7 +16,6 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 		Task:       "汇报进度",
 	})
 
-	// 1. Agent sends a note and a question to Owner.
 	noteMsg, _, err := s.SendCollabMessage(pChat, "", CollabSendSpec{
 		FromWorker: wChat.ID,
 		To:         "owner",
@@ -39,10 +38,8 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 		t.Fatalf("expected AckRequired=true on new messages to owner: note=%v q=%v", noteMsg.AckRequired, qMsg.AckRequired)
 	}
 
-	// Owner messages must NOT expire or revert to queued even past CollabDefaultTTL!
 	s.RequeueExpiredInflightAt(time.Now().Add(24 * time.Hour).UnixMilli())
 
-	// Non-owner cannot inspect or ack owner inbox.
 	if _, err := s.InspectOwnerInbox(pChat, OwnerInboxFilter{View: "unacked"}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("expected ErrDenied for non-owner InspectOwnerInbox, got %v", err)
 	}
@@ -50,7 +47,6 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 		t.Fatalf("expected ErrDenied for non-owner AcknowledgeOwnerMessages, got %v", err)
 	}
 
-	// 2. Before Owner checkmarks: OwnerUnacked=2, OwnerAwaitingReply=1.
 	snap0, err := s.InspectOwnerInbox(Admin, OwnerInboxFilter{View: "unacked"})
 	if err != nil {
 		t.Fatal(err)
@@ -59,8 +55,6 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 		t.Fatalf("unexpected initial owner inbox snapshot: %+v", snap0)
 	}
 
-	// 3. Owner clicks checkmark on BOTH noteMsg and qMsg -> clears OwnerUnacked to 0,
-	//    while qMsg (question) stays in OwnerAwaitingReply=1 until answered or dismissed!
 	acked, err := s.AcknowledgeOwnerMessages(Admin, []string{noteMsg.ID, qMsg.ID})
 	if err != nil || len(acked) != 2 {
 		t.Fatalf("AcknowledgeOwnerMessages got %v err=%v", acked, err)
@@ -73,7 +67,6 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 		t.Fatalf("expected OwnerUnacked=0 and OwnerAwaitingReply=1 (%s), got %+v", qMsg.ID, snap1)
 	}
 
-	// Owner cannot accidentally ack a message addressed to an Agent worker.
 	ownerToAgent, _, err := s.SendCollabMessage(Admin, "desktop", CollabSendSpec{
 		To:   wChat.ID,
 		Kind: "task",
@@ -86,7 +79,6 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 		t.Fatal("expected error when Owner attempts to ack an Agent-targeted message")
 	}
 
-	// Verify agent_pending view tracks unacked/unreplied Owner -> Agent obligations.
 	agentSnap, err := s.InspectOwnerInbox(Admin, OwnerInboxFilter{View: "agent_pending"})
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +87,6 @@ func TestOwnerInboxAcknowledgeAwaitingReplyAndSurvival(t *testing.T) {
 		t.Fatalf("expected AgentUnackedOwner=1 AgentAwaitingReply=1, got %+v", agentSnap)
 	}
 
-	// 4. DismissOwnerPendingReplies resolves qMsg without requiring text reply when handled out-of-band.
 	resolved, err := s.DismissOwnerPendingReplies(Admin, []string{qMsg.ID})
 	if err != nil || len(resolved) != 1 {
 		t.Fatalf("DismissOwnerPendingReplies got %v err=%v", resolved, err)

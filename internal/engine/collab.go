@@ -39,8 +39,6 @@ const (
 type collabSessionCtxKey struct{}
 type collabCallMetaCtxKey struct{}
 
-// WithCollabSession attaches a transport-level MCP connection identifier (e.g.
-// Mcp-Session-Id or X-Magterm-Worker-Session) to a tool dispatch context.
 func WithCollabSession(ctx context.Context, sessionKey string) context.Context {
 	sessionKey = sanitizeSessionKey(sessionKey)
 	if sessionKey == "" {
@@ -57,8 +55,6 @@ func CollabSessionFromContext(ctx context.Context) string {
 	return v
 }
 
-// WithCollabCallMeta attaches MCP JSON-RPC _meta fields from CallToolRequest
-// so host-provided conversation identifiers (e.g. openai/session) survive to the engine.
 func WithCollabCallMeta(ctx context.Context, meta map[string]any) context.Context {
 	if len(meta) == 0 {
 		return ctx
@@ -158,9 +154,6 @@ func extractNativeConversationID(actor string, meta map[string]any) (keyName, ha
 	return "", "", allKeys
 }
 
-// MintStatelessMCPSessionID issues a stateless HMAC-authenticated Mcp-Session-Id
-// on MCP initialize so multiple concurrent chat tabs under the same Client token
-// automatically split into distinct connection leases without server-side leaks.
 func MintStatelessMCPSessionID(secret string) string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
@@ -171,16 +164,14 @@ func MintStatelessMCPSessionID(secret string) string {
 	return "mcs_" + nonce + "_" + sig
 }
 
-// CollabWorker represents Layer 2 (a logical AI conversation), strictly decoupled
-// from Layer 3 (temporary MCP stdio/HTTP connections) and Layer 4 (invocations).
 type CollabWorker struct {
 	ID              string   `json:"id"`
 	Actor           string   `json:"actor"`
 	ActorLabel      string   `json:"actor_label"`
 	Slot            int      `json:"slot"`
-	IdentityKind    string   `json:"identity_kind"` // "native" | "handle" | "connection"
+	IdentityKind    string   `json:"identity_kind"`
 	NativeConvID    string   `json:"-"`
-	ConvHandle      string   `json:"-"` // capability secret; exposed only to owning conversation
+	ConvHandle      string   `json:"-"`
 	BoundConnID     string   `json:"-"`
 	HandleConfirmed bool     `json:"handle_confirmed,omitempty"`
 	Role            string   `json:"role,omitempty"`
@@ -189,7 +180,7 @@ type CollabWorker struct {
 	Claims          []string `json:"claims,omitempty"`
 	Node            string   `json:"node"`
 	Cwd             string   `json:"cwd,omitempty"`
-	State           string   `json:"state"` // "running" | "listening" | "active" | "idle" | "offline"
+	State           string   `json:"state"`
 	ActiveJob       string   `json:"active_job,omitempty"`
 	LastTool        string   `json:"last_tool,omitempty"`
 	LastCommand     string   `json:"last_command,omitempty"`
@@ -238,18 +229,18 @@ type CollabMessage struct {
 	ReplyToID       string `json:"reply_to_id,omitempty"`
 	RepliedByID     string `json:"replied_by_id,omitempty"`
 	Hop             int    `json:"hop"`
-	FromKind        string `json:"from_kind"` // "owner" | "peer"
+	FromKind        string `json:"from_kind"`
 	FromActor       string `json:"from_actor"`
 	FromWorker      string `json:"from_worker,omitempty"`
 	FromRole        string `json:"from_role,omitempty"`
 	ToActor         string `json:"to_actor"`
 	ToWorker        string `json:"to_worker,omitempty"`
 	ToCwd           string `json:"to_cwd,omitempty"`
-	Kind            string `json:"kind"` // "steer"|"task"|"question"|"review"|"contract"|"reply"|"note"
+	Kind            string `json:"kind"`
 	Body            string `json:"body"`
 	CreatedAt       int64  `json:"created_at"`
 	ExpiresAt       int64  `json:"expires_at"`
-	State           string `json:"state"` // "queued"|"inflight"|"delivered"|"acknowledged"|"replied"|"expired"
+	State           string `json:"state"`
 	InflightWorker  string `json:"inflight_worker,omitempty"`
 	InflightSeq     uint64 `json:"inflight_seq,omitempty"`
 	InflightAt      int64  `json:"inflight_at,omitempty"`
@@ -313,20 +304,20 @@ type collabConnLease struct {
 
 type CollabRuntime struct {
 	mu            sync.Mutex
-	taskMu        sync.Mutex    // serialize BindTaskWorker and CompleteWorkerTask active-task checks
-	axSem         chan struct{} // context-selectable serializer for AX observation persistence
-	deliveryMu    sync.Mutex    // serialize listener registration, notification and mailbox claim
-	sendMu        sync.Mutex    // serialize send idempotency and thread sequencing
+	taskMu        sync.Mutex
+	axSem         chan struct{}
+	deliveryMu    sync.Mutex
+	sendMu        sync.Mutex
 	loaded        bool
 	nextSlot      map[string]int
-	workers       map[string]*CollabWorker                // key: workerID ("chatgpt#1")
-	byNative      map[string]string                       // key: actor + "\x00" + nativeConvID -> workerID
-	byHandle      map[string]string                       // key: convHandle -> workerID
-	byConn        map[string]string                       // key: actor + "\x00" + connID -> workerID
-	byTask        map[string]string                       // key: jobID / sessionID -> workerID
-	conns         map[string]*collabConnLease             // key: actor + "\x00" + connID
-	metaObs       map[string]*CollabClientMetaObservation // key: actor
-	radarSent     map[string]int64                        // key: selfID + "->" + peerID + "@" + cwd -> tsMs
+	workers       map[string]*CollabWorker
+	byNative      map[string]string
+	byHandle      map[string]string
+	byConn        map[string]string
+	byTask        map[string]string
+	conns         map[string]*collabConnLease
+	metaObs       map[string]*CollabClientMetaObservation
+	radarSent     map[string]int64
 	waiters       map[uint64]*collabWaiter
 	inflight      map[string]int
 	adapters      map[string]CollabResumeAdapter
@@ -560,8 +551,6 @@ func (s *Store) loadCollabWorkers() error {
 		if cp.ConvHandle != "" {
 			s.Collab.byHandle[cp.ConvHandle] = cp.ID
 		}
-		// Note: after daemon restart, old BoundConnIDs belong to previous connections;
-		// only native_conv_id or conv_handle may resume an existing conversation across restarts.
 	}
 	return nil
 }
@@ -613,7 +602,6 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 	)
 }
 
-// CollabConnHeartbeat records a live transport heartbeat for an MCP bridge/connection.
 func (s *Store) CollabConnHeartbeat(actor, connID string) {
 	actor = strings.TrimSpace(actor)
 	connID = sanitizeSessionKey(connID)
@@ -639,8 +627,6 @@ func (s *Store) CollabConnHeartbeat(actor, connID string) {
 	s.Collab.mu.Unlock()
 }
 
-// CollabConnDisconnect marks an MCP transport connection as closed without ever
-// transferring or merging logical conversation identities to another connection.
 func (s *Store) CollabConnDisconnect(actor, connID string) {
 	actor = strings.TrimSpace(actor)
 	connID = sanitizeSessionKey(connID)
@@ -706,7 +692,6 @@ func (r *CollabRuntime) isConnOnlineLocked(actor, connID string, lastSeenAt, now
 	}
 	lease := r.conns[actor+"\x00"+connID]
 	if lease == nil {
-		// Non-heartbeating HTTP/test connection: online unless silent >= CollabOfflineWindow.
 		return now-lastSeenAt < CollabOfflineWindow.Milliseconds()
 	}
 	if lease.closedAt > 0 {
@@ -826,9 +811,6 @@ func (r *CollabRuntime) allocWorkerLocked(actor, lbl, node, kind, nativeID, conn
 	return w
 }
 
-// TouchWorker resolves or allocates the caller's logical conversation identity
-// strictly via: (1) Host-native conversation ID in _meta -> (2) Magterm-issued
-// conversation handle -> (3) Connection-scoped fallback (never guessing across connections).
 func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 	actor := strings.TrimSpace(p.Name)
 	if actor == "" || (p.Admin && !p.Delegated) {
@@ -868,7 +850,6 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	var w *CollabWorker
 
-	// Priority 1: Host-native conversation ID (e.g. _meta["openai/session"])
 	if nativeID != "" {
 		natKey := actor + "\x00" + nativeID
 		if wid, ok := s.Collab.byNative[natKey]; ok {
@@ -891,7 +872,6 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		}
 	}
 
-	// Priority 2: Magterm-issued conversation handle echoed by the AI
 	if w == nil && convHandle != "" {
 		if wid, ok := s.Collab.byHandle[convHandle]; ok {
 			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor {
@@ -905,7 +885,6 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		}
 	}
 
-	// Priority 3a: Job / persistent PTY session capability handle inheritance
 	if w == nil && taskID != "" {
 		wid := durableWorkerID
 		if wid == "" {
@@ -918,16 +897,12 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	sharedMux := strings.HasPrefix(connID, "mux_")
 
-	// Priority 3b: Same-connection explicit worker match (never across connections!)
 	if w == nil && explicit != "" && strings.HasPrefix(explicit, actor+"#") && connID != "" {
 		if cand := s.Collab.workers[explicit]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.BoundConnID == connID && !cand.HandleConfirmed {
 			w = cand
 		}
 	}
 
-	// Priority 3c: Strict connection-scoped fallback (never merges two distinct connections!)
-	// A transport is not proof of a logical conversation. Confirmed workers never
-	// absorb calls that omit their logical handle/native ID.
 	if w == nil && connID != "" {
 		connMapKey := actor + "\x00" + connID
 		if wid, ok := s.Collab.byConn[connMapKey]; ok {
@@ -941,7 +916,6 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		}
 	}
 
-	// Priority 3d: Sessionless internal test / CLI call
 	if w == nil {
 		if w == nil {
 			defaultID := actor + "#1"
@@ -1169,8 +1143,6 @@ func (s *Store) SetWorkerOwnerAlias(workerID, alias string) (CollabWorker, error
 	return cp, nil
 }
 
-// DismissWorker removes an abandoned/idle worker badge from the board and expires
-// any unclaimed messages targeted exclusively at that worker.
 func (s *Store) DismissWorker(workerID string) error {
 	s.Collab.sendMu.Lock()
 	defer s.Collab.sendMu.Unlock()
@@ -1200,8 +1172,6 @@ func (s *Store) DismissWorker(workerID string) error {
 	return nil
 }
 
-// PruneCollabWorkers dismisses all offline workers (and optionally idle workers
-// with no running jobs or active waiters) so stale badges don't clutter the board.
 func (s *Store) PruneCollabWorkers(includeIdle bool) (int, error) {
 	s.Collab.sendMu.Lock()
 	defer s.Collab.sendMu.Unlock()
@@ -1255,8 +1225,6 @@ func (s *Store) PruneCollabWorkers(includeIdle bool) (int, error) {
 	return len(victims), nil
 }
 
-// ResetCollabState wipes all worker badges, slot counters, and historical messages
-// so active conversations re-register cleanly starting at #1.
 func (s *Store) ResetCollabState() error {
 	s.Collab.sendMu.Lock()
 	defer s.Collab.sendMu.Unlock()
@@ -1287,7 +1255,6 @@ func (s *Store) SweepCollab(now int64) {
 	_, _ = s.DB.Exec("DELETE FROM collab_progress WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=collab_progress.task_id)")
 	_, _ = s.DB.Exec("DELETE FROM collab_wake_requests WHERE NOT EXISTS (SELECT 1 FROM collab_messages WHERE collab_messages.id=collab_wake_requests.message_id)")
 	_, _ = s.DB.Exec(`DELETE FROM collab_task_bindings WHERE created_at<? AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=collab_task_bindings.task_id)`, now-(24*time.Hour).Milliseconds())
-	// Prune closed connection records older than 2 hours from memory
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
 	for k, expiry := range s.Collab.listenIntent {
@@ -1309,8 +1276,6 @@ func (s *Store) SweepCollab(now int64) {
 	s.Collab.mu.Unlock()
 }
 
-// RegisterCollabWaiter subscribes a blocked exec / io / collab.wait call so any
-// incoming owner or peer message targeting this worker immediately wakes the wait.
 func (s *Store) RegisterCollabWaiter(actor, workerID, cwd string, listening bool) (<-chan struct{}, func(), <-chan struct{}) {
 	ch := make(chan struct{})
 	stop := make(chan struct{})
@@ -1349,7 +1314,6 @@ func (s *Store) RegisterCollabWaiter(actor, workerID, cwd string, listening bool
 			s.Collab.mu.Unlock()
 			s.Collab.deliveryMu.Unlock()
 			if listening && workerID != "" && !s.HasDedicatedCollabWaiter(workerID) {
-				// A canceled listener must not strand mail while an exec/io is pending.
 				var pending int
 				_ = s.DB.QueryRow(`SELECT COUNT(*) FROM collab_messages WHERE state='queued' AND expires_at>? AND (to_worker=? OR (to_worker='' AND to_actor=?))`, time.Now().UnixMilli(), workerID, actor).Scan(&pending)
 				if pending > 0 {
@@ -1361,8 +1325,6 @@ func (s *Store) RegisterCollabWaiter(actor, workerID, cwd string, listening bool
 	return ch, cleanup, stop
 }
 
-// A notified dedicated waiter remains registered until its response completes.
-// Ordinary exec/io waiters cannot steal that worker's mailbox during wakeup.
 func (s *Store) notifyCollabTarget(toActor, toWorker, toCwd, excludeWorker string) int {
 	normCwd := normCollabCwd(toCwd)
 	s.Collab.deliveryMu.Lock()
@@ -1404,8 +1366,6 @@ func (s *Store) notifyCollabTarget(toActor, toWorker, toCwd, excludeWorker strin
 	return woke
 }
 
-// SetCollabListenIntent tracks a soft, bounded work lease; it never opens an
-// unsolicited tool call. A new normal execution renews it, checkin can end it.
 func (s *Store) SetCollabListenIntent(id string, want bool) {
 	if id == "" {
 		return
@@ -1464,8 +1424,6 @@ func (s *Store) CollabControlHint(w CollabWorker, allowPeer bool) string {
 	return "[magterm.control] " + strings.Join(hints, "; ")
 }
 
-// HasOrdinaryCollabWaiter reports an actual registered exec/io wake channel,
-// distinct from a dispatch which has not yet reached its wait phase.
 func (s *Store) HasOrdinaryCollabWaiter(workerID string) bool {
 	s.Collab.mu.Lock()
 	defer s.Collab.mu.Unlock()
@@ -1513,8 +1471,6 @@ func (s *Store) HasPendingCollabMail(p Principal, worker CollabWorker) bool {
 	return cnt > 0
 }
 
-// FinalizeCollabClaims records transport preparation, NOT model acknowledgment.
-// Each update is fenced by the original claim sequence and recipient.
 func (s *Store) FinalizeCollabClaims(claims []CollabMessage, workerID string, aborted bool) {
 	changed := false
 	for _, m := range claims {
@@ -1541,8 +1497,6 @@ func (s *Store) FinalizeCollabClaims(claims []CollabMessage, workerID string, ab
 	}
 }
 
-// AcknowledgeCollabMessages is idempotent and scoped to the actual recipient.
-// It can accept a late ACK after a transport retry requeues the same message.
 func (s *Store) AcknowledgeCollabMessages(worker CollabWorker, ids []string) ([]string, error) {
 	if worker.ID == "" || len(ids) == 0 || len(ids) > 64 {
 		return nil, errors.New("ack requires 1..64 message_ids and a resolved recipient")
@@ -1602,9 +1556,6 @@ func (s *Store) RequeueExpiredInflightAt(nowMs int64) {
 	s.maintainCollabMessages(nowMs)
 }
 
-// SendCollabMessage validates gateway-derived From identity, disambiguates To
-// (client vs exact worker vs owner), links ReplyTo threads, persists the message,
-// and wakes any active wait on the target worker.
 func (s *Store) SendCollabMessage(sender Principal, fromSource string, spec CollabSendSpec) (CollabMessage, string, error) {
 	res, err := s.SendCollabMessages(sender, fromSource, spec)
 	if err != nil {
@@ -1730,8 +1681,6 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 		if !validName.MatchString(toActor) {
 			return CollabMessage{}, "", WithEffect(errors.New("目标 AI 名称无效"), EffectNone)
 		}
-		// Client-level addressing: resolve unambiguously when 1 worker exists,
-		// and refuse to guess when >=2 independent conversation workers exist!
 		s.Collab.mu.Lock()
 		s.Collab.initLocked()
 		activeWaiterSet := map[string]bool{}
@@ -1894,9 +1843,6 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 		return h, pEpoch, nil
 	}
 
-	// Resolve live eligible room recipients when broadcasting (to="*" or to="cwd:..."),
-	// fanning out one independent per-worker row atomically so the first reader never
-	// steals the message from peers and each recipient tracks its own delivery/ACK/reply.
 	var bcastTargets []CollabWorker
 	if toActor == "*" {
 		s.Collab.mu.Lock()
@@ -2218,14 +2164,10 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 	return strings.Join(lines, "\n")
 }
 
-// ClaimPiggybackEnvelope atomically claims up to CollabMaxBatchDeliver queued
-// messages into transient 'inflight' state bound to (worker.ID, worker.CallSeq)
-// and returns the claimed messages plus the formatted out-of-band envelope banner.
 func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, includeRadar bool) ([]CollabMessage, string) {
 	return s.claimCollabEnvelope(p, worker, includeRadar, false, CollabMaxBatchDeliver)
 }
 
-// ClaimWaitEnvelope is reserved for the explicit listener.
 func (s *Store) ClaimWaitEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string) {
 	return s.claimCollabEnvelope(p, worker, false, true, CollabMaxExplicitDeliver)
 }
@@ -2373,7 +2315,6 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	now := time.Now().UnixMilli()
 	s.maintainCollabMessages(now)
 
-	// Count queued messages per worker & actor
 	queuedByWorker := map[string]int{}
 	queuedByActor := map[string]int{}
 	qRows, err := s.DB.Query(`SELECT to_actor, to_worker, count(*) FROM collab_messages WHERE state IN ('queued','inflight') AND expires_at>? GROUP BY to_actor, to_worker`, now)
@@ -2426,7 +2367,6 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		}
 		rows.Close()
 	}
-	// Verify any workers marked "running" and peer actor grants against SQLite outside lock
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
 	var checkJobIDs [][2]string
@@ -2584,8 +2524,6 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		if viewer.Admin {
 			mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
 		} else {
-			// A client principal may contain multiple independent conversations.
-			// No private history is exposed without an exact resolved worker.
 			if len(viewerWorker) > 0 && viewerWorker[0] != "" {
 				wid := viewerWorker[0]
 				mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE (from_actor=? AND from_worker=?) OR (to_actor=? AND to_worker=? AND state IN ('delivered','acknowledged','replied')) OR (to_actor='*' AND delivered_worker=? AND state IN ('delivered','acknowledged','replied')) ORDER BY created_at DESC, rowid DESC LIMIT ?`, viewer.Name, wid, viewer.Name, wid, wid, limit)
@@ -2621,7 +2559,6 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	return CollabBoardSnapshot{Workers: workers, Messages: msgs, ObservedMeta: obsList, Budgets: budgets}, nil
 }
 
-// BackdateWorkerSeenForTest moves a worker's LastSeenAt backward for deterministic idle/offline testing.
 func (s *Store) BackdateWorkerSeenForTest(workerID string, age time.Duration) {
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()

@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Nearby discovery adds address hints for paired devices, never permission.
 func (s Server) registerNearby(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/nearby", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {

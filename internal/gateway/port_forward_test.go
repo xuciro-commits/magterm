@@ -220,8 +220,6 @@ func TestSSHPortPreview(t *testing.T) {
 	assertPortPreview(t, st, n.Name)
 }
 
-// An old relay that omits candidates must still carry the same raw preview
-// tunnel. Use a real blind relay and endpoint, not a proxy success stub.
 func candidateFreeRelay(t *testing.T) *httptest.Server {
 	return httptest.NewServer(candidateFreeRelayHandler(t))
 }
@@ -435,8 +433,6 @@ func TestPreviewClosedSSHPort(t *testing.T) {
 	}
 }
 
-// An HTTP service may deliberately never answer HEAD. TCP channel acceptance
-// must not write an HTTP request before the user's browser does.
 func TestSSHPreviewDoesNotProbeHTTPHead(t *testing.T) {
 	sshPort, key, cfg, root := testfixture.StartEphemeralSSHD(t)
 	s, e := engine.Open(t.TempDir())

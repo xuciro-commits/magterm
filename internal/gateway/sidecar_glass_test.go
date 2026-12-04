@@ -73,13 +73,11 @@ func TestGlassSidecarPrivateOwnerTakeoverAndAutoRevoke(t *testing.T) {
 	agent := engine.Principal{Name: "agent", Workspace: "ws", Grants: engine.ClientGrants{AllowedNodes: []string{"local"}}}
 	ctx := context.Background()
 
-	// 1. Discover lists glass sidecar without proxy_allowed=true bloat
 	disc, err := Local(s, agent)(ctx, "nodes", json.RawMessage(`{"action":"discover"}`))
 	if err != nil || !strings.Contains(disc.Text, `"id":"glass"`) {
 		t.Fatalf("expected glass sidecar discovered on wall, got %v %+v", err, disc)
 	}
 
-	// 2. Agent calls request_takeover -> secret Glass URL MUST NOT leak into Agent's reply!
 	rep, err := Local(s, agent)(ctx, "exec", json.RawMessage(`{"capability":"glass","operation":"request_takeover","wait_ms":15,"arguments":{"prompt":"图形滑块卡住，请用 iPad 滑一下","duration":"30m","anywhere":true}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +98,6 @@ func TestGlassSidecarPrivateOwnerTakeoverAndAutoRevoke(t *testing.T) {
 	gw := httptest.NewServer(Server{Store: s, AdminToken: adminTok}.Handler())
 	defer gw.Close()
 
-	// 3. Owner Console GET /api/v1/human-asks DOES receive the private takeover_url!
 	asksReq, _ := http.NewRequest(http.MethodGet, gw.URL+"/api/v1/human-asks", nil)
 	asksReq.Header.Set("Authorization", "Bearer "+adminTok)
 	asksResp, err := http.DefaultClient.Do(asksReq)
@@ -116,7 +113,6 @@ func TestGlassSidecarPrivateOwnerTakeoverAndAutoRevoke(t *testing.T) {
 		t.Fatalf("expected owner human-asks to carry takeover_url, got: %+v", asksPayload.Asks)
 	}
 
-	// 4. Owner completes takeover and clicks Approve -> automatically revokes glpass_99 on Glass!
 	ansBody, _ := json.Marshal(map[string]any{"approved": true, "reply": "滑块已通过"})
 	ansReq, _ := http.NewRequest(http.MethodPost, gw.URL+"/api/v1/human-asks/"+jobID+"/answer", bytes.NewReader(ansBody))
 	ansReq.Header.Set("Authorization", "Bearer "+adminTok)
@@ -139,7 +135,6 @@ func TestGlassSidecarPrivateOwnerTakeoverAndAutoRevoke(t *testing.T) {
 		t.Fatalf("expected automatic glass link --revoke glpass_99 on handoff completion, log:\n%s", string(b))
 	}
 
-	// 5. Agent resumes via io(id=jobID) cleanly
 	done, err := Local(s, agent)(ctx, "io", json.RawMessage(`{"id":"`+jobID+`","wait_ms":100}`))
 	if err != nil || done.IsError || !strings.Contains(done.Text, "滑块已通过") {
 		t.Fatalf("expected agent to resume cleanly after visual takeover, got %v %+v", err, done)

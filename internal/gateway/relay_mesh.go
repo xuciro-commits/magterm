@@ -118,7 +118,6 @@ func RemoveJoinedBundle(dir string) error {
 	return err
 }
 
-// The CLI leave command also revokes a nearby lease when the daemon is down.
 func LeaveJoinedBundle(dir string) error {
 	raw, e := os.ReadFile(joinedStatePath(dir))
 	if errors.Is(e, os.ErrNotExist) {
@@ -336,7 +335,6 @@ func buildInstallAndJoinCmdWithRole(encodedBundle, relayURL, role string) string
 	}
 	ghURL := `https://github.com/xuciro-commits/magterm/releases/latest/download/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz`
 	dlCmd := `curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"`
-	// Use the release origin rather than bypassing certificate verification for a pinned relay.
 	if relayBase != "" && !hasPin {
 		curlTLS := "-fsSL"
 		dlCmd = `if ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 20 "` + relayBase + `/dl/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null && ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 25 "` + relayBase + `/mcp?dl=` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null; then curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"; fi`

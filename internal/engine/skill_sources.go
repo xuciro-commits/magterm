@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// SkillSource describes a locally installed skill, not a second permission or execution model.
 type SkillSource struct {
 	Package    string `json:"package,omitempty"`
 	Repository string `json:"repository,omitempty"`
@@ -16,8 +15,6 @@ type SkillSource struct {
 	Missing    bool   `json:"missing,omitempty"`
 }
 
-// SyncSkillSource attaches provenance to an exact existing snapshot or replaces
-// its contents in place, retaining ID, enabled state and grants.
 func (s *Store) SyncSkillSource(p Principal, id string, in SkillImport, source SkillSource) (bool, error) {
 	if !p.Admin {
 		return false, ErrDenied
@@ -95,7 +92,6 @@ func boolInt(v bool) int {
 	return 0
 }
 
-// A package-wide operation uses the same persisted per-skill enabled state.
 func (s *Store) SetSkillPackageEnabled(p Principal, pkg string, enabled bool) error {
 	if !p.Admin {
 		return ErrDenied
@@ -114,7 +110,6 @@ func (s *Store) SetSkillPackageEnabled(p Principal, pkg string, enabled bool) er
 	return s.Audit(p.Name, "skill.package.enabled", pkg)
 }
 
-// Mark a removed host installation without deleting the retained snapshot.
 func (s *Store) MarkSkillSourceMissing(p Principal, id string, source SkillSource) error {
 	if !p.Admin {
 		return ErrDenied
@@ -128,8 +123,6 @@ func (s *Store) MarkSkillSourceMissing(p Principal, id string, source SkillSourc
 	return e
 }
 
-// Remove only snapshots whose original installations are gone. Live
-// installations are owned by the host package manager, not by Magterm.
 func (s *Store) RemoveMissingSkillPackage(p Principal, pkg string) (int64, error) {
 	if !p.Admin {
 		return 0, ErrDenied
@@ -148,7 +141,6 @@ func (s *Store) RemoveMissingSkillPackage(p Principal, pkg string) (int64, error
 	return n, s.Audit(p.Name, "skill.package.remove_missing", pkg)
 }
 
-// Assign all members atomically, respecting live client identity.
 func (s *Store) SetSkillPackageGrant(p Principal, pkg, actor string, on bool) error {
 	if !p.Admin {
 		return ErrDenied
@@ -188,7 +180,6 @@ func (s *Store) SetSkillPackageGrant(p Principal, pkg, actor string, on bool) er
 	return s.Audit(p.Name, "skill.package.grant", pkg+"/"+actor)
 }
 
-// Inherit uniform package choices when a later install adds a member.
 func (s *Store) SkillPackageDefaults(pkg string) (bool, []string, bool, error) {
 	if pkg == "" {
 		return true, nil, false, nil
@@ -214,8 +205,6 @@ func (s *Store) SkillPackageDefaults(pkg string) (bool, []string, bool, error) {
 	return enabled == n, actors, true, rows.Err()
 }
 
-// Resolve a normalized ../sibling/file URI only within the same installed
-// package and the caller's currently authorized skill set.
 func (s *Store) resolveSkillSibling(p Principal, raw string) (string, error) {
 	u, e := url.Parse(raw)
 	if e != nil || u.Scheme != "skill" || u.Host != "gateway" || u.RawQuery != "" || u.Fragment != "" {

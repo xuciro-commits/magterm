@@ -15,7 +15,6 @@ import (
 	"magterm/internal/mcp"
 )
 
-// Real child process, standard stdio protocol; no mock transport.
 func TestLibraryMCPHelper(t *testing.T) {
 	if len(os.Args) < 2 || os.Args[len(os.Args)-1] != "magterm-mcp-fixture" {
 		return
@@ -100,7 +99,6 @@ func TestLibraryMCP(t *testing.T) {
 	if _, e = call(d2, "nodes", req); e == nil {
 		t.Fatal("unassigned actor reached server")
 	}
-	// A summary must expose only the granted service, not launch its process.
 	summary, e := call(d, "nodes", NodesArgs{})
 	if e != nil || !strings.Contains(summary.Text, "mcp=1") || strings.Contains(summary.Text, v.ID) || strings.Contains(summary.Text, "inputSchema") || strings.Contains(summary.Text, bin) {
 		t.Fatal(summary, e)

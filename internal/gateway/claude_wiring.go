@@ -9,9 +9,6 @@ import (
 	"magterm/internal/engine"
 )
 
-// Claude Desktop's 1p and 3p userData are distinct. Code also supports
-// separate config directories. Discover only installed profiles, not
-// arbitrary projects or session-local sandbox directories.
 func claudeProfilePaths(home, primary, name, goos, configDir, localAppData string) []string {
 	paths := []string{primary}
 	add := func(p string) {
@@ -39,7 +36,6 @@ func claudeProfilePaths(home, primary, name, goos, configDir, localAppData strin
 				add(filepath.Join(configDir, ".claude.json"))
 			}
 		}
-		// Magpie and other user-owned Claude Code profiles live beside ~/.claude.
 		if entries, err := os.ReadDir(home); err == nil {
 			for _, e := range entries {
 				if e.IsDir() && strings.HasPrefix(e.Name(), ".claude-") {
@@ -71,8 +67,6 @@ func (s Server) claudeWiringTargets(home string, v engine.LocalClient, primary s
 		localAppData = os.Getenv("LOCALAPPDATA")
 	}
 	paths := claudeProfilePaths(home, primary, v.Name, runtime.GOOS, configDir, localAppData)
-	// Retain previously managed external profiles while they still exist,
-	// even when CLAUDE_CONFIG_DIR changed since registration.
 	for _, outcome := range loadWiringOutcomes(s.Store.Dir, v.Name) {
 		p := outcome.Target
 		if !filepath.IsAbs(p) {

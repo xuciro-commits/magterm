@@ -12,7 +12,7 @@ import (
 )
 
 type AgentBridgeView struct {
-	Kind    string `json:"kind"` // "relay" | "embedded" | "local"
+	Kind    string `json:"kind"`
 	Label   string `json:"label"`
 	BaseURL string `json:"base_url"`
 	Online  bool   `json:"online"`
@@ -26,8 +26,6 @@ type MCPIngressStatus struct {
 	Tokens        map[string]string `json:"tokens,omitempty"`
 }
 
-// MCPIngressManager bridges Northbound Agents -> Gateway over the exact same
-// stateless Relay used for Southbound Gateway -> Equipment, keeping zero extra state.
 type MCPIngressManager struct {
 	store      *engine.Store
 	handler    http.Handler

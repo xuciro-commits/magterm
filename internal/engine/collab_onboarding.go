@@ -79,18 +79,11 @@ func isWorkerArchived(w CollabWorker, now int64) bool {
 	return false
 }
 
-// AutoAckPriorDelivered records causal transport receipt (clearing ack_required
-// while keeping state='delivered' distinct from explicit 'acknowledged') for
-// messages whose delivery finished strictly before this tool call started
-// (delivered_seq < callStartSeq). Parallel calls started before delivery
-// completed never satisfy delivered_seq < callStartSeq.
 func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) int {
 	if s == nil || s.DB == nil || worker.ID == "" || callStartSeq == 0 {
 		return 0
 	}
 	now := time.Now().UnixMilli()
-	// Causal observation suppresses transport retries, not the owner's explicit
-	// receipt obligation. Keep the original unsigned delivery sequence intact.
 	_, err := s.DB.Exec(`UPDATE collab_messages SET transport_seen=1
   WHERE delivered_worker=? AND state='delivered' AND ack_required=1 AND transport_seen=0
   AND from_kind='owner' AND delivered_seq>0 AND delivered_seq<? AND expires_at>?`, worker.ID, callStartSeq, now)
@@ -115,10 +108,6 @@ func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) 
 	return int(n)
 }
 
-// CompleteWorkerTask transitions a worker into the 'done' lifecycle state,
-// records its handoff summary, releases file claims, and stops listen intent.
-// It verifies caller authorization BEFORE any listener side effect, and refuses
-// premature handoff while a non-persistent background job is still running.
 func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (CollabWorker, error) {
 	workerID = strings.TrimSpace(workerID)
 	if s == nil || s.DB == nil || workerID == "" {
@@ -128,8 +117,6 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 		return CollabWorker{}, ErrDenied
 	}
 
-	// Serialize against BindTaskWorker so no new job/session/RPC task can bind
-	// between the active-task verification and claim release.
 	s.Collab.taskMu.Lock()
 	defer s.Collab.taskMu.Unlock()
 
@@ -148,12 +135,10 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 	inflightCnt := s.Collab.inflight[workerID]
 	s.Collab.mu.Unlock()
 
-	// Concurrent sibling invocation on the same worker (e.g., remote relay exec) cannot prove idle.
 	if inflightCnt > 1 {
 		return CollabWorker{}, WithEffect(errors.New("当前会话仍有并行执行中的工具调用，无法确认全部任务已结束，保留文件声明"), EffectNone)
 	}
 
-	// Fail-closed check across local/SSH jobs, open persistent PTY sessions, and RPC/human mcp_jobs.
 	var activeID string
 	var isPersistent int
 	err := s.DB.QueryRow(`SELECT id, persistent FROM (
@@ -174,8 +159,6 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 		}
 		return CollabWorker{}, WithEffect(fmt.Errorf("当前会话仍有运行中的后台任务 %s，请等待完成或停止后再标记已完工（保留文件声明）", activeID), EffectNone)
 	}
-	// If w.ActiveJob was set by a non-SQLite/remote binding, verify whether it is a terminal local job;
-	// if unknown (remote task), fail closed and preserve claims!
 	if memActiveJob != "" {
 		var jState string
 		jErr := s.DB.QueryRow(`SELECT state FROM jobs WHERE id=? UNION ALL SELECT state FROM mcp_jobs WHERE id=? LIMIT 1`, memActiveJob, memActiveJob).Scan(&jState)
@@ -184,7 +167,6 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 		}
 	}
 
-	// Stop dedicated listener only AFTER ownership and all active-job checks pass.
 	s.SetCollabListenIntent(workerID, false)
 
 	now := time.Now().UnixMilli()
@@ -225,8 +207,6 @@ func (s *Store) CompleteWorkerTask(p Principal, workerID, summary string) (Colla
 	return cp, nil
 }
 
-// WithdrawCollabMessage recalls an undelivered ('queued') message sent by the
-// caller (or by the owner), preventing misrouted messages from lingering as 待领取.
 func (s *Store) WithdrawCollabMessage(p Principal, selfWorker, messageID string) (CollabMessage, error) {
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
@@ -286,9 +266,6 @@ func (s *Store) WithdrawCollabMessage(p Principal, selfWorker, messageID string)
 	return m, nil
 }
 
-// NextOnboardingPrompt emits up to 3 concise fill-in-the-blank reminders for an
-// un-onboarded worker, always including both top-level task=... and the
-// schema-cache-proof capability="collab" checkin fallback.
 func (s *Store) NextOnboardingPrompt(workerID string) (int, string) {
 	if s == nil || workerID == "" {
 		return 0, ""
@@ -327,7 +304,6 @@ func firstRoleOrAlias(w CollabWorker) string {
 	return strings.TrimSpace(w.Role)
 }
 
-// BackdateWorkerDoneForTest adjusts DoneAt for deterministic auto-archive folding tests.
 func (s *Store) BackdateWorkerDoneForTest(workerID string, age time.Duration) {
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()

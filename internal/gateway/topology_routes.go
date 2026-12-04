@@ -246,7 +246,7 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 
 type deviceSetupRequest struct {
 	engine.NodeCreate
-	Role      string `json:"role,omitempty"` // "terminal" | "gateway"
+	Role      string `json:"role,omitempty"`
 	Password  string `json:"password,omitempty"`
 	RelayAddr string `json:"relay,omitempty"`
 }
@@ -257,7 +257,6 @@ func (s Server) setupDirectDevice(ctx context.Context, p engine.Principal, req d
 	}
 	role := strings.TrimSpace(req.Role)
 	if role == "gateway" && (req.Mode == "ssh" || req.Mode == "reliable_ssh" || req.Mode == "gateway_setup") {
-		// Active SSH deployment of an Execution Gateway: mint a gateway bundle and run install_cmd over SSH!
 		carrier := strings.TrimSpace(req.RelayAddr)
 		if carrier == "" {
 			carrier = s.Store.RelayAddress()
@@ -422,7 +421,6 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 		respond(w, v, err)
 	}))
 
-	// Manage child devices owned by an Execution Gateway (SSH & Relay-connected children)
 	for _, pat := range []string{
 		"GET /api/v1/nodes/{name}/nodes",
 		"POST /api/v1/nodes/{name}/nodes",
@@ -470,7 +468,6 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 		}))
 	}
 
-	// Mint a no-SSH invitation owned directly by a remote Execution Gateway for one of its child terminals!
 	mux.HandleFunc("POST /api/v1/nodes/{name}/relay/join", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		rem, err := s.childGateway(p, r.PathValue("name"))
 		if err != nil {
@@ -528,7 +525,6 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 		_, _ = w.Write(raw)
 	}))
 
-	// Execute one-hop routed tools on a child node owned by this Gateway
 	handler := s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
 			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
@@ -591,8 +587,6 @@ func (s Server) registerTopologyRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/delegated-routed-tools/{child}/{tool}", handler)
 }
 
-// traceRemoteRoute annotates the actual selected transport without altering
-// task ownership or dispatch behavior.
 func traceRemoteRoute(ctx context.Context, s *engine.Store, id uint64, parent string) context.Context {
 	if id == 0 {
 		return ctx

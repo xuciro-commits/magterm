@@ -18,7 +18,6 @@ type OwnerInboxCounts struct {
 }
 
 type OwnerInboxFilter struct {
-	// View selects: "unacked" | "awaiting_reply" | "agent_pending" | "acknowledged" | "replied" | "all" (default "unacked")
 	View   string
 	Worker string
 	Limit  int
@@ -33,10 +32,6 @@ type OwnerInboxSnapshot struct {
 	NextCursor string           `json:"next_cursor,omitempty"`
 }
 
-// AcknowledgeOwnerMessages explicitly confirms Owner read receipt on messages
-// sent to 'owner' (transitioning state 'delivered' -> 'acknowledged', clearing
-// ack_required while preserving business reply obligation for question/task/review
-// until replied or dismissed). Idempotent on already-acknowledged/replied IDs.
 func (s *Store) AcknowledgeOwnerMessages(p Principal, ids []string) ([]string, error) {
 	if s == nil || s.DB == nil {
 		return nil, WithEffect(errors.New("store unavailable"), EffectNone)
@@ -113,9 +108,6 @@ func (s *Store) AcknowledgeOwnerMessages(p Principal, ids []string) ([]string, e
 	return acked, nil
 }
 
-// DismissOwnerPendingReplies marks Agent -> Owner question/task/review items as
-// resolved ('replied' with sentinel replied_by_id='owner:resolved') when the
-// Owner handled them out-of-band without sending a formal text reply.
 func (s *Store) DismissOwnerPendingReplies(p Principal, ids []string) ([]string, error) {
 	if s == nil || s.DB == nil {
 		return nil, WithEffect(errors.New("store unavailable"), EffectNone)
@@ -193,8 +185,6 @@ func (s *Store) DismissOwnerPendingReplies(p Principal, ids []string) ([]string,
 	return resolved, nil
 }
 
-// OwnerInboxCountsContext is the single aggregate used by the full view and
-// by already-existing console refreshes; it never consumes messages.
 func (s *Store) OwnerInboxCountsContext(ctx context.Context, p Principal) (OwnerInboxCounts, error) {
 	if !p.IsOwner() {
 		return OwnerInboxCounts{}, WithEffect(ErrDenied, EffectNone)
@@ -218,9 +208,6 @@ func (s *Store) OwnerInboxCountsContext(ctx context.Context, p Principal) (Owner
 	return counts, nil
 }
 
-// InspectOwnerInbox returns live counts and filtered message lists for Owner's
-// receipt confirmation ("unacked") and pending reply ("awaiting_reply" / "agent_pending") views.
-// Compatible with historical rows where to_actor='owner' had state='delivered' and ack_required=0.
 func (s *Store) InspectOwnerInbox(p Principal, f OwnerInboxFilter) (OwnerInboxSnapshot, error) {
 	return s.InspectOwnerInboxContext(context.Background(), p, f)
 }

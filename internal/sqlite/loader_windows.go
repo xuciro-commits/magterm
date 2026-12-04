@@ -10,7 +10,6 @@ import (
 )
 
 func loadSQLiteSymbols() error {
-	// winsqlite3.dll ships natively in System32 on Windows 10 (1607+) and Windows 11.
 	dlls := []*windows.LazyDLL{
 		windows.NewLazySystemDLL("winsqlite3.dll"),
 		windows.NewLazyDLL("sqlite3.dll"),

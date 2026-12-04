@@ -71,7 +71,6 @@ func (m *NearbyPairing) Close() {
 	}
 }
 
-// Binding status exposes only the lease expiry, never the join ticket or code.
 func (m *NearbyPairing) Binding() (bool, int64) {
 	b, e := os.ReadFile(joinedStatePath(m.store.Dir))
 	if e != nil {
@@ -254,9 +253,6 @@ func (m *NearbyPairing) Open() (string, int64, error) {
 func certificatePin(der []byte) string { return fmt.Sprintf("fp_%x", sha256Sum(der)) }
 func sha256Sum(b []byte) [32]byte      { return sha256.Sum256(b) }
 
-// Pairing creates the existing joined bundle locally; the endpoint private
-// key never leaves the device. O_EXCL publication is atomic and cannot replace
-// an existing owner binding.
 func saveNewJoinedBundle(dir string, jb JoinBundle) error {
 	if _, _, _, e := DecodeJoinBundle(EncodeJoinBundle(jb)); e != nil {
 		return e
@@ -333,8 +329,6 @@ func (s Server) PairNearby(ctx context.Context, raw, label string) (engine.Node,
 		return engine.Node{}, e
 	}
 	payload, _ := json.Marshal(pairRequest{Secret: c.Secret, Name: name, Ticket: ticket})
-	// Discoverable address hints are accepted only after the pin from the
-	// owner's code is verified. Never submit a code to multiple endpoints.
 	conn, e := dialPairing(ctx, identity, c.Pin, addresses)
 	if e != nil {
 		return engine.Node{}, e
@@ -343,8 +337,6 @@ func (s Server) PairNearby(ctx context.Context, raw, label string) (engine.Node,
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	// Persist the local enrollment first. An ambiguous acknowledgment leaves
-	// a recoverable offline node instead of an unmanageable remote binding.
 	node, e := s.Store.AddNearbyNode(engine.Admin, engine.NodeCreate{Name: name, Label: label, Mode: "relay", URL: norm, SSHConfig: c.Node, SSHIdentity: c.Pin, DefaultCwd: "~", Tags: []string{"nearby:paired"}})
 	if e != nil {
 		return engine.Node{}, e
@@ -365,7 +357,6 @@ func (s Server) PairNearby(ctx context.Context, raw, label string) (engine.Node,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		// An explicit rejection means no join occurred for this request.
 		if resp.StatusCode/100 == 4 {
 			_, _ = s.Store.DB.Exec("DELETE FROM nodes WHERE name=? AND (SELECT id FROM node_identity WHERE name=?)=?", node.Name, node.Name, node.Identity)
 			return engine.Node{}, fmt.Errorf("目标设备拒绝配对 (HTTP %d)", resp.StatusCode)
@@ -381,8 +372,6 @@ func (s Server) PairNearby(ctx context.Context, raw, label string) (engine.Node,
 	return node, nil
 }
 
-// Pairing only races authenticated connections. The one-time secret is sent
-// once, after a pinned peer wins, never on every candidate or on retry.
 func dialPairing(ctx context.Context, id relay.Identity, pin string, addresses []string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()

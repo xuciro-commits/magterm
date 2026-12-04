@@ -12,9 +12,6 @@ import (
 	"sync"
 )
 
-// ISO/IEC 18004 Byte-mode QR Code encoder (Versions 1..10, EC Level L, up to 271 bytes).
-// Zero external dependencies; outputs crisp vector SVG safe for strict CSP.
-
 type qrSpec struct {
 	ver        int
 	totalData  int
@@ -96,7 +93,6 @@ func rsEncode(data []byte, ecLen int) []byte {
 	return rem
 }
 
-// EncodeQRMatrix encodes raw UTF-8/ASCII text into a boolean QR matrix (true = dark module).
 func EncodeQRMatrix(text string) ([][]bool, error) {
 	payload := []byte(text)
 	if len(payload) == 0 {
@@ -124,7 +120,7 @@ func EncodeQRMatrix(text string) ([][]bool, error) {
 			bits = append(bits, byte((val>>i)&1))
 		}
 	}
-	appendBits(0b0100, 4) // Byte mode
+	appendBits(0b0100, 4)
 	if sp.ver >= 10 {
 		appendBits(len(payload), 16)
 	} else {
@@ -235,9 +231,8 @@ func EncodeQRMatrix(text string) ([][]bool, error) {
 			setFn(i, 6, i%2 == 0)
 		}
 	}
-	setFn(size-8, 8, true) // dark module
+	setFn(size-8, 8, true)
 
-	// Reserve format information slots
 	for i := 0; i < 9; i++ {
 		if !reserved[8][i] {
 			reserved[8][i] = true
@@ -251,7 +246,6 @@ func EncodeQRMatrix(text string) ([][]bool, error) {
 		reserved[size-1-i][8] = true
 	}
 
-	// Place data + EC bits in upward/downward 2-column zig-zag
 	var streamBits []bool
 	for _, w := range finalWords {
 		for b := 7; b >= 0; b-- {
@@ -284,7 +278,6 @@ func EncodeQRMatrix(text string) ([][]bool, error) {
 		upward = !upward
 	}
 
-	// Choose best mask (0..7) minimizing ISO penalty
 	bestMask := 0
 	bestScore := math.MaxInt32
 	var bestGrid [][]bool
@@ -333,7 +326,6 @@ func qrMaskBit(mask, r, c int) bool {
 }
 
 func writeQRFormatBits(mat [][]bool, mask int) {
-	// EC Level L = 01
 	data := (0b01 << 3) | mask
 	rem := data << 10
 	for i := 14; i >= 10; i-- {
@@ -345,7 +337,6 @@ func writeQRFormatBits(mat [][]bool, mask int) {
 	size := len(mat)
 	bit := func(i int) bool { return ((bits >> i) & 1) == 1 }
 
-	// Top-left copy (bit 0 at top, bit 14 at left per ISO/IEC 18004 Fig 25)
 	tlCoords := [15][2]int{
 		{0, 8}, {1, 8}, {2, 8}, {3, 8}, {4, 8}, {5, 8}, {7, 8}, {8, 8},
 		{8, 7}, {8, 5}, {8, 4}, {8, 3}, {8, 2}, {8, 1}, {8, 0},
@@ -353,7 +344,6 @@ func writeQRFormatBits(mat [][]bool, mask int) {
 	for i, rc := range tlCoords {
 		mat[rc[0]][rc[1]] = bit(i)
 	}
-	// Split copy (bits 0..7 along top-right, bits 8..14 along bottom-left)
 	for i := 0; i < 8; i++ {
 		mat[8][size-1-i] = bit(i)
 	}
@@ -365,7 +355,6 @@ func writeQRFormatBits(mat [][]bool, mask int) {
 func qrPenalty(mat [][]bool) int {
 	n := len(mat)
 	score := 0
-	// Rule 1: runs of >= 5
 	for r := 0; r < n; r++ {
 		runH, runV := 1, 1
 		for c := 1; c < n; c++ {
@@ -391,7 +380,6 @@ func qrPenalty(mat [][]bool) int {
 			}
 		}
 	}
-	// Rule 2: 2x2 blocks
 	for r := 0; r < n-1; r++ {
 		for c := 0; c < n-1; c++ {
 			v := mat[r][c]
@@ -403,7 +391,6 @@ func qrPenalty(mat [][]bool) int {
 	return score
 }
 
-// EncodeQRSVG returns a self-contained crisp vector SVG with a 4-module white quiet zone.
 func EncodeQRSVG(text string) (string, error) {
 	mat, err := EncodeQRMatrix(text)
 	if err != nil {
@@ -430,7 +417,6 @@ var (
 	touchIconBytes []byte
 )
 
-// MobileTouchIconPNG generates a 192x192 dark-rounded Magterm icon for iOS Home Screen.
 func MobileTouchIconPNG() []byte {
 	touchIconOnce.Do(func() {
 		const sz = 192
@@ -443,7 +429,6 @@ func MobileTouchIconPNG() []byte {
 				img.SetNRGBA(x, y, bg)
 			}
 		}
-		// Crisp minimal geometric tern / prompt emblem centered in 192x192
 		fillThickSeg := func(x0, y0, x1, y1, radius float64, col color.NRGBA) {
 			vx, vy := x1-x0, y1-y0
 			l2 := vx*vx + vy*vy

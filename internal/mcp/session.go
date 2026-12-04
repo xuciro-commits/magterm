@@ -139,7 +139,6 @@ func AddTool[In, Out any](s *Server, t *Tool, h ToolHandlerFor[In, Out]) {
 	s.toolsChangedLocked()
 }
 
-// Tools returns a detached snapshot of the actual advertised catalog.
 func (s *Server) Tools() []*Tool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -158,7 +157,6 @@ func (s *Server) Tools() []*Tool {
 	return tools
 }
 
-// ToolCatalogHash is independent of list order and includes all advertised metadata.
 func ToolCatalogHash(tools []*Tool) string {
 	ordered := slices.Clone(tools)
 	slices.SortFunc(ordered, func(a, b *Tool) int {
@@ -177,8 +175,6 @@ func ToolCatalogHash(tools []*Tool) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
 }
 
-// Only a changed public tool catalog emits a notification; changes in a
-// handler or in a capability behind a stable tool do not.
 func (s *Server) toolsChangedLocked() {
 	if s.opts.Capabilities == nil || s.opts.Capabilities.Tools == nil || !s.opts.Capabilities.Tools.ListChanged {
 		return
@@ -671,8 +667,6 @@ func (ss *ServerSession) Close() error {
 	return err
 }
 
-// Client side
-
 type ClientOptions struct{}
 
 type ClientSessionOptions struct {
@@ -848,8 +842,6 @@ func (cs *ClientSession) notify(ctx context.Context, method string, params any) 
 	return cs.conn.Write(ctx, rpcMessage{JSONRPC: "2.0", Method: method, Params: raw})
 }
 
-// Cancellation is best effort. A peer may ignore it or have already
-// committed side effects. Bound the notification wait even on a blocked pipe.
 func (cs *ClientSession) cancelRequest(id json.RawMessage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()

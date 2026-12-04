@@ -39,7 +39,6 @@ func TestProgressiveWallSignboardAndHostHarvest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create a fake executable for stdio MCP discovery
 	binDir := filepath.Join(fakeHome, ".local", "bin")
 	if err := os.MkdirAll(binDir, 0700); err != nil {
 		t.Fatal(err)
@@ -49,7 +48,6 @@ func TestProgressiveWallSignboardAndHostHarvest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed ~/.codex/config.toml (with valid MCP + skipped node_repl + skipped magterm)
 	codexDir := filepath.Join(fakeHome, ".codex")
 	_ = os.MkdirAll(codexDir, 0700)
 	codexTOML := `
@@ -68,7 +66,6 @@ command = "/bin/sh"
 		t.Fatal(err)
 	}
 
-	// Seed ~/.claude.json with a missing binary (must be skipped cleanly) + HTTP MCP
 	claudeJSON := `{
   "mcpServers": {
     "dead-binary": { "command": "/nonexistent/dead/bin" },
@@ -79,7 +76,6 @@ command = "/bin/sh"
 		t.Fatal(err)
 	}
 
-	// Seed ~/.claude/skills/ponytail-audit/SKILL.md (folded YAML description)
 	skillDir := filepath.Join(fakeHome, ".claude", "skills", "ponytail-audit")
 	_ = os.MkdirAll(skillDir, 0700)
 	skillMD := "---\nname: ponytail-audit\ndescription: >\n  Audit architecture depth and module boundaries.\n---\n# Ponytail Audit\nRun audit steps.\n"
@@ -87,7 +83,6 @@ command = "/bin/sh"
 		t.Fatal(err)
 	}
 
-	// Run SyncHostWall twice to verify idempotency
 	res1 := SyncHostWall(st, fakeHome)
 	if len(res1.ImportedMCPs) != 2 || len(res1.ImportedSkills) != 1 {
 		t.Fatalf("unexpected first sync result: %+v", res1)
@@ -97,7 +92,6 @@ command = "/bin/sh"
 		t.Fatalf("expected second sync to be idempotent no-op, got %+v", res2)
 	}
 
-	// Connect an MCP client as "claude-web" and verify Turn-0 Wall Signboard in nodes description & Instructions, while tool count stays strictly 5!
 	p := engine.Principal{
 		Name:      "claude-web",
 		Workspace: "main",

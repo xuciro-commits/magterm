@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// CollabWorkerHUD is a pure, read-only projection of authoritative outstanding
-// items belonging to a single logical conversation worker. It maintains no
-// separate queue, database table, or background poller.
 type CollabWorkerHUD struct {
 	Unread              int    `json:"unread,omitempty"`
 	FirstUnreadID       string `json:"first_unread_id,omitempty"`
@@ -25,9 +22,6 @@ func (h CollabWorkerHUD) Empty() bool {
 	return h.Unread == 0 && h.OwnerUnacked == 0 && h.AwaitingReply == 0 && h.BgJobs == 0
 }
 
-// Format renders a compact, bounded level-triggered status signal
-// without ever truncating a real message or job identifier into an invalid prefix.
-// Returns "" (0 characters) whenever there are no outstanding items.
 func (h CollabWorkerHUD) Format() string {
 	if h.Empty() {
 		return ""
@@ -68,18 +62,6 @@ func (h CollabWorkerHUD) Format() string {
 	return "[ax.hud] " + strings.Join(parts, " ")
 }
 
-// ComputeWorkerHUD projects authoritative outstanding items for worker.ID:
-//   - Unread: queued, unexpired messages targeting this worker (excluding excludeMsgIDs).
-//   - OwnerUnacked: owner messages delivered to THIS worker that have NOT yet been
-//     explicitly acknowledged (collab/ack) or replied to (collab/reply). Implicit
-//     next-call AutoAckPriorDelivered never clears OwnerUnacked; explicit collab/ack
-//     confirms receipt and clears OwnerUnacked.
-//   - AwaitingReply: delivered/acknowledged, unexpired, unreplied messages explicitly
-//     requiring a business response (kind IN ('question','task','review')) delivered to
-//     THIS exact worker.ID. Explicit collab/ack confirms receipt (clearing OwnerUnacked)
-//     but NEVER clears AwaitingReply; only collab/reply clears AwaitingReply.
-//   - BgJobs: active non-persistent jobs or RPC/human mcp_jobs bound to THIS worker.ID
-//     (excluding excludeJobID already reported in the current response).
 func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs []string, excludeJobID string) CollabWorkerHUD {
 	if s == nil || s.DB == nil || worker.ID == "" || (p.Admin && !p.Delegated) {
 		return CollabWorkerHUD{}
@@ -99,7 +81,6 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 
 	var hud CollabWorkerHUD
 
-	// 1. Unread queued messages for this worker
 	uRows, err := s.DB.Query(`SELECT id FROM collab_messages
 		WHERE state='queued' AND expires_at>?
 		AND (? = 1 OR from_kind = 'owner')
@@ -124,7 +105,6 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		uRows.Close()
 	}
 
-	// 2. Owner messages delivered to THIS worker awaiting explicit receipt confirmation (collab/ack or collab/reply)
 	oRows, err := s.DB.Query(`SELECT id FROM collab_messages
 		WHERE delivered_worker = ?
 		AND from_kind = 'owner'
@@ -148,7 +128,6 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		oRows.Close()
 	}
 
-	// 3. Delivered/acknowledged messages explicitly awaiting a business reply from THIS exact worker
 	rRows, err := s.DB.Query(`SELECT id FROM collab_messages
 		WHERE delivered_worker = ?
 		AND state IN ('delivered', 'acknowledged')
@@ -172,7 +151,6 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		rRows.Close()
 	}
 
-	// 4. Active background jobs/RPC tasks bound to THIS exact worker (excluding current response's job)
 	excludeJobID = strings.TrimSpace(excludeJobID)
 	jRows, err := s.DB.Query(`SELECT id FROM (
 		SELECT j.id AS id, j.created AS created
@@ -199,9 +177,6 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 	return hud
 }
 
-// MarkAXJobEdgeOnce records a bounded in-memory edge marker for (workerID, jobID, kind)
-// and returns true strictly on the first observation so job-yield / human-wait
-// action templates are emitted once per transition rather than on every io poll.
 func (s *Store) MarkAXJobEdgeOnce(workerID, jobID, kind string) bool {
 	if s == nil || workerID == "" || jobID == "" || kind == "" {
 		return false

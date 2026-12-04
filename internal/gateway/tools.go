@@ -59,7 +59,7 @@ type ExecArgs struct {
 	WaitMs      *int              `json:"wait_ms,omitempty"`
 	Cols        uint16            `json:"cols,omitempty"`
 	Rows        uint16            `json:"rows,omitempty"`
-	Encoding    string            `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
+	Encoding    string            `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"`
 }
 
 type SessionArgs struct {
@@ -73,7 +73,7 @@ type SessionArgs struct {
 	Node      string            `json:"node,omitempty"`
 	Workspace string            `json:"workspace,omitempty"`
 	RequestID string            `json:"request_id,omitempty"`
-	Action    string            `json:"action,omitempty"` // "open" | "exec" | "resize" | "list" | "close"
+	Action    string            `json:"action,omitempty"`
 	ID        string            `json:"id,omitempty"`
 	Command   string            `json:"command,omitempty"`
 	PTY       *bool             `json:"pty,omitempty"`
@@ -96,10 +96,10 @@ type IOArgs struct {
 	Stdin       string   `json:"stdin,omitempty"`
 	StdinBase64 string   `json:"stdin_base64,omitempty"`
 	EOF         bool     `json:"eof,omitempty"`
-	Signal      string   `json:"signal,omitempty"` // SIGINT, SIGTSTP, SIGCONT, SIGTERM, SIGKILL, SIGHUP, SIGQUIT, EOF
+	Signal      string   `json:"signal,omitempty"`
 	Cursor      *int64   `json:"cursor,omitempty"`
-	Stream      string   `json:"stream,omitempty"`                                                                    // "all" | "stdout" | "stderr"
-	Encoding    string   `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"` // "utf8" | "base64" | "image" | "audio" | "resource" | "resource_link" | "json"
+	Stream      string   `json:"stream,omitempty"`
+	Encoding    string   `json:"encoding,omitempty" jsonschema:"utf8|base64|image|audio|resource|resource_link|json"`
 	YieldMs     *int     `json:"yield_ms,omitempty"`
 	WaitMs      *int     `json:"wait_ms,omitempty"`
 }
@@ -284,8 +284,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			id := s.Routes.Begin(p.Name, node, name)
 			defer func() {
-				// Read-only AX evidence without creating a worker, claiming
-				// messages, or recording the discovery payload.
 				bindAXTrace(ctx, s, p, id, name, raw)
 				s.Routes.SetAXErrClass(id, axErrorClass(retErr, reply, name))
 				s.Routes.End(id, retErr != nil || reply.IsError)
@@ -332,9 +330,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			s.MCP.RecordPayload(p.Name, list)
 		}()
 
-		// Observe real calls at the dispatch boundary, independent of the UI plugin.
-		// A route means a selected and authorized target, not proof of process start.
-		// A returned MCP call may still have an active background job.
 		targetNode, cleanedRaw := stripNodeField(raw)
 		friction := readAXFriction(name, raw)
 		if friction.Present {
@@ -345,13 +340,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			node = "local"
 		}
 		traceRaw := raw
-		// Registered first: the main response and trace finish before this
-		// optional, separately scoped receipt. Never replay the primary action.
 		if friction.Present {
 			frictionCtx := ctx
 			defer func() {
 				if retErr != nil && engine.ErrorEffect(retErr) == engine.EffectNone {
-					return // rejected calls have no incidental feedback write
+					return
 				}
 				receipt := recordAXFriction(frictionCtx, s, p, friction, node)
 				if retErr != nil {
@@ -373,7 +366,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		finishCollabInvocation := func() {}
 		if traceID != 0 {
 			defer func() {
-				// Record only authorized routes, and preserve explicit local bindings.
 				if row, _, ok := s.Routes.Detail(traceID); ok && row.Routed {
 					s.Routes.Request(traceID, traceRaw)
 					if row.Handle == "" && retErr == nil {
@@ -397,8 +389,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 						s.Routes.Outcome(traceID, state, exit)
 					}
 				}
-				// Collab resolves its own identity. Bind from the authenticated
-				// context, never a requested worker or returned job identifier.
 				bindAXTrace(callerCtxForTrace, s, p, traceID, name, traceRaw)
 				s.Routes.SetAXErrClass(traceID, axErrorClass(retErr, reply, name))
 				s.Routes.End(traceID, retErr != nil || reply.IsError)
@@ -1131,8 +1121,6 @@ func NewMCPWithWall(d Dispatch, opts *mcp.ServerOptions, wallSignboard string) *
 
 func ErrorText(err error) string { return fmt.Sprint(err) }
 
-// Remote transports carry the canonical handle in the gateway-generated first
-// line. Only accept a complete handle token, never search command output.
 func traceReplyHandle(tool string, raw json.RawMessage, rep ToolReply) string {
 	var a struct {
 		ID      string `json:"id"`
@@ -1205,7 +1193,6 @@ func traceReplyOutcome(tool string, rep ToolReply) (string, *int) {
 			state = "failed"
 		}
 	}
-	// For persistent sessions this is the invocation's outcome, not session life.
 	return state, exit
 }
 

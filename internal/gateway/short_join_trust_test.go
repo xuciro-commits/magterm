@@ -41,7 +41,6 @@ func TestShortJoinCommandsPinAndFailClosed(t *testing.T) {
 			t.Fatal("pin or fail-closed contract missing", cmd)
 		}
 	}
-	// Even a downloader which leaves a partial script must never execute it on failure.
 	fake := t.TempDir()
 	if e = os.WriteFile(filepath.Join(fake, "curl"), []byte("#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then shift; printf 'printf UNVERIFIED_EXECUTED' > \"$1\"; fi; shift; done\nexit 60\n"), 0700); e != nil {
 		t.Fatal(e)
@@ -52,8 +51,6 @@ func TestShortJoinCommandsPinAndFailClosed(t *testing.T) {
 	if e == nil || strings.Contains(string(out), "UNVERIFIED_EXECUTED") {
 		t.Fatal("failed download executed", string(out), e)
 	}
-	// Real system curl: wrong pin must fail; successful support for Ed25519
-	// depends on the installed TLS backend (e.g. older SecureTransport/Schannel).
 	wrong := "pk_" + strings.Repeat("00", 32)
 	_, bad := shortJoinDownloadCommands(srv.URL, wrong)
 	if out, e = exec.Command("sh", "-c", bad).CombinedOutput(); e == nil || strings.Contains(string(out), "VERIFIED_BOOTSTRAP") {

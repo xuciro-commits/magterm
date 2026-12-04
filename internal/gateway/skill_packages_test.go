@@ -57,7 +57,6 @@ func TestInstalledSkillPackageLifecycle(t *testing.T) {
 	}
 	put("entry", "Read ../helper/SKILL.md", "v1")
 	put("helper", "before", "v1")
-	// Backfill an old snapshot created before package provenance existed.
 	md, _ := os.ReadFile(filepath.Join(root, "entry", "SKILL.md"))
 	id, e := store.ImportSkill(engine.Admin, engine.SkillImport{Folder: "entry", Files: map[string][]byte{"SKILL.md": md}})
 	if e != nil {

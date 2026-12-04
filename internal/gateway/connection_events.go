@@ -107,8 +107,6 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 		}
 		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
-		// Older clients retain their original 40s stream contract. Modern clients
-		// renew the actual server write deadline at each heartbeat where supported.
 		rc := http.NewResponseController(w)
 		var deadline <-chan time.Time
 		if !modern || rc.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil {
@@ -207,7 +205,6 @@ func (s Server) registerConnectionEvents(mux *http.ServeMux) {
 			case <-consoleWake:
 				refreshConnections = false
 			case <-watch:
-				// Coalesce bursty MCP activity, but never delay a console state change.
 				delay := time.NewTimer(time.Second)
 				select {
 				case <-r.Context().Done():

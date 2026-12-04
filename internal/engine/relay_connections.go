@@ -15,9 +15,6 @@ import (
 	"magterm/internal/relay"
 )
 
-// Keep authenticated HTTP connections in the Store, not in the callers.
-// The two lanes isolate ordinary RPC from long IO. Raw upgrades (preview)
-// always take their own stream and never enter this pool.
 const relayPoolLifetime = 10 * time.Minute
 const relayPoolDevices = 64
 
@@ -72,8 +69,6 @@ func (s *Store) relayConnectionKey(n Node) (relayConnectionKey, error) {
 	if !current.IsRelay() || current.Identity != n.Identity || current.URL != n.URL || current.SSHConfig != n.SSHConfig || current.SSHIdentity != n.SSHIdentity {
 		return relayConnectionKey{}, ErrDenied
 	}
-	// Reuse must not bypass controller credential changes. Hash the small
-	// persisted key files, never store/log their contents in pool metadata.
 	h := sha256.New()
 	for _, f := range []string{"fabric.key", "fabric_tls.json"} {
 		b, e := os.ReadFile(filepath.Join(s.Dir, f))
@@ -90,8 +85,6 @@ func (s *Store) relayConnectionKey(n Node) (relayConnectionKey, error) {
 	return relayConnectionKey{n.Identity, n.URL, n.SSHConfig, n.SSHIdentity, generation, s.NearbyEnabled()}, nil
 }
 
-// DialPinnedRelay is also used by upgraded streams that cannot be pooled.
-// It checks the exact selected identity, not a replacement under its name.
 func (s *Store) DialPinnedRelay(ctx context.Context, n Node) (net.Conn, error) {
 	key, e := s.relayConnectionKey(n)
 	if e != nil {
@@ -111,9 +104,6 @@ func (s *Store) dialRelay(ctx context.Context, n Node, k relayConnectionKey) (ne
 			return nil, e
 		}
 	}
-	// The first-ever key creation can change the generation. In that case
-	// return a pre-dispatch error for an obsolete pool entry, rather than
-	// accidentally authenticating a different controller on an old pool.
 	current, e := s.relayConnectionKey(n)
 	if e != nil {
 		return nil, e
@@ -142,7 +132,6 @@ func (s *Store) relayTransport(n Node, long bool) (*http.Transport, error) {
 	if p.closed {
 		return nil, net.ErrClosed
 	}
-	// Serialize acquisition with explicit invalidation and recheck identity.
 	k, e := s.relayConnectionKey(n)
 	if e != nil {
 		return nil, e
@@ -150,8 +139,6 @@ func (s *Store) relayTransport(n Node, long bool) (*http.Transport, error) {
 
 	now := time.Now()
 	entry := p.entries[n.Name]
-	// An initial relay fallback may happen before the endpoint advertises
-	// direct candidates. Recheck soon instead of pinning the inferior path.
 	expired := entry != nil && now.Sub(entry.created) >= relayPoolLifetime
 	if entry != nil && now.Sub(entry.created) >= entry.relayRefresh && s.Paths.Path(n.URL, n.SSHConfig, n.SSHIdentity).Transport == "relay" {
 		expired = true
@@ -168,7 +155,6 @@ func (s *Store) relayTransport(n Node, long bool) (*http.Transport, error) {
 		if p.entries == nil {
 			p.entries = map[string]*relayConnectionEntry{}
 		}
-		// Expired entries do not accumulate across removed or rarely used devices.
 		for name, v := range p.entries {
 			if now.Sub(v.created) >= relayPoolLifetime {
 				v.closeIdle()
@@ -208,8 +194,6 @@ type pinnedRelayTransport struct {
 }
 
 func (t pinnedRelayTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	// Enrollment already creates the persisted credentials. Avoid parsing them
-	// on each reused request; the dial path loads and checks them when needed.
 	path := r.URL.Path
 	long := strings.HasSuffix(path, "/exec") || strings.HasSuffix(path, "/session") || strings.HasSuffix(path, "/io") || strings.HasSuffix(path, "/events") || strings.HasSuffix(path, "/logs")
 	tr, e := t.store.relayTransport(t.node, long)

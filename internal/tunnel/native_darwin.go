@@ -59,8 +59,6 @@ func (n *native) loaded(t engine.Tunnel) (bool, int) {
 }
 func x(s string) string { return xmlEscaper.Replace(s) }
 
-// runtimeRevision binds a loaded LaunchAgent to the executable and profile
-// it was started with. The public version alone is insufficient for rebuilds.
 func (n *native) runtimeRevision(t engine.Tunnel) (string, error) {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "magterm-tunnel-runtime-v1\x00%s\x00%s\x00%s\x00", n.base, n.bin, n.exe)
@@ -116,8 +114,6 @@ func (n *native) Start(t engine.Tunnel) error {
 		if n.runtimeCurrent(t, revision) {
 			return nil
 		}
-		// The old tunnel owns the old stdio process. Reloading just the
-		// daemon cannot update that process. Preserve the existing grants.
 		if err := n.Stop(t); err != nil {
 			return err
 		}
@@ -150,9 +146,6 @@ func (n *native) Start(t engine.Tunnel) error {
 	if e := privateWrite(p, []byte(plist)); e != nil {
 		return e
 	}
-	// launchd can retain a recently booted-out service briefly even after
-	// bootout returns. Retry boundedly instead of leaving an enabled tunnel
-	// stopped after an upgrade. Never bootstrap twice once it is loaded.
 	var bootErr error
 	var bootOutput string
 	for _, delay := range []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second} {
@@ -168,7 +161,6 @@ func (n *native) Start(t engine.Tunnel) error {
 		return fmt.Errorf("无法启动 ChatGPT 隧道服务: %w (%s)", bootErr, strings.TrimSpace(bootOutput))
 	}
 	if e := privateWrite(n.revisionFile(t), []byte(revision+"\n")); e != nil {
-		// Do not leave an untracked running revision after a failed start.
 		if stopErr := n.Stop(t); stopErr != nil {
 			return errors.Join(e, stopErr)
 		}

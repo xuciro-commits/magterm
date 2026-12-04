@@ -34,8 +34,6 @@ func TestPolyLargeOutputCursorAndZeroYield(t *testing.T) {
 			if time.Since(start) > 750*time.Millisecond || !strings.Contains(r.Text, "state=running") {
 				t.Fatal("explicit zero did not yield", r.Text)
 			}
-			// A short pipe write must be visible before the child finishes, even
-			// when there is less than one Python buffered-reader block available.
 			phased := call("exec", map[string]any{"command": "printf early; sleep 1; printf late", "yield_ms": 0})
 			phasedID := extractMutualJobID(phased.Text)
 			if phasedID == "" {
@@ -46,7 +44,6 @@ func TestPolyLargeOutputCursorAndZeroYield(t *testing.T) {
 			if time.Since(earlyStart) > 750*time.Millisecond || !strings.Contains(phase.Text, "state=running") || !strings.HasSuffix(phase.Text, "early") {
 				t.Fatalf("first-byte stalled: %.180s", phase.Text)
 			}
-			// Complete output exceeds the first reply's 512 KiB window.
 			r = call("exec", map[string]any{"command": "head -c 1048576 /dev/zero | tr '\\000' X", "yield_ms": 3000})
 			id := extractMutualJobID(r.Text)
 			if id == "" {

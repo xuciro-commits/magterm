@@ -47,7 +47,7 @@ type shortJoinEntry struct {
 	ExpiresAt      int64
 	Failures       int
 	Consumed       bool
-	ConsumedReason string // "used" | "locked" | "expired"
+	ConsumedReason string
 }
 
 type shortJoinTemplate struct {
@@ -377,9 +377,6 @@ func claimShortJoinCore(dir, rawCode, clientIP string) (status int, entryCopy sh
 	return st, ent, msg
 }
 
-// claimShortJoinAtomic validates and consumes rawCode—and optionally mints a single-use
-// 8-char execution token—within ONE shortJoinMu critical section so concurrent Refresh/Revoke
-// can never race between human PIN verification and execution token creation.
 func claimShortJoinAtomic(dir, rawCode, clientIP string, mintExec bool) (status int, entryCopy shortJoinEntry, execCode string, slotHash string, errMsg string) {
 	full, slot, ok := relay.NormalizeShortJoinCode(rawCode)
 	if !ok {
@@ -699,10 +696,6 @@ func (s Server) buildShortJoinEndpoints(ctx context.Context, normRelay, rawCode 
 	return
 }
 
-// The pin comes from the owner's authenticated console, not the webpage.
-// curl's SPKI pin is the SHA-256 of the DER SubjectPublicKeyInfo. Replace
-// platform PKI only with this explicit key check; unsupported curl backends
-// must fail rather than silently execute an unverified bootstrap.
 func shortJoinDownloadCommands(scriptURL, pin string) (ps, sh string) {
 	shellQuote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
 	psQuote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }

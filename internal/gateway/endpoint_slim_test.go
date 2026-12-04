@@ -36,7 +36,6 @@ func TestPureEndpointZeroSQLiteE2EEAndRoleBoundary(t *testing.T) {
 	}
 	gw := Server{Store: ctrlStore}
 
-	// 1. Gateway-role credentials MUST be rejected by Pure Endpoint!
 	gwBundle, err := gw.MintRelayJoinWithRole(engine.Admin, "sub-gw", "子网关", "gateway", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +44,6 @@ func TestPureEndpointZeroSQLiteE2EEAndRoleBoundary(t *testing.T) {
 		t.Fatalf("expected pure endpoint to reject gateway role bundle, got err=%v", err)
 	}
 
-	// 2. Terminal-role credentials connect over E2EE mTLS to Gateway and execute real PTY + non-PTY + Web UI REST + self-uninstall!
 	epMinted, err := gw.MintRelayJoinWithRole(engine.Admin, "slim-ep", "超轻受控端", "terminal", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -80,19 +78,16 @@ func TestPureEndpointZeroSQLiteE2EEAndRoleBoundary(t *testing.T) {
 
 	disp := Local(ctrlStore, engine.Admin)
 
-	// Non-PTY exec over E2EE
 	repExec, err := disp(ctx, "exec", json.RawMessage(`{"node":"slim-ep","command":"printf SLIM_EXEC_OK"}`))
 	if err != nil || !strings.Contains(repExec.Text, "SLIM_EXEC_OK") {
 		t.Fatalf("expected SLIM_EXEC_OK over E2EE, got err=%v text=%s", err, repExec.Text)
 	}
 
-	// Persistent PTY session over E2EE
 	repSess, err := disp(ctx, "session", json.RawMessage(`{"node":"slim-ep","action":"open","command":"printf SLIM_PTY_OK"}`))
 	if err != nil || !strings.Contains(repSess.Text, "SLIM_PTY_OK") {
 		t.Fatalf("expected SLIM_PTY_OK over persistent PTY E2EE, got err=%v text=%s", err, repSess.Text)
 	}
 
-	// Verify Gateway Web UI REST proxy endpoints over E2EE (telemetry, jobs, logs, sessions, io, stop)
 	node, err := ctrlStore.Node("slim-ep")
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +132,6 @@ func TestPureEndpointZeroSQLiteE2EEAndRoleBoundary(t *testing.T) {
 		t.Fatalf("POST /stop failed: %v", err)
 	}
 
-	// Deleting node on Gateway triggers remote self-uninstall on Pure Endpoint!
 	res := gw.remoteUninstallBeforeDelete(ctx, node)
 	if res != "started" {
 		t.Fatalf("expected remoteUninstallBeforeDelete='started', got %q", res)
@@ -154,7 +148,6 @@ func TestPureEndpointRunnerIdempotencyRingBufferAndActiveSafety(t *testing.T) {
 	r := endpoint.NewRunner(dir)
 	defer r.CloseAll()
 
-	// 1. 16-way concurrent duplicate request_id MUST spawn strictly once!
 	markerFile := filepath.Join(dir, "spawn_count.log")
 	var wg sync.WaitGroup
 	var jobIDs sync.Map
@@ -198,7 +191,6 @@ func TestPureEndpointRunnerIdempotencyRingBufferAndActiveSafety(t *testing.T) {
 		t.Fatalf("expected command to execute strictly once (len=1), got len=%d err=%v", len(b), err)
 	}
 
-	// 2. Fingerprint must include Stdin and TimeoutS!
 	if _, err := r.Start(endpoint.JobSpec{
 		Actor:     "owner",
 		RequestID: "idem-concurrent-1",
@@ -218,7 +210,6 @@ func TestPureEndpointRunnerIdempotencyRingBufferAndActiveSafety(t *testing.T) {
 		t.Fatalf("expected error when reusing request_id with different TimeoutS")
 	}
 
-	// 3. Post-exit Cancel & Signal must be safe no-ops and trailing output must be 100% drained!
 	if err := r.Signal("owner", uniqueID, "SIGTERM"); err != nil {
 		t.Fatalf("expected post-exit Signal no-op, got %v", err)
 	}
@@ -229,7 +220,6 @@ func TestPureEndpointRunnerIdempotencyRingBufferAndActiveSafety(t *testing.T) {
 		t.Fatalf("post-exit Cancel should not overwrite succeeded state, got %s", j.View().State)
 	}
 
-	// 4. Bounded 4 MiB ring buffer truncates cleanly without OOM when > 5 MiB is emitted!
 	bigJob, err := r.Start(endpoint.JobSpec{
 		Actor:   "owner",
 		Command: "dd if=/dev/zero bs=65536 count=80 2>/dev/null | tr '\\0' 'A'; printf TAIL_MARKER_END",
@@ -246,7 +236,6 @@ func TestPureEndpointRunnerIdempotencyRingBufferAndActiveSafety(t *testing.T) {
 		t.Fatalf("expected tail slice to preserve TAIL_MARKER_END, got err=%v len=%d", err, len(tailBytes))
 	}
 
-	// 5. Enforce MaxActiveJobs = 32 capacity limit!
 	var sleepers []*endpoint.ManagedJob
 	for range endpoint.MaxActiveJobs {
 		sj, sErr := r.Start(endpoint.JobSpec{Actor: "owner", Persistent: true})

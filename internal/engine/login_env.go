@@ -75,7 +75,6 @@ func probeUserLoginEnv() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 	defer cancel()
 
-	// Use login shell (-lc) to inherit /etc/paths, Homebrew, ~/.zprofile, ~/.bash_profile, etc.
 	cmd := exec.CommandContext(ctx, sh, "-lc", "printf '"+sentinel+"\\0'; /usr/bin/env -0")
 	cmd.Env = append(slices.Clone(base), "TERM=dumb")
 	cmd.Stdin = nil

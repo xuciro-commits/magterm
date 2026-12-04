@@ -27,7 +27,6 @@ func TestTaskQueryScopeBeforeLimitAndUnifiedOrdering(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// Real active process and pending human task.
 	j, e := s.Start(p, Spec{Workspace: "fixture", Command: "sleep 5"})
 	if e != nil {
 		t.Fatal(e)
@@ -45,8 +44,6 @@ func TestTaskQueryScopeBeforeLimitAndUnifiedOrdering(t *testing.T) {
 	if e != nil || completed.Active() {
 		t.Fatalf("real completion: %+v %v", completed, e)
 	}
-	// Historical records in a disposable database model the case where
-	// grants narrowed after many jobs had already completed.
 	tx, e := s.DB.Begin()
 	if e != nil {
 		t.Fatal(e)
@@ -155,8 +152,6 @@ func TestTaskQueryStateBeforeLimitAndExplicitLocalNode(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// Seed one older failed local job, one waiting_for_human local RPC job (with empty node normalized to local),
-	// and 30 newer succeeded remote-a & local jobs so State and Node="local" MUST filter BEFORE LIMIT!
 	if _, e = tx.Exec("INSERT INTO jobs(id,workspace,actor,spec,state,created,updated,node) VALUES(?,?,?,?,?,?,?,?)",
 		"00000000000000000000000000000001", "ws", p.Name, `{"workspace":"ws"}`, "failed", now-5000, now-4000, ""); e != nil {
 		tx.Rollback()
@@ -183,13 +178,11 @@ func TestTaskQueryStateBeforeLimitAndExplicitLocalNode(t *testing.T) {
 		t.Fatal(e)
 	}
 
-	// 1. Exact State="failed" finds the older failed job despite 30 newer succeeded jobs and Limit=1
 	failedTasks, e := s.Tasks(p, TaskQuery{State: "failed", Limit: 1})
 	if e != nil || len(failedTasks) != 1 || failedTasks[0].ID() != "00000000000000000000000000000001" || failedTasks[0].Node() != "local" {
 		t.Fatalf("State=failed pre-limit filter failed: %+v err=%v", failedTasks, e)
 	}
 
-	// 2. Exact State="waiting_for_human" finds the RPC task and normalizes empty node -> "local"
 	humanTasks, e := s.Tasks(p, TaskQuery{Node: "local", State: "waiting_for_human", Limit: 5})
 	if e != nil || len(humanTasks) != 1 || humanTasks[0].ID() != "mcpjob-00000000000000000000000000000002" || humanTasks[0].Node() != "local" {
 		t.Fatalf("Node=local + State=waiting_for_human failed: %+v err=%v", humanTasks, e)
@@ -199,7 +192,6 @@ func TestTaskQueryStateBeforeLimitAndExplicitLocalNode(t *testing.T) {
 		t.Fatalf("Task(..., 'local') on empty-node mcp_job failed: %+v err=%v", singleRPC, e)
 	}
 
-	// 3. Explicit Node="local" strictly excludes "remote-a" jobs before Limit
 	localSucceeded, e := s.Tasks(p, TaskQuery{Node: "local", State: "succeeded", Limit: 20})
 	if e != nil || len(localSucceeded) != 15 {
 		t.Fatalf("expected exactly 15 local succeeded jobs, got %d err=%v", len(localSucceeded), e)
@@ -210,7 +202,6 @@ func TestTaskQueryStateBeforeLimitAndExplicitLocalNode(t *testing.T) {
 		}
 	}
 
-	// 4. Invalid State fails closed with EffectNone
 	if _, badErr := s.Tasks(p, TaskQuery{State: "bogus"}); badErr == nil || ErrorEffect(badErr) != EffectNone {
 		t.Fatalf("expected EffectNone error on invalid TaskQuery.State, got %v", badErr)
 	}

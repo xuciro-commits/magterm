@@ -13,8 +13,6 @@ import (
 	"magterm/internal/testfixture"
 )
 
-// The same machine-readable cases execute the actual tool dispatch against
-// local Go and the real Python/Node join scripts, with a filesystem witness.
 func assertTaskContract(t *testing.T, ctx context.Context, s *engine.Store, node, workspace string) {
 	t.Helper()
 	raw, e := os.ReadFile("testdata/task_contract.json")

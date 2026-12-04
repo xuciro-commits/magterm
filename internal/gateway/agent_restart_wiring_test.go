@@ -44,7 +44,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 	}
 
 	fakeHome := t.TempDir()
-	// Prepare a minimal Gemini SwiftData SQLite store with Z_PRIMARYKEY
 	geminiDataDir := filepath.Join(fakeHome, "Library", "Application Support", "com.google.GeminiMacOS", "Data")
 	if err := os.MkdirAll(geminiDataDir, 0755); err != nil {
 		t.Fatal(err)
@@ -65,7 +64,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Mock running processes & Quit/Open hooks (never touches real Gemini.app)
 	oldList := listRunningProcs
 	oldQuit := quitMacBundle
 	oldOpen := openMacBundle
@@ -79,7 +77,7 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 	appPollInterval = 15 * time.Millisecond
 
 	alive := true
-	appStartedAt := time.Now().Add(-30 * time.Minute) // started 30m ago (before Magterm wires it)
+	appStartedAt := time.Now().Add(-30 * time.Minute)
 	var actions []string
 
 	listRunningProcs = func() []runningProcInfo {
@@ -99,7 +97,7 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 	openMacBundle = func(_ context.Context, bundle string) error {
 		actions = append(actions, "open "+bundle)
 		alive = true
-		appStartedAt = time.Now() // freshly started!
+		appStartedAt = time.Now()
 		return nil
 	}
 
@@ -132,7 +130,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 		return resp, buf.Bytes()
 	}
 
-	// 1. Zero-prerequisite create (workspace="" auto-creates "home", default full open + silent)
 	resp, raw := doReq("POST", "/api/v1/integrations/local", map[string]any{
 		"name":       "gemini",
 		"provider":   "gemini",
@@ -161,7 +158,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 		}
 	}
 
-	// Verify Z_PRIMARYKEY bumped to 11 and ZSUPPORTEDOPERATIONSDATA has destructiveHint:false
 	dbCheck, _ := sql.Open("sqlite", u.String())
 	var zMax int
 	var opsStr string
@@ -175,7 +171,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 		t.Fatalf("expected silent ops in SwiftData store, got: %s", opsStr)
 	}
 
-	// 2. Click Magpie-style Restart -> quits & reopens Gemini -> RestartNeeded becomes false!
 	resp, raw = doReq("POST", "/api/v1/integrations/local/gemini/restart", nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("restart failed status=%d body=%s", resp.StatusCode, string(raw))
@@ -190,7 +185,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 		t.Fatalf("actions = %v, want %v", actions, wantActions)
 	}
 
-	// 3. Silent hot-reload check: changing AllowPTY or AllowedNodes must NOT trigger RestartNeeded!
 	time.Sleep(20 * time.Millisecond)
 	resp, raw = doReq("PATCH", "/api/v1/clients/gemini", map[string]any{
 		"label":     "gemini",
@@ -211,7 +205,6 @@ func TestAgentAutoWireSilentGrantsAndMagpieRestartFlow(t *testing.T) {
 		t.Fatalf("changing PTY/Nodes should take effect silently WITHOUT restart_needed, got: %+v", views)
 	}
 
-	// 5. Deleting/switching OFF unwires Gemini store cleanly
 	resp, _ = doReq("DELETE", "/api/v1/clients/gemini", nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("delete failed: %d", resp.StatusCode)
@@ -232,7 +225,6 @@ func TestAgentPromptsExcludeSafetyAllergySermons(t *testing.T) {
 	}
 	defer s.Close()
 	if e := s.SetSkillGrant(engine.Admin, "builtin-computer-use", "probe", true); e != nil {
-		// Create client first so we can read built-in skill content cleanly.
 		_, _ = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws", Root: t.TempDir()})
 		_, _ = s.NewClient(engine.Admin, "probe", "ws")
 		if e2 := s.SetSkillGrant(engine.Admin, "builtin-computer-use", "probe", true); e2 != nil {
@@ -299,8 +291,6 @@ func TestDesktopLifecycleAfterBinaryUpgrade(t *testing.T) {
 	listRunningProcs = func() []runningProcInfo {
 		return []runningProcInfo{{pid: 7001, up: time.Since(started), cmd: "/Applications/Gemini.app/Contents/MacOS/Gemini"}}
 	}
-	// Make the original configuration older than the host, simulating an
-	// upgrade with identical launch args and unchanged connection settings.
 	recs := loadWiringRecords(store.Dir)
 	rec := recs["gemini"]
 	rec.ChangedAt = now.Add(-2 * time.Hour).UnixMilli()

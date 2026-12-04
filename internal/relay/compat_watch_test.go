@@ -40,14 +40,12 @@ func TestAgentsWatchZeroMsWakeup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Initial watch (sinceRev=0) returns immediately with rev >= 1
 	t0 := time.Now()
 	agents, rev0, _, err := WatchGatewayAgents(ctx, srv.URL, ctrlKey, 0, 8000)
 	if err != nil || rev0 == 0 || len(agents) != 0 || time.Since(t0) > 500*time.Millisecond {
 		t.Fatalf("initial watch unexpected: agents=%v rev=%d elapsed=%s err=%v", agents, rev0, time.Since(t0), err)
 	}
 
-	// 2. Blocking watch wakes up in ~0ms when Endpoint connects (instead of waiting 8000ms)
 	agentCtx, stopAgent := context.WithCancel(ctx)
 	defer stopAgent()
 	go func() {
@@ -64,7 +62,6 @@ func TestAgentsWatchZeroMsWakeup(t *testing.T) {
 		t.Fatalf("watch connect wakeup failed: agents=%v rev1=%d elapsed=%s err=%v", agents, rev1, elapsedConnect, err)
 	}
 
-	// 3. Blocking watch wakes up in ~0ms when Endpoint is revoked
 	go func() {
 		time.Sleep(40 * time.Millisecond)
 		_ = RevokeGatewayAgent(ctx, srv.URL, ctrlKey, epKey.NodeID)
@@ -88,7 +85,6 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 	srv := httptest.NewServer(hub.HTTPHandlerWithStatic("test", dlDir))
 	defer srv.Close()
 
-	// 1. Verify --dl-dir static script serving (/join.py & /join.mjs)
 	for _, p := range []string{"/join.py"} {
 		resp, err := http.Get(srv.URL + p)
 		if err != nil || resp.StatusCode != 200 {
@@ -100,7 +96,6 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// 2. Sign Magpiper-format mpjoin_ ticket (no pre-bound ep_pub)
 	ctrlKey, _ := LoadOrCreateFabricKey("")
 	epKey, _ := LoadOrCreateFabricKey("")
 	ticketStr, ticketObj, err := SignCompatJoinTicket(ctrlKey, srv.URL, "gw_shared", "owned", 0, time.Hour)
@@ -108,12 +103,11 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 		t.Fatalf("SignCompatJoinTicket: %q err=%v", ticketStr, err)
 	}
 
-	// 3. Simulate pure Magpiper script-runtime Endpoint (Upgrade: magpiper-agent, no server challenge, sfp_ pin + mpbridge-v1)
 	_, _, fp, selfTLS, err := GenerateP256PEM("magpiper-script")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sfpPin := "s" + fp // "sfp_<64hex>"
+	sfpPin := "s" + fp
 	proofInput := "mpagent-v1|" + ctrlKey.PubHex + "|" + epKey.NodeID + "|" + ticketObj.Sig + "|" + sfpPin
 	proofSig := hex.EncodeToString(ed25519.Sign(epKey.Priv, []byte(proofInput)))
 
@@ -146,7 +140,6 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 		t.Fatalf("unexpected ack: %+v err=%v", ack, err)
 	}
 
-	// Serve incoming Magpiper E2EE bridge stream
 	go func() {
 		for sc.Scan() {
 			var msg AgentControlMsg
@@ -189,7 +182,6 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 		}
 	}()
 
-	// 4. Query /v2/agents using ONLY X-Magpiper-* headers (mpctrl-v1)
 	tsStr := strconv.FormatInt(time.Now().Unix(), 10)
 	mpSig := hex.EncodeToString(ed25519.Sign(ctrlKey.Priv, []byte("mpctrl-v1|"+ctrlKey.PubHex+"|"+tsStr+"|list_agents")))
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v2/agents", nil)
@@ -207,7 +199,6 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 		t.Fatalf("unexpected views: %+v", views)
 	}
 
-	// 5. Dial E2EE stream to sfp_ script endpoint
 	stream, _, err := DialAgentE2EE(ctx, srv.URL, ctrlKey, epKey.NodeID, sfpPin)
 	if err != nil {
 		t.Fatalf("DialAgentE2EE(sfp_): %v", err)
@@ -219,7 +210,6 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 		t.Fatalf("unexpected sfp_ stream output: %q err=%v", string(out), err)
 	}
 
-	// 6. Offline pre-revocation blocks a subsequent reconnect once
 	otherEP, _ := LoadOrCreateFabricKey("")
 	if err := RevokeGatewayAgent(ctx, srv.URL, ctrlKey, otherEP.NodeID); err != nil {
 		t.Fatalf("offline RevokeGatewayAgent: %v", err)
@@ -243,7 +233,6 @@ func TestMagpiperProtocolAndScriptPinCompatibilityOnMagtermRelay(t *testing.T) {
 	}
 }
 
-// Observe registry state at the actual ACK write, independent of scheduling.
 type registrationAckConn struct {
 	net.Conn
 	beforeWrite func()

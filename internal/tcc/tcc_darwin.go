@@ -219,8 +219,6 @@ func requestAccessibilityPrompt() bool {
 	return axIsProcessTrustedWithOptions(opts)
 }
 
-// Inspect checks macOS TCC Accessibility and Screen Capture permissions directly
-// in-process via purego without CGO or external scripting runtimes.
 func Inspect(request bool) (Status, error) {
 	if err := loadFrameworks(); err != nil {
 		return Status{}, err
@@ -271,11 +269,6 @@ func Inspect(request bool) (Status, error) {
 
 const systemTCCDBProbePath = "/Library/Application Support/com.apple.TCC/TCC.db"
 
-// probeFullDiskAccessPath performs a conservative, descriptor-only O_RDONLY open
-// against systemTCCDBProbePath without reading a single byte or touching user
-// home folders (avoiding any TCC folder prompt). Because macOS exposes no public
-// Full Disk Access preflight API, EPERM maps to "not_verified" and missing/other
-// errors map to "unknown" rather than claiming definitive denial.
 func probeFullDiskAccessPath(path string) (state string, limitation string) {
 	const baseLimitation = "macOS 无公开 FDA 预检 API，仅通过系统路径只读句柄做保守探测；开启 FDA 仍不替代自动化(AppleEvents)、本地网络或可移动卷等独立授权"
 	f, err := os.Open(path)
@@ -329,8 +322,6 @@ func buildPermissionItems(fdaState, fdaLimitation string, axOK, screenOK bool) [
 	}
 }
 
-// OpenSettings opens an allowlisted macOS System Settings Privacy & Security pane
-// strictly when requested by an explicit user action.
 func OpenSettings(item string) (string, error) {
 	url, ok := SettingsURL(item)
 	if !ok {

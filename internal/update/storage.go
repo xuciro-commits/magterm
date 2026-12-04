@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// StorageReport reports logical file bytes, not filesystem allocated blocks.
-// Only the versioned updater cache is eligible for deletion.
 type StorageItem struct {
 	Path  string `json:"path"`
 	Class string `json:"class"`
@@ -118,11 +116,6 @@ func knownLayout(fsys fs.FS, path string) bool {
 	return true
 }
 
-// InspectStorage is read-only by default. The daemon's UpdateManager is the
-// sole apply caller, holding its state lock for the whole operation. No task
-// facts, logs, credentials, rollback siblings, or arbitrary directories are
-// deletion candidates. Unknown versions/layouts, symlinks and recent files
-// fail closed. Keep current/newer releases plus two older release directories.
 func InspectStorage(home, current, protected string, apply bool, now time.Time) (StorageReport, error) {
 	r := StorageReport{DryRun: !apply, Items: []StorageItem{}, Updates: []CacheEntry{}}
 	if strings.TrimSpace(home) == "" {
@@ -181,7 +174,6 @@ func InspectStorage(home, current, protected string, apply bool, now time.Time) 
 	for _, v := range older[:min(2, len(older))] {
 		keep[v] = true
 	}
-	// Recheck the protected version even when it is outside normal ordering.
 	for _, d := range dirs {
 		name := d.Name()
 		var n int64
@@ -219,8 +211,6 @@ func InspectStorage(home, current, protected string, apply bool, now time.Time) 
 		if entry.Action != "prune" {
 			continue
 		}
-		// Re-evaluate before deletion. Root-relative removal cannot escape the
-		// opened cache, even if an unexpected symlink appears.
 		n, _, newest, safe, e := treeSize(cache.FS(), entry.Version)
 		if e != nil || !safe || !knownLayout(cache.FS(), entry.Version) || newest.After(now.Add(-24*time.Hour)) {
 			entry.Action = "skipped"
@@ -258,7 +248,6 @@ func targetInCache(home, target string) bool {
 	if within(a, b) {
 		return true
 	}
-	// Resolve existing ancestors too, including paths whose leaf is missing.
 	resolve := func(path string) (string, error) {
 		suffix := ""
 		for {
@@ -288,5 +277,4 @@ func targetInCache(home, target string) bool {
 	return within(a, b)
 }
 
-// Targets inside the cache are not managed installation targets.
 func CanPrune(home, target string) bool { return !targetInCache(home, target) }

@@ -24,8 +24,6 @@ import (
 	"magterm/internal/engine"
 )
 
-// decryptRFC8291AsUserAgent independently implements the browser User-Agent side
-// of RFC 8291 + RFC 8188 (aes128gcm) to prove wire interoperability.
 func decryptRFC8291AsUserAgent(t *testing.T, uaPriv *ecdh.PrivateKey, authSecret, body []byte) []byte {
 	t.Helper()
 	if len(body) < 86+17 {
@@ -72,7 +70,6 @@ func decryptRFC8291AsUserAgent(t *testing.T, uaPriv *ecdh.PrivateKey, authSecret
 	if err != nil {
 		t.Fatalf("AES-128-GCM decryption failed: %v", err)
 	}
-	// Strip trailing 0x00 padding and 0x02 final-record delimiter
 	i := len(padded) - 1
 	for i >= 0 && padded[i] == 0x00 {
 		i--
@@ -145,7 +142,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 	gw := httptest.NewServer(Server{Store: s, AdminToken: adminTok}.Handler())
 	defer gw.Close()
 
-	// Check PWA /sw.js and /manifest.webmanifest routes
 	for _, assetPath := range []string{"/sw.js", "/manifest.webmanifest"} {
 		resp, err := http.Get(gw.URL + assetPath)
 		if err != nil || resp.StatusCode != 200 {
@@ -154,7 +150,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// Fetch VAPID public key
 	cfgReq, _ := http.NewRequest(http.MethodGet, gw.URL+"/api/v1/web-push/config", nil)
 	cfgReq.Header.Set("Authorization", "Bearer "+adminTok)
 	cfgResp, err := http.DefaultClient.Do(cfgReq)
@@ -170,7 +165,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 		t.Fatal("expected non-empty VAPID public key")
 	}
 
-	// Generate real subscriber P-256 ECDH keypair + 16-byte auth secret
 	uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +193,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 	}))
 	defer pushRelay.Close()
 
-	// Subscribe active phone + a stale phone (410 Gone)
 	for _, ep := range []struct{ label, url string }{
 		{"iPhone 17 Pro", pushRelay.URL + "/push/iphone"},
 		{"Old iPad", pushRelay.URL + "/push/gone"},
@@ -221,7 +214,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// Agent triggers waiting_for_human -> must automatically dispatch E2EE push!
 	ctx := context.Background()
 	askRep, err := Local(s, agent)(ctx, "exec", json.RawMessage(`{"capability":"human","operation":"ask","wait_ms":10,"arguments":{"prompt":"请输入网银动态口令","allow_input":true}}`))
 	if err != nil {
@@ -241,7 +233,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 	}
 	verifyVAPIDHeader(t, got.authHdr, cfg.PublicKey)
 
-	// Decrypt ciphertext as the mobile User-Agent
 	plain := decryptRFC8291AsUserAgent(t, uaPriv, authSecret, got.body)
 	var pushMsg struct {
 		Kind           string `json:"kind"`
@@ -257,7 +248,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 		t.Fatalf("unexpected decrypted payload: %+v", pushMsg)
 	}
 
-	// Tampered action_token without admin bearer MUST be rejected with 403
 	badReply, _ := json.Marshal(map[string]any{
 		"subscription_id": pushMsg.SubscriptionID,
 		"action_token":    "0000000000000000",
@@ -270,7 +260,6 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 	}
 	badResp.Body.Close()
 
-	// Authentic lock-screen Service Worker reply (no admin Bearer header!) resolves the job!
 	goodReply, _ := json.Marshal(map[string]any{
 		"subscription_id": pushMsg.SubscriptionID,
 		"action_token":    pushMsg.ActionToken,
@@ -283,13 +272,11 @@ func TestRFC8291EncryptedWebPushEndToEndLockScreenReplyAndPrune(t *testing.T) {
 	}
 	goodResp.Body.Close()
 
-	// Agent collects the 2FA code via existing io(id=jobID)
 	resumed, err := Local(s, agent)(ctx, "io", json.RawMessage(`{"id":"`+jobID+`","wait_ms":100}`))
 	if err != nil || resumed.IsError || !strings.Contains(resumed.Text, "741852") {
 		t.Fatalf("expected agent to collect mobile push reply 741852, got %v %+v", err, resumed)
 	}
 
-	// Verify 410 Gone subscription was automatically pruned, leaving only 1 active subscription
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if len(ListWebPushSubscriptions(s.Dir)) == 1 {

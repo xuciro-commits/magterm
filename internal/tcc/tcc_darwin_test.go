@@ -10,7 +10,6 @@ import (
 
 func TestFullDiskAccessProbeThreeStates(t *testing.T) {
 
-	// Deterministically test all 3 probe outcomes (granted / not_verified / unknown) without touching ~/Library!
 	tmpDir := t.TempDir()
 	readable := filepath.Join(tmpDir, "readable.probe")
 	if err := os.WriteFile(readable, []byte("unused"), 0o600); err != nil {

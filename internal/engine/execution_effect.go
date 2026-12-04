@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// Effect reports whether a failed operation could already have affected the
-// target. It is orthogonal to the job lifecycle and never replaces exit status.
 type Effect string
 
 const (
@@ -38,9 +36,6 @@ func WithEffect(err error, e Effect) error {
 	return &effectError{e, err}
 }
 
-// AfterDispatchError describes the original accepted launch, not a later
-// failed receipt read. A read denied with effect=none cannot prove that the
-// already accepted launch had no side effects. Preserve the error chain.
 func AfterDispatchError(err error) error {
 	if err == nil || ErrorEffect(err) == EffectUnknown {
 		return err
@@ -49,8 +44,6 @@ func AfterDispatchError(err error) error {
 }
 
 func (s *Store) markDispatched(id string) (bool, error) {
-	// Persist uncertainty BEFORE crossing the process/SSH dispatch boundary.
-	// A crash between this write and launch is conservatively unknown.
 	r, e := s.DB.Exec("UPDATE jobs SET effect='unknown' WHERE id=? AND state='starting' AND cancel_requested=0", id)
 	if e != nil {
 		return false, e

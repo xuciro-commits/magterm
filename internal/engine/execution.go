@@ -273,8 +273,6 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, ret
 	if spec.Workspace == "" && !p.Admin {
 		spec.Workspace = p.Workspace
 	}
-	// Bind the caller's launch intent, not the response wait/cursor, before
-	// resolving mutable filesystem defaults. Legacy keys cannot prove equality.
 	var fingerprint string
 	if reqID != "" {
 		fingerprint, err = processFingerprint(spec)
@@ -1043,8 +1041,6 @@ func (s *Store) WaitExecChunk(ctx context.Context, p Principal, id string, curso
 	return s.waitStream(ctx, p, id, cursor, waitMs, maxBytes, streamFilter, true)
 }
 
-// Both modes share one deadline, reader and worker event path. Chunk mode
-// waits for a full response or completion; interactive mode yields promptly.
 func (s *Store) waitStream(ctx context.Context, p Principal, id string, cursor int64, waitMs, maxBytes int, streamFilter string, chunk bool) (Job, StreamSlice, error) {
 	j, sl, err := s.ReadJobStream(p, id, cursor, maxBytes, streamFilter)
 	if err != nil || waitMs <= 0 || !j.Active() {
@@ -1063,8 +1059,6 @@ func (s *Store) waitStream(ctx context.Context, p Principal, id string, cursor i
 		threshold += int64(maxBytes)
 	}
 	for wCtx.Err() == nil {
-		// Wait for growth beyond the observed total, not an old cursor. A
-		// filtered slice can have no payload despite a large existing log.
 		target := sl.TotalSize
 		if chunk {
 			target = max(target, threshold)

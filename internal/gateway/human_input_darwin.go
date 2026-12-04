@@ -18,9 +18,6 @@ var (
 	cgSecondsSinceLastEvent func(stateID uint32, eventType uint32) float64
 )
 
-// consoleOwnedByCurrentUser verifies the current process belongs to the active
-// macOS Aqua console user. Calling CoreGraphics WindowServer IPC from a headless
-// background/SSH/CI daemon user (e.g. _ci_*) can block indefinitely in mach_msg.
 func consoleOwnedByCurrentUser() bool {
 	st, err := os.Stat("/dev/console")
 	if err != nil {
@@ -50,8 +47,6 @@ func initCoreGraphicsIdle() {
 	})
 }
 
-// osPhysicalHumanIdle queries macOS hardware HID state (stateID=1) across
-// intentional clicks, key presses, and scroll events (ignoring pointer hover).
 func osPhysicalHumanIdle() (time.Duration, bool) {
 	if !consoleOwnedByCurrentUser() {
 		return 24 * time.Hour, false
@@ -61,7 +56,6 @@ func osPhysicalHumanIdle() (time.Duration, bool) {
 		return 24 * time.Hour, false
 	}
 	const kCGEventSourceStateHIDSystemState = 1
-	// 1=LeftMouseDown, 3=RightMouseDown, 10=KeyDown, 22=ScrollWheel, 25=OtherMouseDown
 	eventTypes := [...]uint32{1, 3, 10, 22, 25}
 	minSecs := math.MaxFloat64
 	for _, et := range eventTypes {

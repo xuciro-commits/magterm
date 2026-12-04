@@ -9,9 +9,6 @@ import (
 	"magterm/internal/engine"
 )
 
-// Delegation is scoped to the four execution tools and accepted only over
-// the existing owner-authenticated transport. It is not an independent token,
-// an additional approval system, or a general-purpose administrator API.
 const delegatedActorHeader = "X-Magterm-Execution-Actor"
 const delegatedPTYHeader = "X-Magterm-Execution-PTY"
 

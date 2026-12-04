@@ -112,7 +112,6 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 		})
 	}()
 
-	// Wait until online via ProbeOneNode over E2EE stream
 	n, err := ctrlStore.Node("home-mac")
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +135,6 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	assertMixedRelayLanes(t, ctx, ctrlStore, n)
 	assertTaskContract(t, ctx, ctrlStore, n.Name, "remote")
 
-	// Execute real command across double-NAT E2EE Relay
 	rep, err := Local(ctrlStore, engine.Admin)(ctx, "exec", json.RawMessage(`{"node":"home-mac","command":"printf hello-e2ee-home"}`))
 	if err != nil || rep.IsError || !strings.Contains(rep.Text, "hello-e2ee-home") {
 		t.Fatalf("exec over relay failed: rep=%+v err=%v", rep, err)
@@ -146,7 +144,6 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 	assertExecutionOwnership(t, ctx, ctrlStore, n.Name)
 	assertPortPreview(t, ctrlStore, n.Name)
 
-	// Revoke by deleting node -> triggers immediate revoke signal to endpoint
 	if err := ctrlStore.DeleteNode(engine.Admin, "home-mac"); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +220,6 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 
-			// 1. Exec over mutual-TLS E2EE
 			rep, err := Local(ctrlStore, engine.Admin)(ctx, "exec", json.RawMessage(`{"node":"`+tc.name+`","command":"printf zero-bin-ok"}`))
 			if err != nil || rep.IsError || !strings.Contains(rep.Text, "zero-bin-ok") {
 				t.Fatalf("%s exec failed: rep=%+v err=%v", tc.name, rep, err)
@@ -280,7 +276,6 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 			assertSwitchNoReplay(t, ctx, ctrlStore, n)
 			assertPortPreview(t, ctrlStore, n.Name)
 
-			// 2. Persistent Session (real PTY in Python, stateful shell in Node)
 			sOpen, err := Local(ctrlStore, engine.Admin)(ctx, "session", json.RawMessage(`{"node":"`+tc.name+`","action":"open"}`))
 			if err != nil || !strings.Contains(sOpen.Text, "session=") {
 				t.Fatalf("%s session open failed: %+v %v", tc.name, sOpen, err)
@@ -296,7 +291,6 @@ func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
 				t.Fatalf("%s session exec failed: %+v %v", tc.name, sExec, err)
 			}
 
-			// 3. DeleteNode triggers immediate revoke & process exit
 			if err := ctrlStore.DeleteNode(engine.Admin, tc.name); err != nil {
 				t.Fatal(err)
 			}
@@ -354,7 +348,6 @@ func assertSwitchNoReplay(t *testing.T, ctx context.Context, s *engine.Store, n 
 			t.Fatal(e)
 		}
 	}
-	// Force the second request through the existing opaque bridge.
 	remote.HTTP = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		c, _, e := relay.DialAgentE2EEWithTLS(ctx, n.URL, key, id, n.SSHConfig, n.SSHIdentity)
 		return c, e
@@ -372,8 +365,6 @@ func assertSwitchNoReplay(t *testing.T, ctx context.Context, s *engine.Store, n 
 
 func assertNativeConnectionReuse(t *testing.T, ctx context.Context, store *engine.Store, n engine.Node) {
 	t.Helper()
-	// Count actual connections acquired by independent clients from the
-	// shared store. Runtime reads have no execution side effect.
 	var fresh, reused atomic.Int32
 	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
 		if i.Reused {
@@ -401,9 +392,6 @@ func assertNativeConnectionReuse(t *testing.T, ctx context.Context, store *engin
 
 }
 
-// Exercise the actual authenticated HTTP lanes with the endpoint's full
-// 16-process capacity occupied. Control reads must still complete and observe
-// running work; the execution lane must return every distinct marker.
 func assertMixedRelayLanes(t *testing.T, ctx context.Context, store *engine.Store, n engine.Node) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -435,7 +423,6 @@ func assertMixedRelayLanes(t *testing.T, ctx context.Context, store *engine.Stor
 			}
 		}()
 	}
-	// Wait for the actual runtime, not a sleep, before fanning out control.
 	active := func() (int, error) {
 		raw, e := makeRemote().Request(traced(&controlNew), http.MethodGet, "/api/v1/runtime", nil)
 		if e != nil {

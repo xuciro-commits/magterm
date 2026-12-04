@@ -66,7 +66,6 @@ func TestPersistentGatewayV2DiscoveryStreamAndRevoke(t *testing.T) {
 		)
 	}()
 
-	// 1. Controller discovers self-named Endpoint on Public Gateway
 	var found []AgentView
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -81,7 +80,6 @@ func TestPersistentGatewayV2DiscoveryStreamAndRevoke(t *testing.T) {
 		t.Fatalf("unexpected discovered agents: %+v", found)
 	}
 
-	// 2. Controller opens on-demand E2EE stream through Gateway -> Endpoint -> Gateway -> Controller
 	stream, _, err := DialAgentE2EE(ctx, srv.URL, ctrlKey, found[0].NodeID, found[0].EPPubKeyID)
 	if err != nil {
 		t.Fatalf("DialAgentE2EE: %v", err)
@@ -98,7 +96,6 @@ func TestPersistentGatewayV2DiscoveryStreamAndRevoke(t *testing.T) {
 		t.Fatal("gateway observed plaintext over E2EE v2 bridge!")
 	}
 
-	// 3. Controller revokes Endpoint via Gateway
 	if err := RevokeGatewayAgent(ctx, srv.URL, ctrlKey, found[0].NodeID); err != nil {
 		t.Fatalf("RevokeGatewayAgent: %v", err)
 	}
@@ -112,8 +109,6 @@ func TestPersistentGatewayV2DiscoveryStreamAndRevoke(t *testing.T) {
 	}
 }
 
-// Revocation must not wake an observer with the old online snapshot (9d7e332).
-// Check the notification boundary synchronously rather than relying on timing.
 func TestRevokeNotificationAfterOnlineRemoval(t *testing.T) {
 	h := NewHub()
 	a := &liveAgent{info: AgentRegistration{NodeID: "node-a"}}

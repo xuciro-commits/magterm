@@ -18,27 +18,25 @@ import (
 	"time"
 )
 
-// AgentRegistration is the public routing metadata announced by an outbound
-// Endpoint over its persistent /v2/agent control channel.
 type AgentRegistration struct {
 	NodeID      string      `json:"node_id"`
 	Name        string      `json:"name"`
 	Hostname    string      `json:"hostname"`
 	OS          string      `json:"os"`
 	Arch        string      `json:"arch"`
-	Mode        string      `json:"mode"` // "owned" | "assist" | "enroll"
+	Mode        string      `json:"mode"`
 	EPPubHex    string      `json:"ep_pub,omitempty"`
-	EPPubKeyID  string      `json:"ep_pub_id,omitempty"` // "pk_<hex>" or "sfp_<hex>"
-	TLSCertFP   string      `json:"tls_fp,omitempty"`    // optional "sfp_<64 hex>" for magpiper script runtime
+	EPPubKeyID  string      `json:"ep_pub_id,omitempty"`
+	TLSCertFP   string      `json:"tls_fp,omitempty"`
 	Ticket      string      `json:"ticket"`
-	ExpiresAt   int64       `json:"expires_at,omitempty"` // unix ms (0 = no lease expiry)
+	ExpiresAt   int64       `json:"expires_at,omitempty"`
 	ConnectedAt int64       `json:"connected_at"`
 	ProofSig    string      `json:"proof_sig"`
 	Candidates  *Candidates `json:"candidates,omitempty"`
 }
 
 type AgentControlMsg struct {
-	Type     string `json:"type"` // "challenge" | "ping" | "pong" | "open_stream" | "revoke" | "ack" | "bye"
+	Type     string `json:"type"`
 	StreamID string `json:"stream_id,omitempty"`
 	Ts       int64  `json:"ts,omitempty"`
 	Error    string `json:"error,omitempty"`
@@ -66,7 +64,6 @@ func (a *liveAgent) sendLocked(msg AgentControlMsg) error {
 	return err
 }
 
-// AgentView is returned to an authenticated Controller querying GET /v2/agents or /v2/agents-watch.
 type AgentView struct {
 	NodeID      string      `json:"node_id"`
 	Name        string      `json:"name"`
@@ -103,7 +100,6 @@ func verifyCtrlReq(r *http.Request, action string) (string, error) {
 			return pub, nil
 		}
 	}
-	// Final fallback if mixed headers were provided
 	pub = headerAny(r, "Ctrl-Pub")
 	ts = headerAny(r, "Ts")
 	sig = headerAny(r, "Sig")
@@ -274,7 +270,6 @@ func (h *Hub) TotalOnlineAgents() int {
 }
 
 func (h *Hub) mountV2Routes(mux *http.ServeMux) {
-	// 1. Persistent Outbound Control Channel from Endpoint -> Gateway (magterm-agent & magpiper-agent)
 	mux.HandleFunc("GET /v2/agent", func(w http.ResponseWriter, r *http.Request) {
 		up := strings.ToLower(strings.TrimSpace(r.Header.Get("Upgrade")))
 		withChallenge := up != "magpiper-agent"
@@ -299,7 +294,6 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 		go h.serveAgentControl(conn, rw.Reader, withChallenge)
 	})
 
-	// 2. Authenticated Controller Discovery: list online Endpoints under this Controller's FabricKey
 	mux.HandleFunc("GET /v2/agents", func(w http.ResponseWriter, r *http.Request) {
 		ctrlPub, err := verifyCtrlReq(r, "list_agents")
 		if err != nil {
@@ -310,7 +304,6 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(h.listAgents(ctrlPub))
 	})
 
-	// 2b. Event-Driven Long-Poll Watch: wakes Controller in 0ms when any Endpoint connects, disconnects, or is revoked
 	mux.HandleFunc("GET /v2/agents-watch", func(w http.ResponseWriter, r *http.Request) {
 		ctrlPub, err := verifyCtrlReq(r, "list_agents")
 		if err != nil {
@@ -342,7 +335,6 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 		})
 	})
 
-	// 3. Authenticated Controller Revoke: immediately disconnect & block target Endpoint
 	mux.HandleFunc("POST /v2/revoke-agent", func(w http.ResponseWriter, r *http.Request) {
 		target := headerAny(r, "Target")
 		ctrlPub, err := verifyCtrlReq(r, "revoke:"+target)
@@ -360,7 +352,6 @@ func (h *Hub) mountV2Routes(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "revoked": true})
 	})
 
-	// 4. On-Demand E2EE Stream Bridge (magterm-bridge & magpiper-bridge)
 	mux.HandleFunc("GET /v2/bridge", func(w http.ResponseWriter, r *http.Request) {
 		role := headerAny(r, "Role")
 		proto := "magterm-bridge"
@@ -490,7 +481,6 @@ func (h *Hub) serveAgentControl(conn net.Conn, r io.Reader, withChallenge bool) 
 	}
 
 	if strings.HasPrefix(ticket.EndpointPub, "sh_") {
-		// Magterm bound token-hash proof
 		wantHash := strings.TrimPrefix(ticket.EndpointPub, "sh_")
 		wantNodeID := "nd_" + wantHash[:16]
 		secretBytes, err := hex.DecodeString(strings.TrimSpace(reg.ProofSig))
@@ -502,7 +492,6 @@ func (h *Hub) serveAgentControl(conn net.Conn, r io.Reader, withChallenge bool) 
 		}
 		reg.EPPubKeyID = "pk_" + strings.ToLower(reg.EPPubHex)
 	} else if ticket.EndpointPub != "" {
-		// Magterm bound Ed25519 challenge-response proof
 		epPubBytes, err := hex.DecodeString(strings.TrimSpace(reg.EPPubHex))
 		if err != nil || len(epPubBytes) != ed25519.PublicKeySize {
 			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid endpoint pubkey"})
@@ -527,10 +516,8 @@ func (h *Hub) serveAgentControl(conn net.Conn, r io.Reader, withChallenge bool) 
 			return
 		}
 		reg.EPPubKeyID = "pk_" + strings.ToLower(reg.EPPubHex)
-		// Explicit fresh bound ticket re-authorizes a previously deleted node ID
 		h.clearAgentRevoked(ticket.CtrlPub, reg.NodeID)
 	} else {
-		// Magpiper / Universal mpjoin_ Ed25519 proof (native + sfp_ script runtime)
 		epPubBytes, err := hex.DecodeString(strings.TrimSpace(reg.EPPubHex))
 		if err != nil || len(epPubBytes) != ed25519.PublicKeySize {
 			_ = json.NewEncoder(conn).Encode(AgentControlMsg{Type: "ack", Error: "invalid endpoint pubkey"})
@@ -588,8 +575,6 @@ func (h *Hub) serveAgentControl(conn net.Conn, r io.Reader, withChallenge bool) 
 		_ = ag.send(AgentControlMsg{Type: "ack", Error: "endpoint revoked by controller"})
 		return
 	}
-	// Publish before acknowledging registration. Hold the writer lock so
-	// a concurrent open_stream or revoke cannot precede the initial ACK.
 	ag.encMu.Lock()
 	h.registerAgent(ticket.CtrlPub, ag)
 	defer h.unregisterAgent(ticket.CtrlPub, reg.NodeID, ag)
@@ -637,7 +622,6 @@ func parseEndpointPubIdentity(pub ed25519.PublicKey) (FabricKey, error) {
 	}, nil
 }
 
-// ListGatewayAgents queries GET /v2/agents with dual magterm/magpiper headers.
 func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey) ([]AgentView, int64, error) {
 	client, base, err := HTTPClient(normalizeHTTPURL(gatewayURL), 10*time.Second)
 	if err != nil {
@@ -666,8 +650,6 @@ func ListGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey
 	return out, rtt, nil
 }
 
-// WatchGatewayAgents performs an authenticated 0ms event-driven long-poll on GET /v2/agents-watch,
-// returning immediately when the relay's agent revision differs from sinceRev.
 func WatchGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKey, sinceRev uint64, waitMs int) ([]AgentView, uint64, int64, error) {
 	timeout := time.Duration(waitMs)*time.Millisecond + 10*time.Second
 	if timeout < 15*time.Second {
@@ -708,7 +690,6 @@ func WatchGatewayAgents(ctx context.Context, gatewayURL string, ctrlKey FabricKe
 	return payload.Agents, payload.Rev, rtt, nil
 }
 
-// RevokeGatewayAgent tells the Relay to immediately disconnect & revoke target NodeID.
 func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKey, nodeID string) error {
 	client, base, err := HTTPClient(normalizeHTTPURL(gatewayURL), 10*time.Second)
 	if err != nil {
@@ -737,7 +718,6 @@ func RevokeGatewayAgent(ctx context.Context, gatewayURL string, ctrlKey FabricKe
 	return nil
 }
 
-// DialAgentE2EE opens an on-demand TLS E2EE stream from Controller -> Relay -> Endpoint.
 func DialAgentE2EE(ctx context.Context, gatewayURL string, ctrlKey FabricKey, nodeID, expectedEPPubID string) (net.Conn, int64, error) {
 	return DialAgentE2EEWithTLS(ctx, gatewayURL, ctrlKey, Identity{}, nodeID, expectedEPPubID)
 }
@@ -823,7 +803,6 @@ func DialAgentE2EEWithIdentity(ctx context.Context, _ string, ctrlKey FabricKey,
 	return e2eeConn, rtt, nil
 }
 
-// RunPersistentAgent maintains an outbound Ed25519-authenticated control connection.
 func RunPersistentAgent(
 	ctx context.Context,
 	epKey FabricKey,
@@ -1053,8 +1032,6 @@ func runSingleAgentControlSession(
 	}
 }
 
-// RunUniversalAgent connects an Endpoint using a universal P-256 identity + either
-// dual-compatible mpagent-v1 proof (when epPubHex != "") or legacy sh_ token proof.
 func RunUniversalAgent(
 	ctx context.Context,
 	nodeID string,
@@ -1077,10 +1054,6 @@ func RunUniversalAgent(
 	if useCompat {
 		proto = "magpiper-agent"
 	}
-	// Locally paired endpoints have a persisted owner lease independent of
-	// relay availability. Start the authenticated direct listener before
-	// attempting the optional relay. Other enrollment modes keep their
-	// original relay-controlled lifetime.
 	var independentCandidates *Candidates
 	independent := len(nearby) > 0 && nearby[0].Independent
 	if independent {

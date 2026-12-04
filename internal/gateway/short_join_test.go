@@ -42,7 +42,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 	if err := store.SetRelayAddress(relaySrv.URL); err != nil {
 		t.Fatal(err)
 	}
-	// Explicitly disable mobile remote so we prove short-join alone opens the reverse tunnel!
 	if err := SetMobileRemoteEnabled(dir, false); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +56,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 	gwSrv := httptest.NewServer(srv.Handler())
 	defer gwSrv.Close()
 
-	// 1. Mint invite via POST /api/v1/relay/join
 	reqBody, _ := json.Marshal(map[string]any{
 		"name":  "win-office",
 		"label": "办公室 Windows",
@@ -89,13 +87,11 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 		t.Fatalf("expected claim_url=%s/j, got %q", relaySrv.URL, claimURL)
 	}
 
-	// Wait for reverse tunnel + zero-plaintext slot hash registration on relay
 	waitForCondition(t, 4*time.Second, func() bool {
 		return hub.OnlineMCPIngresses() == 1
 	})
 	time.Sleep(60 * time.Millisecond)
 
-	// 2. Landing HTML on GET /j
 	landResp, err := http.Get(claimURL)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +102,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 		t.Fatalf("unexpected /j response status=%d", landResp.StatusCode)
 	}
 
-	// 3. First web claim succeeds (case-insensitive, with spaces/hyphens)
 	claimPayload, _ := json.Marshal(map[string]string{"code": " " + strings.ToLower(shortCode) + " "})
 	cResp1, err := http.Post(relaySrv.URL+"/j/claim", "application/json", bytes.NewReader(claimPayload))
 	if err != nil {
@@ -123,7 +118,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 		t.Fatalf("expected 1st claim 200 OK with ps1_cmd & sh_cmd, got status=%d ok=%v", cResp1.StatusCode, cData1.OK)
 	}
 
-	// 4. Second web claim with the exact same code is immediately rejected with 410 Gone
 	cResp2, err := http.Post(relaySrv.URL+"/j/claim", "application/json", bytes.NewReader(claimPayload))
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +127,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 		t.Fatalf("expected 2nd claim 410 Gone (burned), got %d", cResp2.StatusCode)
 	}
 
-	// 5. Refresh code via POST /api/v1/relay/join/refresh -> test 3-strike circuit breaker
 	refBody, _ := json.Marshal(map[string]string{"name": "win-office"})
 	refReq, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/api/v1/relay/join/refresh", bytes.NewReader(refBody))
 	refReq.Header.Set("Authorization", "Bearer adm-tok")
@@ -152,7 +145,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 	if code2 == "" || code2 == shortCode {
 		t.Fatalf("expected brand-new short code on refresh, got %q", code2)
 	}
-	// Re-open tunnel after previous burn reconciled it
 	waitForCondition(t, 4*time.Second, func() bool {
 		return hub.OnlineMCPIngresses() == 1
 	})
@@ -183,7 +175,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 		}
 	}
 
-	// Even the real secret must now fail with 410 because 3 wrong attempts tripped the circuit breaker!
 	rightBody, _ := json.Marshal(map[string]string{"code": full2})
 	afterLock, err := http.Post(relaySrv.URL+"/j/claim", "application/json", bytes.NewReader(rightBody))
 	if err != nil {
@@ -196,7 +187,6 @@ func TestShortJoinWebClaimOneTimeBurnAndCircuitBreaker(t *testing.T) {
 }
 
 func TestShortJoinCLICurlAndPowerShellOverLegacy127Relay(t *testing.T) {
-	// Simulate a live v1.2.7 relay that only has /healthz + /mcp (no /j routes mounted on relay itself).
 	hub := relay.NewHub()
 	legacyMux := http.NewServeMux()
 	legacyMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +198,6 @@ func TestShortJoinCLICurlAndPowerShellOverLegacy127Relay(t *testing.T) {
 			"mcp_ingresses": hub.OnlineMCPIngresses(),
 		})
 	})
-	// Mount full handler except strip /j by delegating /v2/ and /mcp to hub.HTTPHandler
 	fullRelay := hub.HTTPHandler("1.2.7")
 	legacyMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/j" || strings.HasPrefix(r.URL.Path, "/j/") {
@@ -240,7 +229,6 @@ func TestShortJoinCLICurlAndPowerShellOverLegacy127Relay(t *testing.T) {
 	gwSrv := httptest.NewServer(srv.Handler())
 	defer gwSrv.Close()
 
-	// Mint 1st code -> verify v1.2.7 auto-fallback to /mcp?j
 	reqBody, _ := json.Marshal(map[string]any{"name": "win-remote", "label": "远端 Win11", "role": "terminal"})
 	req, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/api/v1/relay/join", bytes.NewReader(reqBody))
 	req.Header.Set("Authorization", "Bearer adm-tok")
@@ -263,7 +251,6 @@ func TestShortJoinCLICurlAndPowerShellOverLegacy127Relay(t *testing.T) {
 		return hub.OnlineMCPIngresses() == 1
 	})
 
-	// PowerShell irm fetch -> returns PowerShell script & burns code!
 	psReq, _ := http.NewRequest(http.MethodGet, relaySrv.URL+"/mcp?j="+rawCode, nil)
 	psReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WindowsPowerShell/5.1.22621.2506")
 	psResp, err := http.DefaultClient.Do(psReq)
@@ -276,7 +263,6 @@ func TestShortJoinCLICurlAndPowerShellOverLegacy127Relay(t *testing.T) {
 		t.Fatalf("expected PowerShell script on irm UA, status=%d body=%s", psResp.StatusCode, string(psScript))
 	}
 
-	// Second fetch returns 410 Gone
 	psResp2, err := http.DefaultClient.Do(psReq)
 	if err != nil {
 		t.Fatal(err)
@@ -286,7 +272,6 @@ func TestShortJoinCLICurlAndPowerShellOverLegacy127Relay(t *testing.T) {
 		t.Fatalf("expected 410 Gone on 2nd irm fetch, got %d", psResp2.StatusCode)
 	}
 
-	// Refresh code -> Linux curl fetch -> returns POSIX sh script!
 	refBody, _ := json.Marshal(map[string]string{"name": "win-remote"})
 	refReq, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/api/v1/relay/join/refresh", bytes.NewReader(refBody))
 	refReq.Header.Set("Authorization", "Bearer adm-tok")

@@ -21,7 +21,7 @@ type CollabRecipientReceipt struct {
 }
 
 type CollabSendResult struct {
-	State      string                   `json:"state"` // "sent" | "reused"
+	State      string                   `json:"state"`
 	ThreadID   string                   `json:"thread_id"`
 	Message    CollabMessage            `json:"message"`
 	Delivery   string                   `json:"delivery_state"`
@@ -82,12 +82,6 @@ func (s *Store) computeCollabPeerHop(isOwner bool, fromActor, fromWorker, target
 	return h, pEpoch, nil
 }
 
-// SendCollabMessages supports both legacy single/broadcast addressing (spec.To)
-// and explicit multi-worker fan-out (spec.ToWorkers). When ToWorkers is provided,
-// all recipients are pre-validated (exact worker IDs, deduplicated, bounded,
-// authorized, and within hop/budget limits) and persisted in a single all-or-nothing
-// SQLite transaction with per-recipient independent message rows, request_id
-// idempotency/conflict detection, and per-recipient delivery receipts.
 func (s *Store) SendCollabMessages(sender Principal, fromSource string, spec CollabSendSpec) (CollabSendResult, error) {
 	s.Collab.sendMu.Lock()
 	defer s.Collab.sendMu.Unlock()
@@ -270,7 +264,6 @@ func (s *Store) SendCollabMessages(sender Principal, fromSource string, spec Col
 		s.Collab.mu.Unlock()
 	}
 
-	// Pre-validate every recipient worker, client status, collab grant, and hop limit BEFORE beginning tx.
 	now := time.Now().UnixMilli()
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()

@@ -17,8 +17,6 @@ import (
 	"unicode/utf16"
 )
 
-// The legacy service names are shared with the gateway. Never modify an
-// existing registration without proving that it belongs to this endpoint.
 func ownServiceFile(path, expected string) (bool, error) {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -77,8 +75,6 @@ func endpointServiceConfig(goos, exe, dir string) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		// Preserve the existing format for ownership checks and legacy registrations.
-		// Reject special characters rather than interpreting them as unit syntax.
 		if strings.ContainsAny(exe+dir, "\x00\r\n\\\"%$ \t") {
 			return "", "", errors.New("服务路径包含不支持的字符")
 		}
@@ -154,7 +150,6 @@ func RegisterAutostart(exe, dir string) error {
 		return err
 	}
 	if !own {
-		// A loaded registration can outlive its configuration file.
 		if runtime.GOOS == "darwin" {
 			if exec.CommandContext(ctx, "/bin/launchctl", "print", "gui/"+strconv.Itoa(os.Getuid())+"/dev.magterm").Run() == nil {
 				return errors.New("已有运行中的 Magterm 服务；拒绝覆盖")
@@ -214,8 +209,6 @@ func UnregisterAutostart(dir string) error {
 	if err != nil {
 		return err
 	}
-	// Foreign and absent registrations must remain untouched. A background
-	// endpoint may legitimately coexist with the owner's gateway.
 	if own, err := ownServiceFile(path, expected); err != nil || !own {
 		return nil
 	}
@@ -247,7 +240,6 @@ func windowsDefaultEndpointDir(dir string) bool {
 	return app != "" && strings.EqualFold(filepath.Clean(dir), filepath.Join(app, "Magterm"))
 }
 
-// schtasks XML may arrive as UTF-16LE rather than UTF-8.
 func windowsText(b []byte) string {
 	if len(b) >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || b[1] == 0) {
 		if b[0] == 0xff {
@@ -300,8 +292,6 @@ func registerWindowsEndpoint(ctx context.Context, exe, dir string) error {
 	}
 	run := fmt.Sprintf("\"%s\" agent", exe)
 	backend := ""
-	// No force switch on an unproven registration. A query error must not
-	// turn into permission to overwrite an existing task or registry value.
 	if te == nil || exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", "Magterm", "/SC", "ONLOGON", "/TR", run).Run() == nil {
 		backend = "task"
 		if re == nil {

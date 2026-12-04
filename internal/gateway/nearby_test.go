@@ -181,7 +181,6 @@ func TestNearbyFirstPairOwnerLease(t *testing.T) {
 	if code.Secret == "" {
 		t.Fatal("empty code")
 	}
-	// Opening the window does not create any execution grant.
 	if _, e = os.Stat(joinedStatePath(dir)); !os.IsNotExist(e) {
 		t.Fatal("discovery created an owner binding")
 	}
@@ -256,7 +255,6 @@ func TestNearbyFirstPairOwnerLease(t *testing.T) {
 		t.Fatal("unbind retained binding")
 	}
 
-	// New requests must be rejected before the watcher closes existing streams.
 	rep, e = Local(ctrl, engine.Admin)(ctx, "exec", json.RawMessage(fmt.Sprintf(`{"node":%q,"command":"printf should-not-execute"}`, n.Name)))
 	if e == nil && !rep.IsError {
 		t.Fatalf("revoked owner could execute: %+v", rep)

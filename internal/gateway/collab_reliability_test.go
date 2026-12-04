@@ -205,7 +205,6 @@ func TestC15_ConfirmedHandleNeverAbsorbsUnknownChatAndTaskBindingSurvivesRestart
 	if extractHeaderToken(unknown.Text, "worker=") == id || strings.Contains(unknown.Text, "ORIGINAL_PRIVATE") {
 		t.Fatal("unknown chat absorbed into confirmed handle")
 	}
-	// Reopen the same isolated test store to prove durable mapping, not in-memory affinity.
 	dir := st.Dir
 	if err := st.Close(); err != nil {
 		t.Fatal(err)

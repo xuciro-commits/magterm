@@ -75,7 +75,6 @@ func TestHTTPBoundary(t *testing.T) {
 }
 
 func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
-	// 1. Spin up Remote Node
 	remStore, err := engine.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +88,6 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 	remSrv := httptest.NewServer(Server{Store: remStore, AdminToken: remAdmin, AllowRemote: true}.Handler())
 	defer remSrv.Close()
 
-	// 2. Spin up Local Hub
 	hubStore, err := engine.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +99,6 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Client A: Shell enabled on localws, but NO remote ingress & NO cross-node grant
 	localOnlyTok, err := hubStore.NewClientWithGrants(engine.Admin, "local-only", "localws", engine.ClientGrants{
 		AllowPTY:           true,
 		AllowedNodes:       []string{"local"},
@@ -111,7 +108,6 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Client B: Explicitly granted remote ingress (:18781) AND cross-node ("mac-mini")
 	fleetTok, err := hubStore.NewClientWithGrants(engine.Admin, "aperture-fleet", "localws", engine.ClientGrants{
 		AllowPTY:           true,
 		AllowedNodes:       []string{"local", "mac-mini"},
@@ -124,7 +120,6 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 	hubSrv := httptest.NewServer(Server{Store: hubStore, AdminToken: hubAdmin, BaseURL: "http://127.0.0.1:18780"}.Handler())
 	defer hubSrv.Close()
 
-	// Pair remote node on Hub
 	addBody, _ := json.Marshal(engine.NodeCreate{
 		Name:  "mac-mini",
 		Label: "Mac mini Node",
@@ -141,7 +136,6 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 	}
 	pairResp.Body.Close()
 
-	// 3. Verify Scoped MCP Handler (:18781) rejects AdminToken AND rejects localOnlyTok, admits fleetTok
 	scoped := NewScopedMCPHandler(hubStore, hubSrv.URL)
 	initRPC := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
 	for _, tc := range []struct {
@@ -163,7 +157,6 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 		}
 	}
 
-	// Verify exact 5 MCP primitives (zero bloated OS wrappers)
 	listRPC := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
 	rList := httptest.NewRequest("POST", "http://127.0.0.1:18781/mcp", strings.NewReader(listRPC))
 	rList.Header.Set("Authorization", "Bearer "+fleetTok)
@@ -200,13 +193,11 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 		return resp.StatusCode, rep
 	}
 
-	// 4. Local-only client CANNOT route to mac-mini even though localws has shell=true
 	code, _ := callTool(localOnlyTok, "exec", `{"node":"mac-mini","workspace":"edge","command":"pwd"}`)
 	if code != 403 {
 		t.Fatalf("localOnlyTok must be denied cross-node routing: got %d", code)
 	}
 
-	// 5. Remote execution equivalence: plain-text header + separated stdout/stderr + lossless binary + persistent PTY session
 	code, rep := callTool(fleetTok, "exec", `{"node":"mac-mini","workspace":"edge","command":"printf 'out-ok\n'; printf 'err-ok' >&2"}`)
 	if code != 200 || rep.IsError || !strings.HasPrefix(rep.Text, "exit=0 ") || !strings.Contains(rep.Text, "node=mac-mini") || !strings.Contains(rep.Text, "\nout-ok\n[stderr]\nerr-ok") {
 		t.Fatalf("remote exec output mismatch: code=%d rep=%+v", code, rep)

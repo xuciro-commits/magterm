@@ -219,7 +219,6 @@ func fetchVerifiedReleaseTarball(ctx context.Context, storeDir, wantVer, goos, g
 		}
 	}
 	if err := downloadTo(baseDownload+"/SHA256SUMS.txt", cachedSums, 1<<20); err != nil && cachePrefix != "latest" {
-		// Fallback to releases/latest if current local build version isn't tagged yet on GitHub.
 		baseDownload = "https://github.com/xuciro-commits/magterm/releases/latest/download"
 		if err2 := downloadTo(baseDownload+"/SHA256SUMS.txt", cachedSums, 1<<20); err2 != nil {
 			return "", err

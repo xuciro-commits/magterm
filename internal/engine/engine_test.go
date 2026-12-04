@@ -26,7 +26,6 @@ func TestPolicyAndThreePillarGrants(t *testing.T) {
 		t.Fatal(e)
 	}
 
-	// Default grants on a full-shell workspace: AllowPTY=true, AllowedNodes=["local"], AllowRemoteIngress=false
 	tokShell, e := s.NewClientWithGrants(Admin, "shell-no-pty", "shellws", ClientGrants{
 		AllowPTY:           false,
 		AllowedNodes:       []string{"local"},
@@ -39,7 +38,6 @@ func TestPolicyAndThreePillarGrants(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// Shell permission MUST NOT implicitly grant cross-node or remote ingress or disabled PTY
 	if pShell.AllowsNode("mac-mini") {
 		t.Fatal("shell workspace client must not implicitly allow remote nodes")
 	}
@@ -54,7 +52,6 @@ func TestPolicyAndThreePillarGrants(t *testing.T) {
 		t.Fatalf("expected exec command allowed on shellws, got %v", e)
 	}
 
-	// Restricted non-shell workspace checks
 	token, e := s.NewClient(Admin, "client", "one")
 	if e != nil {
 		t.Fatal(e)
@@ -112,7 +109,6 @@ func TestFramedLosslessBinaryAndSeparatedStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 256-byte full binary spectrum (including NUL 0x00 and invalid UTF-8 0x80..0xff)
 	rawBin := make([]byte, 256)
 	for i := range 256 {
 		rawBin[i] = byte(i)
@@ -156,7 +152,6 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// 1. Stream mode: multi-chunk interactive stdin -> stdout + EOF
 	stJob, err := s.Start(Admin, Spec{
 		Workspace: "dev",
 		Mode:      "stream",
@@ -181,7 +176,6 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 		t.Fatalf("stream EOF completion failed: %+v err=%v", stDone, err)
 	}
 
-	// 2. Signal fidelity: SIGINT on running process reports signal="SIGINT" and exit=130
 	sigJob, err := s.Start(Admin, Spec{
 		Workspace: "dev",
 		Mode:      "stream",
@@ -192,9 +186,6 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Cancel(Admin, sigJob.ID)
-	// Start returns once the login shell and control socket exist, not once
-	// the shell has finished startup. Observe readiness before testing
-	// delivery to the running command, rather than racing shell initialization.
 	_, ready, err := s.WaitOutput(ctx, Admin, sigJob.ID, 0, 3000, 65536, "stdout")
 	if err != nil || !strings.Contains(string(ready.Stdout), "signal-ready") {
 		t.Fatalf("signal fixture did not become ready: %q err=%v", ready.Stdout, err)
@@ -207,7 +198,6 @@ func TestStreamStdinSignalsAndPersistentPTY(t *testing.T) {
 		t.Fatalf("expected SIGINT exit=130, got state=%s sig=%q code=%v", sigDone.State, sigDone.Signal, sigDone.ExitCode)
 	}
 
-	// 3. Persistent PTY session: real TTY, stateful cd + export, live TIOCSWINSZ resize, and foreground Ctrl+C survival
 	sess, _, err := s.SessionOpen(ctx, Admin, Spec{
 		Workspace: "dev",
 		Mode:      "pty",

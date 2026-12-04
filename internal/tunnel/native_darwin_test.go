@@ -14,7 +14,6 @@ func TestNativeLaunchdLifecycle(t *testing.T) {
 	}
 	root := t.TempDir()
 	script := filepath.Join(root, "fake-tunnel-client")
-	// Only the OS supervisor is real here. The fixture never accesses the network.
 	body := `#!/bin/sh
 if [ "$1" = "health" ]; then
  printf '%s\n' '{"healthz":{"ok":true},"readyz":{"ok":true},"control_plane_poll":{"ok":true},"result":"ok"}'

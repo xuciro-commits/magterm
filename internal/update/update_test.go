@@ -135,26 +135,22 @@ func TestDownloadVerifyAndSwapRollback(t *testing.T) {
 	workDir := t.TempDir()
 	cfg := Config{CurrentVersion: "0.8.5", WorkDir: workDir}
 
-	// A missing checksum file must fail closed, even if the asset itself works.
 	noSums := *rel
 	noSums.Assets = noSums.Assets[:1]
 	if _, err := DownloadAndVerify(context.Background(), cfg, &noSums, true, nil); err == nil {
 		t.Fatal("missing checksum accepted")
 	}
-	// Bad checksum must be rejected.
 	currentSum = badSum
 	if _, err := DownloadAndVerify(context.Background(), cfg, rel, true, nil); err == nil {
 		t.Fatal("expected checksum mismatch error")
 	}
 
-	// Good checksum + preflight --version must succeed.
 	currentSum = goodSum
 	staged, err := DownloadAndVerify(context.Background(), cfg, rel, true, nil)
 	if err != nil {
 		t.Fatalf("DownloadAndVerify failed: %v", err)
 	}
 
-	// A failed retry may not erase a previously verified candidate.
 	currentSum = badSum
 	if _, e := DownloadAndVerify(context.Background(), cfg, rel, true, nil); e == nil {
 		t.Fatal("bad retry accepted")
@@ -167,7 +163,6 @@ func TestDownloadVerifyAndSwapRollback(t *testing.T) {
 		t.Fatalf("failed attempt leaked: %v %v", dirs, e)
 	}
 
-	// Atomic swap + rollback verification.
 	appDir := filepath.Join(t.TempDir(), "Magterm.app")
 	if err := os.MkdirAll(filepath.Join(appDir, "Contents", "MacOS"), 0755); err != nil {
 		t.Fatal(err)

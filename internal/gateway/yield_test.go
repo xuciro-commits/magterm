@@ -71,7 +71,6 @@ func TestExecGracefulYieldAndIOAutoFollow(t *testing.T) {
 	jobID := jobMatch[1]
 	nextCur, _ := strconv.ParseInt(curMatch[1], 10, 64)
 
-	// Follow-up io with cursor and NO explicit wait_ms/yield_ms must automatically wait until completion (<1s)
 	ioRaw := json.RawMessage(fmt.Sprintf(`{"id":%q,"cursor":%d}`, jobID, nextCur))
 	ioRep, err := d(ctx, "io", ioRaw)
 	if err != nil {

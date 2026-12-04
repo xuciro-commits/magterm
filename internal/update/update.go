@@ -125,7 +125,6 @@ func parseSemver(v string) (semver, bool) {
 	return semver{major: maj, minor: min, patch: pat, pre: pre}, true
 }
 
-// Newer reports whether candidate is strictly newer than current by SemVer.
 func Newer(candidate, current string) bool {
 	a, okA := parseSemver(candidate)
 	b, okB := parseSemver(current)
@@ -157,8 +156,6 @@ func NormalizeVersion(v string) string {
 	return strings.TrimPrefix(strings.TrimSpace(v), "v")
 }
 
-// CheckLatest fetches the latest GitHub release. If etag matches (HTTP 304),
-// notModified is true and release is nil.
 func CheckLatest(ctx context.Context, cfg Config, etag string) (*Release, string, bool, error) {
 	cfg = cfg.normalized()
 	apiURL := fmt.Sprintf("%s/repos/%s/releases/latest", cfg.APIBase, cfg.Repo)
@@ -362,7 +359,7 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 			if e := os.RemoveAll(stageRoot); e != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("staging cleanup: %w", e))
 			}
-			_ = os.Remove(versionRoot) // only if empty; never delete another attempt
+			_ = os.Remove(versionRoot)
 		}
 	}()
 
@@ -408,8 +405,6 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 				break
 			}
 		}
-		// Historical public releases predate the detached signature. New releases
-		// must not silently downgrade verification to unsigned checksums.
 		if Newer(rel.Version, "1.0.11") {
 			if signature.URL == "" {
 				return "", errors.New("发布缺少独立签名，拒绝升级")
@@ -512,9 +507,6 @@ func DownloadAndVerify(ctx context.Context, cfg Config, rel *Release, isAppBundl
 	return stagedTarget, nil
 }
 
-// Only ad-hoc code is version-bound. Certificate-signed apps, including
-// community identities without an Apple TeamIdentifier, must retain their
-// designated requirement across automatic updates.
 func isAdHocSignature(raw string) bool {
 	for _, line := range strings.Split(raw, "\n") {
 		if strings.TrimSpace(line) == "Signature=adhoc" {
@@ -757,8 +749,6 @@ func findBinary(root, name string) (string, error) {
 	return found, nil
 }
 
-// SwapAtomic replaces targetPath with stagedPath atomically using a sibling .bak
-// backup so running processes keep their original inode without Mach-O CS_INVALID.
 func SwapAtomic(stagedPath, targetPath string) (string, error) {
 	parent := filepath.Dir(targetPath)
 	base := filepath.Base(targetPath)
@@ -808,7 +798,6 @@ func movePath(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
 	}
-	// Cross-filesystem fallback (e.g. ~/.magterm -> /Applications on different volume).
 	if runtime.GOOS == "darwin" {
 		if ditto, err := exec.LookPath("ditto"); err == nil {
 			if out, err := exec.Command(ditto, src, dst).CombinedOutput(); err != nil {

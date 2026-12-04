@@ -99,7 +99,6 @@ func TestLibraryMCPJobs(t *testing.T) {
 	if img, ok := r.Native.Content[0].(*mcp.ImageContent); !ok || len(img.Data) != 3 {
 		t.Fatal("lost typed result")
 	}
-	// The web task surface must retain the same actor and node isolation as io.
 	admin, _ := s.AdminToken()
 	tok1, e := s.NewClient(engine.Admin, "web-other", "test")
 	if e != nil {
@@ -150,8 +149,6 @@ func TestLibraryMCPJobs(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("HTTP request not cancelled")
 	}
-	// Cancellation of the request waiting for an accepted launch must not
-	// discard its ID or cancel/restart the downstream invocation.
 	req.RequestID = "receipt-wait-cancel"
 	req.Background = false
 	waitCtx, stopWait := context.WithCancel(ctx)

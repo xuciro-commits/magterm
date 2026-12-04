@@ -24,7 +24,6 @@ func (s *Store) SetNearbyEnabled(enabled bool) error {
 	return nil
 }
 
-// A paired owner has one rolling lease, not an operation permission system.
 const NearbyPassTTL = 30 * 24 * time.Hour
 
 func (s *Store) CreateNearbyPass(ticket string, now time.Time) error {
@@ -42,8 +41,6 @@ func (s *Store) CheckNearbyPass(ticket string, now time.Time) bool {
 	return s.NearbyPassExpiry(ticket) > now.Unix()
 }
 func (s *Store) TouchNearbyPass(ticket string, now time.Time) bool {
-	// Renew only a still-valid lease; never recreate a missing/revoked record.
-	// Reduce writes on ordinary repeated probes (at most once an hour).
 	var expires int64
 	if e := s.DB.QueryRow("SELECT expires FROM nearby_passes WHERE ticket_hash=?", digest(ticket)).Scan(&expires); e != nil || expires <= now.Unix() {
 		return false

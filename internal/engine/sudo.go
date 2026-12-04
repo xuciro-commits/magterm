@@ -27,8 +27,6 @@ type NodeSudoResult struct {
 	Passwordless  bool   `json:"passwordless,omitempty"`
 }
 
-// CommandUsesSudo reports whether spec invokes sudo as a shell command
-// (ignoring quoted string literals, comments, and heredoc bodies).
 func CommandUsesSudo(spec Spec) bool {
 	if len(spec.Argv) > 0 {
 		base := filepath.Base(strings.TrimSpace(spec.Argv[0]))
@@ -385,8 +383,6 @@ func nodeSudoProbeFailure(code int, stderr string, remote bool) error {
 	return errors.New("目标系统未通过非交互 sudo 验证；未开启权限")
 }
 
-// PrepareLocalSudoShim creates a 0700 ephemeral PATH shim + SUDO_ASKPASS script
-// so chained `sudo` commands execute seamlessly without exposing the password in argv.
 func PrepareLocalSudoShim(password string) (string, func(), error) {
 	dir, err := os.MkdirTemp("", "mt-sudo-*")
 	if err != nil {

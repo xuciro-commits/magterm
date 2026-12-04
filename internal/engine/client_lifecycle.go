@@ -196,9 +196,6 @@ func (s *Store) ArchiveClient(p Principal, name string) error {
 	return nil
 }
 
-// ClientPrincipalForOAuth resolves an active remote-ingress client by name and optionally
-// verifies its current 16-char token digest prefix so revoking or rotating a client token
-// immediately invalidates any stateless OAuth 2.1 access/refresh tokens bound to it.
 func (s *Store) ClientPrincipalForOAuth(name, wantDigestPrefix string) (Principal, string, error) {
 	if !validName.MatchString(name) || name == "local-admin" {
 		return Principal{}, "", ErrDenied
@@ -233,8 +230,6 @@ func (s *Store) ClientPrincipalForOAuth(name, wantDigestPrefix string) (Principa
 	return pr, prefix, nil
 }
 
-// EnsureDefaultRemoteMCPClient finds an active remote-ingress client (preferring "remote-mcp")
-// or provisions "remote-mcp" when authorized by the local administrator during OAuth consent.
 func (s *Store) EnsureDefaultRemoteMCPClient(p Principal) (string, string, error) {
 	if !p.Admin {
 		return "", "", ErrDenied

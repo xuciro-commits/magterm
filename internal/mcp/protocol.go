@@ -422,7 +422,6 @@ func (r *CallToolResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// schemaForType derives a compact JSON Schema draft-2020-12 object from a Go struct.
 func schemaForType(t reflect.Type) map[string]any {
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()

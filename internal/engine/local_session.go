@@ -7,8 +7,6 @@ import (
 const LocalHeartbeatInterval = 5 * time.Second
 const LocalSessionTTL = 18 * time.Second
 
-// A session is a lease, not an authorization. Every heartbeat rechecks the
-// named client inside the write transaction; another client cannot renew it.
 func (s *Store) LocalHeartbeat(p Principal, id string) error {
 	if p.Admin || !validJob.MatchString(id) {
 		return ErrDenied
@@ -46,8 +44,6 @@ func (s *Store) LocalDisconnect(p Principal, id string) error {
 	if p.Admin || !validJob.MatchString(id) {
 		return ErrDenied
 	}
-	// Closing an unknown or already closed lease is idempotent. A delayed
-	// heartbeat cannot reopen a closed lease.
 	_, e := s.DB.Exec(`INSERT INTO local_sessions(name,id,last_seen,closed_at)
  SELECT l.name,?,0,? FROM local_clients l JOIN clients c ON c.name=l.name WHERE l.name=? AND c.revoked=0
  ON CONFLICT(name,id) DO UPDATE SET closed_at=excluded.closed_at WHERE local_sessions.closed_at=0`, id, time.Now().UnixMilli(), p.Name)

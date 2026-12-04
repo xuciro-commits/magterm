@@ -11,14 +11,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ProcessTelemetry measures only this native gateway process. It never
-// enumerates command lines, captures application content, or stores history.
-// Separately hosted WebViews, workers and customer jobs are not attributed here.
 type ProcessTelemetry struct {
-	CPUPercent   *float64 `json:"cpu_percent,omitempty"` // 100 = one fully used core
+	CPUPercent   *float64 `json:"cpu_percent,omitempty"`
 	RSSMB        *float64 `json:"rss_mb,omitempty"`
-	GPUPercent   *float64 `json:"gpu_percent,omitempty"`   // accounted GPU time / interval
-	NPUConnected *bool    `json:"npu_connected,omitempty"` // observed direct connection, not utilization
+	GPUPercent   *float64 `json:"gpu_percent,omitempty"`
+	NPUConnected *bool    `json:"npu_connected,omitempty"`
 }
 
 type processSnapshot struct {

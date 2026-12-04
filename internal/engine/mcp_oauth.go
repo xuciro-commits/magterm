@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// Credentials are never included in the public MCP resource DTO. They reside
-// in the same private local database as the existing bearer credentials.
 type MCPOAuth struct {
 	RequireIssuer                                                           bool
 	ID                                                                      string
@@ -98,7 +96,6 @@ func (s *Store) SaveMCPOAuthTokens(v MCPOAuth, access, refresh string, expires i
 	return nil
 }
 
-// Invalidate only the exact token generation that received a rejection.
 func (s *Store) InvalidateMCPOAuth(v MCPOAuth) error {
 	_, e := s.DB.Exec("UPDATE mcp_oauth SET expires=0 WHERE id=? AND revision=? AND generation=?", v.ID, v.Revision, v.Generation)
 	return e
@@ -146,8 +143,6 @@ func (v MCPOAuth) Status(now int64) string {
 	return "reauthorize"
 }
 
-// ConsumeIngressOAuthCode atomically records a verified authorization code's
-// nonce until its signed expiry. No bearer or refresh credentials are stored.
 func (s *Store) ConsumeIngressOAuthCode(nonce string, expires, now int64) (bool, error) {
 	if nonce == "" || expires < now {
 		return false, nil

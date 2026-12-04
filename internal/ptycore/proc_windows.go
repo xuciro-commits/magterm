@@ -50,7 +50,6 @@ type winConPTY struct {
 	attrList *windows.ProcThreadAttributeListContainer
 }
 
-// NewConPTY takes ownership of the console, pipes and process handles.
 func NewConPTY(hpc windows.Handle, inFile, outFile *os.File, pi windows.ProcessInformation, jobH windows.Handle, attrList *windows.ProcThreadAttributeListContainer) LocalPTY {
 	return &winConPTY{hpc: hpc, inWrite: inFile, outRead: outFile, procH: pi.Process, threadH: pi.Thread, jobH: jobH, pid: int(pi.ProcessId), attrList: attrList}
 }

@@ -203,8 +203,6 @@ func TestCatalogColdPartialNoBackgroundJob(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	// An inert shell with a child emits no initialize response. Its inherited
-	// descriptors must not extend the bounded cold-discovery deadline.
 	srv, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "slow-fixture", Command: "/bin/sh", Args: []string{"-c", "sleep 30"}})
 	if e != nil {
 		t.Fatal(e)
@@ -234,7 +232,6 @@ func TestCatalogWireAndLegacyFallback(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	// Exercise actual initialize/tools/list and both invocation shapes.
 	srv := NewMCPWithWall(Local(s, engine.Admin), nil, "DO_NOT_EXPOSE_THIS_RESOURCE")
 	a, b := mcp.NewInMemoryTransports()
 	ss, e := srv.Connect(ctx, a, nil)
@@ -282,7 +279,6 @@ func TestCatalogWireAndLegacyFallback(t *testing.T) {
 	if len(s.CapabilityRuntime.Snapshot()) != 0 {
 		t.Fatal("help search launched upstream process")
 	}
-	// Known commands don't require a catalog lookup.
 	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "wire", Root: t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}
@@ -375,8 +371,6 @@ func TestCatalogBroadcastDiscovery(t *testing.T) {
 	}
 }
 
-// Discovery is an independent read path: an exact name must not enumerate or
-// start an unrelated server, or mutate the conversation's mailbox.
 func TestCatalogOperationShortestPath(t *testing.T) {
 	s, _ := openCollabTestEnv(t)
 	p := reliabilityClient(t, s, "axprobe")

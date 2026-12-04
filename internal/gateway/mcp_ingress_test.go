@@ -24,7 +24,6 @@ func TestPublicRelayMCPIngressMultiGatewayAndEmbedded(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// 1. Start a single shared stateless #pk_ HTTPS Public Relay
 	tlsDir := filepath.Join(t.TempDir(), "relay-tls")
 	mTLS, err := relay.OpenManagedTLS(tlsDir)
 	if err != nil {
@@ -38,7 +37,6 @@ func TestPublicRelayMCPIngressMultiGatewayAndEmbedded(t *testing.T) {
 	relayHTTPS := strings.Replace(relaySrv.URL, "http:", "https:", 1)
 	pinnedRelay := relayHTTPS + "#" + mTLS.Pin()
 
-	// 2. Start Gateway A + Gateway B (Multi-Gateway entrypoints sharing the same Relay!)
 	setupGateway := func(name, marker string) (*engine.Store, string, *MCPIngressManager, *EmbeddedRelay, func()) {
 		dir := filepath.Join(t.TempDir(), name)
 		st, e := engine.Open(dir)
@@ -101,7 +99,6 @@ func TestPublicRelayMCPIngressMultiGatewayAndEmbedded(t *testing.T) {
 	}
 	mgrB.Reconcile()
 
-	// Wait for both Gateways to come online on the shared Relay
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if hub.OnlineMCPIngresses() == 2 && mgrA.Status().Bridges[0].Online && mgrB.Status().Bridges[0].Online {
@@ -136,28 +133,24 @@ func TestPublicRelayMCPIngressMultiGatewayAndEmbedded(t *testing.T) {
 		return resp.StatusCode, string(raw)
 	}
 
-	urlA := mgrA.Status().Bridges[0].BaseURL + "/" + tokA // Capability single-URL (no Authorization header needed!)
-	urlB := mgrB.Status().Bridges[0].BaseURL              // Standard Bearer-header URL
+	urlA := mgrA.Status().Bridges[0].BaseURL + "/" + tokA
+	urlB := mgrB.Status().Bridges[0].BaseURL
 
-	// 3. Verify Agent -> Relay -> Gateway A -> Equipment exec via single capability URL
 	code, outA := callMCP(urlA, "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"workspace":"main","command":"printf GW_A_OK"}}}`)
 	if code != 200 || !strings.Contains(outA, "GW_A_OK") {
 		t.Fatalf("Gateway A single-URL MCP exec failed: HTTP %d: %s", code, outA)
 	}
 
-	// 4. Verify Agent -> Relay -> Gateway B -> Equipment exec via Bearer header on same Relay
 	code, outB := callMCP(urlB, tokB, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec","arguments":{"workspace":"main","command":"printf GW_B_OK"}}}`)
 	if code != 200 || !strings.Contains(outB, "GW_B_OK") {
 		t.Fatalf("Gateway B Bearer MCP exec failed: HTTP %d: %s", code, outB)
 	}
 
-	// 5. Verify cross-isolation: tokB cannot invoke Gateway A's ingress
 	codeCross, _ := callMCP(mgrA.Status().Bridges[0].BaseURL+"/"+tokB, "", `{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`)
 	if codeCross != 403 {
 		t.Fatalf("expected 403 for cross-gateway token, got %d", codeCross)
 	}
 
-	// 6. Verify EmbeddedRelay direct HTTPS MCP bridge (:18444 serving /mcp/{mt_token} directly)
 	est, err := embA.Configure(true, 0, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +161,6 @@ func TestPublicRelayMCPIngressMultiGatewayAndEmbedded(t *testing.T) {
 		t.Fatalf("EmbeddedRelay direct MCP failed: HTTP %d: %s", codeEmb, outEmb)
 	}
 
-	// 7. Verify Token Rotation & Revocation
 	newTokA, err := stA.RotateClientToken(engine.Admin, "claude-cloud")
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +205,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// 1. Start #pk_ HTTPS Public Relay
 	tlsDir := filepath.Join(t.TempDir(), "relay-tls")
 	mTLS, err := relay.OpenManagedTLS(tlsDir)
 	if err != nil {
@@ -227,7 +218,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 	relayHTTPS := strings.Replace(relaySrv.URL, "http:", "https:", 1)
 	pinnedRelay := relayHTTPS + "#" + mTLS.Pin()
 
-	// 2. Start Gateway & enable Remote MCP client
 	dir := filepath.Join(t.TempDir(), "gw")
 	st, err := engine.Open(dir)
 	if err != nil {
@@ -274,7 +264,7 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	mcpBase := mgr.Status().Bridges[0].BaseURL // https://<relay>/mcp/in_<hex>
+	mcpBase := mgr.Status().Bridges[0].BaseURL
 	ingressID := mgr.Status().IngressID
 
 	hc := &http.Client{
@@ -283,7 +273,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	// Step A: Unauthenticated POST to /mcp/{ingress} returns 401 + RFC 9728 WWW-Authenticate resource_metadata
 	req401, _ := http.NewRequest(http.MethodPost, mcpBase, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
 	req401.Header.Set("Content-Type", "application/json")
 	resp401, err := hc.Do(req401)
@@ -297,7 +286,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		t.Fatalf("expected 401 with resource_metadata=%s, got %d (%q)", wantMeta, resp401.StatusCode, wwwAuth)
 	}
 
-	// Step B: Protected Resource & Authorization Server Discovery (RFC 8414 + Gemini subpath + OIDC)
 	var prMeta struct {
 		Resource    string   `json:"resource"`
 		AuthServers []string `json:"authorization_servers"`
@@ -334,7 +322,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		}
 	}
 
-	// Step C: RFC 7591 Dynamic Client Registration (Claude callback)
 	callbackURI := "https://claude.ai/api/mcp/auth_callback"
 	regResp, err := hc.Post(asMeta.RegURL, "application/json", strings.NewReader(`{"client_name":"Claude","redirect_uris":["`+callbackURI+`"],"token_endpoint_auth_method":"none"}`))
 	if err != nil {
@@ -349,7 +336,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		t.Fatalf("DCR failed: status=%d id=%q", regResp.StatusCode, regOut.ClientID)
 	}
 
-	// Step D: PKCE S256 Authorization Consent (GET consent page -> POST approve)
 	verifier := "magterm_pkce_verifier_secret_0123456789_abcdefghijklmnopqrstuvwxyz"
 	codeChallenge := sha256B64Test(verifier)
 	authQuery := "?response_type=code&client_id=" + regOut.ClientID +
@@ -385,7 +371,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		t.Fatalf("bad callback redirect query: %s", loc)
 	}
 
-	// Step E: Token exchange (verify PKCE mismatch fails without burning code? No, single-use burns or checks PKCE: test valid exchange first, then replay!)
 	tokForm := "grant_type=authorization_code&code=" + authCode +
 		"&client_id=" + regOut.ClientID +
 		"&redirect_uri=" + callbackURI +
@@ -406,7 +391,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		t.Fatalf("token exchange failed: status=%d out=%+v", tokResp.StatusCode, tokOut)
 	}
 
-	// Replay of the same authorization code MUST be rejected
 	replayResp, err := hc.Post(asMeta.TokenURL, "application/x-www-form-urlencoded", strings.NewReader(tokForm))
 	if err != nil {
 		t.Fatal(err)
@@ -416,7 +400,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		t.Fatalf("expected replay of authorization code to return 400, got %d", replayResp.StatusCode)
 	}
 
-	// Step F: Invoke MCP exec over Public Relay using OAuth 2.1 Bearer access_token
 	mcpReq, _ := http.NewRequest(http.MethodPost, mcpBase, strings.NewReader(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"exec","arguments":{"workspace":"main","command":"printf OAUTH21_EXEC_OK"}}}`))
 	mcpReq.Header.Set("Content-Type", "application/json")
 	mcpReq.Header.Set("Authorization", "Bearer "+tokOut.AccessToken)
@@ -430,7 +413,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		t.Fatalf("OAuth 2.1 MCP exec failed: status=%d body=%s", mcpResp.StatusCode, string(mcpBody))
 	}
 
-	// Step G: Refresh token grant
 	refForm := "grant_type=refresh_token&refresh_token=" + tokOut.RefreshToken + "&client_id=" + regOut.ClientID
 	refResp, err := hc.Post(asMeta.TokenURL, "application/x-www-form-urlencoded", strings.NewReader(refForm))
 	if err != nil {
@@ -445,7 +427,6 @@ func TestPublicRelayStatelessOAuth21Flow(t *testing.T) {
 		t.Fatalf("refresh_token grant failed: status=%d", refResp.StatusCode)
 	}
 
-	// Step H: Rotating underlying client token immediately invalidates stateless OAuth access & refresh tokens!
 	if _, err := st.RotateClientToken(engine.Admin, "remote-mcp"); err != nil {
 		t.Fatal(err)
 	}

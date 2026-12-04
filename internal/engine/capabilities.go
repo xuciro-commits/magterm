@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Persistent, explicit discovery bindings. They are not OS sandbox grants.
 type CapabilityBinding struct {
 	ID        string `json:"id"`
 	Node      string `json:"node"`
@@ -204,8 +203,6 @@ func (s *Store) SetCompatibilityReport(p Principal, v CompatibilityReport) error
 	return tx.Commit()
 }
 
-// CurrentPrincipal refreshes authenticated client grants; owner-authenticated
-// delegated principals carry the already narrowed transport scope.
 func (s *Store) CurrentPrincipal(p Principal) (Principal, error) {
 	return s.CurrentPrincipalContext(context.Background(), p)
 }

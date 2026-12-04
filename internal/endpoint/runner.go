@@ -170,9 +170,6 @@ func (b *chunkBuf) isTruncated() bool {
 	return b.truncated
 }
 
-// sliceOrSubscribe atomically checks for readable output or completion under b.mu;
-// if neither is satisfied yet, it registers a wakeup channel before releasing b.mu
-// so no appendBytes/notifyDone event can be lost between check and wait.
 func (b *chunkBuf) sliceOrSubscribe(cursor int64, maxBytes int, wantWait bool) (data []byte, cur, next int64, more bool, done bool, ch <-chan struct{}, unreg func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -249,7 +246,7 @@ type ManagedJob struct {
 
 	mu              sync.Mutex
 	Updated         int64
-	State           string // "running" | "succeeded" | "failed" | "cancelled"
+	State           string
 	ExitCode        *int
 	Signal          string
 	Effect          string
@@ -342,7 +339,6 @@ type idemReservation struct {
 	err   error
 }
 
-// Runner is a zero-SQLite, zero-CGO native execution runtime for Controlled Endpoints.
 type Runner struct {
 	Dir  string
 	Home string
@@ -898,7 +894,6 @@ func (r *Runner) Resize(actor, id string, cols, rows uint16) (*ManagedJob, error
 	return j, nil
 }
 
-// Signal delivers sig ONLY if the job is actively running, preventing OS PID-reuse kills.
 func (r *Runner) Signal(actor, id, sig string) error {
 	j, err := r.getAuthorized(actor, id)
 	if err != nil {
@@ -923,7 +918,6 @@ func (r *Runner) Signal(actor, id, sig string) error {
 	return ptycore.SignalProcessGroup(pid, sig)
 }
 
-// Cancel terminates the job ONLY if it is actively running, preventing OS PID-reuse kills.
 func (r *Runner) Cancel(actor, id string) error {
 	return r.cancelAs(actor, id, "cancelled")
 }
@@ -954,7 +948,6 @@ func (r *Runner) cancelAs(actor, id, state string) error {
 	return nil
 }
 
-// CloseAll terminates every active job/session owned by this Runner (called on session unbind/revoke).
 func (r *Runner) CloseAll() {
 	r.mu.Lock()
 	ids := make([]string, 0, len(r.jobs))

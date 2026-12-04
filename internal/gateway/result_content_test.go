@@ -67,7 +67,6 @@ func TestTypedMCPRoundTrip(t *testing.T) {
 	img.Set(0, 0, color.White)
 	var data bytes.Buffer
 	_ = png.Encode(&data, img)
-	// portable shell printf of escaped bytes, no external decoder dependency
 	command := func(raw []byte) string {
 		var b strings.Builder
 		b.WriteString("printf '")
@@ -87,8 +86,6 @@ func TestTypedMCPRoundTrip(t *testing.T) {
 		t.Fatalf("image content invalid")
 	}
 	res = call("printf '%s' '{\"id\":9007199254740993}'", "json")
-	// The SDK client decodes arbitrary numbers as float64. Exact source JSON is
-	// preserved in the text fallback and the gateway wire, not in that client map.
 	if res.StructuredContent == nil || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "9007199254740993") {
 		t.Fatal("missing exact JSON text fallback")
 	}
@@ -137,7 +134,6 @@ func TestTypedMCPRoundTrip(t *testing.T) {
 	if s.MCP.Get("typed").InitializedAt == 0 {
 		t.Fatal("legacy handshake not observed")
 	}
-	// Unauthorized state reports cannot mark an agent ready.
 	req, _ := http.NewRequest("POST", h.URL+"/api/v1/mcp-observation", strings.NewReader(`{"method":"tools/call"}`))
 	resp, e := http.DefaultClient.Do(req)
 	if e != nil {
@@ -147,7 +143,6 @@ func TestTypedMCPRoundTrip(t *testing.T) {
 	if resp.StatusCode != 401 {
 		t.Fatal(resp.StatusCode)
 	}
-	// Confirm standard image wire uses bytes encoded as base64, not text.
 	wire, _ := json.Marshal(got)
 	if !bytes.Contains(wire, []byte(base64.StdEncoding.EncodeToString(data.Bytes()))) {
 		t.Fatal("missing wire bytes")

@@ -64,8 +64,6 @@ func NewPortPreviews(s *engine.Store) *PortPreviews {
 	return &PortPreviews{store: s, rows: map[string]*previewSession{}}
 }
 
-// Track hijacked WebSockets as well as ordinary HTTP connections. Close
-// removes the connection immediately, rather than retaining it until expiry.
 type previewListener struct {
 	net.Listener
 	p *previewSession
@@ -191,7 +189,6 @@ func (c *processConn) Close() error {
 	return nil
 }
 
-// openPinnedDevicePort connects only to the selected device loopback port.
 func openPinnedDevicePort(ctx context.Context, store *engine.Store, node string, port int, identity, childIdentity string) (net.Conn, error) {
 	if !validPreviewPort(port) {
 		return nil, errors.New("无效预览端口")
@@ -349,8 +346,6 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	if isLocalNode(node) {
 		node = "local"
 	}
-	// Explicit owner selection is the whitelist. Capture the existing node
-	// identity so replacing a device under the same label cannot retarget it.
 	root := node
 	if p, _, ok := splitDeviceRoute(node); ok {
 		root = p
@@ -385,7 +380,6 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 		n, e := m.store.Node(root)
 		return e == nil && n.Identity == identity
 	}
-	// Probe once before publishing a preview link.
 	probe, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
 	c, e := openPinnedDevicePort(probe, m.store, node, port, identity, childIdentity)
 	defer cancelProbe()
@@ -408,8 +402,6 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	expiry := time.Now().Add(previewTTL)
 	pctx, cancel := context.WithCancel(context.Background())
 	p := &previewSession{info: PortPreview{ID: id, Node: node, Port: port, ExpiresAt: expiry.UnixMilli()}, cancel: cancel, active: map[net.Conn]struct{}{}}
-	// Cookie isolation is host based, NOT port based. Use a new reserved
-	// loopback hostname for each preview; never share the console's IP host.
 	host := net.JoinHostPort("mt-"+id+".localhost", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	origin := "http://" + host
 	entry := "/fwd/" + strconv.Itoa(port) + "/"
@@ -462,7 +454,7 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 				if strings.HasPrefix(strings.ToLower(c.Name), previewCookiePrefix) {
 					continue
 				}
-				c.Domain = "" // do not let an app set cookies for sibling previews.
+				c.Domain = ""
 				resp.Header.Add("Set-Cookie", c.String())
 			}
 			resp.Header.Set("Referrer-Policy", "no-referrer")
@@ -558,8 +550,6 @@ func (m *PortPreviews) Start(ctx context.Context, node string, port int) (PortPr
 	return out, nil
 }
 
-// An identity-only lookup avoids probing unrelated offline children on every
-// preview sweep. Transport errors are not authoritative deletion notices.
 func previewChildMatches(ctx context.Context, store *engine.Store, n engine.Node, route, expected string) (bool, error) {
 	_, child, ok := splitDeviceRoute(route)
 	if !ok {
@@ -583,8 +573,6 @@ func previewChildMatches(ctx context.Context, store *engine.Store, n engine.Node
 	return v.Identity == expected, nil
 }
 
-// Only an already authenticated owner can open a byte tunnel to a chosen
-// loopback port. All browser traffic stays on the isolated preview listener.
 func (s Server) registerPortForward(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/preview-child/{child}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin || p.Delegated {

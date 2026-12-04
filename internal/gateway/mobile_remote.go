@@ -205,7 +205,6 @@ func saveMobileStateLocked(dir string, st mobileRemoteStateFile) error {
 	return err
 }
 
-// IsMobileRemoteEnabled returns true by default unless explicitly disabled by the owner.
 func IsMobileRemoteEnabled(dir string) bool {
 	if dir == "" {
 		return false
@@ -219,8 +218,6 @@ func IsMobileRemoteEnabled(dir string) bool {
 	return *st.Enabled
 }
 
-// ShouldKeepMobileIngressTunnel keeps the outbound public relay tunnel open
-// once mobile remote access has been activated via the console or has paired devices.
 func ShouldKeepMobileIngressTunnel(dir string) bool {
 	if dir == "" {
 		return false
@@ -334,7 +331,6 @@ func redeemMobilePairCode(dir, code, ua, customLabel string) (rawToken string, d
 		}
 		return "", MobileDevice{}, "", errors.New("配对码不正确，请核对电脑屏幕上的 6 位数字")
 	}
-	// Single-use consumption; immediately mint a fresh window for future scans.
 	delete(mobilePairByDir, dir)
 
 	rawToken = "mdev_" + mobileRandHex(24)

@@ -121,7 +121,6 @@ func parseTelemetryOutput(node, out string) NodeTelemetry {
 	if n, e := strconv.Atoi(kv["NPU_CORES"]); e == nil && n > 0 && n <= 1024 {
 		t.NPUCores = n
 	}
-	// Only report a measured interval, never derive utilization from load.
 	if pct, e := strconv.ParseFloat(kv["CPU_PCT"], 64); e == nil && pct >= 0 && pct <= 100 {
 		t.CPUPercent = &pct
 	}
@@ -262,7 +261,6 @@ func (s *Store) sampleNodeTelemetry(ctx context.Context, node string, selected N
 	return t
 }
 
-// Share on-demand samples by exact device configuration. No background timer.
 func (s *Store) SampleNodeTelemetry(ctx context.Context, node string) NodeTelemetry {
 	node = strings.TrimSpace(node)
 	if node == "" {

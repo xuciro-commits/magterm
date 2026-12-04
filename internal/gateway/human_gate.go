@@ -69,7 +69,6 @@ func gateForStore(s *engine.Store) *storeGateState {
 	gateMu.Lock()
 	defer gateMu.Unlock()
 	if g, ok := gateByPath[dir]; ok {
-		// Re-read disk state in case external tray or CLI updated agent-status.json.
 		g.mu.Lock()
 		disk := LoadGateStatusFromDir(dir)
 		if disk.Paused != g.status.Paused || disk.Stopped != g.status.Stopped {
@@ -90,16 +89,12 @@ func gateForStore(s *engine.Store) *storeGateState {
 	return g
 }
 
-// ResetGateCacheForDir forces reloading disk state on next access (used after
-// reopening a Store on the same directory).
 func ResetGateCacheForDir(dir string) {
 	gateMu.Lock()
 	delete(gateByPath, filepath.Clean(dir))
 	gateMu.Unlock()
 }
 
-// LoadGateStatusFromDir reads agent-status.json. Missing file means allowed;
-// any unreadable, incomplete, or type-corrupted file strictly fails closed (Stopped: true).
 func LoadGateStatusFromDir(dir string) HumanGateStatus {
 	if dir == "" {
 		return HumanGateStatus{}
@@ -138,7 +133,6 @@ func LoadGateStatusFromDir(dir string) HumanGateStatus {
 	}
 }
 
-// SaveGateStatusToDir atomically writes agent-status.json via temp file rename.
 func SaveGateStatusToDir(dir string, st HumanGateStatus) error {
 	if dir == "" {
 		return nil
@@ -201,8 +195,6 @@ var (
 	reRemoteSesLine = regexp.MustCompile(`\bsession=([a-zA-Z0-9_-]+)\b`)
 )
 
-// RegisterInFlightDispatch wraps ctx so ControlHumanGate("stop") immediately
-// aborts any in-flight local or remote-forwarded tool call on s.
 func RegisterInFlightDispatch(ctx context.Context, s *engine.Store) (context.Context, func()) {
 	if s == nil || s.Dir == "" {
 		return ctx, func() {}
@@ -258,10 +250,8 @@ func stopRemoteNodeJobs(s *engine.Store, n engine.Node) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 	defer cancel()
 
-	// 1. Propagate emergency stop to remote Magterm daemon / sub-gateway if supported
 	_, _ = rem.Request(ctx, http.MethodPost, "/api/v1/human-gate", strings.NewReader(`{"op":"stop"}`))
 
-	// 2. Explicitly kill any active shell jobs and persistent sessions (covers both Magterm daemons and Python/Node PolyAgents)
 	if jobsRep, jErr := rem.Dispatch(ctx, "jobs", json.RawMessage(`{"state":"active"}`)); jErr == nil {
 		for _, line := range strings.Split(jobsRep.Text, "\n") {
 			if strings.Contains(line, "state=succeeded") || strings.Contains(line, "state=failed") || strings.Contains(line, "state=cancelled") {
@@ -289,7 +279,6 @@ func cancelActiveAgentJobs(s *engine.Store) {
 	}
 	abortedInFlight := cancelInFlightDispatches(s)
 	if abortedInFlight > 0 {
-		// Allow any just-dispatched remote HTTP request 40ms to materialize its remote PID before sweeping remote nodes.
 		time.Sleep(40 * time.Millisecond)
 	}
 	_ = s.CancelAllTasks(engine.Admin)
@@ -344,7 +333,6 @@ func IsHumanGateStopped(s *engine.Store) bool {
 	return g.status.Stopped
 }
 
-// SetOSIdleEnabledForTest toggles hardware HID idle polling in deterministic tests.
 func SetOSIdleEnabledForTest(s *engine.Store, enabled bool) {
 	g := gateForStore(s)
 	g.mu.Lock()
@@ -352,7 +340,6 @@ func SetOSIdleEnabledForTest(s *engine.Store, enabled bool) {
 	g.mu.Unlock()
 }
 
-// RecordHumanInputAt records physical keyboard/mouse/scroll activity on s.
 func RecordHumanInputAt(s *engine.Store, at time.Time) {
 	g := gateForStore(s)
 	g.mu.Lock()
@@ -514,8 +501,6 @@ func isMutatingToolCall(name string, raw json.RawMessage) bool {
 	}
 }
 
-// CheckToolHumanGate enforces the owner's persistent Pause/Stop gate at the
-// dispatch boundary for non-admin Agent calls and records local Agent activity.
 func CheckToolHumanGate(ctx context.Context, s *engine.Store, p engine.Principal, node, name string, raw json.RawMessage, started time.Time) error {
 	if p.Admin {
 		return nil
@@ -563,8 +548,6 @@ func targetsVirtualDisplaySession(node string, args map[string]any) bool {
 	return false
 }
 
-// WaitCuaHumanGate enforces Stop/Pause and the 5-second physical-screen human
-// input courtesy yield (virtual displays and read-only lookups do not wait).
 func WaitCuaHumanGate(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs, args map[string]any, started time.Time) error {
 	mutating := !isReadOnlyCuaOp(v.Operation) && v.Operation != "agent_display"
 	var maxHold time.Duration

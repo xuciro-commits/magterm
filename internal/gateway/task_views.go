@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// The engine owns selection, ordering and task semantics; the gateway
-// only renders the legacy human-readable protocol.
 func formatTaskLines(tasks []engine.Task, now int64) []string {
 	lines := make([]string, 0, len(tasks))
 	for _, t := range tasks {
@@ -37,8 +35,6 @@ func formatTaskLines(tasks []engine.Task, now int64) []string {
 	return lines
 }
 
-// Legacy lightweight endpoints may ignore state/limit. Their canonical rows
-// are filtered again at the gateway, without interpreting command output.
 func formatRemoteJobs(remote string, local []string, v JobsArgs, node string) string {
 	active, exact, _ := engine.NormalizeTaskQueryState(v.State)
 	lim := v.Limit

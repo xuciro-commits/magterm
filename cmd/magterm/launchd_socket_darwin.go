@@ -11,9 +11,6 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// launchdListener claims a pre-bound TCP socket managed by launchd Sockets.
-// When launchd owns the socket, restarting magterm serve hands the listen
-// queue directly to the new process with zero ECONNREFUSED downtime.
 func launchdListener(name string) (net.Listener, bool, error) {
 	lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
@@ -34,7 +31,6 @@ func launchdListener(name string) (net.Listener, bool, error) {
 
 	fds := unsafe.Slice((*int32)(fdsPtr), int(cnt))
 	fd := int(fds[0])
-	// Close any extra family FDs if launchd provided more than one.
 	for i := 1; i < len(fds); i++ {
 		_ = syscall.Close(int(fds[i]))
 	}

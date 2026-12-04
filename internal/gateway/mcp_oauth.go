@@ -94,7 +94,6 @@ func discoverOAuth(ctx context.Context, resource string, in oauthStart) (engine.
 		Resource             string   `json:"resource"`
 		AuthorizationServers []string `json:"authorization_servers"`
 	}
-	// RFC 9728 path-specific well-known first, root only on 404.
 	status, e := oauthJSON(ctx, origin+"/.well-known/oauth-protected-resource"+strings.TrimSuffix(r.EscapedPath(), "/"), &pr)
 	if status == 404 && r.Path != "" && r.Path != "/" {
 		_, e = oauthJSON(ctx, origin+"/.well-known/oauth-protected-resource", &pr)
@@ -172,7 +171,6 @@ func oauthExchange(ctx context.Context, v engine.MCPOAuth, form url.Values) (oau
 	if res.StatusCode != 200 || out.Error != "" || out.Access == "" || !strings.EqualFold(out.Type, "Bearer") || len(out.Access) > 16384 || len(out.Refresh) > 16384 || strings.ContainsAny(out.Access, "\r\n\x00") || strings.ContainsAny(out.Refresh, "\r\n\x00") {
 		return oauthTokenResponse{}, errors.New("OAuth 令牌请求被拒绝")
 	}
-	// Expiry is required for this profile; never invent an unlimited lifetime.
 	if out.Expires <= 0 || out.Expires > 31536000 {
 		return oauthTokenResponse{}, errors.New("OAuth 令牌缺少有效期限")
 	}
@@ -233,7 +231,7 @@ func (a oauthRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	res, e := http.DefaultTransport.RoundTrip(req)
 	if e == nil && res.StatusCode == 401 {
 		_ = a.store.InvalidateMCPOAuth(v)
-	} // no automatic replay
+	}
 	return res, e
 }
 func (s Server) oauthRedirect() string {

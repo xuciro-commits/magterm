@@ -9,9 +9,6 @@ import (
 	"strings"
 )
 
-// The two durable request namespaces predate this contract. Do not combine
-// them or change their stored hashes: old requests must never launch again
-// merely because the implementation was refactored.
 type requestNamespace uint8
 
 const (
@@ -34,8 +31,6 @@ func normalizeRequestID(raw string) (string, error) {
 	return id, nil
 }
 
-// Legacy library RPC keys are opaque and allow up to 256 bytes. Preserve
-// their exact spelling so an upgrade cannot bypass an existing tombstone.
 func validateRPCRequestID(id string) error {
 	if len(id) > 256 {
 		return errors.New("invalid request id")
@@ -52,7 +47,6 @@ func processFingerprint(spec Spec) (string, error) {
 	return taskHash(raw), nil
 }
 
-// InvocationFingerprint preserves the existing sha256: prefixed RPC hash.
 func InvocationFingerprint(value any) string {
 	raw, _ := json.Marshal(value)
 	return "sha256:" + taskHash(raw)
@@ -82,15 +76,11 @@ func lookupRequest(q requestReader, space requestNamespace, actor, id, fingerpri
 	return job, nil
 }
 
-// Unscoped administrator is the only owner bypass. Delegated transport
-// principals may manage their own tasks, never the endpoint owner's tasks.
 func (p Principal) IsOwner() bool { return p.Admin && !p.Delegated }
 func (p Principal) OwnsTask(actor, node string) bool {
 	return p.AllowsNode(node) && (p.IsOwner() || p.Name == actor)
 }
 
-// Local shell tasks retain the existing workspace-sharing semantics;
-// delegated shell tasks and RPC tasks remain actor-isolated.
 func (p Principal) AllowsProcessTask(actor, node, workspace string) bool {
 	return p.AllowsNode(node) && (!p.Delegated || p.Name == actor) && p.Allows(workspace)
 }

@@ -50,7 +50,6 @@ func TestConsoleObserverSharedAndStoppedWhenUnused(t *testing.T) {
 	wait(a, 1)
 	wait(b, 1)
 	wait(c, 1)
-	// Give multiple data_version ticks a chance to run without writes.
 	time.Sleep(1100 * time.Millisecond)
 	if reads.Load() != 1 {
 		t.Fatalf("idle projection scans=%d", reads.Load())

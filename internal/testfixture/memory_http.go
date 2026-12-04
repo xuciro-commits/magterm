@@ -7,8 +7,6 @@ import (
 	"sync"
 )
 
-// MemoryHTTP is an HTTP transport fixture backed only by net.Pipe. No socket
-// listener, real terminal, shell, or system permissions are needed.
 type MemoryHTTP struct {
 	listener *pipeListener
 	server   *http.Server

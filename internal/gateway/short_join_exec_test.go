@@ -20,8 +20,6 @@ func TestShortJoinExecCodeCompactScriptAndMultiTenantSlot(t *testing.T) {
 	relaySrv := httptest.NewServer(hub.HTTPHandler("1.2.10"))
 	defer relaySrv.Close()
 
-	// Spin up a second independent controller ingress on the same relay so slot routing
-	// cannot fall back to single-ingress shortcut and must use X-Magterm-Join-Slot!
 	dirOther := t.TempDir()
 	storeOther, err := engine.Open(dirOther)
 	if err != nil {
@@ -78,7 +76,6 @@ func TestShortJoinExecCodeCompactScriptAndMultiTenantSlot(t *testing.T) {
 		t.Fatalf("expected 8-char exec code, got status=%d val=%q", cResp.StatusCode, execCode)
 	}
 
-	// Immediately fetch /j/{code}?os=windows without sleeping: synchronous slot registration must route cleanly!
 	r1, err := http.Get(relaySrv.URL + "/j/" + execCode + "?os=windows")
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +89,6 @@ func TestShortJoinExecCodeCompactScriptAndMultiTenantSlot(t *testing.T) {
 		t.Fatalf("expected compact native script (<8KB, no embedded polyglot), got len=%d", len(body1))
 	}
 
-	// Second fetch of the same exec code must return 410 Gone (burned on first execution)
 	r2, err := http.Get(relaySrv.URL + "/j/" + execCode + "?os=windows")
 	if err != nil {
 		t.Fatal(err)

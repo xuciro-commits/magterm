@@ -48,8 +48,6 @@ func (s Server) remoteForNode(p engine.Principal, node string) (Remote, error) {
 	return pinnedRemote(s.Store, n, 35*time.Second)
 }
 
-// All daemon clients share identity-pinned endpoint resolution and the
-// Store's connection pool; caller authorization stays at the entry boundary.
 func pinnedRemote(s *engine.Store, n engine.Node, timeout time.Duration) (Remote, error) {
 	base, tok, err := s.ResolvePinnedNodeEndpoint(n)
 	if err != nil {
@@ -78,7 +76,6 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 	if isLocalNode(node) {
 		return false
 	}
-	// Scope the requested route before selecting its parent transport.
 	if !p.AllowsNode(node) {
 		fail(w, engine.ErrDenied)
 		return true
@@ -347,7 +344,6 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 		write(w, 200, map[string]string{"status": "ok", "mode": "scoped-mcp", "version": engine.Version})
 	})
 
-	// OAuth 2.1 & OIDC Discovery (RFC 9728 + RFC 8414 + Gemini subpath rules)
 	for _, pat := range []string{
 		"/.well-known/oauth-protected-resource",
 		"/.well-known/oauth-protected-resource/{rest...}",

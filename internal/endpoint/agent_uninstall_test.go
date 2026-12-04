@@ -7,7 +7,6 @@ import (
 )
 
 func TestCleanRuntimeResidueZeroResidueVsControllerDB(t *testing.T) {
-	// 1. Pure endpoint directory (no magterm.db) -> zero residue left behind!
 	pureBase := t.TempDir()
 	pureHome := filepath.Join(pureBase, ".magterm")
 	if err := os.MkdirAll(filepath.Join(pureHome, "run"), 0700); err != nil {
@@ -31,7 +30,6 @@ func TestCleanRuntimeResidueZeroResidueVsControllerDB(t *testing.T) {
 		t.Fatalf("expected pure endpoint home removed with zero residue, stat err=%v entries=%v", err, entries)
 	}
 
-	// 2. Controller directory containing magterm.db -> preserves all controller data and runtime files.
 	ctrlBase := t.TempDir()
 	ctrlHome := filepath.Join(ctrlBase, ".magterm")
 	if err := os.MkdirAll(filepath.Join(ctrlHome, "run"), 0700); err != nil {

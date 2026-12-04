@@ -18,10 +18,6 @@ import (
 	"magterm/internal/relay"
 )
 
-// Opt-in strict two-host acceptance using an existing authorized SSH connection.
-// No installation or network settings are changed. The local host is the
-// endpoint and the SSH host the controller; no relay address hints are used.
-// MAGTERM_TEST_PHYSICAL_HOST=macserver MAGTERM_TEST_LAN=<IPv4> go test ./internal/gateway -run '^TestNearbyPhysical$' -v
 func TestNearbyPhysical(t *testing.T) {
 	host, lan := os.Getenv("MAGTERM_TEST_PHYSICAL_HOST"), os.Getenv("MAGTERM_TEST_LAN")
 	if host == "" || lan == "" {
@@ -146,7 +142,6 @@ func TestNearbyPhysical(t *testing.T) {
 			}
 			continue
 		}
-		// The helper never prints the code or ticket.
 		t.Log(line)
 	}
 	if e = sc.Err(); e != nil {
@@ -190,7 +185,6 @@ func TestNearbyPhysicalControllerHelper(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// Strictly require mDNS, including the initial owner pairing.
 	code.Addresses = nil
 	var n engine.Node
 	for attempt := 0; attempt < 5; attempt++ {

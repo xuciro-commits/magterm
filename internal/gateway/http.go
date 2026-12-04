@@ -29,8 +29,6 @@ import (
 //go:embed web/* web/icons/*
 var assets embed.FS
 
-// DesktopChromeScript supplies native chrome even when the live daemon
-// is still running an older embedded web frontend.
 func DesktopChromeScript() string {
 	css, _ := assets.ReadFile("web/desktop.css")
 	bird, _ := assets.ReadFile("web/favicon.svg")
@@ -458,9 +456,6 @@ func (s Server) Handler() http.Handler {
 			e = s.Store.Revoke(p, name)
 			if e == nil {
 				outcomes = s.unwireLocalAgent(*prevLocal)
-				// A conflict is not an authentication failure: token is already revoked.
-				// Keep a visible revoked record for retry unless user explicitly chooses
-				// to archive it without touching the conflicting host configuration.
 				if len(outcomes) > 0 && !wiringAll(outcomes, "restored") && r.URL.Query().Get("retain_config") != "true" {
 					write(w, 200, map[string]any{"deleted": false, "revoked": true, "wiring_outcomes": outcomes})
 					return
@@ -849,8 +844,6 @@ func (s Server) Handler() http.Handler {
 			http.Error(w, "已拒绝跨站请求", 403)
 			return
 		}
-		// UA identifies the native presentation, NOT an authorization boundary.
-		// All privileged operations still require the existing bearer token.
 		if s.Browser != nil && browserAsset(r.URL.Path) && r.Context().Value(browserRequestKey{}) != true && !strings.Contains(r.UserAgent(), "MagtermDesktop/1") {
 			status := s.Browser.Status()
 			if status.Enabled && r.URL.Path == "/" {
@@ -913,7 +906,6 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 		}
 		req.Header.Set(delegatedPTYHeader, pty)
 	}
-	// Never let a transport replay an application body after delivery.
 	req.GetBody = nil
 	resp, e := r.HTTP.Do(req)
 	if e != nil {
@@ -975,8 +967,6 @@ func (s Server) startTaskHTTP(session bool) func(http.ResponseWriter, *http.Requ
 	}
 	return func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		qNode := strings.TrimSpace(r.URL.Query().Get("node"))
-		// Preserve query-target forwarding (including older endpoint request
-		// bodies). Body-target forwarding uses the same checked node.
 		if s.proxyNodeHTTP(w, r, p, qNode, path) {
 			return
 		}

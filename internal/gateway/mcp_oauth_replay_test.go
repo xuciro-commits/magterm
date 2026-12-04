@@ -34,8 +34,6 @@ func TestIngressAuthorizationCodeDurableSingleUse(t *testing.T) {
 	op := newStatelessOAuthProvider(st, nil)
 	callback := "https://example.test/callback"
 	verifier := "magterm_pkce_test_verifier_0123456789_abcdefghijklmnopqrstuvwxyz"
-	// Use the same signed code envelope emitted by consent, without depending on
-	// UI markup. Full consent flow is covered by TestPublicRelayStatelessOAuth21Flow.
 	p, e := st.Auth(token, "")
 	if e != nil {
 		t.Fatal(e)
@@ -72,8 +70,6 @@ func TestIngressAuthorizationCodeDurableSingleUse(t *testing.T) {
 	if got := exchange(op, wrong); got != 400 {
 		t.Fatalf("wrong PKCE %d", got)
 	}
-	// Concurrent token requests across separate provider instances share the
-	// same atomic consumption record.
 	var wins atomic.Int32
 	var wg sync.WaitGroup
 	for range 12 {

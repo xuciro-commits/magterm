@@ -45,7 +45,7 @@ func TestLocalSessionLifecycle(t *testing.T) {
 	if e = s.LocalSeen(p); e != nil {
 		t.Fatal(e)
 	}
-	check("gemini", "disconnected", 0, 0) // Legacy adapters do not prove liveness.
+	check("gemini", "disconnected", 0, 0)
 	if e = s.LocalHeartbeat(Admin, a); !errors.Is(e, ErrDenied) {
 		t.Fatal("admin lease", e)
 	}
@@ -76,7 +76,6 @@ func TestLocalSessionLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	check("gemini", "running", 1, 1)
-	// Reopen the existing store; fresh leases persist across daemon restart.
 	if e = s.Close(); e != nil {
 		t.Fatal(e)
 	}
@@ -92,7 +91,6 @@ func TestLocalSessionLifecycle(t *testing.T) {
 	if _, e = s.DB.Exec("UPDATE local_sessions SET last_seen=? WHERE name=? AND id=?", time.Now().Add(-LocalSessionTTL-time.Second).UnixMilli(), p.Name, b); e != nil {
 		t.Fatal(e)
 	}
-	// The closed session must not mask a newer lease that has expired.
 	if _, e = s.DB.Exec("UPDATE local_sessions SET closed_at=1,last_seen=1 WHERE name=? AND id=?", p.Name, a); e != nil {
 		t.Fatal(e)
 	}
@@ -114,7 +112,6 @@ func TestLocalSessionLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	check("gemini", "disconnected", 0, 0)
-	// A lost registration response cannot leave a closed lease resurrectable.
 	c := strings.Repeat("d", 32)
 	if e = s.LocalDisconnect(p, c); e != nil {
 		t.Fatal(e)

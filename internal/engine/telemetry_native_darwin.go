@@ -13,8 +13,6 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// Only public IOKit/CoreFoundation calls. Read named numeric properties and
-// the creator PID, not complete property dictionaries or XML registry dumps.
 var nativeTelemetry struct {
 	once                                        sync.Once
 	rssOK, registryOK                           bool
@@ -83,7 +81,6 @@ func nativeRSS() *float64 {
 	if !nativeTelemetry.rssOK {
 		return nil
 	}
-	// sys/proc_info.h: six uint64 fields followed by twelve int32 fields.
 	var info struct {
 		Wide   [6]uint64
 		Narrow [12]int32
@@ -172,7 +169,6 @@ func registryOwned(entry uint32, pid string) (bool, bool) {
 	if n.cfType(v) != n.stringType() || !n.cfCString(v, &buf[0], int64(len(buf)), cfUTF8) {
 		return false, false
 	}
-	// Retain only the PID match. Never export creator names.
 	return ownerMatch(string(buf[:]), pid)
 }
 func nativeProcessRegistry() (map[string]uint64, *bool) {
@@ -273,9 +269,6 @@ func nativeProcessRegistry() (map[string]uint64, *bool) {
 	if !gpuSeen || !gpuValid {
 		gpu = nil
 	}
-	// Some macOS builds publish ANE clients outside the device subtree.
-	// Use a full native iterator only when that narrow traversal cannot
-	// establish the result. A missing class or invalid iterator is unknown.
 	if !aneSeen {
 		var it uint32
 		if n.rootIterator(0, "IOService", 1, &it) == 0 && it != 0 {

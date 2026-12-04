@@ -36,9 +36,6 @@ func BenchmarkFramedTail(b *testing.B) {
 	}
 }
 
-// The previous implementation selected the suffix by walking frame metadata
-// backwards. Keep that algorithm as an independent test oracle, not a second
-// production path.
 func legacyTailOffset(frames []int, budget int) int64 {
 	if budget <= 0 {
 		budget = 65536

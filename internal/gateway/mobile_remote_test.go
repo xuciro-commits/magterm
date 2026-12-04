@@ -17,12 +17,10 @@ import (
 )
 
 func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
-	// 1. Start a real blind Relay Hub (simulating https://mcp.msru.cn)
 	hub := relay.NewHub()
 	relaySrv := httptest.NewServer(hub.HTTPHandler("1.2.3-test"))
 	defer relaySrv.Close()
 
-	// 2. Start local Gateway Store + EmbeddedRelay + MCPIngressManager (with 0 remote MCP clients!)
 	dir := t.TempDir()
 	store, err := engine.Open(dir)
 	if err != nil {
@@ -53,7 +51,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 	}
 	adminHTTP := httptest.NewServer(gwSrv.Handler())
 	defer adminHTTP.Close()
-	// Wait up to 3s for outbound tunnel to come online (even with 0 remote MCP clients!)
 	var adminStatus map[string]any
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -90,7 +87,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 	}
 	pairSecret := u.Query().Get("p")
 
-	// 3. Verify /m/{ingress} without trailing slash preserves ?p=... on 302 redirect
 	noRedirectClient := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -106,7 +102,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected 302 preserving query, got %d Location=%q", redirResp.StatusCode, redirResp.Header.Get("Location"))
 	}
 
-	// 4. Verify PWA static assets over public relay (/m/{ingress}/, mobile.js, sw.js, icon-192.png)
 	for _, subPath := range []string{"", "mobile.js", "modules/collab-state.js", "modules/status.css", "sw.js", "icon-192.png"} {
 		r, err := http.Get(baseURL + subPath)
 		if err != nil {
@@ -122,7 +117,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		}
 	}
 
-	// Counterexample 1: Unauthenticated status request over relay MUST return 401
 	unauthResp, err := http.Get(baseURL + "api/status?lite=1")
 	if err != nil {
 		t.Fatalf("unauth status: %v", err)
@@ -132,7 +126,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected 401 before pairing, got %d", unauthResp.StatusCode)
 	}
 
-	// 5. Simulated iPhone redeems QR code secret over public relay
 	pairBody, _ := json.Marshal(map[string]string{"code": pairSecret})
 	pairReq, _ := http.NewRequest("POST", baseURL+"api/pair", bytes.NewReader(pairBody))
 	pairReq.Header.Set("Content-Type", "application/json")
@@ -156,7 +149,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected HttpOnly session cookie to survive relay stream, got Set-Cookie=%q", pairResp.Header.Get("Set-Cookie"))
 	}
 
-	// Counterexample 2: Single-use QR code secret CANNOT be replayed a second time!
 	replayResp, err := http.Post(baseURL+"api/pair", "application/json", bytes.NewReader(pairBody))
 	if err != nil {
 		t.Fatalf("replay pair: %v", err)
@@ -166,8 +158,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: single-use QR secret was accepted a second time!")
 	}
 
-	// 6. iOS Home Screen Standalone Partition Transfer:
-	// Safari fetches manifest.webmanifest -> gets ./?b=mboot_... -> Home Screen redeems /api/boot
 	mfReq, _ := http.NewRequest("GET", baseURL+"manifest.webmanifest", nil)
 	mfReq.Header.Set("Authorization", "Bearer "+pairData.Token)
 	mfResp, err := http.DefaultClient.Do(mfReq)
@@ -198,14 +188,12 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 	if bootResp.StatusCode != 200 || bootData.DeviceID != pairData.DeviceID || bootData.Token == pairData.Token {
 		t.Fatalf("expected distinct secondary session token for same device, got (%d) %+v", bootResp.StatusCode, bootData)
 	}
-	// Replaying the single-use boot ticket MUST fail
 	bootReplay, _ := http.Post(baseURL+"api/boot", "application/json", bytes.NewReader(bootBody))
 	_ = bootReplay.Body.Close()
 	if bootReplay.StatusCode == 200 {
 		t.Fatalf("SECURITY FAILURE: single-use mboot_ ticket accepted twice!")
 	}
 
-	// Counterexample 3: Paired mobile token CANNOT call arbitrary shell exec on Gateway or Relay!
 	execBody := bytes.NewBufferString(`{"command":"id"}`)
 	execReq, _ := http.NewRequest("POST", adminHTTP.URL+"/api/v1/tools/exec", execBody)
 	execReq.Header.Set("Authorization", "Bearer "+pairData.Token)
@@ -219,7 +207,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: mobile token was not rejected on /api/v1/tools/exec (got %d)", execResp.StatusCode)
 	}
 
-	// 7. Create a live waiting_for_human SMS ask, pause gate from iPhone, and answer SMS code from Home Screen session!
 	_, askRec, _, err := store.StartHumanAsk(engine.Admin, engine.HumanAskSpec{
 		Node:       "local",
 		Kind:       "ask",
@@ -231,7 +218,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("create human ask: %v", err)
 	}
 
-	// Verify direct-relay instant notice-wait wakes immediately when Mac triggers POST /api/v1/web-push/test (even with 0 FCM subscriptions!)
 	waitCh := make(chan string, 1)
 	go func() {
 		wReq, _ := http.NewRequest("GET", baseURL+"api/notice-wait?seq=0", nil)
@@ -269,7 +255,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatal("timed out waiting for direct-relay mobile notice")
 	}
 
-	// Pause gate from phone
 	gateReq, _ := http.NewRequest("POST", baseURL+"api/gate", bytes.NewBufferString(`{"op":"pause"}`))
 	gateReq.Header.Set("Authorization", "Bearer "+bootData.Token)
 	gateReq.Header.Set("Content-Type", "application/json")
@@ -282,7 +267,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected gate paused via mobile, got code=%d gate=%+v", gateResp.StatusCode, InspectHumanGate(store))
 	}
 
-	// Answer SMS verification code from phone
 	ansReq, _ := http.NewRequest("POST", baseURL+"api/asks/"+askRec.JobID+"/answer", bytes.NewBufferString(`{"approved":true,"reply":"882910"}`))
 	ansReq.Header.Set("Authorization", "Bearer "+bootData.Token)
 	ansReq.Header.Set("Content-Type", "application/json")
@@ -299,7 +283,6 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected human ask approved with reply 882910, got %+v err=%v", gotAsk, err)
 	}
 
-	// 8. Master Switch OFF immediately blocks paired phone (403), and Device Revoke invalidates BOTH Safari & Home Screen sessions (401)!
 	offReq, _ := http.NewRequest("PUT", adminHTTP.URL+"/api/v1/mobile-remote", bytes.NewBufferString(`{"enabled":false}`))
 	offReq.Header.Set("Authorization", "Bearer "+adminTok)
 	offReq.Header.Set("Content-Type", "application/json")
@@ -317,14 +300,12 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected 403/502 when mobile remote disabled, got %d", stOffResp.StatusCode)
 	}
 
-	// Turn back ON, then revoke the specific device
 	onReq, _ := http.NewRequest("PUT", adminHTTP.URL+"/api/v1/mobile-remote", bytes.NewBufferString(`{"enabled":true}`))
 	onReq.Header.Set("Authorization", "Bearer "+adminTok)
 	onReq.Header.Set("Content-Type", "application/json")
 	onResp, _ := http.DefaultClient.Do(onReq)
 	_ = onResp.Body.Close()
 
-	// Wait briefly for tunnel reconnect
 	for i := 0; i < 30; i++ {
 		stOnReq, _ := http.NewRequest("GET", baseURL+"api/status?lite=1", nil)
 		stOnReq.Header.Set("Authorization", "Bearer "+bootData.Token)

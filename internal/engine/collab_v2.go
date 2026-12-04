@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// Transport availability is not model liveness. No polling or fake work is
-// needed to keep a conversation in the room.
 func (s *Store) BeginCollabInvocation(id string) func() {
 	if id == "" {
 		return func() {}
@@ -50,9 +48,6 @@ func (s *Store) collabDeliveryOpportunity(actor, worker, cwd, exclude string) st
 	return "dormant_queued"
 }
 
-// Progress uses durable execution evidence, not a model-supplied boolean.
-// A distinct terminal job, advancing session command sequence, or new stream
-// cursor can count once. Replayed polls cannot manufacture progress.
 func (s *Store) RecordCollabProgress(p Principal, worker, task string, cursor int64, terminal bool) {
 	if worker == "" || task == "" || p.Admin || p.Delegated {
 		return
@@ -65,8 +60,6 @@ func (s *Store) RecordCollabProgress(p Principal, worker, task string, cursor in
 	if s.DB.QueryRow("SELECT worker_id FROM collab_task_bindings WHERE task_id=?", task).Scan(&bound) != nil || bound != worker {
 		return
 	}
-	// Observable execution progress is not semantic proof of business progress.
-	// Ignore obvious no-op commands. Do not use tool timestamps or poll frequency.
 	if !j.Persistent && len(j.Spec.Argv) == 0 {
 		cmd := strings.TrimSpace(j.Spec.Command)
 		if cmd == "true" || cmd == ":" || cmd == "exit 0" {
@@ -95,7 +88,6 @@ func (s *Store) RecordCollabProgress(p Principal, worker, task string, cursor in
 		return err
 	}
 	if !j.Persistent && !j.Active() {
-		// A completed job has one terminal evidence event. Reading its old output later does not count again.
 		cursor = 0
 		if j.State != "succeeded" {
 			return
@@ -146,8 +138,6 @@ func validHostLocator(kind, locator string) bool {
 	}
 }
 
-// A self-declared locator is just a proposal. Only an owner-confirmed binding
-// can become verified; renaming or reconnecting never grants authority.
 func (s *Store) SetCollabLocator(p Principal, worker, kind, locator string, verify bool) (CollabHostLocator, error) {
 	kind, locator = strings.TrimSpace(kind), strings.TrimSpace(locator)
 	if !validHostLocator(kind, locator) {
@@ -169,13 +159,11 @@ func (s *Store) SetCollabLocator(p Principal, worker, kind, locator string, veri
 	if !validIdentity {
 		return CollabHostLocator{}, WithEffect(errors.New("需先确认逻辑会话身份，不能将定位符绑定到临时连接"), EffectNone)
 	}
-	// Serialize against a duplicate verified locator; one binding per live worker.
 	var other string
 	err := s.DB.QueryRow("SELECT l.worker_id FROM collab_locators l JOIN collab_workers w ON w.id=l.worker_id WHERE l.host_kind=? AND l.host_locator=? AND l.verified=1 AND l.worker_id<>?", kind, locator, worker).Scan(&other)
 	if err == nil {
 		return CollabHostLocator{}, WithEffect(fmt.Errorf("定位符已绑定工位 %s", other), EffectNone)
 	}
-	// A peer may not replace an owner-verified locator.
 	res, err := s.DB.Exec(`INSERT INTO collab_locators(worker_id,host_kind,host_locator,verified) VALUES(?,?,?,?)
  ON CONFLICT(worker_id) DO UPDATE SET host_kind=excluded.host_kind,host_locator=excluded.host_locator,verified=excluded.verified WHERE collab_locators.verified=0 OR ?=1`, worker, kind, locator, verify, p.Admin && !p.Delegated)
 	if err != nil {
@@ -204,10 +192,6 @@ type CollabWakeRequest struct {
 	New       bool   `json:"new_request"`
 }
 
-// A wake is a bounded, deduplicated request for an existing pending message.
-// It never claims the message, starts an unrelated chat or grants a model
-// permission to inject arbitrary text into another host. Without an installed
-// verified/authorized host adapter, notify the owner instead.
 func (s *Store) RequestCollabWake(p Principal, self, worker, message string) (CollabWakeRequest, error) {
 	if worker == "" || message == "" || p.Delegated || (!p.Admin && !p.AllowsCollab()) {
 		return CollabWakeRequest{}, ErrDenied
@@ -247,8 +231,6 @@ func (s *Store) RequestCollabWake(p Principal, self, worker, message string) (Co
 	if s.collabDeliveryOpportunity("", worker, "", "") == "inflight_opportunity" {
 		return CollabWakeRequest{MessageID: message, Worker: worker, State: "inflight_opportunity"}, nil
 	}
-	// Persist every requested message independently. A previous manual
-	// notification suppresses duplicate notices, never creation of a new row.
 	var outstanding int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM collab_wake_requests r JOIN collab_messages m ON m.id=r.message_id WHERE r.worker_id=? AND m.expires_at>? AND (m.state IN ('queued','inflight') OR m.state='delivered' AND m.ack_required=1)`, worker, now).Scan(&outstanding); err != nil {
 		return CollabWakeRequest{}, err

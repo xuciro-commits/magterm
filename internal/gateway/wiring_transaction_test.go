@@ -135,7 +135,6 @@ func TestWiringGroupRollbackAndPendingRecovery(t *testing.T) {
 	if _, exists, e := readJournal(journalPath(dir, a)); e != nil || exists {
 		t.Fatal("journal not restored", exists, e)
 	}
-	// Simulate crash after host mutation, before journal completion.
 	j := wiringJournal{Owner: "agent", Pending: &desired}
 	if e = saveJournal(journalPath(dir, a), j); e != nil {
 		t.Fatal(e)

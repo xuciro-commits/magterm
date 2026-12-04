@@ -15,8 +15,6 @@ import (
 	"magterm/internal/testfixture"
 )
 
-// Exercise the production HTTP handler, real persisted jobs and real process
-// launch behind an in-memory transport. Only the response is fault-injected.
 func TestProductionExecutionLostReply(t *testing.T) {
 	for _, fault := range []string{"drop", "truncate", "half-open"} {
 		t.Run(fault, func(t *testing.T) {
@@ -95,7 +93,6 @@ func TestProductionExecutionLostReply(t *testing.T) {
 				t.Fatalf("jobs=%v err=%v", jobs, e)
 			}
 			original := jobs[0].ID
-			// Reopen the durable store, then retry over a separate memory connection.
 			st.Close()
 			st = nil
 			st, e = engine.Open(dir)

@@ -22,14 +22,13 @@ const (
 	CompatJoinTicketPrefix = "mpjoin_"
 )
 
-// FabricKey is the persistent Ed25519 root key of a Controller (or an Endpoint).
 type FabricKey struct {
 	Seed        []byte
 	Priv        ed25519.PrivateKey
 	Pub         ed25519.PublicKey
-	PubHex      string // 64-char hex
-	PublicKeyID string // "pk_<64 hex>"
-	NodeID      string // "nd_<16 hex>" (used when acting as an Endpoint)
+	PubHex      string
+	PublicKeyID string
+	NodeID      string
 }
 
 func LoadOrCreateFabricKey(path string) (FabricKey, error) {
@@ -77,15 +76,13 @@ func (k FabricKey) TLSIdentity(commonName string) (Identity, error) {
 	return GenerateIdentityFromSeed(commonName, k.Seed)
 }
 
-// JoinTicket is a stateless Ed25519-signed admission credential issued by a
-// Controller for a specific Gateway. Supports both bound mtjoin_ and unbound mpjoin_.
 type JoinTicket struct {
 	Version     int    `json:"v"`
 	Gateway     string `json:"gw"`
 	GatewayID   string `json:"gw_id,omitempty"`
 	EndpointPub string `json:"ep_pub,omitempty"`
-	CtrlPub     string `json:"ctrl_pub"` // 64-char hex Ed25519 public key
-	Mode        string `json:"mode"`     // "owned" | "assist" | "enroll"
+	CtrlPub     string `json:"ctrl_pub"`
+	Mode        string `json:"mode"`
 	TTLSec      int64  `json:"ttl_sec,omitempty"`
 	IssuedAt    int64  `json:"iat"`
 	ExpiresAt   int64  `json:"exp"`
@@ -198,7 +195,6 @@ func ParseAndVerifyJoinTicket(encoded string, checkExpiry bool) (JoinTicket, err
 	return t, nil
 }
 
-// SignControllerAuth generates mtctrl-v1 signature proving possession of ctrlKey.Priv.
 func SignControllerAuth(ctrlKey FabricKey, action string) (pubHex, tsStr, sigHex string) {
 	tsStr = strconv.FormatInt(time.Now().Unix(), 10)
 	msg := []byte("mtctrl-v1|" + ctrlKey.PubHex + "|" + tsStr + "|" + action)
@@ -206,7 +202,6 @@ func SignControllerAuth(ctrlKey FabricKey, action string) (pubHex, tsStr, sigHex
 	return ctrlKey.PubHex, tsStr, hex.EncodeToString(sig)
 }
 
-// DualControllerHeaders builds request headers compatible with both magterm and magpiper relays.
 func DualControllerHeaders(ctrlKey FabricKey, action, target, role string) map[string]string {
 	tsStr := strconv.FormatInt(time.Now().Unix(), 10)
 	mtSig := hex.EncodeToString(ed25519.Sign(ctrlKey.Priv, []byte("mtctrl-v1|"+ctrlKey.PubHex+"|"+tsStr+"|"+action)))

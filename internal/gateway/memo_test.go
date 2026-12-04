@@ -18,7 +18,6 @@ func TestMemoDynamicDispatchAndOwnerHTTP(t *testing.T) {
 		t.Helper()
 		return reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "memo", "operation": op, "arguments": args})
 	}
-	// The first read must not register a synthetic conversation.
 	v := call("list", map[string]any{})
 	if !strings.Contains(v.Text, `"items":[]`) {
 		t.Fatal(v.Text)

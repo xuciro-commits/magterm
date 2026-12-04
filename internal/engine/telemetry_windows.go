@@ -147,7 +147,6 @@ func sampleLocalWindowsTelemetry(ctx context.Context) NodeTelemetry {
 		}
 	}
 
-	// Optional NVIDIA GPU probe (fast, bounded, no console window)
 	nvPaths := []string{`C:\Windows\System32\nvidia-smi.exe`}
 	if p, err := exec.LookPath("nvidia-smi.exe"); err == nil {
 		nvPaths = append([]string{p}, nvPaths...)
@@ -178,7 +177,6 @@ func sampleLocalWindowsTelemetry(ctx context.Context) NodeTelemetry {
 		}
 	}
 
-	// Brief 60ms sample window so Process.CPUPercent has a valid delta
 	select {
 	case <-ctx.Done():
 	case <-time.After(60 * time.Millisecond):

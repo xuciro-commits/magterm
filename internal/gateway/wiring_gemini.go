@@ -11,9 +11,6 @@ import (
 	"strings"
 )
 
-// SwiftData owns primary-key allocation and optimistic row version metadata.
-// Compare every logical column in the row, including args, env and sandbox;
-// never restore an entire SQLite file or delete a row by display name.
 type geminiEntry struct {
 	ID          sql.NullString
 	Name        sql.NullString
@@ -163,7 +160,6 @@ func geminiTarget(path string) wiringTarget {
 				return e
 			}
 		}
-		// Check that our expected logical row is exactly what the transaction wrote.
 		actual, _, e := geminiRow(tx)
 		if e != nil {
 			return e
@@ -183,7 +179,6 @@ func geminiDesired(current wiringEntry, view LocalView) (wiringEntry, error) {
 	} else {
 		v.Args, _ = hex.DecodeString(geminiEmptyArgsHex)
 		v.Env = []byte("{}")
-		// Host sandbox settings are left to the host for a new entry. Existing settings are preserved.
 	}
 	v.ID = sql.NullString{String: geminiServerID, Valid: true}
 	v.Name = sql.NullString{String: "magterm", Valid: true}

@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// AttemptReceipt is a bounded diagnostic outside the gateway database. It
-// survives replacement of the process that produced it. No credentials,
-// command bodies or arbitrary subprocess output belong in this record.
 type AttemptReceipt struct {
 	From     string `json:"from"`
 	Target   string `json:"target"`
@@ -71,8 +68,6 @@ func WriteAttempt(dir string, v AttemptReceipt) error {
 	if e = os.Rename(f.Name(), attemptPath(dir)); e != nil {
 		return e
 	}
-	// The latest receipt is authoritative; preserve a small independent history
-	// for diagnosis of repeated failures. Each immutable event is written once.
 	history := filepath.Join(dir, "update-diagnostics")
 	if e = os.MkdirAll(history, 0700); e != nil {
 		return e
@@ -114,8 +109,6 @@ func WriteAttempt(dir string, v AttemptReceipt) error {
 	return nil
 }
 
-// ReadAttemptHistory returns only the bounded, structured upgrade records.
-// It does not read the execution database, arbitrary logs or task payloads.
 func ReadAttemptHistory(dir string) ([]AttemptReceipt, error) {
 	out := []AttemptReceipt{}
 	if dir == "" {

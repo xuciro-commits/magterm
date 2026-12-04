@@ -147,8 +147,6 @@ func (c *ioConn) Write(ctx context.Context, msg rpcMessage) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// CommandTransport uses an os.File pipe, which supports write deadlines.
-	// Closing/expiring a blocked request must not pin the downstream lease.
 	if f, ok := c.w.(*os.File); ok {
 		if deadline, ok := ctx.Deadline(); ok {
 			_ = f.SetWriteDeadline(deadline)
@@ -205,10 +203,6 @@ func (t *CommandTransport) Connect(_ context.Context) (Connection, error) {
 	if dur <= 0 {
 		dur = time.Second
 	}
-	// A nil stderr is connected directly to the null device by os/exec.
-	// Using io.Discard instead creates a copying pipe which may remain open
-	// in a descendant even after the MCP process has been terminated.
-	// Bound Wait's pipe cleanup for explicitly configured stderr writers too.
 	if t.Command.WaitDelay <= 0 || t.Command.WaitDelay > dur {
 		t.Command.WaitDelay = dur
 	}

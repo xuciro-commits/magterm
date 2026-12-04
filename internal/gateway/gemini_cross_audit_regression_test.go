@@ -87,7 +87,6 @@ for raw in sys.stdin:
 	return script
 }
 
-// 1 & 6 & 10: Remote CUA ownership isolation, StructuredContent password redaction, and CUA timeout effect="unknown"
 func TestGeminiFix1_6_10_RemoteCuaIsolationRedactionAndTimeoutEffect(t *testing.T) {
 	binDir := t.TempDir()
 	fakeCua := buildFakeCuaBinary(t, binDir)
@@ -131,7 +130,6 @@ func TestGeminiFix1_6_10_RemoteCuaIsolationRedactionAndTimeoutEffect(t *testing.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// Fix #6: Observe on remote mac-mini must redact passwords in BOTH text and StructuredContent!
 	obsRep, err := Local(hubStore, pA)(ctx, "exec", json.RawMessage(`{"node":"mac-mini","capability":"cua-driver","operation":"observe","arguments":{}}`))
 	if err != nil || obsRep.IsError {
 		t.Fatalf("remote cua observe failed: rep=%+v err=%v", obsRep, err)
@@ -145,13 +143,11 @@ func TestGeminiFix1_6_10_RemoteCuaIsolationRedactionAndTimeoutEffect(t *testing.
 	if !strings.Contains(string(rawResult), "public-username") {
 		t.Fatalf("non-password field unexpectedly wiped: %s", string(rawResult))
 	}
-	// Follow-up write to secure token discovered ONLY in StructuredContent (sdeadbeef:4) must be blocked with effect=none!
 	_, writeErr := Local(hubStore, pA)(ctx, "exec", json.RawMessage(`{"node":"mac-mini","capability":"cua-driver","operation":"set_value","arguments":{"element_token":"sdeadbeef:4","value":"hack"}}`))
 	if writeErr == nil || engine.ErrorEffect(writeErr) != engine.EffectNone {
 		t.Fatalf("expected password write block with effect=none, got: %v (effect=%q)", writeErr, engine.ErrorEffect(writeErr))
 	}
 
-	// Fix #1: Client A starts background/async CUA job on mac-mini; ungranted Client B CANNOT read or cancel it!
 	asyncRep, err := Local(hubStore, pA)(ctx, "exec", json.RawMessage(`{"node":"mac-mini","capability":"cua-driver","operation":"slow_click","background":true,"arguments":{}}`))
 	if err != nil {
 		t.Fatalf("async remote cua launch failed: %v", err)
@@ -164,7 +160,6 @@ func TestGeminiFix1_6_10_RemoteCuaIsolationRedactionAndTimeoutEffect(t *testing.
 		t.Fatalf("ungranted client B was allowed to read Client A's remote CUA job %s!", jobID)
 	}
 
-	// Fix #10: Dispatched CUA operation that times out MUST carry effect="unknown"!
 	toRep, toErr := Local(hubStore, pA)(ctx, "exec", json.RawMessage(`{"node":"mac-mini","capability":"cua-driver","operation":"slow_click","timeout_s":1,"wait_ms":3000,"arguments":{}}`))
 	if toErr != nil {
 		if engine.ErrorEffect(toErr) != engine.EffectUnknown {
@@ -175,7 +170,6 @@ func TestGeminiFix1_6_10_RemoteCuaIsolationRedactionAndTimeoutEffect(t *testing.
 	}
 }
 
-// 2: Cross-machine Emergency Stop synchronously kills already-forwarded remote tasks!
 func TestGeminiFix2_CrossMachineEmergencyStopKillsForwardedRemoteTasks(t *testing.T) {
 	remDir := t.TempDir()
 	remStore, err := engine.Open(remDir)
@@ -228,8 +222,6 @@ func TestGeminiFix2_CrossMachineEmergencyStopKillsForwardedRemoteTasks(t *testin
 	}
 }
 
-// 3 & 5: Remote waiting_for_human resumes cleanly via io (with or without node),
-// and answered RequestID never re-prompts on retry!
 func TestGeminiFix3_5_RemoteHumanAskResumeAndAnsweredRequestIDDedup(t *testing.T) {
 	remDir := t.TempDir()
 	remStore, _ := engine.Open(remDir)
@@ -279,7 +271,6 @@ func TestGeminiFix3_5_RemoteHumanAskResumeAndAnsweredRequestIDDedup(t *testing.T
 	}
 }
 
-// 4: Corrupted / incomplete / wrong-type agent-status.json strictly fails closed (Stopped: true).
 func TestGeminiFix4_CorruptedAgentStatusFailsClosed(t *testing.T) {
 	badPayloads := []string{
 		`{}`,
@@ -306,8 +297,6 @@ func TestGeminiFix4_CorruptedAgentStatusFailsClosed(t *testing.T) {
 	}
 }
 
-// 7: Real Glass CLI schema (no "id" field on link creation), scoped per-job revocation
-// preserving other devices' passes, cancel/expire cleanup, SQLite persistence, and honest audit.
 func TestGeminiFix7_GlassRealCLIScopedRevocationAndCancelCleanup(t *testing.T) {
 	glassCfg := t.TempDir()
 	t.Setenv("GLASS_CONFIG_DIR", glassCfg)
@@ -409,7 +398,6 @@ func strconvQuoteTest(s string) string {
 	return string(b)
 }
 
-// 8: Frontend 3.5s poll (renderHumanAsks) preserves unsubmitted verification code in <input class="ask-input">.
 func TestGeminiFix8_FrontendPollPreservesHumanAskInputDraft(t *testing.T) {
 	appJS, err := os.ReadFile("web/modules/human-gate.js")
 	if err != nil {
@@ -477,8 +465,6 @@ console.log("DRAFT_PRESERVED:" + inputAfter.value);
 	}
 }
 
-// 9: Max-length 600-rune CJK/emoji human_ask fits RFC 8291 Web Push without silent drop,
-// and push endpoint failure surfaces explicit error + audit log.
 func TestGeminiFix9_WebPushLargePromptTruncatesCleanlyAndSurfacesErrors(t *testing.T) {
 	var received atomic.Int32
 	var failMode atomic.Bool

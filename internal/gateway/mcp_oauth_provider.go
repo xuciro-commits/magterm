@@ -175,7 +175,6 @@ func redirectMatchesRegistered(registered []string, candidate string) bool {
 		if reg == candidate {
 			return true
 		}
-		// RFC 8252 §7.3: native loopback clients may vary ephemeral port.
 		ru, rOK := validOAuthRedirectURI(reg)
 		if rOK && strings.EqualFold(ru.Scheme, "http") && strings.EqualFold(cu.Scheme, "http") &&
 			strings.EqualFold(ru.Hostname(), cu.Hostname()) && ru.Path == cu.Path {
@@ -573,7 +572,6 @@ func (op *statelessOAuthProvider) ServeToken(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Optional client_secret check (supports DCR confidential mode + pre-configured Magterm client ID/secret)
 	if clientSecret != "" {
 		if strings.HasPrefix(clientID, "mtoac_") {
 			wantSec := op.deriveDCRSecret(key, clientID)
@@ -625,9 +623,6 @@ func (op *statelessOAuthProvider) ServeToken(w http.ResponseWriter, r *http.Requ
 			writeOAuthJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "client revoked"})
 			return
 		}
-		// Consume only after verifying PKCE, client, redirect and current grant.
-		// Commit before issuing tokens, so a lost reply or restart cannot
-		// resurrect an already used code.
 		consumed, err := op.store.ConsumeIngressOAuthCode(cc.Nonce, cc.Exp, time.Now().Unix())
 		if err != nil {
 			writeOAuthJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})

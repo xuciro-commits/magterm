@@ -701,8 +701,6 @@ func isRemoteDaemonCuaNode(s *engine.Store, node string) (engine.Node, bool, err
 	return n, !n.IsNativeSSH(), nil
 }
 
-// A compact, authorized first-page directory for hosts that expose only nodes().
-// No skill file is read and no upstream MCP process is started here.
 type NodesArgs struct {
 	Query      string   `json:"query,omitempty" jsonschema:"search for a capability, tool, skill or help"`
 	Kind       string   `json:"kind,omitempty"`
@@ -878,8 +876,6 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 	return ToolReply{Text: text, Structured: out}, nil
 }
 
-// Detect executable replacement without starting the driver or reading its
-// contents on each operation. This is a runtime identity, not a code signature.
 func cuaExecutableIdentity(bin string) (string, error) {
 	if bin == "" {
 		return "", engine.ErrNotFound

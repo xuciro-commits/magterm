@@ -24,7 +24,6 @@ func TestSelfTerminalReceiptsBoundedAndCurrentGrants(t *testing.T) {
 		if e != nil || j.State != "succeeded" {
 			t.Fatal(j.State, e)
 		}
-		// Make ordering deterministic, even when clocks have millisecond resolution.
 		if _, e = s.DB.Exec("UPDATE jobs SET updated=? WHERE id=?", now+int64(i), j.ID); e != nil {
 			t.Fatal(e)
 		}
@@ -56,7 +55,6 @@ func TestSelfTerminalReceiptsBoundedAndCurrentGrants(t *testing.T) {
 	if strings.Contains(string(raw), "secret_payload") {
 		t.Fatal("raw command/output leaked")
 	}
-	// Revocation immediately hides terminal records, not merely live jobs.
 	if e = s.EditClientWithGrants(Admin, p.Name, "chatgpt", "ws", &ClientGrants{AllowedNodes: []string{"different-node"}}); e != nil {
 		t.Fatal(e)
 	}
@@ -66,8 +64,6 @@ func TestSelfTerminalReceiptsBoundedAndCurrentGrants(t *testing.T) {
 	}
 }
 
-// A daemon restart loses runtime worker state, not the recorded task outcome.
-// Recover the same verified native conversation, without touching its mailbox.
 func TestSelfTerminalReceiptsAndHandoffSurviveRestart(t *testing.T) {
 	dir, ws := t.TempDir(), t.TempDir()
 	s, e := Open(dir)

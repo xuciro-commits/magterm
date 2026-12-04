@@ -152,7 +152,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 		t.Fatal(e)
 	}
 
-	// Dynamic tool catalog discovery filters deprecated ops while exposing full capabilities.
 	desc, e := call(agent, "nodes", `{"action":"describe","node":"local","capability":"cua-driver"}`)
 	if e != nil {
 		t.Fatal(e)
@@ -164,7 +163,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 		t.Fatalf("deprecated operation leaked into describe: %s", desc.Text)
 	}
 
-	// Reject shell-option mixing and deprecated tools with effect=none.
 	for _, bad := range []string{
 		`{"capability":"cua-driver","operation":"list_windows","command":"echo test"}`,
 		`{"capability":"cua-driver","operation":"get_accessibility_tree"}`,
@@ -174,7 +172,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 		}
 	}
 
-	// Password guard: redacts plaintext AXSecureTextField values on read and blocks plaintext writes by token or role.
 	snap, e := call(agent, "exec", `{"capability":"cua-driver","operation":"get_window_state","arguments":{"pid":10,"window_id":1}}`)
 	if e != nil {
 		t.Fatal(e)
@@ -191,13 +188,11 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 			t.Fatalf("expected password guard rejection for %s, got %v", pwWrite, err)
 		}
 	}
-	// Non-password token write succeeds, including foreground delivery.
 	okWrite, e := call(agent, "exec", `{"capability":"cua-driver","operation":"type_text","arguments":{"element_token":"s00000042:3","text":"ciro","delivery_mode":"foreground"}}`)
 	if e != nil || okWrite.IsError {
 		t.Fatalf("expected non-password foreground write to succeed: %v %+v", e, okWrite)
 	}
 
-	// Async mcp_jobs yield + io continuation + RequestID idempotency deduplication.
 	slowRaw := `{"capability":"cua-driver","operation":"run_steps","request_id":"req-batch-1","wait_ms":20,"arguments":{"delay_ms":180,"steps":[{"click":{"role":"button","name":"Save"}}],"observe":{}}}`
 	y1, e := call(agent, "exec", slowRaw)
 	if e != nil {
@@ -207,7 +202,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 	if !strings.HasPrefix(jobID, "mcpjob-") || y1.Structured["state"] != "running" {
 		t.Fatalf("expected running mcpjob yield, got: %+v", y1)
 	}
-	// Replay with identical request_id must return the exact same job without duplicate invocation.
 	y2, e := call(agent, "exec", slowRaw)
 	if e != nil || y2.Structured["job"] != jobID {
 		t.Fatalf("expected idempotent job reuse (%s), got %v %+v", jobID, e, y2)
@@ -217,7 +211,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 		t.Fatalf("expected completed io read, got %v %+v", e, done)
 	}
 
-	// Virtual display lifecycle: create attaches session & tracks display; revoking grant cleans it up automatically.
 	vd, e := call(agent, "exec", `{"capability":"cua-driver","operation":"agent_display","arguments":{"action":"create"}}`)
 	if e != nil || vd.IsError {
 		t.Fatalf("agent_display create failed: %v %+v", e, vd)
@@ -230,7 +223,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 	h := httptest.NewServer(Server{Store: s, AdminToken: adminTok}.Handler())
 	defer h.Close()
 
-	// Revoke grant via HTTP API -> must auto-clean virtual display 77.
 	req, _ := http.NewRequest(http.MethodPut, h.URL+"/api/v1/capabilities/grant", bytes.NewReader([]byte(`{"actor":"agent","node":"local","enabled":false}`)))
 	req.Header.Set("Authorization", "Bearer "+adminTok)
 	resp, e := http.DefaultClient.Do(req)
@@ -262,7 +254,6 @@ func TestCapabilityDiscoveryAndAuthorization(t *testing.T) {
 func TestRemoteNodeCuaPassthrough(t *testing.T) {
 	installMockCuaBinary(t)
 
-	// Remote Mac daemon
 	remoteStore, err := engine.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +263,6 @@ func TestRemoteNodeCuaPassthrough(t *testing.T) {
 	remoteSrv := httptest.NewServer(Server{Store: remoteStore, AdminToken: remoteAdmin}.Handler())
 	defer remoteSrv.Close()
 
-	// Local gateway forwarding to remote-mac
 	localStore, err := engine.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +321,6 @@ func TestLiveCuaCapability(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	// 1. Dynamic full catalog + schema describe
 	descAll, e := Local(s, engine.Admin)(ctx, "nodes", json.RawMessage(`{"action":"describe","node":"local","capability":"cua-driver"}`))
 	if e != nil || !strings.Contains(descAll.Text, "run_steps") || !strings.Contains(descAll.Text, "agent_display") {
 		t.Fatalf("live catalog describe failed: %v %+v", e, descAll)
@@ -341,7 +330,6 @@ func TestLiveCuaCapability(t *testing.T) {
 		t.Fatalf("live run_steps schema missing: %v %+v", e, descOne)
 	}
 
-	// 2. Idempotent list_windows via StartMCPJob
 	for i := 0; i < 2; i++ {
 		r, e := Local(s, engine.Admin)(ctx, "exec", json.RawMessage(`{"node":"local","capability":"cua-driver","operation":"list_windows","request_id":"live-lw-1","arguments":{"on_screen_only":true}}`))
 		if e != nil || r.IsError || r.Native == nil || len(r.Native.Content) == 0 {
@@ -353,7 +341,6 @@ func TestLiveCuaCapability(t *testing.T) {
 		t.Fatal("CUA runtime diagnostics missing", views)
 	}
 
-	// 3. Real macOS virtual display create + remove lifecycle
 	vdCreate, e := Local(s, engine.Admin)(ctx, "exec", json.RawMessage(`{"node":"local","capability":"cua-driver","operation":"agent_display","arguments":{"action":"create","width":1280,"height":800,"name":"Magterm P0 Test"}}`))
 	if e != nil || vdCreate.IsError {
 		t.Fatalf("live agent_display create failed: %v %+v", e, vdCreate)

@@ -21,8 +21,6 @@ import (
 
 const mcpLibraryInstructions = "Shared MCP servers: nodes(action=mcp/list) lists assigned servers, nodes(action=mcp/tools,capability=ID,cursor=...) lists tool names and descriptions, nodes(action=mcp/describe,capability=ID,operation=NAME) obtains the full schema. Invoke exec(node=listed_node,capability=ID,operation=NAME,arguments={...}). No need to install the server in the host."
 
-// Only the registered endpoint receives its configured token; never forward
-// gateway credentials or follow redirects to a different endpoint.
 type mcpHTTPAuth struct{ bearer string }
 
 func (a mcpHTTPAuth) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -508,8 +506,6 @@ func (s Server) registerMCPServers(mux *http.ServeMux) {
 	}))
 }
 
-// Wait cancellation is not launch cancellation. Return the known handle
-// while the caller is still authorized; never discard or replay the launch.
 func awaitRPCLaunch(ctx context.Context, s *engine.Store, p engine.Principal, j engine.MCPJob, wait int) (ToolReply, error) {
 	return awaitRPCReceipt(ctx, s, p, j, wait, 0)
 }

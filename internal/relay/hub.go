@@ -27,8 +27,6 @@ type pendingPeer struct {
 	paired chan net.Conn
 }
 
-// Hub is the ultra-minimal, stateless, in-memory blind relay shared by magterm and magpiper.
-// It holds zero SQLite state, zero user keys, zero UI, and zero execution authority.
 type Hub struct {
 	mu             sync.Mutex
 	waiting        map[string]*pendingPeer
@@ -43,7 +41,6 @@ type Hub struct {
 	totalRelayed   atomic.Int64
 	connections    chan struct{}
 
-	// OnRawBytes is an optional test/audit hook called with raw relayed bytes.
 	OnRawBytes func(sessionID, dir string, raw []byte)
 }
 
@@ -67,8 +64,6 @@ func NewHubWithCapacity(limit int) *Hub {
 
 func (h *Hub) ActiveSessions() int64 { return h.activeSessions.Load() }
 
-// Pair matches a controller and an endpoint on sessionID and relays opaque
-// bytes bidirectionally until either side closes or ctx is cancelled.
 func (h *Hub) Pair(ctx context.Context, sessionID, role string, conn net.Conn) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" || len(sessionID) > 128 {
@@ -161,13 +156,10 @@ func (h *Hub) pumpBidirectional(sessionID string, a, b net.Conn) error {
 	return nil
 }
 
-// HTTPHandler exposes /healthz, /v1/rendezvous, and /v2/* E2EE blind-relay streams
-// with full dual-protocol compatibility for both magterm and magpiper.
 func (h *Hub) HTTPHandler(version string) http.Handler {
 	return h.HTTPHandlerWithStatic(version, "")
 }
 
-// HTTPHandlerWithStatic optionally mounts static bootstrap scripts (/join.* and /dl/*) when dlDir is set.
 func (h *Hub) HTTPHandlerWithStatic(version, dlDir string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

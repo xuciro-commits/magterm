@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// MCP calls are RPC jobs, not shell processes. Their result is persisted as
-// the original typed wire payload; an interrupted call is never replayed.
 type MCPJob struct {
 	ID               string
 	Actor            string
@@ -51,7 +49,6 @@ func scanMCPJob(row interface{ Scan(...any) error }, payload bool) (MCPJob, erro
 	return j, e
 }
 
-// Only the daemon holding the data-dir lock calls this on startup.
 func (s *Store) RecoverMCPJobs() error {
 	_ = s.ExpireStaleHumanAsks()
 	_, e := s.DB.Exec("UPDATE mcp_jobs SET state='interrupted',error='gateway restarted; remote outcome unknown',updated=? WHERE state='running'", time.Now().UnixMilli())
@@ -139,8 +136,6 @@ func (s *Store) StartMCPJob(p Principal, cfg MCPServer, operation, requestID, fi
 	if len(rt.running) >= MaxActive {
 		return MCPJob{}, false, ErrCapacity
 	}
-	// Bound retained result bytes while keeping request identities as tombstones.
-	// Never replay a completed RPC just because its payload has expired.
 	if _, e := s.DB.Exec("UPDATE mcp_jobs SET result=NULL,error=CASE WHEN result IS NOT NULL THEN 'retained job metadata; result expired' ELSE error END WHERE capability<>'human' AND state NOT IN ('running','waiting_for_human') AND result IS NOT NULL AND id NOT IN (SELECT id FROM mcp_jobs WHERE capability<>'human' AND state NOT IN ('running','waiting_for_human') ORDER BY updated DESC LIMIT 63)"); e != nil {
 		return MCPJob{}, false, e
 	}
@@ -220,7 +215,6 @@ func (s *Store) StartMCPJob(p Principal, cfg MCPServer, operation, requestID, fi
 		if len(msg) > 1024 {
 			msg = msg[:1024]
 		}
-		// Persist before releasing the active slot. No result is fabricated on error.
 		_, _ = s.DB.Exec("UPDATE mcp_jobs SET state=?,result=?,error=?,updated=? WHERE id=? AND state='running'", state, result, msg, time.Now().UnixMilli(), j.ID)
 		rt.mu.Lock()
 		delete(rt.running, j.ID)
@@ -296,8 +290,6 @@ func (r *MCPJobRuntime) Close() {
 	r.wg.Wait()
 }
 
-// Cancel active jobs immediately at explicit grant/revoke/config changes. The
-// periodic live authorization check covers workspace and node policy changes.
 func (s *Store) CancelMCPJobsFor(actor, capability string) {
 	s.CapabilityRuntime.Invalidate(actor, capability)
 	selQ := "SELECT id FROM mcp_jobs WHERE state=?"

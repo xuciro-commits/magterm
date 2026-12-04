@@ -72,8 +72,6 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 		}
 		jobs = append(jobs, j)
 	}
-	// Read the volatile route snapshot after the task query, minimizing the
-	// interval in which a newly created task lacks its bound invocation.
 	rows := store.Routes.Snapshot()
 	calls := make([]activityRow, 0, len(rows))
 	for _, row := range rows {
@@ -91,7 +89,6 @@ func callDetail(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row, d, ok := store.Routes.Detail(id)
-	// started guards against ID reuse after daemon restart.
 	if !ok || strconv.FormatInt(row.Started, 10) != r.URL.Query().Get("started") {
 		http.NotFound(w, r)
 		return

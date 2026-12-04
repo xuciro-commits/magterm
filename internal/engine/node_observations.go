@@ -10,8 +10,6 @@ import (
 	"magterm/internal/relay"
 )
 
-// Observations are disposable, read-only UI facts. No authorization or
-// execution routing decision may consume them as authoritative state.
 type observation[K, T any] struct {
 	identity K
 	done     chan struct{}
@@ -72,7 +70,6 @@ func (c *observationCache[K, T]) getWithTimeout(ctx context.Context, name string
 		if c.entries == nil {
 			c.entries = map[string]*observation[K, T]{}
 		}
-		// Expired facts disappear without a permanent maintenance goroutine.
 		for k, v := range c.entries {
 			if !v.until.IsZero() && time.Now().After(v.until) {
 				delete(c.entries, k)
@@ -135,9 +132,6 @@ func (s *Store) invalidateNodeObservations(name string) {
 	s.childObservations.invalidate(name, false)
 }
 
-// A real authenticated remote response is stronger evidence than a cached
-// negative probe. Discard only the negative observation; do not fabricate
-// online telemetry or change authorization/routing from display facts.
 func (s *Store) NoteRemoteNodeResponse(name string) {
 	c := &s.nodeObservations
 	c.mu.Lock()
@@ -179,8 +173,6 @@ func (s *Store) observedNode(ctx context.Context, n Node, force bool) NodeView {
 	return cloneNodeView(v)
 }
 
-// Only topology display uses this cache. Preview validation and routing
-// continue to fetch the live child identity through their existing paths.
 func (s *Store) ObserveGatewayChildren(ctx context.Context, n Node, load func(context.Context) ([]NodeView, error)) ([]NodeView, error) {
 	current, e := s.Node(n.Name)
 	if e != nil || !reflect.DeepEqual(current, n) {

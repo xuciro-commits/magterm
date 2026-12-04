@@ -27,15 +27,15 @@ var ErrMemoRateLimited = errors.New("备忘提交过于频繁，请稍后再试"
 type Memo struct {
 	Seq            int64  `json:"seq"`
 	ID             string `json:"id"`
-	Kind           string `json:"kind"`   // "idea" | "ops" | "followup" | "bug" | "research"
-	Status         string `json:"status"` // "open" | "triaged" | "done" | "archived"
+	Kind           string `json:"kind"`
+	Status         string `json:"status"`
 	Title          string `json:"title"`
 	Body           string `json:"body,omitempty"`
 	WhenHint       string `json:"when_hint,omitempty"`
 	Workspace      string `json:"workspace,omitempty"`
 	Node           string `json:"node,omitempty"`
 	Cwd            string `json:"cwd,omitempty"`
-	AuthorKind     string `json:"author_kind"` // "owner" | "agent"
+	AuthorKind     string `json:"author_kind"`
 	AuthorActor    string `json:"author_actor"`
 	SourceWorker   string `json:"source_worker,omitempty"`
 	UpdatedByActor string `json:"updated_by_actor,omitempty"`
@@ -159,8 +159,6 @@ func memoFingerprint(kind, title, body, whenHint, ws, node, cwd string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// AddMemo captures a cross-project or cross-node memo (idea, ops maintenance note,
-// bug, or follow-up) in status="open" without committing to execution.
 func (s *Store) AddMemo(p Principal, in MemoAddInput) (Memo, bool, error) {
 	return s.AddMemoContext(context.Background(), p, in)
 }
@@ -268,8 +266,6 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	}
 
 	now := time.Now().UnixMilli()
-	// An INSERT guarded by counts in the same statement is atomic even across
-	// independently opened stores. A duplicate request still takes precedence.
 	rawHex, _ := Random(6)
 	id := "mm_" + rawHex
 	redInt := 0
@@ -555,8 +551,6 @@ func (s *Store) ListMemosContext(ctx context.Context, p Principal, f MemoListFil
 	return out, nil
 }
 
-// UpdateMemo modifies fields or lifecycle status ("open"|"triaged"|"done"|"archived")
-// within the caller's current workspace and node grants.
 func (s *Store) UpdateMemo(p Principal, id string, patch MemoUpdateInput) (Memo, error) {
 	return s.UpdateMemoContext(context.Background(), p, id, patch)
 }
@@ -699,8 +693,6 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 	return cur, nil
 }
 
-// DeleteMemo permanently removes a memo record. Restricted strictly to Owner
-// so AI agents can never destroy captured user ideas or ops reminders.
 func (s *Store) DeleteMemo(p Principal, id string) (bool, error) {
 	if s == nil || s.DB == nil {
 		return false, WithEffect(errors.New("store unavailable"), EffectNone)

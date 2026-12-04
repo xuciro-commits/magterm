@@ -32,7 +32,6 @@ func TestMemoLifecycleIdempotencyAndRealCases(t *testing.T) {
 		Node:        "local",
 	})
 
-	// 1. Real Memo #1 requested by Owner: CI runner scheduling optimization (idempotent retry + conflict check).
 	ciMemo, reused, err := s.AddMemo(pChat, MemoAddInput{
 		RequestID: "req-ci-runner-opt-1",
 		Identity: CollabReadOnlyIdentityInput{
@@ -51,7 +50,6 @@ func TestMemoLifecycleIdempotencyAndRealCases(t *testing.T) {
 		t.Fatalf("unexpected captured memo metadata: %+v", ciMemo)
 	}
 
-	// Exact retry with same RequestID returns reused=true and identical ID.
 	dupMemo, reused, err := s.AddMemo(pChat, MemoAddInput{
 		RequestID: "req-ci-runner-opt-1",
 		Identity: CollabReadOnlyIdentityInput{
@@ -66,7 +64,6 @@ func TestMemoLifecycleIdempotencyAndRealCases(t *testing.T) {
 	if err != nil || !reused || dupMemo.ID != ciMemo.ID {
 		t.Fatalf("expected idempotent reuse for %s, got reused=%v id=%s err=%v", ciMemo.ID, reused, dupMemo.ID, err)
 	}
-	// Mismatched payload with same RequestID must be rejected with EffectNone.
 	if _, _, err := s.AddMemo(pChat, MemoAddInput{
 		RequestID: "req-ci-runner-opt-1",
 		Kind:      "ops",
@@ -75,7 +72,6 @@ func TestMemoLifecycleIdempotencyAndRealCases(t *testing.T) {
 		t.Fatal("expected request_id payload conflict error")
 	}
 
-	// 2. Real Memo #2: Remote server inspection agent (no workspace, remote node) records maintenance window update.
 	opsMemo, _, err := s.AddMemo(pOps, MemoAddInput{
 		Kind:     "ops",
 		Title:    "停机窗口升级 macserver 容器镜像与内核补丁",
@@ -90,7 +86,6 @@ func TestMemoLifecycleIdempotencyAndRealCases(t *testing.T) {
 		t.Fatalf("expected bearer token scrubbed in memo body, got redacted=%v body=%q", opsMemo.Redacted, opsMemo.Body)
 	}
 
-	// 3. Owner captures a global cross-project idea & updates lifecycle open -> triaged -> done; reopen persistence check.
 	ownerIdea, _, err := s.AddMemo(Admin, MemoAddInput{
 		AuthorSource: "mobile",
 		Kind:         "idea",
@@ -111,7 +106,6 @@ func TestMemoLifecycleIdempotencyAndRealCases(t *testing.T) {
 		t.Fatalf("unexpected done update: %+v err=%v", doneMemo, err)
 	}
 
-	// Verify persistence across Store reopen.
 	_ = s.Close()
 	s2, err := Open(dir)
 	if err != nil {
@@ -127,7 +121,6 @@ func TestMemoLifecycleIdempotencyAndRealCases(t *testing.T) {
 		t.Fatalf("unexpected Owner status counts: %+v", ownerList.Counts)
 	}
 
-	// AI agents cannot permanently DeleteMemo; only Owner can.
 	if _, err := s2.DeleteMemo(pChat, ciMemo.ID); !errors.Is(err, ErrDenied) {
 		t.Fatalf("expected ErrDenied on agent DeleteMemo, got %v", err)
 	}
@@ -152,7 +145,6 @@ func TestMemoWorkspaceAndNodeGrantBoundaries(t *testing.T) {
 	}
 	pOther, _ := s.Auth(tokOther, "")
 
-	// pChat (ws, AllowedNodes=["local"]) cannot write to ws_other or macserver!
 	if _, _, err := s.AddMemo(pChat, MemoAddInput{Title: "越权工作区", Workspace: "ws_other"}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("expected ErrDenied writing foreign workspace, got %v", err)
 	}
@@ -160,7 +152,6 @@ func TestMemoWorkspaceAndNodeGrantBoundaries(t *testing.T) {
 		t.Fatalf("expected ErrDenied writing disallowed node, got %v", err)
 	}
 
-	// pOther writes a memo in ws_other on macserver; Owner writes a global memo (Workspace="").
 	mOther, _, err := s.AddMemo(pOther, MemoAddInput{
 		Kind:  "ops",
 		Title: "ws_other 专属维护备忘",
@@ -186,7 +177,6 @@ func TestMemoWorkspaceAndNodeGrantBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// pChat must ONLY see mOwnWs — never mOther or Owner's unscoped mGlobalOwner!
 	chatList, err := s.ListMemos(pChat, MemoListFilter{Status: "active"})
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +191,6 @@ func TestMemoWorkspaceAndNodeGrantBoundaries(t *testing.T) {
 		t.Fatalf("expected ErrDenied reading global owner memo from workspace-bound client, got %v", err)
 	}
 
-	// Dynamic node grant revocation on gemini_other immediately hides macserver memo!
 	if err := s.EditClientWithGrants(Admin, "gemini_other", "Gemini Other", "ws_other", &ClientGrants{
 		AllowedNodes: []string{"local"},
 	}); err != nil {
@@ -268,7 +257,6 @@ func TestMemoConcurrentQuotaAndReopen(t *testing.T) {
 	if _, e = s.UpdateMemo(Admin, a.ID, MemoUpdateInput{Status: &archived}); e != nil {
 		t.Fatal(e)
 	}
-	// Seed the capacity boundary without expensive per-record audit calls.
 	_, e = s.DB.Exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO memos(id,title,author_kind,author_actor,created_at,updated_at) SELECT 'fixture-'||i,'fixture','owner','owner',1,1 FROM n", MemoHardCap-ok-1)
 	if e != nil {
 		t.Fatal(e)

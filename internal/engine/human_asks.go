@@ -18,7 +18,7 @@ const (
 
 type HumanAskSpec struct {
 	Node       string   `json:"node"`
-	Kind       string   `json:"kind"` // "ask" | "confirm" | "handoff"
+	Kind       string   `json:"kind"`
 	Prompt     string   `json:"prompt"`
 	Choices    []string `json:"choices,omitempty"`
 	AllowInput bool     `json:"allow_input"`
@@ -49,8 +49,6 @@ var (
 	humanAskTerminatedFns []func(*Store, []string)
 )
 
-// RegisterHumanAskTerminatedHook registers a callback invoked whenever one or
-// more waiting_for_human jobs are cancelled or expire without human approval.
 func RegisterHumanAskTerminatedHook(fn func(*Store, []string)) {
 	if fn == nil {
 		return
@@ -234,7 +232,6 @@ func (s *Store) StartHumanAsk(p Principal, spec HumanAskSpec) (MCPJob, HumanAskR
 		actor = "admin"
 	}
 
-	// 1. Exact RequestID idempotency check (covers waiting_for_human, succeeded, cancelled, timed_out)
 	if spec.RequestID != "" {
 		existingID, e := lookupRequest(s.DB, rpcRequests, actor, spec.RequestID, fp)
 		if e == nil && existingID == "" && fresh.Name != "" && fresh.Name != actor {
@@ -252,8 +249,6 @@ func (s *Store) StartHumanAsk(p Principal, spec HumanAskSpec) (MCPJob, HumanAskR
 			if e != nil {
 				return MCPJob{}, HumanAskRecord{}, false, WithEffect(e, EffectUnknown)
 			}
-			// The historical hash deliberately excludes TTL for same-question
-			// deduplication. Exact keyed replays must nevertheless bind the deadline.
 			if rec.ExpiresAt-rec.CreatedAt != int64(spec.TTLS)*1000 {
 				return MCPJob{}, HumanAskRecord{}, false, WithEffect(ErrRequestConflict, EffectNone)
 			}
@@ -261,7 +256,6 @@ func (s *Store) StartHumanAsk(p Principal, spec HumanAskSpec) (MCPJob, HumanAskR
 		}
 	}
 
-	// 2. Same-actor, same-question open ask deduplication (no duplicate popup)
 	now := time.Now().UnixMilli()
 	if spec.RequestID == "" {
 		var dupID string
@@ -281,7 +275,6 @@ ORDER BY j.created DESC LIMIT 1`,
 
 	}
 
-	// 3. Enforce per-client cap of 3 open human asks
 	var openCount int
 	if err := s.DB.QueryRow(`
 SELECT COUNT(1) FROM mcp_jobs j
@@ -411,8 +404,6 @@ WHERE j.state = ?`
 	return out, rows.Err()
 }
 
-// AnswerHumanAsk atomically resolves a waiting_for_human job with single-winner
-// CAS semantics (desktop + mobile concurrent clicks resolve exactly once).
 func (s *Store) AnswerHumanAsk(jobID string, approved bool, replyText, answeredBy string, resultBytes []byte) (HumanAskRecord, bool, error) {
 	if err := s.ExpireStaleHumanAsks(); err != nil {
 		return HumanAskRecord{}, false, err

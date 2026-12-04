@@ -13,8 +13,6 @@ import (
 	"magterm/internal/engine"
 )
 
-// Use the same test with the real Go, Python and Node endpoints, including
-// the second hop. Verify list/read/signal/close and key namespaces.
 func assertExecutionOwnership(t *testing.T, ctx context.Context, s *engine.Store, route string) {
 	t.Helper()
 	ws := fmt.Sprintf("ownership-%d", time.Now().UnixNano())
@@ -141,7 +139,7 @@ func TestLegacyRemoteDelegationDoesNotFallbackToAdmin(t *testing.T) {
 			write(w, 200, ToolReply{Text: "owner-task"})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok"}) // older script endpoint
+		write(w, 200, map[string]string{"status": "ok"})
 	}))
 	defer srv.Close()
 	r := NewRemote(srv.URL, "fixture")

@@ -57,17 +57,15 @@ type ContinuityWorkerAnchor struct {
 
 type ContinuityJobRef struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"` // "exec" | "rpc"
+	Kind      string `json:"kind"`
 	Node      string `json:"node"`
 	State     string `json:"state"`
 	CreatedAt int64  `json:"created_at"`
 }
 
-// ContinuityTerminalRef records bounded terminal execution metadata without
-// exposing raw CLI arguments, stdout/stdin, environment variables, or RPC blobs.
 type ContinuityTerminalRef struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"` // "exec" | "rpc"
+	Kind      string `json:"kind"`
 	Node      string `json:"node"`
 	State     string `json:"state"`
 	ExitCode  *int64 `json:"exit_code,omitempty"`
@@ -97,7 +95,7 @@ type ContinuityMessageRef struct {
 }
 
 type CollabContinuitySnapshot struct {
-	IdentityState        string                  `json:"identity_state"` // "resolved" | "unresolved" | "owner"
+	IdentityState        string                  `json:"identity_state"`
 	Actor                string                  `json:"actor,omitempty"`
 	SuccessorWorker      string                  `json:"successor_worker,omitempty"`
 	Linked               bool                    `json:"linked"`
@@ -131,9 +129,6 @@ func (s *Store) ensureCollabContinuityTable() error {
 	return err
 }
 
-// BindCollabContinuity records an owner-explicit predecessor -> successor task
-// succession link. It never merges identities, mutates capability handles,
-// transfers mailbox ownership, or copies claims/grants onto the successor.
 func (s *Store) BindCollabContinuity(p Principal, spec CollabContinuityBindSpec) (CollabContinuityLink, error) {
 	if s == nil || s.DB == nil {
 		return CollabContinuityLink{}, WithEffect(errors.New("store unavailable"), EffectNone)
@@ -172,7 +167,6 @@ func (s *Store) BindCollabContinuity(p Principal, spec CollabContinuityBindSpec)
 	}
 	defer tx.Rollback()
 
-	// Guard against predecessor -> successor cycles across existing links.
 	cur := predID
 	for hop := 0; hop < continuityMaxChainHops; hop++ {
 		var prev string
@@ -226,7 +220,6 @@ func (s *Store) BindCollabContinuity(p Principal, spec CollabContinuityBindSpec)
 	}, nil
 }
 
-// UnbindCollabContinuity removes an explicit continuity link for successor.
 func (s *Store) UnbindCollabContinuity(p Principal, successor string) (bool, error) {
 	if s == nil || s.DB == nil {
 		return false, WithEffect(errors.New("store unavailable"), EffectNone)
@@ -297,9 +290,6 @@ func (s *Store) ListCollabContinuityLinks() ([]CollabContinuityLink, error) {
 	return out, nil
 }
 
-// InspectCollabContinuity returns a pure read-only snapshot of an owner-bound
-// predecessor's work anchor, execution evidence, and pending obligations,
-// strictly filtered through the successor conversation's current Principal grants.
 func (s *Store) InspectCollabContinuity(p Principal, in CollabContinuityQuery) (CollabContinuitySnapshot, error) {
 	return s.InspectCollabContinuityContext(context.Background(), p, in)
 }
@@ -423,15 +413,12 @@ func (s *Store) InspectCollabContinuityContext(ctx context.Context, p Principal,
 	}
 	pred := *predPtr
 
-	// Cross-actor succession requires collab permission on the successor client
-	// before exposing predecessor conversation metadata or mailbox references.
 	crossActor := pred.Actor != succPrincipal.Name
 	if crossActor && !succPrincipal.AllowsCollab() && !p.IsOwner() {
 		return CollabContinuitySnapshot{}, WithEffect(ErrDenied, EffectNone)
 	}
 	canReadCollab := !crossActor || succPrincipal.AllowsCollab()
 
-	// 1. Predecessor work anchor (strictly excluding handle, native ID, conn ID, locator, and raw command)
 	if canReadCollab {
 		anchor := &ContinuityWorkerAnchor{
 			WorkerID:    pred.ID,
@@ -461,7 +448,6 @@ func (s *Store) InspectCollabContinuityContext(ctx context.Context, p Principal,
 		out.Predecessor = anchor
 	}
 
-	// 2a. Active bound jobs (process jobs authorized by successor Workspace+Node; RPC jobs by Actor+Node)
 	activeJobs, moreActive, err := s.continuityActiveJobs(ctx, succPrincipal, pred.ID)
 	if err != nil {
 		return CollabContinuitySnapshot{}, err
@@ -472,7 +458,6 @@ func (s *Store) InspectCollabContinuityContext(ctx context.Context, p Principal,
 		out.Predecessor.Lifecycle = "working"
 	}
 
-	// 2b. Recent terminal execution receipts (max 5, zero raw command/stdout/RPC payload)
 	termJobs, moreTerm, err := s.continuityTerminalReceipts(ctx, succPrincipal, pred.ID)
 	if err != nil {
 		return CollabContinuitySnapshot{}, err
@@ -480,7 +465,6 @@ func (s *Store) InspectCollabContinuityContext(ctx context.Context, p Principal,
 	out.RecentTerminal = termJobs
 	out.MoreTerminal = moreTerm
 
-	// 2c. Open persistent sessions (re-verifying successor Workspace, Node, and AllowPTY grants)
 	openSess, moreSess, err := s.continuityOpenSessions(ctx, succPrincipal, pred.ID)
 	if err != nil {
 		return CollabContinuitySnapshot{}, err
@@ -488,7 +472,6 @@ func (s *Store) InspectCollabContinuityContext(ctx context.Context, p Principal,
 	out.OpenSessions = openSess
 	out.MoreOpenSessions = moreSess
 
-	// 3. Bounded read-only pending obligations & recent outbound references on predecessor
 	if canReadCollab {
 		allowPeer := 0
 		if succPrincipal.AllowsCollab() {

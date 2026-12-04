@@ -46,7 +46,6 @@ func TestNearbySignedAddressHint(t *testing.T) {
 	if got := readNearbyAnswer(nearbyAnswer(query, node, &tampered, net.ParseIP("192.168.10.5"), 12345), node, id.Fingerprint, 42); len(got) != 0 {
 		t.Fatal("unsigned replacement address accepted")
 	}
-	// Validly signed address change by the same enrolled identity.
 	moved := "192.168.10.8:23456"
 	movedC := signCandidateAddresses(node, id, []string{moved})
 	if got := readNearbyAnswer(nearbyAnswer(query, node, movedC, net.ParseIP("192.168.10.8"), 23456), node, id.Fingerprint, 42); len(got) != 1 || got[0] != moved {
@@ -96,8 +95,6 @@ func TestNearbyRaceRefreshesStaleHint(t *testing.T) {
 	}
 }
 
-// Local multicast is optional in CI. Explicitly exercise actual mDNS on the
-// developer host when requested; no real device data or service is exposed.
 func TestNearbyLiveMulticast(t *testing.T) {
 	if os.Getenv("MAGTERM_TEST_MDNS") != "1" {
 		t.Skip("set MAGTERM_TEST_MDNS=1 for host multicast test")

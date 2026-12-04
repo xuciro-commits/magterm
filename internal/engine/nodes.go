@@ -59,7 +59,7 @@ func (s *Store) RuntimeInfo() RuntimeSummary {
 type Node struct {
 	Name        string   `json:"name"`
 	Label       string   `json:"label"`
-	Mode        string   `json:"mode"` // "ssh" | "reliable_ssh" | "relay" | "direct"
+	Mode        string   `json:"mode"`
 	URL         string   `json:"url"`
 	SSHTarget   string   `json:"ssh_target,omitempty"`
 	SSHPort     int      `json:"ssh_port,omitempty"`
@@ -263,7 +263,6 @@ func (s *Store) AddNode(p Principal, v NodeCreate) (Node, error) {
 	return s.addNode(p, v, false)
 }
 
-// AddNearbyNode never overwrites an existing device or its identity.
 func (s *Store) AddNearbyNode(p Principal, v NodeCreate) (Node, error) {
 	if v.Mode != "relay" {
 		return Node{}, ErrDenied
@@ -474,8 +473,6 @@ func (s *Store) ResolveNodeEndpoint(name string) (string, string, error) {
 	return s.ResolvePinnedNodeEndpoint(n)
 }
 
-// ResolvePinnedNodeEndpoint derives both URL and credential from a checked
-// snapshot; it never substitutes a newly configured device by name.
 func (s *Store) ResolvePinnedNodeEndpoint(n Node) (string, string, error) {
 	current, err := s.Node(n.Name)
 	if err != nil {

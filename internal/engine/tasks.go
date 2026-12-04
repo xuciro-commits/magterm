@@ -9,8 +9,6 @@ import (
 	"strings"
 )
 
-// Task is a read/management view over the two existing authoritative records.
-// It does not create a second lifecycle or duplicate durable state.
 type Task struct {
 	Process *Job
 	RPC     *MCPJob
@@ -65,8 +63,6 @@ func (t Task) Kind() string {
 	return t.Process.Mode
 }
 
-// Preserve the existing HTTP job shape; never expose stored RPC result
-// payloads in list/detail metadata, or invent a process PID for an RPC.
 func (t Task) MarshalJSON() ([]byte, error) {
 	if t.RPC == nil {
 		return json.Marshal(t.Process)
@@ -109,8 +105,6 @@ func NormalizeTaskQueryState(raw string) (active bool, exact string, err error) 
 	}
 }
 
-// SQL scope is applied before LIMIT. The wildcard follows AllowsNode:
-// only the first route component is used for parent/* grants.
 func taskNodeScope(p Principal, node string) (string, []any) {
 	expr := "COALESCE(NULLIF(node,''),'local')"
 	var q string
@@ -240,8 +234,6 @@ func (s *Store) WaitTask(ctx context.Context, p Principal, id, node string, wait
 	return t, e
 }
 
-// Daemon-only recovery: persistent workers keep their process records,
-// interrupted RPCs are never replayed, unanswered human tasks survive.
 func (s *Store) RecoverTasks() error {
 	if e := s.Sweep(); e != nil {
 		return e
@@ -249,8 +241,6 @@ func (s *Store) RecoverTasks() error {
 	return s.RecoverMCPJobs()
 }
 
-// ActiveTaskCounts is independent of display limits and never loads job
-// specifications or result payloads. Only the owner may count all activity.
 func (s *Store) ActiveTaskCounts(p Principal) (jobs, sessions int, err error) {
 	if !p.IsOwner() {
 		return 0, 0, ErrDenied
@@ -265,13 +255,10 @@ func (s *Store) ActiveTaskCounts(p Principal) (jobs, sessions int, err error) {
 	return
 }
 
-// CancelAllTasks is the owner's emergency stop for records managed by
-// this Store. Transport-specific remote stops still belong to the gateway.
 func (s *Store) CancelAllTasks(p Principal) error {
 	if !p.IsOwner() {
 		return ErrDenied
 	}
-	// Existing RPC invalidation also closes capability leases and pending asks.
 	s.CancelMCPJobsFor("", "")
 	jobs, e := s.listProcessTasks(p, "", true, "", false, 0, false)
 	if e != nil {

@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// ShortJoinAlphabet excludes visually ambiguous characters (0, O, 1, I, L).
 const ShortJoinAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
 type JoinSlotAnnouncement struct {
@@ -24,7 +23,6 @@ type joinSlotLease struct {
 	expiresAt int64
 }
 
-// NormalizeShortJoinCode strips hyphens/spaces, uppercases, and validates an 8-char code.
 func NormalizeShortJoinCode(raw string) (full string, slot string, ok bool) {
 	var b [8]byte
 	n := 0
@@ -52,7 +50,6 @@ func NormalizeShortJoinCode(raw string) (full string, slot string, ok bool) {
 	return full, full[:4], true
 }
 
-// FormatShortJoinCode formats an 8-char normalized code as XXXX-YYYY.
 func FormatShortJoinCode(full string) string {
 	if len(full) != 8 {
 		return full
@@ -60,8 +57,6 @@ func FormatShortJoinCode(full string) string {
 	return full[:4] + "-" + full[4:]
 }
 
-// JoinSlotHash hashes the 4-char routing slot so a stateless public relay can route
-// /j claim requests to the owning controller ingress without storing plaintext codes or keys.
 func JoinSlotHash(slot string) string {
 	norm := strings.ToUpper(strings.TrimSpace(slot))
 	if len(norm) > 4 {

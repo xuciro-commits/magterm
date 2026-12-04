@@ -25,14 +25,12 @@ import (
 
 var ErrPeerFingerprintMismatch = errors.New("e2ee peer certificate fingerprint mismatch")
 
-// Identity holds an Ed25519 TLS 1.3 keypair and its pinned SHA-256 fingerprint.
 type Identity struct {
 	Cert        tls.Certificate
-	Fingerprint string // "fp_<64 hex>"
-	PublicKeyID string // "pk_<64 hex>"
+	Fingerprint string
+	PublicKeyID string
 }
 
-// GenerateIdentity creates a fresh Ed25519 certificate for mutual-auth TLS 1.3 E2EE.
 func GenerateIdentity(commonName string) (Identity, error) {
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
@@ -41,9 +39,6 @@ func GenerateIdentity(commonName string) (Identity, error) {
 	return GenerateIdentityFromSeed(commonName, seed)
 }
 
-// GenerateIdentityFromSeed deterministically derives the Ed25519 keypair from a
-// 32-byte seed while generating a fresh X.509 wrapper certificate. Its PublicKeyID
-// ("pk_<hex>") is deterministic and can be pinned out-of-band in single-use invites.
 func GenerateIdentityFromSeed(commonName string, seed []byte) (Identity, error) {
 	if len(seed) != ed25519.SeedSize {
 		return Identity{}, fmt.Errorf("invalid ed25519 seed length %d", len(seed))
@@ -111,8 +106,6 @@ func verifyPinnedFingerprint(expectedPin string) func([][]byte, [][]*x509.Certif
 	}
 }
 
-// WrapServerE2EE establishes a mutual-auth TLS 1.3 E2EE session (Endpoint side)
-// over an untrusted relay stream, pinning the Controller's certificate fingerprint.
 func WrapServerE2EE(conn net.Conn, self Identity, expectedControllerFP string) (*tls.Conn, error) {
 	minVer := uint16(tls.VersionTLS13)
 	if strings.HasPrefix(expectedControllerFP, "fp_") {
@@ -133,8 +126,6 @@ func WrapServerE2EE(conn net.Conn, self Identity, expectedControllerFP string) (
 	return tc, nil
 }
 
-// WrapClientE2EE establishes a mutual-auth TLS 1.3 E2EE session (Controller side)
-// over an untrusted relay stream, pinning the Endpoint's certificate fingerprint or PublicKeyID.
 func WrapClientE2EE(conn net.Conn, self Identity, expectedEndpointPin string) (*tls.Conn, error) {
 	minVer := uint16(tls.VersionTLS13)
 	if strings.HasPrefix(expectedEndpointPin, "fp_") {
@@ -144,7 +135,7 @@ func WrapClientE2EE(conn net.Conn, self Identity, expectedEndpointPin string) (*
 		MinVersion:            minVer,
 		MaxVersion:            tls.VersionTLS13,
 		Certificates:          []tls.Certificate{self.Cert},
-		InsecureSkipVerify:    true, // Verified strictly via VerifyPeerCertificate SHA-256 / Ed25519 pin
+		InsecureSkipVerify:    true,
 		VerifyPeerCertificate: verifyPinnedFingerprint(expectedEndpointPin),
 	}
 	tc := tls.Client(conn, cfg)
@@ -155,7 +146,6 @@ func WrapClientE2EE(conn net.Conn, self Identity, expectedEndpointPin string) (*
 	return tc, nil
 }
 
-// GenerateP256PEM generates a universal ECDSA P-256 TLS keypair (compatible with Go, OpenSSL, LibreSSL, and Node.js).
 func GenerateP256PEM(commonName string) (certPEM, keyPEM []byte, fp string, id Identity, err error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -227,8 +217,6 @@ func LoadOrCreateP256Identity(path, commonName string) (Identity, error) {
 	return id, nil
 }
 
-// WrapScriptClientE2EE establishes a server-pinned TLS session to a script-runtime
-// Endpoint whose certificate SHA-256 ("sfp_<hex>") was signed by its Ed25519 key.
 func WrapScriptClientE2EE(conn net.Conn, expectedScriptPin string) (*tls.Conn, error) {
 	cfg := &tls.Config{
 		MinVersion:            tls.VersionTLS12,

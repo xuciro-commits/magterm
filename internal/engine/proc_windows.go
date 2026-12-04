@@ -243,7 +243,6 @@ func signalProcessGroup(pid int, sigUpper string) error {
 	case "SIGINT":
 		_ = windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pid))
 	case "SIGTSTP", "SIGCONT":
-		// No-op for pipe processes on Windows
 	default:
 		killProcessTreeWindows(pid)
 	}

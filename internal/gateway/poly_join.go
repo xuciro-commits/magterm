@@ -42,7 +42,6 @@ func buildWindowsInstallAndJoinPS1WithRole(relayURL, encodedBundle, role string)
 	ghURI := `https://github.com/xuciro-commits/magterm/releases/latest/download/` + zipAsset
 	tlsPre := `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; `
 	dlExpr := `Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip`
-	// Pinned relay downloads require explicit verification; use public HTTPS release origin instead.
 	if relayBase != "" && !hasPin {
 		dlExpr = `try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 6 -Uri "` + relayBase + `/dl/` + zipAsset + `" -OutFile $zip } catch { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri "` + relayBase + `/mcp?dl=` + zipAsset + `" -OutFile $zip } catch { Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip } }`
 	}

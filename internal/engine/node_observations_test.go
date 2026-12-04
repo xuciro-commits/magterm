@@ -75,7 +75,6 @@ func TestFleetSharesActualProbeAndInvalidatesConfig(t *testing.T) {
 	if runtimes.Load() != 1 || workspaces.Load() != 1 {
 		t.Fatalf("20 fleet reads made %d runtime, %d workspace requests", runtimes.Load(), workspaces.Load())
 	}
-	// Three independent subsequent console reads use the same short-lived fact.
 	for i := 0; i < 3; i++ {
 		if _, e = s.FleetViews(ctx, Admin, ""); e != nil {
 			t.Fatal(e)

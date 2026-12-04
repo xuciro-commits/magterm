@@ -1,10 +1,5 @@
 package relay
 
-// A narrow mDNS DNS-SD lookup for already paired endpoints. The advertisement
-// is only an address hint; the existing pinned certificate and mTLS remain
-// the authority. We use legacy unicast queries (RFC 6762), so the client
-// does not need to take ownership of the system's multicast DNS port.
-
 import (
 	"context"
 	"crypto/rand"
@@ -135,7 +130,6 @@ func nearbyAnswer(query []byte, node string, c *Candidates, ip net.IP, port int)
 	if e != nil || len(raw) > nearbyMaxPacket {
 		return nil
 	}
-	// TXT strings are at most 255 bytes. Number chunks explicitly.
 	var txt []byte
 	for i, j := 0, 0; i < len(raw); i, j = i+230, j+1 {
 		end := min(i+230, len(raw))
@@ -168,8 +162,6 @@ func nearbyAnswer(query []byte, node string, c *Candidates, ip net.IP, port int)
 	return out
 }
 
-// NearbyOffer is a signed address advertisement, not a trusted device.
-// Its pin must be compared with the one-time code from the target owner.
 type NearbyOffer struct {
 	Node      string   `json:"node"`
 	Pin       string   `json:"pin"`
@@ -232,8 +224,6 @@ func readNearbyCandidates(b []byte, question string, qtype uint16, instance stri
 	return nil
 }
 
-// DiscoverNearbyOffers returns only temporary, explicitly opened pairing
-// windows. Never authorize from this list alone.
 func DiscoverNearbyOffers(ctx context.Context) []NearbyOffer {
 	interfaces := nearbyInterfaces()
 	results := make(chan []NearbyOffer, len(interfaces))
@@ -296,7 +286,6 @@ func browseNearbyInterface(ctx context.Context, i nearbyInterface) []NearbyOffer
 		if !ok || name != nearbyService || typ != nearbyPTR || binary.BigEndian.Uint16(b) != id || binary.BigEndian.Uint16(b[2:])&0x800f != 0x8000 {
 			continue
 		}
-		// Our responders put the PTR first, with the signed TXT in additional records.
 		name, end, ok := readNearbyName(b, off)
 		if !ok || name != nearbyService || end+10 > len(b) || binary.BigEndian.Uint16(b[end:]) != nearbyPTR {
 			continue
@@ -326,8 +315,6 @@ func browseNearbyInterface(ctx context.Context, i nearbyInterface) []NearbyOffer
 	return out
 }
 
-// LookupPairingAddresses verifies a pairing advertisement against the target
-// owner's out-of-band pin before a secret can be transmitted.
 func LookupPairingAddresses(ctx context.Context, node, pin string) []string {
 	return lookupNearby(ctx, "pair-"+node, pin)
 }
@@ -363,8 +350,6 @@ func nearbyInterfaces() []nearbyInterface {
 	return out
 }
 
-// Only answer link-local requests from the corresponding interface. Never
-// advertise a credential or open another execution listener.
 func runNearbyResponder(ctx context.Context, opt NearbyOptions, node string, self Identity, port int) {
 	type responderSocket struct {
 		conn *net.UDPConn
@@ -418,7 +403,6 @@ func runNearbyResponder(ctx context.Context, opt NearbyOptions, node string, sel
 					if n > nearbyMaxPacket || src.Port == 5353 || !i.subnet.Contains(src.IP) || ctx.Err() != nil || !opt.Enabled() {
 						continue
 					}
-					// Avoid signing unrelated queries (including ordinary Bonjour traffic).
 					name, typ, _, ok := nearbyQuestion(buf[:n])
 					if !ok || !(name == nearbyInstance(node) && typ == nearbyTXT || name == nearbyService && typ == nearbyPTR && strings.HasPrefix(node, "pair-")) {
 						continue

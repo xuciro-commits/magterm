@@ -106,7 +106,7 @@ func (m *UpdateManager) defaultBusyCounts() (int, int) {
 	jobs, sessions, e := m.store.ActiveTaskCounts(engine.Admin)
 	if e != nil {
 		return 1, 1
-	} // fail closed on unreadable activity
+	}
 	return jobs, sessions
 }
 
@@ -183,8 +183,6 @@ func (m *UpdateManager) snapshotLocked(busyJobs, busySessions int) UpdateSnapsho
 	return snap
 }
 
-// A manual check and the six-hour background check share one flight. Release
-// discovery is read-only with respect to an active download or switch.
 func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 	m.mu.Lock()
 	if flight := m.checkFlight; flight != nil {
@@ -311,7 +309,6 @@ func (m *UpdateManager) Apply(when string) (UpdateSnapshot, error) {
 
 func (m *UpdateManager) downloadThenSwitch(rel *update.Release, when string) {
 	r := update.AttemptReceipt{From: update.NormalizeVersion(m.cfg.CurrentVersion), Target: rel.Version, Phase: "download", Outcome: "pending"}
-	// Record phase boundaries only, never individual download progress ticks.
 	lastPhase := ""
 	if e := update.WriteAttempt(m.cfg.WorkDir, r); e != nil {
 		m.mu.Lock()
@@ -485,8 +482,6 @@ func (m *UpdateManager) swapAndRestart(staged string) {
 	}
 }
 
-// Storage shares the updater's ownership lock. An explicit cleanup cannot
-// race a download, idle-waiting switch or restart in this daemon.
 func (m *UpdateManager) Storage(apply bool) (update.StorageReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

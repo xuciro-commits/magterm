@@ -32,7 +32,6 @@ func TestStoragePreservesTaskFactsAndSerializesCleanup(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Cancel(engine.Admin, live.ID)
-	// Model a long-lived store without spawning a thousand unrelated processes.
 	tx, e := s.DB.Begin()
 	if e != nil {
 		t.Fatal(e)

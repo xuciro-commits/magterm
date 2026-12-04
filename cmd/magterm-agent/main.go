@@ -176,9 +176,6 @@ func runAgentDaemon(dir string) error {
 		if err := endpoint.RemoveBundle(dir); err != nil {
 			return "unbind_only"
 		}
-		// Do not stop a launchd/systemd service from inside itself before the
-		// authenticated uninstall response is sent. The detached child invokes
-		// the same ownership-checked uninstall command after this daemon exits.
 		if !allowExit || !endpoint.SpawnDetachedAgentSelfCleaner(dir) {
 			return "unbind_only"
 		}

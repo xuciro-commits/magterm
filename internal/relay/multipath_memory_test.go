@@ -20,7 +20,6 @@ func TestPathRaceMemoryFaults(t *testing.T) {
 			directEntered, relayEntered, directClosed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			directRelease, relayRelease := make(chan struct{}), make(chan struct{})
 			var directCalls, relayCalls atomic.Int32
-			// The opposite ends count application bytes, rather than mocking a success.
 			newPipe := func(count *atomic.Int32) (net.Conn, error) {
 				a, b := net.Pipe()
 				go func() {
@@ -175,8 +174,6 @@ func TestLateRelayHintCannotOverwriteAuthenticatedWinner(t *testing.T) {
 	c.Close()
 	close(late)
 	<-finished
-	// Explicitly let any late discovery goroutine finish. The next dial must
-	// try the previously authenticated winner, not wait out a stale hint.
 	src.discover = func(context.Context) candidateCache { return candidateCache{} }
 	src.nearby = func(context.Context) candidateCache { return candidateCache{} }
 	c, e = d.race(ctx, "roam", src)

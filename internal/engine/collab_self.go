@@ -17,7 +17,7 @@ type CollabReadOnlyIdentityInput struct {
 }
 
 type CollabResolvedIdentity struct {
-	State        string       `json:"identity_state"` // "resolved" | "unresolved"
+	State        string       `json:"identity_state"`
 	Actor        string       `json:"actor"`
 	Worker       CollabWorker `json:"-"`
 	Confirmed    bool         `json:"confirmed"`
@@ -26,7 +26,7 @@ type CollabResolvedIdentity struct {
 
 type SelfJobSummary struct {
 	ID           string `json:"id"`
-	Kind         string `json:"kind"` // "exec" | "rpc"
+	Kind         string `json:"kind"`
 	Node         string `json:"node"`
 	State        string `json:"state"`
 	ResumeCursor int64  `json:"resume_cursor"`
@@ -34,8 +34,6 @@ type SelfJobSummary struct {
 	CreatedAt    int64  `json:"created_at"`
 }
 
-// SelfTerminalReceipt is evidence of a recorded execution outcome, not proof
-// that a requested external effect (e.g. a release) actually happened.
 type SelfTerminalReceipt struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -64,7 +62,7 @@ type SelfPendingReplySummary struct {
 
 type CollabSelfSnapshot struct {
 	ContinuityLinked     bool                      `json:"continuity_linked,omitempty"`
-	IdentityState        string                    `json:"identity_state"` // "resolved" | "unresolved"
+	IdentityState        string                    `json:"identity_state"`
 	Actor                string                    `json:"actor"`
 	WorkerID             string                    `json:"worker_id,omitempty"`
 	IdentityKind         string                    `json:"identity_kind,omitempty"`
@@ -91,10 +89,6 @@ type CollabSelfSnapshot struct {
 	TotalAwaitingReplies int                       `json:"total_awaiting_replies,omitempty"`
 }
 
-// ResolveCollabIdentityReadOnly resolves the caller's logical conversation worker
-// WITHOUT allocating badges, advancing CallSeq/LastSeenAt, claiming mail, or
-// inheriting identity from arbitrary job/task IDs. Shared 'mux_' bridges without
-// a native session ID or valid handle strictly return State="unresolved".
 func (s *Store) ResolveCollabIdentityReadOnly(p Principal, in CollabReadOnlyIdentityInput) (CollabResolvedIdentity, error) {
 	return s.ResolveCollabIdentityReadOnlyContext(context.Background(), p, in)
 }
@@ -129,7 +123,6 @@ func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnl
 	confirmed := false
 	exposeHandle := false
 
-	// Priority 1: Verified host-native conversation ID
 	if nativeID != "" {
 		if wid, ok := s.Collab.byNative[actor+"\x00"+nativeID]; ok {
 			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 {
@@ -140,7 +133,6 @@ func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnl
 		}
 	}
 
-	// Priority 2: Valid conversation capability handle
 	if resolved == nil && convHandle != "" {
 		if wid, ok := s.Collab.byHandle[convHandle]; ok {
 			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 {
@@ -151,7 +143,6 @@ func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnl
 		}
 	}
 
-	// Priority 3: Dedicated non-multiplexed connection lease (NEVER 'mux_')
 	if resolved == nil && connID != "" && !strings.HasPrefix(connID, "mux_") {
 		if wid, ok := s.Collab.byConn[actor+"\x00"+connID]; ok {
 			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 &&
@@ -200,10 +191,6 @@ func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnl
 	}, nil
 }
 
-// InspectSelfContext returns a pure read-only continuity snapshot for the caller's
-// resolved conversation worker. It performs zero state writes, re-verifies current
-// Principal grants per bound object, fails closed on SQL errors, and reports
-// ResumeCursor=0 for safe reread rather than guessing host receipt offsets.
 func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) (CollabSelfSnapshot, error) {
 	if s == nil || s.DB == nil {
 		return CollabSelfSnapshot{}, WithEffect(errors.New("store unavailable"), EffectNone)
@@ -252,7 +239,6 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		out.Claims = slices.Clone(w.Claims[:limitClaims])
 	}
 
-	// 1. Bound active non-persistent jobs + active RPC/human mcp_jobs (re-verifying current Principal grants)
 	jRows, err := s.DB.Query(`SELECT id, kind, actor, node, workspace, state, created FROM (
 		SELECT j.id AS id, 'exec' AS kind, j.actor AS actor, j.node AS node, j.workspace AS workspace, j.state AS state, j.created AS created
 		FROM collab_task_bindings b JOIN jobs j ON j.id = b.task_id
@@ -301,15 +287,12 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		out.ActiveJobs = allJobs
 	}
 
-	// Terminal evidence survives a host context rollback; only own bound
-	// records with current grants are shown. No stdout, command or RPC payload.
 	terminal, more, err := s.selfTerminalReceipts(fresh, w.ID)
 	if err != nil {
 		return CollabSelfSnapshot{}, err
 	}
 	out.RecentTerminal, out.MoreTerminal = terminal, more
 
-	// Reconcile read-only lifecycle against live verified active jobs without mutating w
 	s.Collab.mu.Lock()
 	activeWaiter := false
 	for _, wt := range s.Collab.waiters {
@@ -331,7 +314,6 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 	out.Lifecycle, out.ActivityDetail = s.Collab.computeWorkerLifecycleLocked(&w, activeWaiter, inflight, now)
 	s.Collab.mu.Unlock()
 
-	// 2. Bound open persistent PTY/stream sessions (re-verifying current Principal node & PTY grants)
 	sRows, err := s.DB.Query(`SELECT j.id, j.actor, j.node, j.workspace, j.mode, j.cwd, j.cmd_seq, j.created
 		FROM collab_task_bindings b JOIN jobs j ON j.id = b.task_id
 		WHERE b.worker_id = ? AND j.persistent = 1 AND j.cancel_requested = 0 AND j.state IN ('starting', 'running')
@@ -377,7 +359,6 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		out.OpenSessions = allSessions
 	}
 
-	// 3. Pure read-only unread count & awaiting_reply items (NO maintainCollabMessages write!)
 	allowPeer := 0
 	if fresh.AllowsCollab() {
 		allowPeer = 1
@@ -400,7 +381,6 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		return CollabSelfSnapshot{}, err
 	}
 
-	// 3b. Unacknowledged owner messages (receipt NOT yet confirmed via collab/ack or collab/reply)
 	oRows, err := s.DB.Query(`SELECT id, 'owner', kind, body, created_at
 		FROM collab_messages
 		WHERE delivered_worker = ?
@@ -438,7 +418,6 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		out.OwnerUnacked = allOwnerUnacked
 	}
 
-	// 3c. Messages awaiting a business reply (question/task/review; ordinary ack does NOT clear these)
 	mRows, err := s.DB.Query(`SELECT id,
 		CASE WHEN from_kind = 'owner' THEN 'owner' WHEN from_worker <> '' THEN from_worker ELSE from_actor END,
 		kind, body, created_at
@@ -480,8 +459,6 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 	return out, nil
 }
 
-// selfTerminalReceipts intentionally reuses the durable jobs/bindings ledger.
-// Filter before applying the visible bound; never infer a task's business success.
 func (s *Store) selfTerminalReceipts(p Principal, workerID string) ([]SelfTerminalReceipt, bool, error) {
 	const limit = 5
 	rows, e := s.DB.Query(`SELECT id,kind,node,workspace,state,exit_code,updated FROM (

@@ -61,7 +61,6 @@ func TestRoutedRESTScopeIsNotOwner(t *testing.T) {
 		write(w, 200, map[string]any{"ok": true})
 	}))
 	defer rem.Close()
-	// Direct fixture configured as a gateway through its existing role tag.
 	n, e := s.AddNode(engine.Admin, engine.NodeCreate{Name: "gw", Mode: "direct", URL: rem.URL, Token: "fixture-token", Tags: []string{"role:gateway"}})
 	if e != nil {
 		t.Fatal(e)

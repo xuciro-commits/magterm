@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// ConsoleEvents shares immutable admin UI projections, never execution output
-// or authorization state. A dedicated read-only SQLite connection observes
-// commits from both the daemon and its independent worker processes.
 type ConsoleEvents struct {
 	mu     sync.Mutex
 	run    *consoleRun
@@ -32,8 +29,6 @@ type ConsoleSubscription struct {
 	once   sync.Once
 }
 
-// load returns changed/checked sections; null marks a failed read, not an
-// empty result. refreshDB is false for time/file-backed reconciliation.
 type ConsoleLoad func(ctx context.Context, refreshDB bool, previous map[string]json.RawMessage) map[string]json.RawMessage
 
 func (s *Store) SubscribeConsole(load ConsoleLoad) *ConsoleSubscription {
@@ -131,8 +126,6 @@ func (s *Store) observeConsole(ctx context.Context, r *consoleRun, load ConsoleL
 				r.changed = make(chan struct{})
 			}
 			p.mu.Unlock()
-			// Failed sections must be retried, rather than marking an incomplete
-			// projection as the successful observation of this commit.
 			complete := full && len(next) != 0 && e == nil
 			for _, v := range next {
 				if string(v) == "null" {

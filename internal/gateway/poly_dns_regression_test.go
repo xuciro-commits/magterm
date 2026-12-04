@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// The endpoint discovers only local interface addresses. Hostname resolution
-// can block a .local host before the authenticated relay handshake (33c2109).
 func TestPythonLocalAddressDiscoveryDoesNotResolveHostname(t *testing.T) {
 	py, e := exec.LookPath("python3")
 	if e != nil {

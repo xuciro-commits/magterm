@@ -88,9 +88,6 @@ func TestProtocolDiagnosticEvidence(t *testing.T) {
 	}
 }
 
-// Freeze the actual wire contract, not only the Go field names. The reviewed
-// v1 baseline includes descriptions, required/types, annotations and schemas.
-// No automatic golden regeneration is allowed during normal checks.
 func TestPrimitiveSchemaGolden(t *testing.T) {
 	tools := NewMCP(nil).Tools()
 	slices.SortFunc(tools, func(a, b *mcp.Tool) int { return strings.Compare(a.Name, b.Name) })

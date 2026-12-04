@@ -115,14 +115,12 @@ func TestExecutionTimelineUsesRealHandleAndLifecycle(t *testing.T) {
 	if len(rows) != 1 || rows[0].Handle != id || rows[0].Node != "local" || rows[0].ReturnState != "running" || rows[0].WaitedMs == nil {
 		t.Fatalf("exec return: %+v", rows)
 	}
-	// An independent short command must not be merged with the long job.
 	if _, err = d(ctx, "exec", json.RawMessage(`{"workspace":"demo","command":"printf separate","yield_ms":2000}`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = d(ctx, "io", json.RawMessage(fmt.Sprintf(`{"id":%q,"cursor":0,"yield_ms":2000}`, id))); err != nil {
 		t.Fatal(err)
 	}
-	// Explicit IO can return on new output. Completion is independently authoritative.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		j, e := s.Job(p, id)

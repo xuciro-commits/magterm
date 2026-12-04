@@ -18,11 +18,9 @@ const (
 	StreamStderr byte = 2
 	StreamPTY    byte = 3
 
-	frameHeaderLen = 5 // [1B stream][4B uint32 payload length]
+	frameHeaderLen = 5
 )
 
-// StreamBroker provides zero-polling event-driven pub/sub notifications
-// whenever new output frames, prompt markers (OSC 133), or job state transitions occur.
 type StreamBroker struct {
 	mu  sync.Mutex
 	chs map[string]chan struct{}
@@ -61,8 +59,6 @@ func (b *StreamBroker) Publish(id string) {
 	b.mu.Unlock()
 }
 
-// framedWriter writes lossless raw byte frames with stream separation
-// (stdout vs stderr vs pty) while guaranteeing contiguous frame writes up to MaxLogBytes.
 type framedWriter struct {
 	mu        sync.Mutex
 	file      *os.File
@@ -168,9 +164,6 @@ type streamWriterFunc func([]byte) (int, error)
 
 func (f streamWriterFunc) Write(p []byte) (int, error) { return f(p) }
 
-// osc133Filter intercepts Magterm's internal persistent-shell prompt markers:
-// \x1b]133;D;<exit>;<cwd>\x07
-// while passing all normal terminal output and ANSI sequences untouched.
 type osc133Filter struct {
 	dst    io.Writer
 	onMark func(exitCode int, cwd string)
@@ -239,8 +232,6 @@ func (f *osc133Filter) Write(p []byte) (int, error) {
 	return origLen, nil
 }
 
-// StreamSlice is a read-only projection. Merged and a single split stream
-// may share the same backing bytes. Cursors are framed-file byte offsets.
 type StreamSlice struct {
 	Stdout     []byte
 	Stderr     []byte
@@ -251,10 +242,6 @@ type StreamSlice struct {
 	More       bool
 }
 
-// tailFrameCursor walks complete frames once and retains only the suffix
-// that can fit the requested payload budget (or one oversized final frame).
-// Adjacent empty frames are represented by their earliest offset. The wire
-// format, partial-frame visibility and tail selection are unchanged.
 func tailFrameCursor(f *os.File, total int64, maxPayload int) (int64, bool) {
 	type frameMeta struct {
 		off int64
@@ -264,8 +251,6 @@ func tailFrameCursor(f *os.File, total int64, maxPayload int) (int64, bool) {
 	var head int
 	var sum, pos int64
 	var hdr [frameHeaderLen]byte
-	// Dense tiny writes benefit from one bounded header read window; sparse
-	// frames use direct header reads rather than fetching unused payloads.
 	var window [4096]byte
 	var windowOff, windowEnd int64
 	prev := int64(-len(window))
@@ -291,7 +276,6 @@ func tailFrameCursor(f *os.File, total int64, maxPayload int) (int64, bool) {
 			head, sum = 0, 0
 		}
 		if plen != 0 || head == len(frames) || frames[len(frames)-1].len != 0 {
-			// Reuse the consumed prefix before growing the suffix buffer.
 			if len(frames) == cap(frames) && head > 0 {
 				frames = frames[:copy(frames, frames[head:])]
 				head = 0
@@ -346,8 +330,6 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 	}
 
 	out := StreamSlice{Cursor: cursor, NextCursor: cursor, TotalSize: total}
-	// Allocate the bounded read window once. Keep spans only for mixed
-	// streams; a single-stream response can share its merged byte slice.
 	type span struct {
 		start, end int
 		stdout     bool
@@ -377,8 +359,6 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 		if collected > 0 && collected+plen > maxPayload {
 			break
 		}
-		// The writer emits bounded frames. Reject malformed oversized legacy
-		// frames explicitly instead of advancing past bytes never returned.
 		if plen > 4<<20 {
 			return out, fmt.Errorf("日志流帧过大: %d", plen)
 		}
@@ -415,9 +395,6 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 	if pos+frameHeaderLen > total && pos < total {
 		committedTotal = pos
 	}
-	// The split streams are exact-sized, not independently grown buffers.
-	// StreamSlice is a read-only projection; single-stream and legacy slices
-	// share backing bytes with Merged.
 	switch {
 	case stderrBytes == 0:
 		out.Stdout = out.Merged

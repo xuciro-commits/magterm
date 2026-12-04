@@ -19,7 +19,6 @@ import (
 	"magterm/internal/mcp"
 )
 
-// All credentials and services in this test are synthetic and loopback-only.
 func TestMCPOAuthLifecycle(t *testing.T) {
 	var provider *httptest.Server
 	var exchanges, refreshes, invocations atomic.Int32

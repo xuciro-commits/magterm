@@ -18,13 +18,9 @@ var catalogHash = sync.OnceValue(func() string { return mcp.ToolCatalogHash(NewM
 
 func ProtocolCatalogHash() string { return catalogHash() }
 
-// ProtocolCatalogHash is the legacy tools/list fingerprint. Keep it stable
-// for old bridges; the dynamic discovery contract is a different boundary.
 func PrimitiveSchemaHash() string { return ProtocolCatalogHash() }
 
 var discoveryContractHash = sync.OnceValue(func() string {
-	// These are the static definitions of the late-bound entry points. Live
-	// node/skill/plugin instances and per-client grants are not hashed here.
 	help := make([][4]string, 0, len(catalogHelp))
 	for _, h := range catalogHelp {
 		help = append(help, [4]string{h.key, h.title, h.terms, h.example})

@@ -15,8 +15,6 @@ import (
 	"magterm/internal/engine"
 )
 
-// Self is deliberately dispatched before prepareDispatchCollab: observing
-// recovery state must not create a worker or acknowledge/deliver messages.
 func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
 	var v struct {
 		Capability string                     `json:"capability"`
@@ -184,8 +182,6 @@ func (s Server) registerAXRoutes(mux *http.ServeMux) {
 	}))
 }
 
-// axFeedbackDispatch is an explicit observation write, not an execution or
-// collaboration call. No incidental registration or message acknowledgement.
 func axFeedbackDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
 	if tool != "exec" {
 		return false, ToolReply{}, nil
@@ -242,9 +238,6 @@ func axSubmitContext(ctx context.Context, s *engine.Store, p engine.Principal, h
 	return engine.AXSubmitInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: handle, Node: "local", ProtocolVersion: st.ProtocolVersion, ExpectedCatalogHash: st.ExpectedCatalogHash, CatalogState: st.CatalogState, ObservedCatalogHash: st.ObservedCatalogHash, ToolsListedAt: st.ToolsListedAt}
 }
 
-// Never attach arbitrary user-provided operation labels to sanitized evidence.
-// Resolve identity with the existing authenticated call context; shared
-// multiplexed connections without proof have no trace scope.
 func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id uint64, tool string, raw json.RawMessage) {
 	if id == 0 || p.Admin || p.Delegated {
 		return
@@ -271,7 +264,6 @@ func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id ui
 	switch capability {
 	case "", "collab", "catalog", "feedback", "human", "glass", "cua-driver", "agent-browser":
 	default:
-		// External tool names and arbitrary capability inputs are not evidence.
 		capability = "unknown"
 	}
 	if op == "" {
@@ -316,8 +308,6 @@ func axErrorClass(err error, rep ToolReply, tool string) string {
 	}
 }
 
-// The optional payload is consumed only by the gateway that owns the client
-// identity. Its receipt never changes the primary exit, error, effect or bytes.
 type axFrictionInput struct {
 	Present   bool
 	Body      string
@@ -365,7 +355,7 @@ func recordAXFriction(ctx context.Context, s *engine.Store, p engine.Principal, 
 	defer cancel()
 	in := axSubmitContext(writeCtx, s, p, v.Handle)
 	in.Piggyback = true
-	in.RequestID = v.RequestID // engine separates the piggyback idempotency namespace
+	in.RequestID = v.RequestID
 	in.Node = node
 	in.Body = v.Body
 	obs, reused, e := s.RecordAXObservationContext(writeCtx, p, in)

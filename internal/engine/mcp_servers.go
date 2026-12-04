@@ -283,8 +283,6 @@ func publicMCPConfig(v MCPServer) MCPServer {
 	return v
 }
 
-// Editing an executable resource is a new configuration revision. Require
-// explicit disable first; no previous grant automatically authorizes new code.
 type MCPServerEdit struct {
 	Revision  int64             `json:"revision"`
 	Name      string            `json:"name"`

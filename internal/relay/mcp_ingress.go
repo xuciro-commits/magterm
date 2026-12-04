@@ -22,17 +22,12 @@ const (
 	mcpMaxRespBytes = 16 << 20
 )
 
-// MCPIngressID deterministically derives an unforgeable public ingress identifier
-// from a controller's Ed25519 public key. Only a holder of the matching private key
-// can pass verifyCtrlReq(r, "mcp-ingress") and register under this ID.
 func MCPIngressID(ctrlPubHex string) string {
 	norm := strings.ToLower(strings.TrimSpace(ctrlPubHex))
 	sum := sha256.Sum256([]byte("magterm-mcp-ingress-v1:" + norm))
 	return "in_" + hex.EncodeToString(sum[:10])
 }
 
-// PublicMCPBase strips any #pk_ fragment from a relay URL so it can be formatted
-// as a standard HTTPS MCP endpoint URL.
 func PublicMCPBase(relayAddr string) string {
 	u, _, err := ParseAddress(normalizeHTTPURL(relayAddr))
 	if err != nil {
@@ -45,7 +40,7 @@ func PublicMCPBase(relayAddr string) string {
 }
 
 type mcpControlMsg struct {
-	Type      string `json:"type"` // "ack" | "ping" | "pong" | "open_mcp" | "join_slot" | "bye"
+	Type      string `json:"type"`
 	IngressID string `json:"ingress_id,omitempty"`
 	StreamID  string `json:"stream_id,omitempty"`
 	SlotHash  string `json:"slot_hash,omitempty"`
@@ -57,7 +52,7 @@ type mcpControlMsg struct {
 type mcpForwardReq struct {
 	Method        string            `json:"method"`
 	TargetPath    string            `json:"target_path,omitempty"`
-	Token         string            `json:"token,omitempty"` // legacy v1.1.2 compat
+	Token         string            `json:"token,omitempty"`
 	RawQuery      string            `json:"raw_query,omitempty"`
 	PublicOrigin  string            `json:"public_origin,omitempty"`
 	IngressPrefix string            `json:"ingress_prefix,omitempty"`
@@ -431,7 +426,6 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		}
 	})
 
-	// 1. Primary path-scoped MCP & OAuth endpoints: /mcp/{ingress} and /mcp/{ingress}/{rest...}
 	mux.HandleFunc("/mcp/{ingress}", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("ingress"))
 		h.forwardToIngress(w, r, id, "/mcp", "/mcp/"+id)
@@ -442,7 +436,6 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		h.forwardToIngress(w, r, id, "/mcp/"+rest, "/mcp/"+id)
 	})
 
-	// 1b. Path-scoped Mobile Remote Companion endpoints: /m/{ingress}/...
 	mux.HandleFunc("/m/{ingress}", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("ingress"))
 		dst := "/m/" + id + "/"
@@ -457,7 +450,6 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		h.forwardToIngress(w, r, id, "/m/"+rest, "/m/"+id)
 	})
 
-	// 2. RFC 9728 & RFC 8414 well-known discovery (both /mcp/{ingress}-scoped and single-gateway root fallback)
 	for _, wk := range []string{"oauth-protected-resource", "oauth-authorization-server", "openid-configuration"} {
 		wkName := wk
 		mux.HandleFunc("/.well-known/"+wkName+"/mcp/{ingress}", func(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +470,6 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		})
 	}
 
-	// 3. Single-gateway root /mcp and /oauth/* convenience fallback on personal relays
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		id, pfx := h.resolveSingleOrResourceIngress(r)
 		if id == "" {
@@ -500,14 +491,10 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 	}
 }
 
-// RunMCPIngressClient maintains a persistent outbound MCP reverse-ingress session
-// from a Magterm Controller to a public Relay, serving incoming MCP and OAuth 2.1 requests via handler.
 func RunMCPIngressClient(ctx context.Context, relayAddr string, ctrlKey FabricKey, handler http.Handler, onState func(online bool, ingressID string, err error)) error {
 	return RunMCPIngressClientWithSlots(ctx, relayAddr, ctrlKey, handler, nil, nil, onState)
 }
 
-// RunMCPIngressClientWithSlots extends RunMCPIngressClient by pushing zero-plaintext
-// short-join slot hashes upon connect and whenever slotSignal fires.
 func RunMCPIngressClientWithSlots(ctx context.Context, relayAddr string, ctrlKey FabricKey, handler http.Handler, slotSource func() []JoinSlotAnnouncement, slotSignal <-chan struct{}, onState func(online bool, ingressID string, err error)) error {
 	backoff := time.Second
 	expectedID := MCPIngressID(ctrlKey.PubHex)

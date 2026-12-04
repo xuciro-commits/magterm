@@ -12,9 +12,6 @@ import (
 	"sync"
 )
 
-// A journal owns a single logical entry, never a whole host configuration.
-// Pending is written before the host mutation so interrupted writes can be
-// resolved from the actual entry on the next explicit operation.
 type wiringEntry struct {
 	Present bool   `json:"present"`
 	Data    []byte `json:"data,omitempty"`
@@ -299,8 +296,6 @@ func jsonDesired(exe string, args []string) wiringEntry {
 const codexStart = "# --- magterm mcp start ---"
 const codexEnd = "# --- magterm mcp end ---"
 
-// Only our exact marked section is writable. Unmarked same-name sections and
-// malformed/duplicate markers are ambiguous and require manual resolution.
 func codexEntry(raw []byte) (wiringEntry, int, int, error) {
 	lines := strings.SplitAfter(string(raw), "\n")
 	start, end, off := -1, -1, 0
@@ -417,7 +412,6 @@ func planWiring(dir, owner string, t wiringTarget, desired func(wiringEntry) (wi
 	return p, e
 }
 
-// Roll back only entries changed by this attempt, never unrelated host data.
 func rollbackWiring(dir, owner string, p wiringPlan) wiringOutcome {
 	t := p.target
 	result := wiringOutcome{Target: t.path, State: "rolled_back"}
@@ -431,7 +425,6 @@ func rollbackWiring(dir, owner string, p wiringPlan) wiringOutcome {
 		} else if !sameEntry(cur, p.desired) {
 			e = errWiringConflict
 		} else {
-			// Apply through the same write-ahead journal for interruption recovery.
 			e = applyWiring(dir, owner, t, p.current, cur)
 		}
 	}

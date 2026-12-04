@@ -41,8 +41,6 @@ func (v memoListRequest) filter() engine.MemoListFilter {
 	return engine.MemoListFilter{Status: v.Status, Kind: v.Kind, Workspace: v.Workspace, Node: v.Node, Query: v.Query, Limit: v.Limit, BeforeSeq: v.BeforeSeq}
 }
 
-// Dynamic gateway-local capability. It never dispatches a process, switches
-// endpoint, or consumes collaboration mail merely to read a memo.
 func memoDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
 	if tool != "exec" {
 		return false, ToolReply{}, nil
@@ -133,7 +131,6 @@ func memoDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool
 		if e != nil {
 			return true, ToolReply{}, e
 		}
-		// Keep listing compact; fetch full content by ID using memo/get.
 		type brief struct {
 			ID        string `json:"id"`
 			Seq       int64  `json:"seq"`
@@ -175,8 +172,6 @@ func memoDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool
 	}
 }
 
-// The same HTTP handler powers the owner desktop and already-paired mobile
-// console. Source identity is supplied by the authenticated wrapper, not JSON.
 func memoHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine.Principal, source string) {
 	if !p.IsOwner() {
 		fail(w, engine.ErrDenied)

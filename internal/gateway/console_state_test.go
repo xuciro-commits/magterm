@@ -91,7 +91,6 @@ func TestConsoleDeltaAcrossStoreCommitsAndHumanAnswers(t *testing.T) {
 			t.Fatalf("incomplete initial snapshot: %v", state)
 		}
 	}
-	// A separately opened Store simulates the independent worker connection.
 	worker, e := engine.OpenWorker(s.Dir)
 	if e != nil {
 		t.Fatal(e)
@@ -128,7 +127,6 @@ func TestConsoleDeltaAcrossStoreCommitsAndHumanAnswers(t *testing.T) {
 			t.Fatal("resolved ask remained")
 		}
 	}
-	// File-only gate change must arrive even without a DB write.
 	if e = SaveGateStatusToDir(s.Dir, HumanGateStatus{Paused: true}); e != nil {
 		t.Fatal(e)
 	}

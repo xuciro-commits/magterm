@@ -23,7 +23,6 @@ type WallSyncResult struct {
 	TotalSkills    int      `json:"total_skills"`
 }
 
-// BuildWallSignboard retains the legacy field but returns only a fixed discovery hint.
 func BuildWallSignboard(_ *engine.Store, _ engine.Principal) string {
 	return catalogEntryHint
 }
@@ -33,8 +32,6 @@ func asString(v any) string {
 	return s
 }
 
-// GrantAllWallItems grants an onboarded Agent default access to all currently
-// enabled shared MCP servers and enabled skills on the Wall.
 func GrantAllWallItems(s *engine.Store, actor string) {
 	if s == nil || s.DB == nil || actor == "" || actor == "local-admin" {
 		return
@@ -110,7 +107,6 @@ func shouldSkipHostMCP(key string, item discoveredHostMCP) bool {
 	if lcmd == "magterm" || lcmd == "cua-driver" || lcmd == "node_repl" {
 		return true
 	}
-	// If first script argument is an absolute local file path (e.g. node /path/to/entry.js), verify it exists.
 	if len(item.Args) > 0 && strings.HasPrefix(item.Args[0], "/") && !strings.HasPrefix(item.Args[0], "//") {
 		if strings.HasSuffix(item.Args[0], ".js") || strings.HasSuffix(item.Args[0], ".mjs") || strings.HasSuffix(item.Args[0], ".cjs") || strings.HasSuffix(item.Args[0], ".py") {
 			if _, err := os.Stat(item.Args[0]); err != nil {
@@ -239,7 +235,6 @@ func parseCodexTOMLMCPs(path string) map[string]discoveredHostMCP {
 		case "env_vars":
 			var arr []string
 			if json.Unmarshal([]byte(vRaw), &arr) == nil && len(arr) > 0 {
-				// Host-injected ephemeral runtime variables (like ChatGPT desktop pipes) cannot run standalone.
 				skipServers[curServer] = true
 			}
 		}
@@ -258,9 +253,6 @@ func mcpFingerprint(cmd string, args []string, endpoint string) string {
 	return "stdio|" + filepath.Base(strings.TrimSpace(cmd)) + "|" + strings.Join(args, "\x00")
 }
 
-// SyncHostWall scans standard local AI host configurations and skill folders,
-// idempotently mounting newly discovered MCP servers and skills onto Magterm's Wall
-// and granting active clients visibility.
 func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 	res := WallSyncResult{ImportedMCPs: []string{}, ImportedSkills: []string{}}
 	if s == nil || s.DB == nil {
@@ -282,7 +274,6 @@ func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 		}
 	}
 
-	// 1. Sync Host MCP Servers
 	existingMCPs, _ := s.MCPServers(engine.Admin)
 	seenFP := map[string]bool{}
 	seenNames := map[string]bool{}
@@ -368,14 +359,11 @@ func SyncHostWall(s *engine.Store, userHome string) WallSyncResult {
 	return res
 }
 
-// Serialize on-demand and user-triggered skill discovery without background idle polling.
 var (
 	skillSyncMu   sync.Mutex
 	skillSyncLast = map[string]time.Time{}
 )
 
-// MaybeSyncHostSkills refreshes installed host skills on demand (at most once per 60s)
-// only when operating on the user's primary Magterm directory.
 func MaybeSyncHostSkills(s *engine.Store) {
 	if s == nil || s.DB == nil || os.Getenv("MAGTERM_HOME") != "" || s.Dir != engine.DefaultDir() {
 		return
@@ -426,7 +414,6 @@ func SyncHostSkills(s *engine.Store, userHome string, activeActors []string, res
 			}
 		}
 	}
-	// 2. Sync Host Skill Directories (~/.agents/skills, ~/.claude/skills, ~/.codex/skills)
 	existingSkills, err := s.SkillViews(engine.Admin)
 	if err != nil {
 		return
@@ -510,7 +497,6 @@ func SyncHostSkills(s *engine.Store, userHome string, activeActors []string, res
 			preview, err := engine.PreviewSkill(engine.SkillImport{Folder: ent.Name(), Files: files})
 			folder := ent.Name()
 			if err != nil {
-				// If folder name differs slightly from SKILL.md frontmatter name, try frontmatter name.
 				if lines := strings.Split(string(skillMD), "\n"); len(lines) > 2 {
 					for _, ln := range lines[1:min(len(lines), 15)] {
 						if after, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {

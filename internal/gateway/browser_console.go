@@ -17,8 +17,6 @@ type BrowserConsoleStatus struct {
 	URL     string `json:"url"`
 }
 
-// BrowserConsole owns only the optional browser listener. The native desktop,
-// CLI and MCP all keep using the primary gateway, even when this is disabled.
 type BrowserConsole struct {
 	mu       sync.Mutex
 	addr     string
@@ -76,7 +74,6 @@ func (b *BrowserConsole) SetEnabled(enabled bool) (BrowserConsoleStatus, error) 
 				http.Error(w, "Web 控制台已关闭", http.StatusServiceUnavailable)
 				return
 			}
-			// The browser listener is not an additional MCP ingress.
 			if r.URL.Path == "/mcp" || r.URL.Path == "/mcp/" {
 				http.NotFound(w, r)
 				return
@@ -95,7 +92,6 @@ func (b *BrowserConsole) SetEnabled(enabled bool) (BrowserConsoleStatus, error) 
 	} else if b.server != nil {
 		srv, ln := b.server, b.listener
 		b.server, b.listener = nil, nil
-		// Stop accepting immediately; give the switch request time to respond.
 		_ = ln.Close()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

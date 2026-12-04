@@ -218,9 +218,6 @@ func TestAXGatewayFrictionAndExactJobs(t *testing.T) {
 	}
 }
 
-// Reproduce a host branching to a point before a completed external effect.
-// The retained request ID prevents replay; the read-only receipt is visible
-// to the original conversation, not an unrelated new conversation.
 func TestAXContinuityCompletedEffectAfterContextRollback(t *testing.T) {
 	s, ws := openCollabTestEnv(t)
 	p := reliabilityClient(t, s, "axcontinuity")
@@ -235,7 +232,6 @@ func TestAXContinuityCompletedEffectAfterContextRollback(t *testing.T) {
 	if content, e := os.ReadFile(filepath.Join(ws, "release-fixture.txt")); e != nil || string(content) != "published\n" {
 		t.Fatal(string(content), e)
 	}
-	// A different session with the same client is not proof of lineage.
 	reliabilityCall(t, d, b, "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "new context"}})
 	self := func(ctx context.Context) ToolReply {
 		return reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "self"})
@@ -247,8 +243,6 @@ func TestAXContinuityCompletedEffectAfterContextRollback(t *testing.T) {
 	if !strings.Contains(r.Text, id) || !strings.Contains(r.Text, `"state":"succeeded"`) || !strings.Contains(r.Text, `"exit_code":0`) || strings.Contains(r.Text, "release-fixture.txt") {
 		t.Fatal(r.Text)
 	}
-	// Simulate recovering the retained request ID rather than running the
-	// operation as a fresh one. The database binding must remain with A.
 	r = reliabilityCall(t, d, b, "exec", args)
 	if content, e := os.ReadFile(filepath.Join(ws, "release-fixture.txt")); e != nil || string(content) != "published\n" {
 		t.Fatal("duplicate external effect", string(content), e)
@@ -261,8 +255,6 @@ func TestAXContinuityCompletedEffectAfterContextRollback(t *testing.T) {
 	}
 }
 
-// Owner links the exact successor, not the same actor's other conversation.
-// The next self query advertises continuity; reading the predecessor is pure.
 func TestAXContinuityOwnerBindingHTTPAndReadOnlyMCP(t *testing.T) {
 	s, ws := openCollabTestEnv(t)
 	tok, e := s.NewClientWithGrants(engine.Admin, "axhandoff", "main", engine.DefaultClientGrants())

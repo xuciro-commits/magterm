@@ -8,8 +8,6 @@ import (
 	"magterm/internal/engine"
 )
 
-// The owner view is distinct from the AI mailbox. Only an authenticated
-// owner console (including an explicitly paired mobile device) may mutate it.
 func ownerInboxHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine.Principal) {
 	if !p.IsOwner() {
 		fail(w, engine.ErrDenied)

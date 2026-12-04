@@ -101,9 +101,6 @@ func decodeMCPCallMetaFromHTTP(r *http.Request) map[string]any {
 	return out
 }
 
-// statusHeaderLine skips leading [magterm.mail]...[/magterm.mail],
-// [magterm.mail.more], [magterm.reply ...], and [magterm.radar] envelope lines
-// so route tracing always parses the canonical gateway status line.
 func statusHeaderLine(text string) string {
 	rem := text
 	inMail := false
@@ -195,8 +192,6 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 	opName := strings.TrimSpace(meta.Operation)
 	enc := strings.ToLower(strings.TrimSpace(meta.Encoding))
 
-	// When capability=="collab", invokeCollabCapability touches the worker itself
-	// so CallSeq increments strictly once per MCP call.
 	if tool == "exec" && capName == "collab" {
 		return engine.CollabWorker{}, false, false, "", nil
 	}
@@ -293,7 +288,6 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 	}
 
 	isTextEncoding := (enc == "" || enc == "utf8") && !typedEncoding(enc)
-	// Skill resources are byte-exact, including legacy text fallback.
 	attachIdentity := isTextEncoding && !(tool == "nodes" && strings.HasPrefix(meta.Action, "skills/"))
 	if p.AllowsCollab() && (tool == "exec" || (tool == "session" && (meta.Action == "exec" || meta.Action == "open")) || tool == "io") {
 		s.SetCollabListenIntent(w.ID, true)
@@ -314,8 +308,6 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 		return
 	}
 	if len(rep.Contents) > 0 || rep.Native != nil {
-		// No mail claims or changes to the native result's content/structured data.
-		// MCP metadata provides an advisory; clients may not render it to the model.
 		hud := s.ComputeWorkerHUD(p, worker, nil, "")
 		hasUnread := hud.Unread > 0 || s.HasPendingCollabMail(p, worker)
 		if hasUnread || !hud.Empty() {
@@ -365,8 +357,6 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 		execEdgeHints, currentJobID = computeAXExecutionEdgeHints(s, worker, *rep)
 	}
 	if rep.Structured != nil && len(claimed) > 0 {
-		// The normal result remains unchanged; the mail envelope has its own
-		// structured field so a structured-only consumer can see the body.
 		rep.Structured["mail"] = claimed
 	}
 	hud := s.ComputeWorkerHUD(p, worker, claimedIDs, currentJobID)
@@ -414,9 +404,6 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 		}
 	}
 	if len(tailBlocks) > 0 {
-		// Control-only hints and level HUD belong to the extensible status header
-		// when no envelope block precedes rep.Text, preserving exit=/state= prefixes
-		// and byte-exact stdout/stderr lines.
 		if len(prefixes) == 0 && rep.Text != "" {
 			rep.Text = appendHeaderControlTail(rep.Text, strings.Join(tailBlocks, " "))
 			return
@@ -1047,7 +1034,6 @@ func firstNonEmpty(a, b string) string {
 }
 
 func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
-	// Transport connection liveness reporting for both local stdio and tunnel bridges.
 	mux.HandleFunc("POST /api/v1/collab/conn/{action}", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if p.Admin {
 			fail(w, engine.ErrDenied)
@@ -1294,8 +1280,6 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 	}))
 }
 
-// Count new execution evidence only after a successful dispatch. The engine
-// verifies the actual job binding and deduplicates terminal/cursor evidence.
 func recordCollabExecutionProgress(s *engine.Store, p engine.Principal, w engine.CollabWorker, tool string, raw json.RawMessage, rep ToolReply) {
 	if w.ID == "" || rep.IsError || (tool != "exec" && tool != "session" && tool != "io") {
 		return
@@ -1354,15 +1338,12 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 	if json.Unmarshal(raw, &a) != nil || a.Capability != "" || strings.TrimSpace(a.Done) == "" {
 		return
 	}
-	// Standalone exec(done="...") already completed inside the exec handler.
 	if tool == "exec" && strings.TrimSpace(a.Command) == "" && len(a.Argv) == 0 {
 		return
 	}
 	if rep.IsError || len(rep.Contents) > 0 || rep.Native != nil {
 		return
 	}
-	// Use trusted traceReplyOutcome: ONLY an explicit terminal succeeded outcome
-	// (with exit == 0 when exit is present) may finalize handoff and release claims.
 	outcome, exitCode := traceReplyOutcome(tool, *rep)
 	if outcome != "succeeded" || (exitCode != nil && *exitCode != 0) {
 		reason := outcome
@@ -1380,8 +1361,6 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 	}
 }
 
-// Strictly distinguish absent and explicitly empty recipient arrays; do not
-// turn invalid multi-target or reply arguments into legacy broadcast.
 func collabExplicitTargets(args map[string]any, op, inlineReply string) ([]string, error) {
 	raw, present := args["to_workers"]
 	if !present {

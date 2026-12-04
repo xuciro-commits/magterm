@@ -20,9 +20,6 @@ import (
 	"magterm/internal/mcp"
 )
 
-// Catalog is a read-only projection of existing authorization and discovery
-// sources. It does not register capabilities, run jobs, or maintain a second
-// grant database.
 const catalogEntryHint = `nodes(action="search",query="...") or exec(capability="catalog",operation="search",arguments={"query":"..."})`
 const catalogInstructions = "exec executes commands; session manages PTY; io resumes jobs; jobs lists tasks; nodes lists nodes. Discover tools, skills and help with " + catalogEntryHint + ". Use returned conversation handle only in this chat when supported. Known operations can be called directly."
 const catalogPageBudget = 4096
@@ -39,14 +36,13 @@ type catalogRequest struct {
 }
 
 type catalogItem struct {
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Summary string `json:"summary,omitempty"`
-	Node    string `json:"node,omitempty"`
-	State   string `json:"state,omitempty"`
-	Call    string `json:"call,omitempty"`
-	// Search terms aren't disclosed or used as instructions.
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Summary  string `json:"summary,omitempty"`
+	Node     string `json:"node,omitempty"`
+	State    string `json:"state,omitempty"`
+	Call     string `json:"call,omitempty"`
 	terms    string
 	revision int64
 }
@@ -102,9 +98,6 @@ func validateCatalogExec(v ExecArgs) error {
 	return nil
 }
 
-// Both public spellings resolve to one request. Pure discovery does not
-// register work or claim messages. Explicit conversation controls still use
-// the ordinary dispatch boundary and the same resolved request.
 func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, handled, control bool, err error) {
 	switch tool {
 	case "nodes":
@@ -209,8 +202,6 @@ func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogIt
 	return out, nil
 }
 
-// Small deterministic lexical ranker; no model, embeddings or hidden intent
-// inference. Contiguous Han text gets bigram matching as well as whole phrases.
 type catalogQuery struct {
 	text  string
 	terms []string
@@ -326,7 +317,6 @@ func catalogProbe(ctx context.Context, s *engine.Store, p engine.Principal, serv
 	if e != nil {
 		return nil, false
 	}
-	// The actual access may change during a slow listTools call.
 	if live, e := mcpServerAccess(s, p, parts[0]); e != nil || live.Revision != server.revision || live.Node != server.Node {
 		return nil, false
 	}
@@ -358,10 +348,6 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 	}
 	expanded := map[string]int64{}
 	probed := false
-	// Explicit search only, no startup/background scan. Unseen servers remain
-	// discoverable via the server list even when their tools aren't indexed.
-	// Broad discovery returns local candidates first. Only probe upstream
-	// when explicitly requested, or no strong local match is known.
 	localMatch := false
 	query := compileCatalogQuery(r.Query)
 	if r.Kind == "" && strings.TrimSpace(r.Query) != "" {
@@ -395,8 +381,6 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 			}
 		}
 	}
-	// No cache yet: measure first. Recheck current local grants after probing;
-	// discard stale entries (including tools of revoked servers).
 	current := items
 	if probed {
 		current, e = catalogLocal(s, p, r.Node)
@@ -425,7 +409,6 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 			}
 		}
 	}
-	// Deduplicate upstream names and keep the stable first item.
 	seen := map[string]bool{}
 	counts := map[string]int{}
 	filtered := []catalogItem{}
@@ -449,15 +432,11 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 		return ToolReply{}, e
 	}
 	b, _ := json.Marshal(page)
-	// One representation only: text is visible to old hosts, and can be parsed
-	// by newer ones. Do not duplicate all candidates in structuredContent.
 	return ToolReply{Text: string(b) + "\nCall directly using call; inspect for schema/details. For unseen tools search kind=tool or inspect a server."}, nil
 }
 
 func catalogPaginate(r catalogRequest, ranked []catalogItem, counts map[string]int, coverage string, unexpanded int) (catalogPage, error) {
 	p := catalogPage{Items: []catalogItem{}, Counts: counts, Coverage: coverage, Unexpanded: unexpanded}
-	// Bind to the exact authorized result set and query; no server-side cursor
-	// state and no opaque cursor can grant access to an item.
 	raw, _ := json.Marshal([]any{r.Query, r.Kind, r.Node, ranked, counts, coverage, unexpanded})
 	sum := sha256.Sum256(raw)
 	prefix := hex.EncodeToString(sum[:12])
@@ -569,7 +548,6 @@ func catalogToolCall(node, capability, operation string) string {
 	return fmt.Sprintf("exec(node=%q,capability=%q,operation=%q,arguments={...})", node, capability, operation)
 }
 
-// Inspect one server without flooding the model with an unbounded upstream page.
 type catalogServerCursor struct {
 	Upstream string `json:"upstream,omitempty"`
 	Offset   int    `json:"offset,omitempty"`
@@ -587,7 +565,6 @@ func catalogInspectServer(ctx context.Context, s *engine.Store, p engine.Princip
 			return ToolReply{}, errors.New("invalid server cursor")
 		}
 	}
-	// Use the existing MCP session and authorization checks. No job is created.
 	var items []catalogItem
 	var next string
 	ctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
@@ -681,7 +658,6 @@ func catalogDispatch(ctx context.Context, s *engine.Store, p engine.Principal, r
 		}
 		return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
 	}
-	// Keep the gateway identity/control status separate from JSON and guides.
 	rep.Text = "state=ok op=catalog/" + r.Action + "\n" + rep.Text
 	return rep, nil
 }

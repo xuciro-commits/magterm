@@ -362,7 +362,6 @@ func (s *Store) extractAXTraceWindowContext(ctx context.Context, actor, workerID
 		}
 		matched = append(matched, r)
 	}
-	// Chronological order (oldest -> newest)
 	calls := make([]AXTraceEntry, 0, len(matched))
 	for i := len(matched) - 1; i >= 0; i-- {
 		r := matched[i]
@@ -502,16 +501,10 @@ func scanAXObservation(row interface{ Scan(...any) error }) (AXObservation, erro
 	return o, nil
 }
 
-// RecordAXObservation synchronously validates, scrubs, attaches allowlisted
-// worker-scoped metadata, enforces atomic SQLite rolling quotas & the 2,000-row
-// hard cap, and commits the observation record.
 func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservation, bool, error) {
 	return s.RecordAXObservationContext(context.Background(), p, in)
 }
 
-// RecordAXObservationContext bounds both in-process contention and SQLite
-// connection/transaction acquisition by ctx so piggyback friction capture
-// cannot block primary tool execution.
 func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in AXSubmitInput) (AXObservation, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -565,7 +558,6 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 	redacted := rBody || r1 || r2 || r3 || r4
 	kind := normalizeAXKind(in.Kind)
 
-	// Read-only identity resolution: never allocates a worker or mutates state.
 	var workerID, identityKind, lifecycle string
 	var handleConfirmed, explicitCwdSet, confirmed bool
 	if fresh.Admin {
@@ -685,7 +677,6 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 		}
 	}
 
-	// Atomic rolling rate limits inside the same SQLite transaction
 	if !fresh.Admin {
 		if workerID != "" {
 			var cntMin, cntDay int
@@ -717,7 +708,6 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 		}
 	}
 
-	// Enforce hard cap of 2,000 rows while strictly protecting open/triaged items
 	var total int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
 		return AXObservation{}, false, WithEffect(err, EffectNone)

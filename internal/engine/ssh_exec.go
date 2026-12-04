@@ -41,7 +41,7 @@ type SSHHostCandidate struct {
 	User         string `json:"user,omitempty"`
 	Port         int    `json:"port,omitempty"`
 	IdentityFile string `json:"identity_file,omitempty"`
-	Source       string `json:"source"` // "ssh_config" | "tailscale"
+	Source       string `json:"source"`
 	OS           string `json:"os,omitempty"`
 	Online       bool   `json:"online"`
 }
@@ -2006,8 +2006,6 @@ loop:
 	return s.finish(id, state, code, sigStr, detail, fw.Truncated())
 }
 
-// MCPCommand uses the same SSH control socket as terminal execution, without
-// PTY, stdin suppression, login-shell banners, or a remote Magterm install.
 func (s *Store) MCPCommand(n Node, program string, argv []string) (*exec.Cmd, error) {
 	return s.MCPCommandConfig(n, program, argv, "", nil)
 }
@@ -2024,7 +2022,6 @@ func (s *Store) MCPCommandConfig(n Node, program string, argv []string, cwd stri
 		words = append(words, shellQuote(a))
 	}
 	args := append([]string{"-T"}, s.Mux.MuxArgs(n, true)...)
-	// Use a POSIX shell explicitly for quoting and preserve stdin/stdout as JSON-RPC.
 	remote := "exec "
 	if cwd != "" {
 		remote = "cd " + shellQuote(cwd) + " && exec "

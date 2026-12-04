@@ -46,7 +46,6 @@ func ObserveMCP(s *mcp.Server, observe MCPObserver) *mcp.Server {
 	return s
 }
 
-// Legacy handshake completion uses notifications/initialized; modern MCP uses server/discover.
 func ObservedMCPOptions(opts *mcp.ServerOptions, observe MCPObserver) *mcp.ServerOptions {
 	if opts == nil {
 		opts = &mcp.ServerOptions{}
@@ -70,7 +69,6 @@ func StoreMCP(s *engine.Store, p engine.Principal, d Dispatch) *mcp.Server {
 	return ObserveMCP(NewMCPWithWall(d, ObservedMCPOptions(nil, observe), BuildWallSignboard(s, p)), observe)
 }
 func (r Remote) ObserveMCP(ctx context.Context, method string, failed bool) {
-	// A monitoring failure must not change the tool result.
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	b, _ := json.Marshal(map[string]any{"method": method, "failed": failed, "catalog_hash": observedCatalogHash(ctx)})

@@ -29,7 +29,6 @@ var magtermSetupSkill []byte
 const skillMaxFiles = 512
 const skillMaxBytes = 16 << 20
 
-// Keep a single read within the existing 8 MiB gateway JSON transport.
 const skillMaxFile = 4 << 20
 
 var skillNameRE = asciiMatcher(func(s string) bool {
@@ -87,7 +86,6 @@ func skillFrontmatter(b []byte) (map[string]any, error) {
 	if !utf8.Valid(b) {
 		return nil, errors.New("SKILL.md must be UTF-8")
 	}
-	// Split on actual delimiter lines; preserve all YAML fields.
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
 	if len(lines) < 3 || lines[0] != "---" {
 		return nil, errors.New("SKILL.md requires YAML frontmatter")
@@ -268,8 +266,6 @@ func PreviewSkill(in SkillImport) (SkillEntry, error) {
 	return e, err
 }
 
-// SkillCatalog is the discovery projection, not a second registry. SQLite
-// extracts only the three fields the model needs, from the existing manifest.
 type SkillCatalogEntry struct {
 	URI, Name, Description string
 }
@@ -307,8 +303,6 @@ func (s *Store) SkillCatalog(p Principal, uri string) ([]SkillCatalogEntry, erro
 }
 
 func (s *Store) SkillViews(p Principal) ([]SkillView, error) {
-	// Every non-admin lookup checks live identity; never rely on a session's
-	// old grant after revocation. Built-in guidance grants no execution rights.
 	if !p.Admin {
 		if _, e := s.CurrentPrincipal(p); e != nil {
 			return nil, e
@@ -448,7 +442,6 @@ func (s *Store) ReadSkillFile(p Principal, uri string) (SkillFile, error) {
 	return f, e
 }
 
-// Exact immutable bytes are used for all reads, including binary assets.
 func (f SkillFile) IsText() bool {
 	return utf8.Valid(f.Data) && !bytes.ContainsRune(f.Data, 0) && (strings.HasPrefix(f.MIMEType, "text/") || strings.Contains(f.MIMEType, "json") || strings.Contains(f.MIMEType, "xml"))
 }
@@ -547,7 +540,6 @@ func parseSimpleYAMLMap(src string) (map[string]any, error) {
 			out[key] = val
 			continue
 		}
-		// Nested map or list block
 		var subLines []string
 		for i < len(lines) {
 			nl := lines[i]

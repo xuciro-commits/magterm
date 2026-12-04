@@ -60,7 +60,6 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		return n
 	}
 
-	// 1. All-or-nothing pre-validation rejections: zero partial DB writes!
 	badCases := []CollabSendSpec{
 		{FromWorker: wClaude.ID, To: wChat.ID, ToWorkers: []string{wGem.ID}, Body: "both to and to_workers"},
 		{FromWorker: wClaude.ID, ReplyTo: "cm_fake", ToWorkers: []string{wChat.ID, wGem.ID}, Body: "reply_to + to_workers"},
@@ -79,7 +78,6 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		}
 	}
 
-	// Exceeding CollabMaxExplicitRecipients (16)
 	tooMany := make([]string, CollabMaxExplicitRecipients+1)
 	for i := range tooMany {
 		tooMany[i] = fmt.Sprintf("chatgpt#%d", i+1)
@@ -88,9 +86,6 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		t.Fatalf("expected EffectNone on >%d recipients, got %v", CollabMaxExplicitRecipients, err)
 	}
 
-	// 2. Atomic rollback on pair-budget exhaustion of 2nd recipient!
-	// Grant 2 rounds (4 messages) between claude#1 & chatgpt#1, and 1 round (2 messages) between claude#1 & gemini#1,
-	// then consume both messages on (claude#1, gemini#1) so gemini#1 has 0 budget left while chatgpt#1 still has 4!
 	if _, err := s.SetCollabBudget(Admin, wClaude.ID, wChat.ID, 2, 120); err != nil {
 		t.Fatal(err)
 	}
@@ -121,20 +116,17 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 			}
 		}
 	}
-	// Clear gemini budget restriction for subsequent fan-out test
 	_, _ = s.SetCollabBudget(Admin, wClaude.ID, wGem.ID, 5, 120)
-	// Drain pre-seeded 2 messages on wGem
 	preClaimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
 	s.FinalizeCollabClaims(preClaimed, wGem.ID, false)
 
-	// 3. Successful deduplicated multi-recipient fan-out + waiter wake + per-recipient receipts + request_id replay!
 	waitCh, releaseWait, _ := s.RegisterCollabWaiter(pGem.Name, wGem.ID, wsRoot, true)
 	defer releaseWait()
 
 	spec := CollabSendSpec{
 		RequestID:  "multi-req-001",
 		FromWorker: wClaude.ID,
-		ToWorkers:  []string{wChat.ID, wGem.ID, wChat.ID}, // duplicate wChat.ID must be deduplicated!
+		ToWorkers:  []string{wChat.ID, wGem.ID, wChat.ID},
 		Kind:       "review",
 		Body:       "请两位联合审查 v1.2.14 多人定向契约",
 	}
@@ -162,8 +154,6 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		t.Fatalf("expected distinct message IDs and aggregated woke_waiter, got %+v", res)
 	}
 
-	// Set-order-independent idempotent replay (reversed order + duplicates!) returns State="reused",
-	// ALL 2 per-recipient receipts, 0 extra rows, and 0 extra budget consumed!
 	rowsBeforeReplay := countMessages()
 	replay, err := s.SendCollabMessages(pClaude, "", CollabSendSpec{
 		RequestID:  "multi-req-001",
@@ -182,7 +172,6 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		t.Fatal("idempotent replay inserted duplicate rows")
 	}
 
-	// Conflicting replay (altered recipient set or switched to single To) returns ErrRequestConflict + EffectNone!
 	if _, cErr := s.SendCollabMessages(pClaude, "", CollabSendSpec{
 		RequestID:  "multi-req-001",
 		FromWorker: wClaude.ID,
@@ -202,13 +191,11 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		t.Fatalf("expected ErrRequestConflict when switching ToWorkers -> To with same RequestID, got %v", cErr2)
 	}
 
-	// 4. Independent delivery, ACK, and reply lifecycles per recipient!
 	chatClaimed, _ := s.ClaimPiggybackEnvelope(pChat, wChat, false)
 	s.FinalizeCollabClaims(chatClaimed, wChat.ID, false)
 	if len(chatClaimed) != 1 || chatClaimed[0].ID != res.Recipients[0].MessageID {
 		t.Fatalf("unexpected claimed mail for chatgpt: %+v", chatClaimed)
 	}
-	// chatgpt#1 ACKs and replies, while gemini#1 has NOT even claimed its copy yet!
 	if _, err := s.AcknowledgeCollabMessages(wChat, []string{res.Recipients[0].MessageID}); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +207,6 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		t.Fatal(err)
 	}
 
-	// Verify gemini#1's copy is STILL queued and completely unaffected by chatgpt#1's ACK/reply!
 	hudGem := s.ComputeWorkerHUD(pGem, wGem, nil, "")
 	if hudGem.Unread != 1 || hudGem.FirstUnreadID != res.Recipients[1].MessageID {
 		t.Fatalf("expected gemini#1 copy to remain unread/queued, got HUD=%+v", hudGem)
@@ -231,14 +217,12 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		t.Fatalf("expected gemini#1 to claim its own independent copy, got %+v", gemClaimed)
 	}
 
-	// 5. Concurrent idempotency under -race + exact per-recipient budget accounting (1 message per recipient)!
 	if _, err := s.SetCollabBudget(Admin, wClaude.ID, wChat.ID, 3, 120); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SetCollabBudget(Admin, wClaude.ID, wGem.ID, 3, 120); err != nil {
 		t.Fatal(err)
 	}
-	// Renew both budgets so MessagesUsed starts cleanly at 0
 	curBudgets, _ := s.CollabBudgets(Admin)
 	for _, b := range curBudgets {
 		if _, err := s.RenewCollabBudget(Admin, b.A, b.B, b.Generation); err != nil {

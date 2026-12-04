@@ -38,8 +38,6 @@ type EmbeddedRelayStatus struct {
 	OnlineAgents int    `json:"online_agents"`
 }
 
-// EmbeddedRelay hosts a zero-DB TLS 1.3 #pk_-pinned blind relay directly inside
-// magterm serve (Scenario 3: local machine has public IP / port-forwarding, remote has no public IP or SSH).
 type EmbeddedRelay struct {
 	mu        sync.Mutex
 	dir       string

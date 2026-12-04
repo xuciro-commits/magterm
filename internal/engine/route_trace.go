@@ -8,8 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// RouteTrace exposes a metadata-only routing feed. Details are isolated from that feed. IDs are unique for this daemon's lifetime.
-// Payload previews are bounded, memory-only and separate from the metadata feed.
 type RouteTrace struct {
 	mu   sync.Mutex
 	next uint64
@@ -102,8 +100,6 @@ func (t *RouteTrace) Snapshot() []RouteCall {
 	return append([]RouteCall{}, t.rows...)
 }
 
-// RouteDetail is available only through the administrator's explicit detail view.
-// Never copies environment, stdin, arbitrary capability arguments or binary payloads.
 type RouteDetail struct {
 	Request           map[string]json.RawMessage `json:"request,omitempty"`
 	Response          string                     `json:"response,omitempty"`
@@ -209,7 +205,6 @@ func (t *RouteTrace) Detail(id uint64) (RouteCall, RouteDetail, bool) {
 	return RouteCall{}, RouteDetail{}, false
 }
 
-// Waited records measured local wait, not network latency or total job life.
 func (t *RouteTrace) Waited(id uint64, ms int64) {
 	if id == 0 {
 		return
@@ -280,8 +275,6 @@ func normalizeAXOperation(op string) string {
 	}
 }
 
-// NormalizeAXErrClass maps arbitrary internal error classifications onto a fixed,
-// payload-free allowlist so raw error messages never enter AX trace metadata.
 func NormalizeAXErrClass(errClass string) string {
 	switch strings.TrimSpace(errClass) {
 	case "ok", "denied", "not_found", "invalid_arg", "conflict", "workspace_bounds", "rate_limited", "capacity", "timeout", "exec_nonzero", "internal":
@@ -291,9 +284,6 @@ func NormalizeAXErrClass(errClass string) string {
 	}
 }
 
-// BindAXScope attaches post-authentication conversation scope and allowlisted
-// capability/operation metadata to private fields on RouteCall without exposing
-// connection secrets in public topology JSON.
 func (t *RouteTrace) BindAXScope(id uint64, workerID, connScope string, confirmed bool, capability, operation string) {
 	if id == 0 {
 		return
