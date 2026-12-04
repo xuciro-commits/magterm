@@ -29,6 +29,7 @@ check:
 	@find internal/gateway/web plugins -name '*.js' -type f -exec sh -c 'for f do node --check "$$f" || exit 1; done' sh {} +
 	git diff --check
 	git diff --cached --check
+	node scripts/check-web-injection.mjs
 	node --test scripts/*.test.mjs
 	go test ./internal/gateway -run '^TestPrimitiveSchemaGolden$$' -count=1
 
