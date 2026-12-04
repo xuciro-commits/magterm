@@ -1,4 +1,4 @@
-import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges} from "./modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
 import {skillDisplayInfo} from "./modules/library.js";
 import {createAPI} from "./modules/api.js";
@@ -4505,15 +4505,6 @@ function collabIdentityTag(w) {
   return "连接级";
 }
 
-function collabMsgStateInfo(m) {
-  if (m.state === "replied") return { text: "已回复 ↩", cls: "active", tip: m.replied_by_id ? ("已由 " + m.replied_by_id + " 引用回复") : "已被引用回复" };
-  if (m.state === "acknowledged") return { text: "已确认", cls: "succeeded", tip: "接收方明确调用 ACK 确认消息 ID" };
-  if (m.state === "delivered") return { text: m.ack_required ? "待确认" : "已送达", cls: "", tip: m.ack_required ? "已随响应发出，等待该会话下一条调用或显式确认" : "已随响应送达且该会话已有后续调用" };
-  if (m.state === "inflight") return { text: "投递中", cls: "", tip: "消息已被领取，正在准备响应" };
-  if (m.state === "withdrawn") return { text: "已撤回", cls: "", tip: "发送方在投递前撤回了此消息" };
-  if (m.state === "expired") return { text: "已过期", cls: "failed", tip: "超时未领取或目标工牌已移除" };
-  return { text: "待领取", cls: "", tip: "已存入该会话信箱，将在其下一条命令返回首行自动带上" };
-}
 
 function renderCollabBoard() {
   const card = $("collab-board-card"), wBox = $("collab-workers-list"), mBox = $("collab-messages-list"), sel = $("collab-send-target"), sum = $("collab-board-summary"), pruneBtn = $("collab-prune-btn");
@@ -4595,7 +4586,7 @@ function renderCollabBoard() {
     const chip = node("div", undefined, "collab-worker-chip" + (sel.value === w.id ? " selected" : "") + (w.state === "offline" || w.lifecycle === "disconnected" ? " offline" : ""));
     const top = node("div", undefined, "collab-w-top");
     const titleWrap = node("div", undefined, "collab-w-title");
-    titleWrap.append(node("span", undefined, "node-dot " + stInfo.dot), node("span", w.display_title || w.id));
+    titleWrap.append(node("span", undefined, "node-dot collab-worker-dot " + stInfo.dot), node("span", w.display_title || w.id));
 
     const acts = node("div", undefined, "collab-w-acts");
     const statusBadge = node("span", undefined, "tag " + stInfo.tagCls);
@@ -4730,7 +4721,8 @@ function renderCollabBoard() {
       right.append(copyWake);
     }
     const stMeta = collabMsgStateInfo(m);
-    const pill = node("span", stMeta.text, "tag " + stMeta.cls);
+    const pill = node("span", stMeta.text, "tag");
+    pill.dataset.statusTone = stMeta.tone;
     pill.title = stMeta.tip;
     right.append(pill);
     head.append(route, right);

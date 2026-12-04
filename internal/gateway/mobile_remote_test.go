@@ -107,7 +107,7 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 	}
 
 	// 4. Verify PWA static assets over public relay (/m/{ingress}/, mobile.js, sw.js, icon-192.png)
-	for _, subPath := range []string{"", "mobile.js", "modules/collab-state.js", "sw.js", "icon-192.png"} {
+	for _, subPath := range []string{"", "mobile.js", "modules/collab-state.js", "modules/status.css", "sw.js", "icon-192.png"} {
 		r, err := http.Get(baseURL + subPath)
 		if err != nil {
 			t.Fatalf("GET %s: %v", subPath, err)

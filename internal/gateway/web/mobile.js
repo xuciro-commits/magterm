@@ -1,4 +1,4 @@
-import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges} from "./modules/collab-state.js";
+import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
@@ -505,8 +505,6 @@ function renderCollab(workers, messages) {
     left.textContent = w.display_title || w.id;
     const right = document.createElement("span");
     right.style.fontSize = "12px";
-    const stInfo = collabStateInfo(w);
-    right.style.color = stInfo.dot === "online" ? "var(--green)" : "var(--muted)";
     bindCollabBadge(right, w);
     top.append(left, right);
     const sub = document.createElement("div");
@@ -558,8 +556,10 @@ function renderCollab(workers, messages) {
       route.textContent = fromLabel + " → " + toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : "");
       const st = document.createElement("span");
       st.style.flex = "none";
-      st.style.color = (m.state === "replied" || m.state === "acknowledged") ? "var(--green)" : "var(--amber)";
-      st.textContent = ({replied:"已回复 ↩",acknowledged:"已确认",delivered:m.ack_required?"待确认":"已送达",inflight:"投递中",withdrawn:"已撤回",expired:"已过期"})[m.state] || "待领取";
+      const state = collabMsgStateInfo(m);
+      st.dataset.statusTone = state.tone;
+      st.textContent = state.text;
+      st.title = state.tip;
       head.append(route, st);
       const bodyEl = document.createElement("div");
       bodyEl.className = "collab-recent-body";

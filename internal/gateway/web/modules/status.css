@@ -1,0 +1,58 @@
+/* One palette for desktop and mobile. State labels describe facts; color only
+   marks live work, attention or faults. Metric hues identify data, not status. */
+:root {
+  --status-neutral: var(--fg-2, var(--fg2, var(--fg)));
+  --status-normal: #426b54;
+  --status-normal-soft: #e6eee8;
+  --status-attention: #78552f;
+  --status-attention-soft: #f4ebdd;
+  --status-error: #98494b;
+  --status-error-soft: #f4e5e5;
+  --metric-cpu: #6d839d;
+  --metric-memory: #719584;
+  --metric-disk: #9586a7;
+  --metric-gpu: #58828a;
+  --metric-rx: #54758f;
+  --metric-tx: #78552f;
+  --terminal-normal: #9ebba9;
+  --green: var(--status-normal);
+  --green-soft: var(--status-normal-soft);
+  --amber: var(--status-attention);
+  --amber-soft: var(--status-attention-soft);
+  --red: var(--status-error);
+  --red-soft: var(--status-error-soft);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --status-normal: #9ebba9;
+    --status-normal-soft: #2b3b32;
+    --status-attention: #d3b58a;
+    --status-attention-soft: #40372c;
+    --status-error: #d9a0a0;
+    --status-error-soft: #423033;
+    --metric-cpu: #8fa7c0;
+    --metric-memory: #9ebba9;
+    --metric-disk: #b6a7c5;
+    --metric-gpu: #8eb2b8;
+    --metric-rx: #9cb9cf;
+    --metric-tx: #d3b58a;
+  }
+}
+:root[data-theme="dark"] {
+  --status-normal: #9ebba9;
+  --status-normal-soft: #2b3b32;
+  --status-attention: #d3b58a;
+  --status-attention-soft: #40372c;
+  --status-error: #d9a0a0;
+  --status-error-soft: #423033;
+  --metric-cpu: #8fa7c0;
+  --metric-memory: #9ebba9;
+  --metric-disk: #b6a7c5;
+  --metric-gpu: #8eb2b8;
+  --metric-rx: #9cb9cf;
+  --metric-tx: #d3b58a;
+}
+[data-status-tone="neutral"] { color: var(--status-neutral); }
+[data-status-tone="normal"] { color: var(--status-normal); }
+[data-status-tone="attention"] { color: var(--status-attention); }
+[data-status-tone="error"] { color: var(--status-error); }

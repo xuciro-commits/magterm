@@ -69,7 +69,7 @@ test("event decoder preserves chunk boundaries and releases reader; rejects over
 });
 
 
-import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges} from "../internal/gateway/web/modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges,collabWorkerTone,collabMsgStateInfo} from "../internal/gateway/web/modules/collab-state.js";
 
 test("collab badge keeps idle, unread, acknowledgement and actual wake separate",()=>{
   const base={state:"idle",connection_state:"online",reception_state:"dormant_queued",inflight:0,active_waiter:false};
@@ -128,4 +128,40 @@ test("collab badge ages without new gateway events and never labels recent calls
   assert.equal(collabRelativeTime(now+1000,now),"刚刚");
   assert.equal(collabRelativeTime(undefined,now),"");
   assert.equal(collabRelativeTime(now-86400000,now),"1天前");
+});
+
+test("status palette uses one shared semantic projection, with neutral history",()=>{
+  for(const state of ["queued","inflight","withdrawn","acknowledged","replied"]){
+    assert.equal(collabMsgStateInfo({state}).tone,"neutral");
+  }
+  assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true}).tone,"attention");
+  assert.equal(collabMsgStateInfo({state:"delivered",ack_required:false}).tone,"neutral");
+  assert.equal(collabMsgStateInfo({state:"expired"}).tone,"error");
+  assert.equal(collabWorkerTone({lifecycle:"done"}),"neutral");
+  assert.equal(collabWorkerTone({lifecycle:"disconnected"}),"neutral");
+  assert.equal(collabWorkerTone({lifecycle:"working",executing:true}),"normal");
+  assert.equal(collabWorkerTone({lifecycle:"working",active_waiter:true}),"neutral");
+  assert.equal(collabWorkerTone({lifecycle:"working",pending_ack_count:1}),"attention");
+  assert.equal(collabWorkerTone({wake_pending:true,wake_state:"uncertain"}),"error");
+  for(const f of ["index.html","mobile.html"]){
+    const html=readFileSync(new URL(f,web),"utf8");
+    assert.match(html,/modules\/status\.css/);
+    assert.doesNotMatch(html,/--(?:green|red|amber):\s*#/);
+  }
+  const css=readFileSync(new URL("style.css",web),"utf8");
+  assert.doesNotMatch(css,/--(?:green|red|amber):\s*#/);
+  const tokens=readFileSync(new URL("modules/status.css",web),"utf8");
+  const rgb=h=>h.match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4);
+  const lum=h=>rgb(h).reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0);
+  for(const tone of ["normal","attention","error"]){
+    const fg=[...tokens.matchAll(new RegExp("--status-"+tone+": #([0-9a-f]{6})","g"))].map(m=>m[1]);
+    const bg=[...tokens.matchAll(new RegExp("--status-"+tone+"-soft: #([0-9a-f]{6})","g"))].map(m=>m[1]);
+    assert.equal(fg.length,3);
+    for(let i=0;i<fg.length;i++){
+      for(const surface of [bg[i],i===0?"ffffff":"232327",i===0?"f4f4f6":"1a1a1e"]){
+        const a=lum(fg[i]),b=lum(surface);
+        assert.ok((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,tone+" "+fg[i]+" "+surface);
+      }
+    }
+  }
 });

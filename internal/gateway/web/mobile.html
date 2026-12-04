@@ -12,13 +12,14 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link id="pwa-manifest" rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./modules/status.css">
   <style>
     :root {
-      --bg: #0b0d12; --card: #131720; --line: #232a38; --fg: #f1f5f9; --fg2: #cbd5e1; --muted: #8b98ae;
-      --blue: #3b82f6; --green: #10b981; --violet: #8b5cf6; --amber: #f59e0b; --red: #ef4444;
+      --bg: #f4f4f6; --card: #ffffff; --line: #e3e3e8; --fg: #1c1c21; --fg2: #4b4b53; --muted: #85858d;
+      --blue: var(--metric-cpu); --violet: var(--metric-disk);
     }
-    @media (prefers-color-scheme: light) {
-      :root { --bg: #f4f6fa; --card: #ffffff; --line: #e2e8f0; --fg: #0f172a; --fg2: #334155; --muted: #64748b; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #1a1a1e; --card: #232327; --line: #333339; --fg: #ededf1; --fg2: #b9b9c1; --muted: #9c9ca6; }
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
@@ -68,7 +69,7 @@
     .bar { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--line) 90%, transparent); overflow: hidden; }
     .bar > i { display: block; height: 100%; border-radius: 999px; }
     .bar.cpu > i { background: var(--blue); }
-    .bar.mem > i { background: var(--green); }
+    .bar.mem > i { background: var(--metric-memory); }
     .bar.disk > i { background: var(--violet); }
     select { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; background: var(--bg); color: var(--fg); font-size: 14.5px; outline: none; }
     .worker-pills { display: flex; flex-direction: column; gap: 8px; }
