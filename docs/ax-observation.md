@@ -386,3 +386,22 @@ func (s *Store) ExportAXObservationsMarkdown(viewer Principal, f AXQueryFilter) 
    - 捎带后下一次 `board` 显示 `ack_required=false` 系因果自动回执设计（`state` 仍为 `delivered` 且 `awaiting_reply` 保留）。
 3. **单独核定项（不在本轮静默改动）**：
    - `collab/send` 的 `to="*"` 当前为单行入队（首个工位领取即消费），并非扇出全员广播；在未专门核定多工位扇出存储与配额前，不在帮助中宣传为全员广播。
+
+## AX03-C：上下文回退后的工作连续性（真实分支案例）
+
+2026-12-04，原研发会话 chatgpt#3 达到宿主聊天长度上限。主人从前一轮消息创建分支，新的 chatgpt#6 保留分支点前的上下文，却缺失其后约 13 分钟的交互。此期间实际已经完成发布准备 616087e、跨平台权限测试修复 ac23408、发布候选 c65b963，以及 v1.2.14 正式发布（09:40:02Z）。新会话若仅按聊天内容重做，会产生重复发布风险。外部 Git、CI、Release、执行记录和消息并未随聊天回退。
+
+将连续性分为三层：
+- Context：宿主提供的文本上下文，允许压缩、回退和丢失，网关不窥探或复制其内部状态。
+- Execution：已持久化的执行及外部事实。执行成功不自动等价于业务成功；例如发布必须查询实际 Release，不能只凭 exit=0。
+- Task：明确的工作目标、未决义务、交班摘要及下一步动作。职责接续不等于会话身份或授权继承。
+
+### 既有 self 的最小补强
+
+不增加顶层工具、状态机、独立执行账本。沿用 nodes inspect self / collab self 的严格只读入口，在已有 active_jobs、open_sessions、待回执和待回复之外提供：
+- recent_terminal：当前工牌最新最多五条有当前权限的本地持久化终态执行回执（非持久 exec 与 RPC），包含任务 ID、原节点、种类、终态、可用退出码、更新时间；more_terminal 指示还有可见记录。终态信息不含命令、stdout、RPC 响应、原生会话身份或其他工牌句柄。
+- done_at / done_summary：已有交班事实的有限投影；摘要为智能体自述，并非业务完成证明。
+
+恢复时首先查询 self，再按任务节点和 ID 查询已有事实；有已知请求幂等键时可按已有契约重放同一请求，但不应凭猜测重发有副作用的操作。旧会话与新会话默认隔离。主人明确指定接续关系后才允许有限前任工作事实的投影；不得借此扩大数据授权或迁移身份、句柄、信箱、文件占用。尚未实现的跨会话投影另行验收。
+
+回归：TestAXContinuityCompletedEffectAfterContextRollback 先写真实文件模拟发布副作用，创建同一客户端的新会话，确认旧回执默认不可见、同 request_id 重放不会再次写文件、原始任务绑定不转移；TestSelfTerminalReceiptsBoundedAndCurrentGrants 校验上限、排序、原始载荷隔离和撤销授权后隐藏记录。现有 self 零状态写入、无消息领取回归保持有效。此测试不代表任何任意 shell 命令天然幂等，也不代表远程轻量终端所有执行都已持久化。

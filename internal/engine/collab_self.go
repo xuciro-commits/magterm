@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -31,6 +32,17 @@ type SelfJobSummary struct {
 	ResumeCursor int64  `json:"resume_cursor"`
 	HasCursor    bool   `json:"has_cursor"`
 	CreatedAt    int64  `json:"created_at"`
+}
+
+// SelfTerminalReceipt is evidence of a recorded execution outcome, not proof
+// that a requested external effect (e.g. a release) actually happened.
+type SelfTerminalReceipt struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Node      string `json:"node"`
+	State     string `json:"state"`
+	ExitCode  *int64 `json:"exit_code,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 type SelfSessionSummary struct {
@@ -65,6 +77,10 @@ type CollabSelfSnapshot struct {
 	TotalClaims          int                       `json:"total_claims,omitempty"`
 	ActiveJobs           []SelfJobSummary          `json:"active_jobs,omitempty"`
 	TotalActiveJobs      int                       `json:"total_active_jobs,omitempty"`
+	RecentTerminal       []SelfTerminalReceipt     `json:"recent_terminal,omitempty"`
+	MoreTerminal         bool                      `json:"more_terminal,omitempty"`
+	DoneAt               int64                     `json:"done_at,omitempty"`
+	DoneSummary          string                    `json:"done_summary,omitempty"`
 	OpenSessions         []SelfSessionSummary      `json:"open_sessions,omitempty"`
 	TotalOpenSessions    int                       `json:"total_open_sessions,omitempty"`
 	UnreadCount          int                       `json:"unread_count,omitempty"`
@@ -215,6 +231,8 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		IdentityKind:  w.IdentityKind,
 		Role:          firstRoleOrAlias(w),
 		Summary:       w.Summary,
+		DoneAt:        w.DoneAt,
+		DoneSummary:   truncateCollabLine(w.DoneSummary, 320),
 		TotalClaims:   len(w.Claims),
 	}
 	if res.ExposeHandle && w.IdentityKind != "native" && w.ConvHandle != "" {
@@ -276,6 +294,14 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 	} else {
 		out.ActiveJobs = allJobs
 	}
+
+	// Terminal evidence survives a host context rollback; only own bound
+	// records with current grants are shown. No stdout, command or RPC payload.
+	terminal, more, err := s.selfTerminalReceipts(fresh, w.ID)
+	if err != nil {
+		return CollabSelfSnapshot{}, err
+	}
+	out.RecentTerminal, out.MoreTerminal = terminal, more
 
 	// Reconcile read-only lifecycle against live verified active jobs without mutating w
 	s.Collab.mu.Lock()
@@ -446,4 +472,48 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		out.AwaitingReplies = allReplies
 	}
 	return out, nil
+}
+
+// selfTerminalReceipts intentionally reuses the durable jobs/bindings ledger.
+// Filter before applying the visible bound; never infer a task's business success.
+func (s *Store) selfTerminalReceipts(p Principal, workerID string) ([]SelfTerminalReceipt, bool, error) {
+	const limit = 5
+	rows, e := s.DB.Query(`SELECT id,kind,node,workspace,state,exit_code,updated FROM (
+ SELECT j.id AS id,'exec' AS kind,j.node AS node,j.workspace AS workspace,j.state AS state,j.exit_code AS exit_code,j.updated AS updated
+ FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE b.worker_id=? AND j.actor=? AND j.persistent=0
+ UNION ALL
+ SELECT m.id AS id,'rpc' AS kind,m.node AS node,'' AS workspace,m.state AS state,NULL AS exit_code,m.updated AS updated
+ FROM collab_task_bindings b JOIN mcp_jobs m ON m.id=b.task_id WHERE b.worker_id=? AND m.actor=?
+ ) WHERE state IN ('succeeded','failed','cancelled','timed_out','lost','interrupted') ORDER BY updated DESC,id DESC`, workerID, p.Name, workerID, p.Name)
+	if e != nil {
+		return nil, false, e
+	}
+	defer rows.Close()
+	var out []SelfTerminalReceipt
+	for rows.Next() {
+		var r SelfTerminalReceipt
+		var ws string
+		var exit sql.NullInt64
+		if e = rows.Scan(&r.ID, &r.Kind, &r.Node, &ws, &r.State, &exit, &r.UpdatedAt); e != nil {
+			return nil, false, e
+		}
+		if !p.AllowsNode(r.Node) || r.Kind == "exec" && ws != "" && !p.Allows(ws) {
+			continue
+		}
+		if len(out) == limit {
+			return out, true, nil
+		}
+		if r.Node == "" {
+			r.Node = "local"
+		}
+		if exit.Valid {
+			v := exit.Int64
+			r.ExitCode = &v
+		}
+		out = append(out, r)
+	}
+	if e = rows.Err(); e != nil {
+		return nil, false, e
+	}
+	return out, false, nil
 }

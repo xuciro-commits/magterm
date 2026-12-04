@@ -104,7 +104,7 @@ var catalogHelp = []struct{ key, title, terms, example string }{
 	{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `On an authorized local shell: magterm update-diagnostics. Owner HTTP: GET /api/v1/update/diagnostics. Records persist across daemon restarts; never bypass platform signature checks.`},
 
 	{"feedback.submit", "Report actual friction / 反馈体验摩擦", "feedback friction observation 反馈 摩擦 体验", `exec(capability="feedback",operation="submit",arguments={"body":"实际遇到的问题"}) — optional; omit secrets and private business data; no task creation.`},
-	{"collab.self", "Recover own context / 查询自身状态", "self context identity recover recovery 自身 恢复 状态", `nodes(action="inspect",id="self") or exec(capability="collab",operation="self") — read-only, no mail consumption.`},
+	{"collab.self", "Recover own context / 查询自身状态", "self context identity recover recovery continuity branch compaction completed receipts 自身 恢复 状态 连续性 分支 压缩 已完成", `nodes(action="inspect",id="self") or exec(capability="collab",operation="self") — read-only, no mail consumption. Shows active work and up to five recent terminal execution receipts; verify external state before repeating actions.`},
 
 	{"collab.done", "Finish a task / 交班", "done finish handoff 完工 交班", `exec(capability="collab",operation="done",arguments={"summary":"..."})`},
 	{"collab.withdraw", "Withdraw a queued message / 撤回消息", "withdraw recall 撤回 消息", `exec(capability="collab",operation="withdraw",arguments={"message_id":"MESSAGE_ID"})`},

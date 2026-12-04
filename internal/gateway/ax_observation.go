@@ -76,7 +76,7 @@ func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, to
 	if err != nil {
 		return true, ToolReply{}, err
 	}
-	hint := "Gateway-visible state only; not recovered chat instructions. For process jobs cursor=0 is safe reread; RPC jobs use io(id=...)."
+	hint := "Gateway-visible state only; not recovered chat instructions. Recent terminal receipts are observed execution outcomes, not proof of external business effects. Verify external state before repeating work. For active process jobs cursor=0 is safe reread; RPC jobs use io(id=...)."
 	if snap.IdentityState == "unresolved" {
 		hint = "Conversation unresolved: use the valid handle from this conversation or establish identity with collab/checkin; no other worker's state was read."
 	}
