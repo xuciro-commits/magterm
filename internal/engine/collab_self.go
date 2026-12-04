@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -75,13 +76,21 @@ type CollabSelfSnapshot struct {
 // inheriting identity from arbitrary job/task IDs. Shared 'mux_' bridges without
 // a native session ID or valid handle strictly return State="unresolved".
 func (s *Store) ResolveCollabIdentityReadOnly(p Principal, in CollabReadOnlyIdentityInput) (CollabResolvedIdentity, error) {
+	return s.ResolveCollabIdentityReadOnlyContext(context.Background(), p, in)
+}
+
+func (s *Store) ResolveCollabIdentityReadOnlyContext(ctx context.Context, p Principal, in CollabReadOnlyIdentityInput) (CollabResolvedIdentity, error) {
 	if s == nil || s.DB == nil || p.Delegated || p.Admin {
 		return CollabResolvedIdentity{}, WithEffect(ErrDenied, EffectNone)
 	}
-	fresh, err := s.CurrentPrincipal(p)
+	fresh, err := s.CurrentPrincipalContext(ctx, p)
 	if err != nil {
 		return CollabResolvedIdentity{}, WithEffect(err, EffectNone)
 	}
+	return s.resolveCollabIdentityWithFresh(fresh, in)
+}
+
+func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnlyIdentityInput) (CollabResolvedIdentity, error) {
 	actor := strings.TrimSpace(fresh.Name)
 	if actor == "" {
 		return CollabResolvedIdentity{}, WithEffect(ErrDenied, EffectNone)

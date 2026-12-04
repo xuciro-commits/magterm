@@ -526,7 +526,6 @@ func TestAXContextTimeoutAndStrictTraceAllowlists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
 
 	t0 := time.Now()
 	shortCtx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
@@ -542,5 +541,32 @@ func TestAXContextTimeoutAndStrictTraceAllowlists(t *testing.T) {
 	}
 	if elapsed := time.Since(t0); elapsed > 250*time.Millisecond {
 		t.Fatalf("RecordAXObservationContext blocked too long under lock contention: %s", elapsed)
+	}
+	unlock()
+
+	// Occupy the single SQLite pool connection BEFORE RecordAXObservationContext runs
+	// (testing CurrentPrincipalContext / validObservedNodeContext / validObservedCapabilityContext
+	// pre-tx pool contention!). Must fail closed within ctx budget with EffectNone!
+	heldConn, err := s.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer heldConn.Close()
+
+	t1 := time.Now()
+	poolCtx, poolCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer poolCancel()
+	_, _, poolErr := s.RecordAXObservationContext(poolCtx, p, AXSubmitInput{
+		SessionKey: "conn_ctx",
+		ConvHandle: w.SelfHandle(),
+		Node:       "remote-unverified",
+		Piggyback:  true,
+		Body:       "单连接池被占用时前置鉴权读也必须受 ctx 约束并失败闭合",
+	})
+	if !errors.Is(poolErr, context.DeadlineExceeded) || ErrorEffect(poolErr) != EffectNone {
+		t.Fatalf("expected DeadlineExceeded + EffectNone when DB pool connection is occupied, got err=%v effect=%s", poolErr, ErrorEffect(poolErr))
+	}
+	if elapsed := time.Since(t1); elapsed > 250*time.Millisecond {
+		t.Fatalf("pre-tx DB read ignored ctx while pool connection was occupied: %s", elapsed)
 	}
 }

@@ -281,36 +281,53 @@ func (s *Store) lockAX(ctx context.Context) (func(), error) {
 	}
 }
 
-func (s *Store) validObservedCapability(capName string) string {
+func (s *Store) validObservedCapabilityContext(ctx context.Context, capName string) (string, error) {
 	c := normalizeAXCapability(capName)
 	if strings.HasPrefix(c, "mcp-") {
+		if s.DB == nil {
+			return "unknown", nil
+		}
 		srv := strings.TrimPrefix(c, "mcp-")
 		var cnt int
-		if s.DB != nil && s.DB.QueryRow(`SELECT COUNT(1) FROM mcp_servers WHERE name=?`, srv).Scan(&cnt) == nil && cnt > 0 {
-			return c
+		err := s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM mcp_servers WHERE name=?`, srv).Scan(&cnt)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", WithEffect(ctx.Err(), EffectNone)
+			}
+			return "unknown", nil
 		}
-		return "unknown"
+		if cnt > 0 {
+			return c, nil
+		}
+		return "unknown", nil
 	}
-	return c
+	return c, nil
 }
 
-func (s *Store) validObservedNode(node string) string {
+func (s *Store) validObservedNodeContext(ctx context.Context, node string) (string, error) {
 	n := strings.TrimSpace(node)
 	if n == "" || n == "local" {
-		return "local"
+		return "local", nil
 	}
 	base, _, _ := strings.Cut(n, "/")
-	if !validName.MatchString(base) {
-		return "(invalid)"
+	if !validName.MatchString(base) || s.DB == nil {
+		return "(invalid)", nil
 	}
 	var cnt int
-	if s.DB != nil && s.DB.QueryRow(`SELECT COUNT(1) FROM nodes WHERE name=?`, base).Scan(&cnt) == nil && cnt > 0 {
-		return n
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM nodes WHERE name=?`, base).Scan(&cnt)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", WithEffect(ctx.Err(), EffectNone)
+		}
+		return "(invalid)", nil
 	}
-	return "(invalid)"
+	if cnt > 0 {
+		return n, nil
+	}
+	return "(invalid)", nil
 }
 
-func (s *Store) extractAXTraceWindow(actor, workerID, connScope string, confirmed bool, now int64) AXTraceWindow {
+func (s *Store) extractAXTraceWindowContext(ctx context.Context, actor, workerID, connScope string, confirmed bool, now int64) (AXTraceWindow, error) {
 	empty := AXTraceWindow{
 		TrustLevel: "worker_metadata_window_not_complete_proof",
 		WindowS:    0,
@@ -318,7 +335,7 @@ func (s *Store) extractAXTraceWindow(actor, workerID, connScope string, confirme
 	}
 	connScope = sanitizeSessionKey(connScope)
 	if workerID == "" || (!confirmed && (connScope == "" || strings.HasPrefix(connScope, "mux_"))) {
-		return empty
+		return empty, nil
 	}
 	windowMs := int64(600 * 1000)
 	maxCalls := 5
@@ -382,12 +399,20 @@ func (s *Store) extractAXTraceWindow(actor, workerID, connScope string, confirme
 		case "received", "routed", "returned", "failed":
 			phase = r.Phase
 		}
+		obsCap, cErr := s.validObservedCapabilityContext(ctx, r.capability)
+		if cErr != nil {
+			return AXTraceWindow{}, cErr
+		}
+		obsNode, nErr := s.validObservedNodeContext(ctx, r.Node)
+		if nErr != nil {
+			return AXTraceWindow{}, nErr
+		}
 		calls = append(calls, AXTraceEntry{
 			OffsetMs:    r.Started - now,
 			Tool:        normalizeAXTool(r.Tool),
-			Capability:  s.validObservedCapability(r.capability),
+			Capability:  obsCap,
 			Operation:   normalizeAXOperation(r.operation),
-			Node:        s.validObservedNode(r.Node),
+			Node:        obsNode,
 			Phase:       phase,
 			ReturnState: retState,
 			ExitCode:    exitCopy,
@@ -399,7 +424,7 @@ func (s *Store) extractAXTraceWindow(actor, workerID, connScope string, confirme
 		TrustLevel: "worker_metadata_window_not_complete_proof",
 		WindowS:    int(windowMs / 1000),
 		Calls:      calls,
-	}
+	}, nil
 }
 
 func computeAXSignatureHint(catalogState string, traces []AXTraceEntry) string {
@@ -497,7 +522,7 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 	if s == nil || s.DB == nil || p.Delegated {
 		return AXObservation{}, false, WithEffect(ErrDenied, EffectNone)
 	}
-	fresh, err := s.CurrentPrincipal(p)
+	fresh, err := s.CurrentPrincipalContext(ctx, p)
 	if err != nil {
 		return AXObservation{}, false, WithEffect(err, EffectNone)
 	}
@@ -546,7 +571,7 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 	if fresh.Admin {
 		identityKind = "owner"
 	} else {
-		res, rErr := s.ResolveCollabIdentityReadOnly(fresh, CollabReadOnlyIdentityInput{
+		res, rErr := s.resolveCollabIdentityWithFresh(fresh, CollabReadOnlyIdentityInput{
 			SessionKey: in.SessionKey,
 			CallMeta:   in.CallMeta,
 			ConvHandle: in.ConvHandle,
@@ -564,7 +589,14 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 	}
 
 	now := time.Now().UnixMilli()
-	traces := s.extractAXTraceWindow(actor, workerID, in.SessionKey, confirmed, now)
+	traces, err := s.extractAXTraceWindowContext(ctx, actor, workerID, in.SessionKey, confirmed, now)
+	if err != nil {
+		return AXObservation{}, false, WithEffect(err, EffectNone)
+	}
+	obsInputNode, err := s.validObservedNodeContext(ctx, in.Node)
+	if err != nil {
+		return AXObservation{}, false, WithEffect(err, EffectNone)
+	}
 
 	catState := in.CatalogState
 	obsHash := in.ObservedCatalogHash
@@ -601,7 +633,7 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 		IdentityKind:        identityKind,
 		HandleConfirmed:     handleConfirmed,
 		Lifecycle:           lifecycle,
-		Node:                s.validObservedNode(in.Node),
+		Node:                obsInputNode,
 		ExplicitCwdSet:      explicitCwdSet,
 		CatalogState:        catState,
 		ExpectedCatalogHash: strings.TrimSpace(in.ExpectedCatalogHash),
