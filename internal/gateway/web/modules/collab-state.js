@@ -7,12 +7,13 @@ export function collabStateInfo(w) {
       return {dot:"online",tagCls:"warning",text:(w.onboard_reminds >= 3 ? "未登记" : "待入职")};
     }
     if (w.lifecycle === "working") {
-      if (w.executing && w.active_waiter) return {dot:"online",tagCls:"running",text:"干活中 · 监听"};
-      if (w.executing) return {dot:"online",tagCls:"running",text:"干活中 · 执行"};
-      if (w.active_waiter) return {dot:"online",tagCls:"active",text:"干活中 · 监听"};
-      return {dot:"online",tagCls:"active",text:"干活中"};
+      if (w.executing && w.active_waiter) return {dot:"online",tagCls:"running",text:"执行中 · 监听中"};
+      if (w.executing) return {dot:"online",tagCls:"running",text:"执行中"};
+      if (w.active_waiter) return {dot:"online",tagCls:"active",text:"监听中"};
+      if (w.inflight > 0) return {dot:"online",tagCls:"active",text:"工具调用中"};
+      return {dot:"remote",tagCls:"",text:"最近活跃"};
     }
-    return {dot:"remote",tagCls:"",text:"等指令"};
+    return {dot:"remote",tagCls:"",text:w.last_seen_at ? "最近活跃" : "等指令"};
   }
   if (w.executing || w.state === "running") return {dot:"online",tagCls:"running",text:w.active_waiter?"执行中 · 监听中":"执行中"};
   if (w.active_waiter || w.state === "listening") return {dot:"online",tagCls:"active",text:"监听中"};
@@ -21,6 +22,44 @@ export function collabStateInfo(w) {
   if (w.state === "active" || w.recent_activity) return {dot:"online",tagCls:"active",text:"近期活跃"};
   if (w.connection_state === "unknown" && w.state === "offline") return {dot:"remote",tagCls:"",text:"连接未知"};
   return {dot:"remote",tagCls:"",text:"空闲"};
+}
+
+// Relative time is derived from the observed tool-call timestamp, never from
+// bridge heartbeats or the duration of model thinking / command execution.
+export function collabRelativeTime(at, now = Date.now()) {
+  if (!Number.isFinite(at) || at <= 0) return "";
+  const sec = Math.max(0, Math.floor((now - at) / 1000));
+  if (sec < 10) return "刚刚";
+  if (sec < 60) return sec + "秒前";
+  if (sec < 3600) return Math.floor(sec / 60) + "分钟前";
+  if (sec < 86400) return Math.floor(sec / 3600) + "小时前";
+  return Math.floor(sec / 86400) + "天前";
+}
+
+export function collabBadgeText(w, now = Date.now()) {
+  const state = collabStateInfo(w).text;
+  const done = w.lifecycle === "done" && w.done_at > 0;
+  const age = collabRelativeTime(done ? w.done_at : w.last_seen_at, now);
+  const activity = age ? (done || state === "最近活跃" ? age : "最后调用 " + age) : "";
+  return [state, activity, ...collabMailText(w)].filter(Boolean).join(" · ");
+}
+
+// Update only the existing label, not its surrounding card, selection or
+// expanded history. Both UIs reuse their existing ticks; no network polling.
+const badgeWorkers = new WeakMap();
+export function bindCollabBadge(el, worker, now = Date.now()) {
+  badgeWorkers.set(el, worker);
+  el.dataset.collabStatus = "";
+  el.textContent = collabBadgeText(worker, now);
+}
+export function refreshCollabBadges(root, now = Date.now()) {
+  if (!root) return;
+  for (const el of root.querySelectorAll("[data-collab-status]")) {
+    const worker = badgeWorkers.get(el);
+    if (!worker) continue;
+    const text = collabBadgeText(worker, now);
+    if (el.textContent !== text) el.textContent = text;
+  }
 }
 
 export function collabPartitionWorkers(workers) {

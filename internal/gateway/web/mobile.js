@@ -1,4 +1,4 @@
-import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
@@ -507,13 +507,13 @@ function renderCollab(workers, messages) {
     right.style.fontSize = "12px";
     const stInfo = collabStateInfo(w);
     right.style.color = stInfo.dot === "online" ? "var(--green)" : "var(--muted)";
-    right.textContent = [stInfo.text, ...collabMailText(w)].join(" · ");
+    bindCollabBadge(right, w);
     top.append(left, right);
     const sub = document.createElement("div");
     sub.className = "worker-pill-sub";
     const idLabel = w.identity_kind === "native" ? "原生会话" : (w.handle_confirmed ? "会话票据" : "连接级");
     const parts = [];
-    if (w.activity_detail) parts.push(w.activity_detail);
+    if (w.activity_detail && (w.lifecycle === "onboarding" || w.lifecycle === "done")) parts.push(w.activity_detail);
     parts.push(w.node === "local" ? "家里电脑" : w.node, idLabel);
     parts.push(w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知");
     if(w.host_kind) parts.push(w.host_kind+(w.locator_verified?" 已确认":" 待确认"));
@@ -617,7 +617,10 @@ async function boot() {
   }
   await refreshStatus();
   setInterval(() => {
-    if (!document.hidden && !$("app-view").hidden) refreshStatus();
+    if (!document.hidden && !$("app-view").hidden) {
+      refreshCollabBadges($("collab-workers"));
+      refreshStatus();
+    }
   }, 4000);
 }
 

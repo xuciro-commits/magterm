@@ -69,7 +69,7 @@ test("event decoder preserves chunk boundaries and releases reader; rejects over
 });
 
 
-import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice} from "../internal/gateway/web/modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges} from "../internal/gateway/web/modules/collab-state.js";
 
 test("collab badge keeps idle, unread, acknowledgement and actual wake separate",()=>{
   const base={state:"idle",connection_state:"online",reception_state:"dormant_queued",inflight:0,active_waiter:false};
@@ -97,9 +97,9 @@ test("collab badge keeps idle, unread, acknowledgement and actual wake separate"
 test("collab v3 five-state lifecycle decouples mailbox and auto-archives done/disconnected",()=>{
   assert.equal(collabStateInfo({lifecycle:"onboarding",onboard_reminds:1}).text,"待入职");
   assert.equal(collabStateInfo({lifecycle:"onboarding",onboard_reminds:3}).text,"未登记");
-  assert.equal(collabStateInfo({lifecycle:"working",executing:true,active_waiter:false}).text,"干活中 · 执行");
-  assert.equal(collabStateInfo({lifecycle:"working",executing:false,active_waiter:true}).text,"干活中 · 监听");
-  assert.equal(collabStateInfo({lifecycle:"working",executing:false,active_waiter:false}).text,"干活中");
+  assert.equal(collabStateInfo({lifecycle:"working",executing:true,active_waiter:false}).text,"执行中");
+  assert.equal(collabStateInfo({lifecycle:"working",executing:false,active_waiter:true}).text,"监听中");
+  assert.equal(collabStateInfo({lifecycle:"working",executing:false,active_waiter:false}).text,"最近活跃");
   assert.equal(collabStateInfo({lifecycle:"standby",queued_count:2}).text,"等指令");
   assert.equal(collabStateInfo({lifecycle:"done"}).text,"已完工 ✓");
   assert.equal(collabStateInfo({lifecycle:"disconnected"}).text,"已断开");
@@ -110,4 +110,22 @@ test("collab v3 five-state lifecycle decouples mailbox and auto-archives done/di
   const {primary,archived}=collabPartitionWorkers([wWork,wDoneOld,wDiscWithMail]);
   assert.deepEqual(primary.map(x=>x.id),["gemini#3","chatgpt#2"]);
   assert.deepEqual(archived.map(x=>x.id),["gemini#1"]);
+});
+
+test("collab badge ages without new gateway events and never labels recent calls as work",()=>{
+  const now=1800000000000;
+  const w={lifecycle:"working",last_seen_at:now-12000,queued_count:2,executing:false,inflight:0};
+  const el={dataset:{},textContent:""};
+  bindCollabBadge(el,w,now);
+  assert.equal(el.textContent,"最近活跃 · 12秒前 · 待收 2");
+  refreshCollabBadges({querySelectorAll:()=>[el]},now+180000);
+  assert.equal(el.textContent,"最近活跃 · 3分钟前 · 待收 2");
+  assert.equal(collabBadgeText({...w,lifecycle:"standby"},now+180000),el.textContent);
+  assert.equal(collabBadgeText({...w,executing:true},now),"执行中 · 最后调用 12秒前 · 待收 2");
+  assert.equal(collabBadgeText({...w,active_waiter:true},now),"监听中 · 最后调用 12秒前 · 待收 2");
+  assert.equal(collabBadgeText({...w,inflight:1},now),"工具调用中 · 最后调用 12秒前 · 待收 2");
+  assert.equal(collabBadgeText({...w,lifecycle:"done",done_at:now-3600000},now),"已完工 ✓ · 1小时前 · 待收 2");
+  assert.equal(collabRelativeTime(now+1000,now),"刚刚");
+  assert.equal(collabRelativeTime(undefined,now),"");
+  assert.equal(collabRelativeTime(now-86400000,now),"1天前");
 });

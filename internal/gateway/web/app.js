@@ -1,4 +1,4 @@
-import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
 import {skillDisplayInfo} from "./modules/library.js";
 import {createAPI} from "./modules/api.js";
@@ -3314,6 +3314,7 @@ setInterval(() => {
     stopConnectionEvents(); tunnelStale = localStale = true; paintConnections(); startConnectionEvents();
   }
   if (me && !document.hidden) {
+    if (me.admin) refreshCollabBadges($("collab-workers-list"));
     if(!refreshTick){refreshTick=(!consoleStreamReady||activeNode!=="local"?refresh():refreshMeta()).catch(()=>{}).finally(()=>{refreshTick=null;});}
     if(me.admin&&!consoleStreamReady){refreshHumanAsks().catch(()=>{});refreshHumanGate().catch(()=>{});}
     if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(() => {});
@@ -4597,7 +4598,9 @@ function renderCollabBoard() {
     titleWrap.append(node("span", undefined, "node-dot " + stInfo.dot), node("span", w.display_title || w.id));
 
     const acts = node("div", undefined, "collab-w-acts");
-    acts.append(node("span", [stInfo.text, ...collabMailText(w)].join(" · "), "tag " + stInfo.tagCls));
+    const statusBadge = node("span", undefined, "tag " + stInfo.tagCls);
+    bindCollabBadge(statusBadge, w);
+    acts.append(statusBadge);
     const aliasBtn = node("button", "备注", "quiet");
     aliasBtn.type = "button";
     aliasBtn.title = "给这个独立聊天会话起个好认的备注（如前端/后端/平台）";
@@ -4647,10 +4650,9 @@ function renderCollabBoard() {
     top.append(titleWrap, acts);
 
     const metaParts = [];
-    if (w.activity_detail) metaParts.push(w.activity_detail);
+    if (w.activity_detail && (w.lifecycle === "onboarding" || w.lifecycle === "done")) metaParts.push(w.activity_detail);
     metaParts.push(friendlyNodeName(w.node || "local"), collabIdentityTag(w), w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知");
     if (w.host_kind) metaParts.push(w.host_kind + (w.locator_verified ? " 已确认" : " 待确认"));
-    if (w.last_seen_at) metaParts.push("最后调用 " + new Date(w.last_seen_at).toLocaleTimeString());
     if (w.cwd) metaParts.push(w.cwd);
     if (w.last_command) metaParts.push("$ " + w.last_command);
     else if (w.summary) metaParts.push(w.summary);
