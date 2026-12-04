@@ -49,3 +49,20 @@ test("release coordinator adopts existing worker rather than signing twice",asyn
  const f=fixture("ok");f.args.workflow="release-worker.yml";f.args.api.activeRelease=async()=>[{id:8,display_title:"Release v1.0.14 local-release original"}];
  await routeTarget(f.args);assert.deepEqual(f.targets,[]);
 });
+
+test("occupied local runner gets a bounded grace period and can finish locally",async()=>{
+ const f=fixture("queue");let elapsed=0;const run=f.args.api.run,jobs=f.args.api.jobs;
+ f.args.clock=()=>elapsed;f.args.pause=async ms=>{elapsed+=ms};f.args.busyQueueLimit=18000;
+ f.args.api.localQueueBusy=async()=>true;
+ f.args.api.run=async id=>id===1&&elapsed>=12000?ok:run(id);
+ f.args.api.jobs=async id=>id===1&&elapsed>=12000?[passed]:jobs(id);
+ await routeTarget(f.args);assert.deepEqual(f.targets,["local"]);assert.equal(elapsed,12000);
+});
+test("occupied local runner cannot postpone cloud fallback indefinitely",async()=>{
+ const f=fixture("queue");let elapsed=0;f.args.clock=()=>elapsed;f.args.pause=async ms=>{elapsed+=ms};f.args.busyQueueLimit=18000;f.args.api.localQueueBusy=async()=>true;
+ await routeTarget(f.args);assert.deepEqual(f.targets,["local","cloud"]);assert.equal(elapsed,18000);
+});
+test("unknown occupancy preserves ordinary queue deadline",async()=>{
+ const f=fixture("queue");let elapsed=0;f.args.clock=()=>elapsed;f.args.pause=async ms=>{elapsed+=ms};f.args.api.localQueueBusy=async()=>{throw Error("unavailable")};
+ await routeTarget(f.args);assert.deepEqual(f.targets,["local","cloud"]);assert.equal(elapsed,6000);
+});

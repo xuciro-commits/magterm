@@ -15,6 +15,9 @@ permissions:
 jobs:
   trusted:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: magterm-main-ci
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

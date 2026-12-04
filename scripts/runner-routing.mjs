@@ -5,6 +5,7 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {randomUUID} from "node:crypto";
 
 const queueMs=45_000;
+const busyQueueMs=180_000;
 const pollMs=3000;
 const completed=r=>r.status==="completed";
 export function disposition(run,jobs,elapsed,limit=queueMs){
@@ -18,7 +19,7 @@ export function disposition(run,jobs,elapsed,limit=queueMs){
  if(elapsed>=limit&&jobs.every(j=>j.status==="queued"||j.status==="waiting"||j.status==="pending")&&["queued","requested","waiting","pending","in_progress"].includes(run.status))return "cancel-queued";
  return "wait";
 }
-export async function routeTarget({local,cloud,api,inputs,workflow,clock=Date.now,pause=sleep,queueLimit=queueMs,log=console.log}){
+export async function routeTarget({local,cloud,api,inputs,workflow,clock=Date.now,pause=sleep,queueLimit=queueMs,busyQueueLimit=busyQueueMs,log=console.log}){
  const start=async target=>{
   const result=await api.dispatch(workflow,{...inputs,target,request:randomUUID()});
   if(!Number.isSafeInteger(result.workflow_run_id))throw Error("Dispatch did not return an exact run ID; refusing duplicate dispatch");
@@ -27,17 +28,23 @@ export async function routeTarget({local,cloud,api,inputs,workflow,clock=Date.no
  };
  async function watch(id,target,isLocal){
   const began=clock(),deadline=began+25*60_000;
+  let limit=queueLimit;
   for(;;){
    const run=await api.run(id),jobs=await api.jobs(id);
-   const state=disposition(run,jobs,clock()-began,queueLimit);
+   const state=disposition(run,jobs,clock()-began,limit);
    if(state==="success")return true;
    if(state==="fail")throw Error(target+" concluded "+run.conclusion+" (run "+id+"); no fallback for failed checks");
    if(state==="fallback"){if(isLocal)return false;throw Error(target+" infrastructure startup failed (run "+id+")");}
    if(isLocal&&state==="cancel-queued"){
+    if(limit<busyQueueLimit&&clock()-began<busyQueueLimit&&api.localQueueBusy){
+     let busy=false;
+     try{busy=await api.localQueueBusy(workflow,target,id);}catch(e){log("Runner occupancy unknown: "+e.message);}
+     if(busy){limit=busyQueueLimit;log("Local runner occupied or just released; extending bounded queue wait to "+limit+"ms");continue;}
+    }
     // Re-read right before cancellation. Never cancel a known running job
     // just because the queue deadline elapsed.
     const latest=await api.run(id),freshJobs=await api.jobs(id);
-    if(disposition(latest,freshJobs,clock()-began,queueLimit)!=="cancel-queued")continue;
+    if(disposition(latest,freshJobs,clock()-began,limit)!=="cancel-queued")continue;
     await api.cancel(id);
     const stopAt=clock()+60_000;
     for(;;){
@@ -46,7 +53,7 @@ export async function routeTarget({local,cloud,api,inputs,workflow,clock=Date.no
       const finalJobs=await api.jobs(id);
       if(final.conclusion==="success"&&finalJobs.length===1&&finalJobs[0].conclusion==="success")return true;
       if(final.conclusion!=="cancelled"||finalJobs.some(j=>j.steps?.some(s=>s.started_at&&s.status!=="queued")))throw Error("Local job started or changed during cancellation; inspect run "+id+" before retrying");
-      log("Local queue timed out; cancelled "+id+", transferring only "+target);
+      log("Local queue unassigned at bounded deadline; cancelled "+id+", transferring only "+target);
       return false;
      }
      if(clock()>=stopAt)throw Error("Cancellation not confirmed; refusing parallel execution");
@@ -99,6 +106,22 @@ function githubAPI(){
   dispatch:(workflow,inputs)=>request("/actions/workflows/"+workflow+"/dispatches","POST",{ref:"main",inputs,return_run_details:true}),
   run:id=>request("/actions/runs/"+id),
   jobs:async id=>(await request("/actions/runs/"+id+"/jobs?per_page=100")).jobs,
+  localQueueBusy:async(workflow,target,id)=>{
+   // Actions read permission is enough; no runner administration scope.
+   // Assigned jobs on the same local target are positive evidence of occupancy,
+   // not a claim that an unassigned runner is offline.
+   const {workflow_runs:runs}=await request("/actions/workflows/"+workflow+"/runs?event=workflow_dispatch&per_page=30");
+   const label={"local-mac":"macserver","local-linux":"magterm-linux","local-release":"magterm-release"}[target];
+   if(!label)return false;
+   const cutoff=Date.now()-20_000;
+   for(const r of runs){
+    if(r.id===id||!(r.display_title?.startsWith("CI "+target+" ")||r.display_title?.split(" ")[2]===target))continue;
+    if(completed(r)&&Date.parse(r.updated_at)<cutoff)continue;
+    const {jobs}=await request("/actions/runs/"+r.id+"/jobs?per_page=100");
+    if(jobs.some(j=>j.runner_id>0&&j.labels?.includes(label)&&(j.status==="in_progress"||(j.status==="completed"&&Date.parse(j.completed_at)>=cutoff))))return true;
+   }
+   return false;
+  },
   cancel:id=>request("/actions/runs/"+id+"/cancel","POST"),
   releaseExists:async tag=>!!await request("/releases/tags/"+encodeURIComponent(tag),"GET",undefined,true),
   activeRelease:async tag=>(await request("/actions/workflows/release-worker.yml/runs?event=workflow_dispatch&per_page=100")).workflow_runs.filter(r=>!completed(r)&&r.display_title?.startsWith("Release "+tag+" "))
