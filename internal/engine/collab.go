@@ -310,6 +310,7 @@ type collabConnLease struct {
 type CollabRuntime struct {
 	mu            sync.Mutex
 	taskMu        sync.Mutex // serialize BindTaskWorker and CompleteWorkerTask active-task checks
+	axMu          sync.Mutex // serialize AX observation persistence and retention
 	deliveryMu    sync.Mutex // serialize listener registration, notification and mailbox claim
 	sendMu        sync.Mutex // serialize send idempotency and thread sequencing
 	loaded        bool
@@ -468,6 +469,9 @@ func (s *Store) ensureCollabTable() error {
 	ensureColumn(s.DB, "collab_workers", "done_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_workers", "done_summary TEXT NOT NULL DEFAULT ''")
 	ensureColumn(s.DB, "collab_messages", "delivered_seq INTEGER NOT NULL DEFAULT 0")
+	if err := s.ensureAXObservationTable(); err != nil {
+		return err
+	}
 	return s.loadCollabWorkers()
 }
 
@@ -1268,6 +1272,7 @@ func (s *Store) ResetCollabState() error {
 
 func (s *Store) SweepCollab(now int64) {
 	s.maintainCollabMessages(now)
+	s.SweepAXObservations(now)
 	_, _ = s.DB.Exec("DELETE FROM collab_progress WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=collab_progress.task_id)")
 	_, _ = s.DB.Exec("DELETE FROM collab_wake_requests WHERE NOT EXISTS (SELECT 1 FROM collab_messages WHERE collab_messages.id=collab_wake_requests.message_id)")
 	_, _ = s.DB.Exec(`DELETE FROM collab_task_bindings WHERE created_at<? AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=collab_task_bindings.task_id)`, now-(24*time.Hour).Milliseconds())

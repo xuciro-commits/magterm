@@ -17,21 +17,27 @@ type RouteTrace struct {
 }
 
 type RouteCall struct {
-	ID          uint64   `json:"id"`
-	Actor       string   `json:"actor"`
-	Node        string   `json:"node"`
-	Tool        string   `json:"tool"`
-	Phase       string   `json:"phase"`
-	Routed      bool     `json:"routed"`
-	Hops        []string `json:"hops,omitempty"`
-	Started     int64    `json:"started"`
-	RoutedAt    int64    `json:"routed_at,omitempty"`
-	Ended       int64    `json:"ended,omitempty"`
-	Handle      string   `json:"handle,omitempty"`
-	ReturnState string   `json:"return_state,omitempty"`
-	ExitCode    *int     `json:"exit_code,omitempty"`
-	WaitedMs    *int64   `json:"waited_ms,omitempty"`
-	detail      RouteDetail
+	ID                uint64   `json:"id"`
+	Actor             string   `json:"actor"`
+	Node              string   `json:"node"`
+	Tool              string   `json:"tool"`
+	Phase             string   `json:"phase"`
+	Routed            bool     `json:"routed"`
+	Hops              []string `json:"hops,omitempty"`
+	Started           int64    `json:"started"`
+	RoutedAt          int64    `json:"routed_at,omitempty"`
+	Ended             int64    `json:"ended,omitempty"`
+	Handle            string   `json:"handle,omitempty"`
+	ReturnState       string   `json:"return_state,omitempty"`
+	ExitCode          *int     `json:"exit_code,omitempty"`
+	WaitedMs          *int64   `json:"waited_ms,omitempty"`
+	workerID          string
+	connScope         string
+	identityConfirmed bool
+	capability        string
+	operation         string
+	errClass          string
+	detail            RouteDetail
 }
 
 func validTraceNode(node string) bool {
@@ -227,6 +233,98 @@ func (t *RouteTrace) Outcome(id uint64, state string, exit *int) {
 		if t.rows[i].ID == id {
 			t.rows[i].ReturnState = state
 			t.rows[i].ExitCode = exit
+			return
+		}
+	}
+}
+
+func normalizeAXTool(tool string) string {
+	switch strings.TrimSpace(tool) {
+	case "exec", "session", "io", "jobs", "nodes":
+		return strings.TrimSpace(tool)
+	default:
+		return "other"
+	}
+}
+
+func normalizeAXCapability(capName string) string {
+	c := strings.TrimSpace(capName)
+	if c == "" {
+		return ""
+	}
+	switch c {
+	case "collab", "catalog", "feedback", "human", "glass", "cua-driver", "agent-browser":
+		return c
+	}
+	if strings.HasPrefix(c, "mcp-") && len(c) <= 64 && validName.MatchString(strings.TrimPrefix(c, "mcp-")) {
+		return c
+	}
+	return "unknown"
+}
+
+func normalizeAXOperation(op string) string {
+	v := strings.TrimSpace(op)
+	if v == "" {
+		return ""
+	}
+	if len(v) > 32 {
+		return "other"
+	}
+	for i := 0; i < len(v); i++ {
+		ch := v[i]
+		if !isASCIIAlnum(ch) && ch != '_' && ch != '-' && ch != '/' {
+			return "other"
+		}
+	}
+	return v
+}
+
+// NormalizeAXErrClass maps arbitrary internal error classifications onto a fixed,
+// payload-free allowlist so raw error messages never enter AX trace metadata.
+func NormalizeAXErrClass(errClass string) string {
+	switch strings.TrimSpace(errClass) {
+	case "ok", "denied", "not_found", "invalid_arg", "conflict", "workspace_bounds", "rate_limited", "capacity", "timeout", "exec_nonzero", "internal":
+		return strings.TrimSpace(errClass)
+	default:
+		return "internal"
+	}
+}
+
+// BindAXScope attaches post-authentication conversation scope and allowlisted
+// capability/operation metadata to private fields on RouteCall without exposing
+// connection secrets in public topology JSON.
+func (t *RouteTrace) BindAXScope(id uint64, workerID, connScope string, confirmed bool, capability, operation string) {
+	if id == 0 {
+		return
+	}
+	wID := strings.TrimSpace(workerID)
+	cScope := sanitizeSessionKey(connScope)
+	capClean := normalizeAXCapability(capability)
+	opClean := normalizeAXOperation(operation)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			t.rows[i].workerID = wID
+			t.rows[i].connScope = cScope
+			t.rows[i].identityConfirmed = confirmed
+			t.rows[i].capability = capClean
+			t.rows[i].operation = opClean
+			return
+		}
+	}
+}
+
+func (t *RouteTrace) SetAXErrClass(id uint64, errClass string) {
+	if id == 0 {
+		return
+	}
+	clean := NormalizeAXErrClass(errClass)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		if t.rows[i].ID == id {
+			t.rows[i].errClass = clean
 			return
 		}
 	}
