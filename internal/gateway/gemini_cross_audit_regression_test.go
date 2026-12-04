@@ -411,7 +411,7 @@ func strconvQuoteTest(s string) string {
 
 // 8: Frontend 3.5s poll (renderHumanAsks) preserves unsubmitted verification code in <input class="ask-input">.
 func TestGeminiFix8_FrontendPollPreservesHumanAskInputDraft(t *testing.T) {
-	appJS, err := os.ReadFile("web/app.js")
+	appJS, err := os.ReadFile("web/modules/human-gate.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestGeminiFix8_FrontendPollPreservesHumanAskInputDraft(t *testing.T) {
 	startIdx := strings.Index(src, "function renderHumanAsks()")
 	endIdx := strings.Index(src, "async function refreshHumanAsks()")
 	if startIdx < 0 || endIdx < 0 {
-		t.Fatal("renderHumanAsks not found in web/app.js")
+		t.Fatal("renderHumanAsks not found in web/modules/human-gate.js")
 	}
 	fnBody := src[startIdx:endIdx]
 
@@ -454,7 +454,7 @@ const banner = new FakeEl("div");
 const $ = id => id === "human-asks-banner" ? banner : null;
 const node = (tag, text, cls) => new FakeEl(tag, text, cls);
 const document = { createElement: tag => new FakeEl(tag) };
-const me = { admin: true };
+const getMe = () => ({ admin: true });
 let pendingHumanAsks = [{ job_id: "mcpjob-1", actor: "claude", node: "local", kind: "ask", prompt: "输入验证码", allow_input: true, choices: ["重试"] }];
 const submitHumanAskAnswer = () => {};
 ` + fnBody + `
