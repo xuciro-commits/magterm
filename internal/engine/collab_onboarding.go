@@ -92,6 +92,7 @@ func (s *Store) AutoAckPriorDelivered(worker CollabWorker, callStartSeq uint64) 
 	res, err := s.DB.Exec(`UPDATE collab_messages
 		SET ack_required=0
 		WHERE delivered_worker=? AND state='delivered' AND ack_required=1
+		AND from_kind <> 'owner'
 		AND delivered_seq > 0 AND delivered_seq < ? AND expires_at > ?`,
 		worker.ID, callStartSeq, now)
 	if err != nil {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -206,13 +207,20 @@ func (s *Store) SetCompatibilityReport(p Principal, v CompatibilityReport) error
 // CurrentPrincipal refreshes authenticated client grants; owner-authenticated
 // delegated principals carry the already narrowed transport scope.
 func (s *Store) CurrentPrincipal(p Principal) (Principal, error) {
+	return s.CurrentPrincipalContext(context.Background(), p)
+}
+
+func (s *Store) CurrentPrincipalContext(ctx context.Context, p Principal) (Principal, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if p.Admin {
 		return p, nil
 	}
 	var fresh Principal
 	fresh.Name = p.Name
 	var nodes string
-	e := s.DB.QueryRow(`SELECT c.workspace,COALESCE(g.allow_pty,1),COALESCE(g.allowed_nodes,'["local"]'),COALESCE(g.allow_remote_ingress,0),COALESCE(g.disallow_collab,0)
+	e := s.DB.QueryRowContext(ctx, `SELECT c.workspace,COALESCE(g.allow_pty,1),COALESCE(g.allowed_nodes,'["local"]'),COALESCE(g.allow_remote_ingress,0),COALESCE(g.disallow_collab,0)
  FROM clients c LEFT JOIN client_grants g ON g.name=c.name WHERE c.name=? AND c.revoked=0`, p.Name).Scan(&fresh.Workspace, &fresh.Grants.AllowPTY, &nodes, &fresh.Grants.AllowRemoteIngress, &fresh.Grants.DisallowCollab)
 	if errors.Is(e, sql.ErrNoRows) {
 		return Principal{}, ErrDenied

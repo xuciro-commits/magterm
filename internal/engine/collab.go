@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1834,40 +1835,188 @@ func (s *Store) SendCollabMessage(sender Principal, fromSource string, spec Coll
 		}
 	}
 
-	hop := 1
-	var progressEpoch int64
-	if !isOwner && toActor != "owner" {
-		if err := s.DB.QueryRow("SELECT COALESCE(MAX(epoch),0) FROM collab_progress_epochs WHERE worker_id IN (?,?)", fromWorker, toWorker).Scan(&progressEpoch); err != nil {
-			return CollabMessage{}, "", err
+	computeHopForTarget := func(targetActor, targetWorker string) (int, int64, error) {
+		if isOwner || targetActor == "owner" {
+			return 0, 0, nil
 		}
+		var pEpoch int64
+		if err := s.DB.QueryRow("SELECT COALESCE(MAX(epoch),0) FROM collab_progress_epochs WHERE worker_id IN (?,?)", fromWorker, targetWorker).Scan(&pEpoch); err != nil {
+			return 0, 0, err
+		}
+		h := 1
 		var prevHop int
 		var lastRowID, prevEpoch int64
 		var prevFromKind string
-		err := s.DB.QueryRow(`SELECT rowid,from_kind,hop,progress_epoch FROM collab_messages WHERE created_at>=? AND ((from_worker=? AND to_worker=? AND from_actor=? AND to_actor=?) OR (from_worker=? AND to_worker=? AND from_actor=? AND to_actor=?)) ORDER BY rowid DESC LIMIT 1`, now-10*60*1000, fromWorker, toWorker, fromActor, toActor, toWorker, fromWorker, toActor, fromActor).Scan(&lastRowID, &prevFromKind, &prevHop, &prevEpoch)
+		err := s.DB.QueryRow(`SELECT rowid,from_kind,hop,progress_epoch FROM collab_messages WHERE created_at>=? AND ((from_worker=? AND to_worker=? AND from_actor=? AND to_actor=?) OR (from_worker=? AND to_worker=? AND from_actor=? AND to_actor=?)) ORDER BY rowid DESC LIMIT 1`,
+			now-10*60*1000, fromWorker, targetWorker, fromActor, targetActor, targetWorker, fromWorker, targetActor, fromActor).Scan(&lastRowID, &prevFromKind, &prevHop, &prevEpoch)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return CollabMessage{}, "", err
+			return 0, 0, err
 		}
 		var ownerRow int64
-		if err := s.DB.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM collab_messages WHERE from_kind='owner' AND ((to_worker<>'' AND to_worker IN (?,?)) OR (to_worker='' AND to_actor IN (?,?,'*')))`, fromWorker, toWorker, fromActor, toActor).Scan(&ownerRow); err != nil {
-			return CollabMessage{}, "", err
+		if err := s.DB.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM collab_messages WHERE from_kind='owner' AND ((to_worker<>'' AND to_worker IN (?,?)) OR (to_worker='' AND to_actor IN (?,?,'*')))`,
+			fromWorker, targetWorker, fromActor, targetActor).Scan(&ownerRow); err != nil {
+			return 0, 0, err
 		}
-		if prevFromKind == "peer" && lastRowID > ownerRow && progressEpoch <= prevEpoch {
-			hop = prevHop + 1
+		if prevFromKind == "peer" && lastRowID > ownerRow && pEpoch <= prevEpoch {
+			h = prevHop + 1
 		}
-		if hop > CollabMaxPeerHops {
-			// An explicit exact-pair grant is the bounded authorization for a long
-			// technical discussion. Its atomic message counter is enforced below.
-			a, b := collabPair(fromWorker, toWorker)
+		if h > CollabMaxPeerHops {
+			a, b := collabPair(fromWorker, targetWorker)
 			var granted int
 			if err := s.DB.QueryRow("SELECT COUNT(*) FROM collab_budgets WHERE a=? AND b=? AND rounds>0 AND expires_at>? AND messages_used<rounds*2", a, b, now).Scan(&granted); err != nil {
-				return CollabMessage{}, "", err
+				return 0, 0, err
 			}
 			if granted == 0 {
-				return CollabMessage{}, "", WithEffect(fmt.Errorf("连续 %d 条消息无新执行进展，已达空转上限；请推进真实任务或由主人继续", CollabMaxPeerHops), EffectNone)
+				return 0, 0, WithEffect(fmt.Errorf("连续 %d 条消息无新执行进展，已达空转上限；请推进真实任务或由主人继续", CollabMaxPeerHops), EffectNone)
 			}
 		}
-	} else {
-		hop = 0
+		return h, pEpoch, nil
+	}
+
+	// Resolve live eligible room recipients when broadcasting (to="*" or to="cwd:..."),
+	// fanning out one independent per-worker row atomically so the first reader never
+	// steals the message from peers and each recipient tracks its own delivery/ACK/reply.
+	var bcastTargets []CollabWorker
+	if toActor == "*" {
+		s.Collab.mu.Lock()
+		s.Collab.initLocked()
+		activeWaiters := map[string]bool{}
+		for _, wt := range s.Collab.waiters {
+			if wt.workerID != "" && wt.listening {
+				activeWaiters[wt.workerID] = true
+			}
+		}
+		for _, w := range s.Collab.workers {
+			if w == nil || w.DismissedAt > 0 || w.DoneAt > 0 {
+				continue
+			}
+			if fromWorker != "" && w.ID == fromWorker {
+				continue
+			}
+			if !isOwner && fromWorker == "" && w.Actor == sender.Name {
+				continue
+			}
+			if toCwd != "" && normCollabCwd(w.Cwd) != toCwd {
+				continue
+			}
+			lc, _ := s.Collab.computeWorkerLifecycleLocked(w, activeWaiters[w.ID], s.Collab.inflight[w.ID], now)
+			if lc == "disconnected" {
+				continue
+			}
+			bcastTargets = append(bcastTargets, *w)
+		}
+		s.Collab.mu.Unlock()
+
+		filtered := bcastTargets[:0]
+		for _, bw := range bcastTargets {
+			var exists int
+			_ = s.DB.QueryRow(`SELECT count(*) FROM clients WHERE name=? AND revoked=0`, bw.Actor).Scan(&exists)
+			if exists == 0 {
+				continue
+			}
+			if !isOwner && !s.actorAllowsCollab(bw.Actor) {
+				continue
+			}
+			filtered = append(filtered, bw)
+		}
+		sort.Slice(filtered, func(i, j int) bool { return filtered[i].ID < filtered[j].ID })
+		bcastTargets = filtered
+	}
+
+	if toActor == "*" && len(bcastTargets) > 0 {
+		type fanoutRow struct {
+			msg   CollabMessage
+			sKey  string
+			epoch int64
+		}
+		rowsToInsert := make([]fanoutRow, 0, len(bcastTargets))
+		for idx, bw := range bcastTargets {
+			tHop, pEpoch, hErr := computeHopForTarget(bw.Actor, bw.ID)
+			if hErr != nil {
+				return CollabMessage{}, "", hErr
+			}
+			rawID, _ := Random(6)
+			slotKey := ""
+			if sendKey != "" {
+				if idx == 0 {
+					slotKey = sendKey
+				} else {
+					slotKey = InvocationFingerprint([]string{sendKey, "bcast_slot", strconv.Itoa(idx), bw.ID})
+				}
+			}
+			rowsToInsert = append(rowsToInsert, fanoutRow{
+				msg: CollabMessage{
+					ID:         "cm_" + rawID,
+					ThreadID:   threadID,
+					ReplyToID:  replyToID,
+					Hop:        tHop,
+					FromKind:   fromKind,
+					FromActor:  fromActor,
+					FromWorker: fromWorker,
+					FromRole:   fromRole,
+					ToActor:    bw.Actor,
+					ToWorker:   bw.ID,
+					ToCwd:      toCwd,
+					Kind:       kind,
+					Body:       body,
+					CreatedAt:  now,
+					ExpiresAt:  now + ttlMs,
+					State:      "queued",
+				},
+				sKey:  slotKey,
+				epoch: pEpoch,
+			})
+		}
+
+		tx, err := s.DB.Begin()
+		if err != nil {
+			return CollabMessage{}, "", err
+		}
+		defer tx.Rollback()
+
+		if !isOwner {
+			if err := consumeCollabMessageBudget(tx, fromWorker, "", now); err != nil {
+				return CollabMessage{}, "", err
+			}
+		}
+		for _, r := range rowsToInsert {
+			if _, err := tx.Exec(`INSERT INTO collab_messages(
+				id, thread_id, reply_to_id, hop, from_kind, from_actor, from_worker, from_role,
+				to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, delivered_at, send_key, send_fingerprint, progress_epoch
+			) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				r.msg.ID, r.msg.ThreadID, r.msg.ReplyToID, r.msg.Hop, r.msg.FromKind, r.msg.FromActor, r.msg.FromWorker, r.msg.FromRole,
+				r.msg.ToActor, r.msg.ToWorker, r.msg.ToCwd, r.msg.Kind, r.msg.Body, r.msg.CreatedAt, r.msg.ExpiresAt, r.msg.State, 0, r.sKey, fingerprint, r.epoch,
+			); err != nil {
+				return CollabMessage{}, "", err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return CollabMessage{}, "", err
+		}
+
+		s.maintainCollabWakeLifecycle(now)
+		wokeAny := false
+		oppAny := false
+		for _, r := range rowsToInsert {
+			if s.notifyCollabTarget(r.msg.ToActor, r.msg.ToWorker, toCwd, fromWorker) > 0 {
+				wokeAny = true
+			} else if s.collabDeliveryOpportunity(r.msg.ToActor, r.msg.ToWorker, toCwd, fromWorker) == "inflight_opportunity" {
+				oppAny = true
+			}
+		}
+		deliveryState := "dormant_queued"
+		if wokeAny {
+			deliveryState = "woke_waiter"
+		} else if oppAny {
+			deliveryState = "inflight_opportunity"
+		}
+		_ = s.Audit(sender.Name, "collab.send", rowsToInsert[0].msg.ID+"->"+target)
+		return rowsToInsert[0].msg, deliveryState, nil
+	}
+
+	hop, progressEpoch, err := computeHopForTarget(toActor, toWorker)
+	if err != nil {
+		return CollabMessage{}, "", err
 	}
 
 	rawID, _ := Random(6)
