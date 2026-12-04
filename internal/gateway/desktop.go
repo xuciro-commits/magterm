@@ -138,6 +138,27 @@ func (s Server) registerDesktop(mux *http.ServeMux) {
 		})
 	}))
 
+	mux.HandleFunc("POST /api/v1/desktop/permissions/open", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.Admin {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		var req struct {
+			Item string `json:"item"`
+		}
+		if e := decode(w, r, &req); e != nil {
+			fail(w, e)
+			return
+		}
+		switch req.Item {
+		case "full_disk_access", "accessibility", "screen_capture":
+		default:
+			write(w, 400, map[string]any{"error": "未知权限项"})
+			return
+		}
+		url, e := tcc.OpenSettings(req.Item)
+		respond(w, map[string]any{"ok": e == nil, "settings_url": url}, e)
+	}))
 	mux.HandleFunc("POST /api/v1/desktop/grant", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if !p.Admin {
 			fail(w, engine.ErrDenied)

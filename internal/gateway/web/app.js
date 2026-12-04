@@ -3164,30 +3164,36 @@ async function refreshDesktop() {
   }));
   const w2 = node("div", undefined, "who");
   const tl2 = node("div", undefined, "title-line");
-  tl2.append(
-    node("span", "Magterm 本机系统权限", "name"),
-    node("span", tcc.accessibility && tcc.screen_capture ? "权限齐全" : "按需开启", "ag-ver")
-  );
-  const st2 = node("div", undefined, "ag-st " + (tcc.accessibility ? "on" : ""));
-  st2.append(
-    node("i", undefined, "ag-dot"),
-    node("span", "让 Magterm 在这台 Mac 上顺利执行自动化与屏幕操作所需的系统权限", "ag-st-t"),
-    node("span", "辅助功能：" + (tcc.accessibility ? "已开启 ✓" : "未开启"), "ag-acc"),
-    node("span", "屏幕录制：" + (tcc.screen_capture ? "已开启 ✓" : "未开启"), "ag-acc")
-  );
-  w2.append(tl2, st2);
-  r2.append(w2);
-
-  const qrGrantBtn = node("button", "在系统设置中开启", "secondary");
-  qrGrantBtn.type = "button";
-  qrGrantBtn.onclick = async () => {
-    try {
-      await api("/desktop/grant", "POST", { target: "magterm" });
-      toast("已触发 Magterm.app 系统权限请求");
-      setTimeout(() => refreshDesktop().catch(() => {}), 1000);
-    } catch (e) { showError(e); }
-  };
-  r2.append(qrGrantBtn);
+  tl2.append(node("span","Magterm 本机系统权限","name"),node("span","按需开启","ag-ver"));
+  w2.append(tl2);
+  const items=Array.isArray(tcc.items)?tcc.items:[];
+  if(items.length){
+    const list=node("div",undefined,"permission-list");
+    for(const item of items){
+      const row=node("div",undefined,"permission-row");
+      const info=node("div",undefined,"permission-info");
+      const title=node("div",undefined,"title-line");
+      const state=node("span",({granted:"已验证 ✓",not_verified:"未验证",unknown:"未知"})[item.state]||"未知","tag");
+      state.dataset.statusTone=item.state==="granted"?"normal":item.tier==="recommended"&&item.state==="not_verified"?"attention":"neutral";
+      title.append(node("span",item.title,"name"),state);
+      info.append(title,node("div",item.purpose||"","ag-st-t"));
+      if(item.limitation){
+        const details=node("details",undefined,"permission-limit");
+        details.append(node("summary","检查说明"),node("div",item.limitation));
+        info.append(details);
+      }
+      const openBtn=node("button","系统设置","quiet");openBtn.type="button";
+      openBtn.onclick=async()=>{try{await api("/desktop/permissions/open","POST",{item:item.id});toast("已打开对应系统设置，授权后可重新检查");}catch(e){showError(e);}};
+      row.append(info,openBtn);list.append(row);
+    }
+    w2.append(list);
+    const check=node("button","重新检查","quiet");check.type="button";
+    check.onclick=()=>refreshDesktop().catch(showError);
+    r2.append(w2,check);
+  }else{
+    w2.append(node("div",tcc.supported?"暂未取得权限检查结果":"当前环境不支持 macOS 权限自检","ag-st-t"));
+    r2.append(w2);
+  }
   box.append(r2);
 
   /* Row 2: Desktop Window Control (Cua Driver) */

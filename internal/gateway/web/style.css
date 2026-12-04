@@ -632,3 +632,8 @@ to{opacity: 1;}
 .collab-worker-dot.offline{background: var(--faint); -webkit-mask: none; mask: none; border-radius: 50%; transform: none;}
 
 #collab-send-multi[aria-pressed="true"] { border-color: var(--fg); color: var(--fg); }
+.permission-list { display:grid; gap:8px; margin-top:8px; }
+.permission-row { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:7px 0; border-top:1px solid var(--line-2); }
+.permission-info { flex:1; min-width:0; }
+.permission-limit { color:var(--muted); font-size:11px; margin-top:4px; }
+.permission-limit summary { cursor:pointer; }
