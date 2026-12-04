@@ -730,6 +730,10 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		return rep, nil
 
 	case "send", "reply":
+		targets, err := collabExplicitTargets(args, op, v.ReplyTo)
+		if err != nil {
+			return ToolReply{}, err
+		}
 		if !p.Admin {
 			if rawFrom, ok := args["from"]; ok && rawFrom != nil && strings.TrimSpace(fmt.Sprint(rawFrom)) != "" {
 				return ToolReply{}, engine.WithEffect(errors.New("From 由网关根据当前会话自动识别，禁止手动指定 from"), engine.EffectNone)
@@ -781,6 +785,18 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 		threadID, _ := args["thread_id"].(string)
 		ttlS := toInt(args["ttl_s"])
+		if targets != nil {
+			res, err := s.SendCollabMessages(p, "", engine.CollabSendSpec{
+				FromWorker: self.ID, RequestID: v.RequestID, ToWorkers: targets,
+				Kind: kind, Body: body, ThreadID: threadID, TTLS: ttlS,
+			})
+			if err != nil {
+				return ToolReply{}, err
+			}
+			rep := collabMultiReply(res)
+			applyPiggybackReply(ctx, s, p, self, self.ID != "", false, onboardHint, &rep)
+			return rep, nil
+		}
 		msg, dState, err := s.SendCollabMessage(p, "", engine.CollabSendSpec{
 			FromWorker: self.ID,
 			RequestID:  v.RequestID,
@@ -1082,24 +1098,40 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/collab/send", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var req struct {
-			To       string `json:"to"`
-			ReplyTo  string `json:"reply_to"`
-			Kind     string `json:"kind"`
-			Body     string `json:"body"`
-			ThreadID string `json:"thread_id"`
-			TTLS     int    `json:"ttl_s"`
+			To        string   `json:"to"`
+			ToWorkers []string `json:"to_workers"`
+			RequestID string   `json:"request_id"`
+			ReplyTo   string   `json:"reply_to"`
+			Kind      string   `json:"kind"`
+			Body      string   `json:"body"`
+			ThreadID  string   `json:"thread_id"`
+			TTLS      int      `json:"ttl_s"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
 			return
 		}
+		if req.ToWorkers != nil {
+			if len(req.ToWorkers) == 0 {
+				fail(w, engine.WithEffect(errors.New("to_workers 不能为空"), engine.EffectNone))
+				return
+			}
+			res, err := s.Store.SendCollabMessages(p, "owner", engine.CollabSendSpec{To: req.To, ToWorkers: req.ToWorkers, RequestID: req.RequestID, ReplyTo: req.ReplyTo, Kind: req.Kind, Body: req.Body, ThreadID: req.ThreadID, TTLS: req.TTLS})
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			write(w, 200, collabMultiHTTP(res))
+			return
+		}
 		msg, state, err := s.Store.SendCollabMessage(p, "owner", engine.CollabSendSpec{
-			To:       req.To,
-			ReplyTo:  req.ReplyTo,
-			Kind:     req.Kind,
-			Body:     req.Body,
-			ThreadID: req.ThreadID,
-			TTLS:     req.TTLS,
+			RequestID: req.RequestID,
+			To:        req.To,
+			ReplyTo:   req.ReplyTo,
+			Kind:      req.Kind,
+			Body:      req.Body,
+			ThreadID:  req.ThreadID,
+			TTLS:      req.TTLS,
 		})
 		if err != nil {
 			fail(w, err)
@@ -1301,4 +1333,46 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 	} else {
 		rep.Text = appendHeaderControlTail(rep.Text, fmt.Sprintf("[magterm.control] done=deferred reason=%q", err.Error()))
 	}
+}
+
+// Strictly distinguish absent and explicitly empty recipient arrays; do not
+// turn invalid multi-target or reply arguments into legacy broadcast.
+func collabExplicitTargets(args map[string]any, op, inlineReply string) ([]string, error) {
+	raw, present := args["to_workers"]
+	if !present {
+		return nil, nil
+	}
+	invalid := func(msg string) ([]string, error) { return nil, engine.WithEffect(errors.New(msg), engine.EffectNone) }
+	if op != "send" || strings.TrimSpace(inlineReply) != "" {
+		return invalid("to_workers 仅支持 send，不可与引用回复混用")
+	}
+	if _, ok := args["to"]; ok {
+		return invalid("to 与 to_workers 互斥")
+	}
+	if _, ok := args["reply_to"]; ok {
+		return invalid("reply_to 与 to_workers 互斥")
+	}
+	b, e := json.Marshal(raw)
+	if e != nil {
+		return invalid("to_workers 必须是具体工牌 ID 数组")
+	}
+	var ids []string
+	if json.Unmarshal(b, &ids) != nil || len(ids) == 0 {
+		return invalid("to_workers 必须是非空具体工牌 ID 数组")
+	}
+	if len(ids) > 64 {
+		return invalid("to_workers 输入过多")
+	}
+	return ids, nil
+}
+func collabMultiReply(res engine.CollabSendResult) ToolReply {
+	lines := []string{fmt.Sprintf("state=%s recipients=%d thread=%s", res.State, len(res.Recipients), res.ThreadID)}
+	for _, v := range res.Recipients {
+		lines = append(lines, fmt.Sprintf("to=%s id=%s delivery=%s", v.To, v.MessageID, v.DeliveryState))
+	}
+	lines = append(lines, "已保存各接收会话的独立消息；投递机会不等于已读取或完成。")
+	return ToolReply{Text: strings.Join(lines, "\n"), Structured: collabMultiHTTP(res)}
+}
+func collabMultiHTTP(res engine.CollabSendResult) map[string]any {
+	return map[string]any{"ok": true, "state": res.State, "message": res.Message, "thread_id": res.ThreadID, "delivery_state": res.Delivery, "recipients": res.Recipients}
 }
