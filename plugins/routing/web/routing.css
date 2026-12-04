@@ -87,13 +87,10 @@ details[open]>.rt-accordion-head::before{transform:rotate(90deg)}
 .rt-command-status{flex:none}
 .rt-command-status.ok{color:var(--green)}
 .rt-command-status.bad{color:var(--red)}
-.rt-tabs{display:flex;gap:5px;flex-wrap:wrap}
-.rt-tabs button{font-size:12px;padding:5px 9px}
-.rt-tabs .rt-tab-active{background:var(--fg);color:var(--card)}
-.rt-tab-body{display:grid;gap:7px;min-width:0}
+.rt-calls{display:grid;gap:7px;min-width:0}
+.rt-call-inline,.rt-output{display:grid;gap:7px;min-width:0}
 .rt-payload{font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card-2);color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;margin:0;user-select:text}
 .rt-invocation{border:1px solid var(--line);border-radius:7px;min-width:0}
 .rt-invocation .rt-accordion-head{font-size:12px;justify-content:space-between}
 .rt-invocation .rt-accordion-head>span:first-of-type{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rt-call-select{max-width:100%;min-width:0}
 @media(max-width:650px){.rt-accordion-head{flex-wrap:wrap}.rt-group-title,.rt-command-title{min-width:50%}.rt-command-status{flex:none}.rt-meta{font-size:10px}}

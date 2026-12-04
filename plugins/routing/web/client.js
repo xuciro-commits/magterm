@@ -202,7 +202,7 @@ magterm.plugin("routing", ctx => {
   // Handle identity is exact; activity grouping is a display heuristic only.
   let activitySeeded=false;
   const groupMembership=new Map();
-  const openKeys=new Set(), tabs=new Map(), selectedCalls=new Map(), detailsCache=new Map(), outputCache=new Map(), outputFlights=new Map(), liveReaders=new Map();
+  const openKeys=new Set(), detailsCache=new Map(), outputCache=new Map(), outputFlights=new Map(), liveReaders=new Map();
   const groupKey=(actor,node,handle)=>JSON.stringify([actor,node,handle]);
   const fmt=ms=>ms<1000?Math.max(0,ms)+" ms":(ms/1000).toFixed(1)+" 秒";
   const when=ts=>new Date(ts).toLocaleTimeString("zh-CN");
@@ -299,7 +299,7 @@ magterm.plugin("routing", ctx => {
   }
   function refreshVisibleOutputs(){
     for(const [k,reader] of liveReaders){
-      if(!reader.card.isConnected||!reader.card.open||tabs.get(k)&&tabs.get(k)!=="output"){liveReaders.delete(k);continue;}
+      if(!reader.card.isConnected||!reader.card.open){liveReaders.delete(k);continue;}
       if(!reader.card.closest(".rt-activity-group")?.open||!shown()||reader.busy||Date.now()-reader.last<1000)continue;
       reader.busy=true;reader.last=Date.now();
       reader.refresh().catch(()=>{}).finally(()=>reader.busy=false);
@@ -336,113 +336,80 @@ magterm.plugin("routing", ctx => {
     const d=accordion(c.key,"rt-command",[title,right]);
     if(c.job&&isActive(c)){right.dataset.runningSince=String(c.job.created);right.dataset.state=state;}
     const content=el("div","rt-command-body");d.append(content);
-    let revision=0, renderedTab="", renderedCall="", renderedCalls="", outputRefresh=null;
-    async function show(force=false){
-      if(!d.open){revision++;renderedTab="";liveReaders.delete(c.key);return;}
-      const tab=tabs.get(c.key)||"output";
-      const current=selectedCalls.get(c.key);
-      const r=c.calls.find(x=>key(x)===current)||c.calls.find(x=>x.tool==="exec"||x.tool==="session")||c.calls[0];
-      const callSignature=JSON.stringify(r||null);
-      const callsSignature=JSON.stringify(c.calls);
-      if(!force&&renderedTab===tab&&content.childElementCount){
-        if(tab==="output"&&c.job&&!c.job.id.startsWith("mcpjob-")&&outputRefresh){
-          if(isActive(c))liveReaders.set(c.key,{card:d,refresh:outputRefresh,last:0,busy:false});
-          else {liveReaders.delete(c.key);outputRefresh().catch(()=>{});}
-          return;
+    let revision=0, rendered=false, renderedCalls="", outputRefresh=null, callsBox=null;
+    const metaText=()=>[c.cwd||"工作目录未提供",c.handle?"ID "+c.handle:"无执行 ID",c.job?"任务耗时 "+duration:""].filter(Boolean).join(" · ");
+    // 一页看完：工作目录与耗时、每次调用的发送请求与返回结果、终端输出，不再分标签页。
+    async function fillCall(detail,r,alive){
+      detail.replaceChildren(el("p","rt-meta","选择节点 "+(r.routed_at?fmt(r.routed_at-r.started):"未选择")+" · 调用总耗时 "+(r.ended?fmt(r.ended-r.started):"等待中")+" · 节点选择后 "+(r.ended&&r.routed_at?fmt(r.ended-r.routed_at):"—")+"（含执行与等待） · 本地等待 "+(r.waited_ms!==undefined?fmt(r.waited_ms):"未单独测量")));
+      if(!r.routed){detail.append(el("p","rt-note","未授权或未选择节点；没有请求内容。"));return;}
+      try{
+        const v=await loadCall(r);
+        if(!alive())return;
+        detail.append(el("small","rt-meta","发送请求"),pre(JSON.stringify(v.request||{},null,2)),el("small","rt-meta","返回结果"),pre(v.response),...(v.response_truncated?[el("p","rt-note","返回预览已截断；终端原始日志另见输出。")]:[]));
+      }catch(e){if(alive())detail.append(el("p","rt-note","调用明细不可用："+e.message));}
+    }
+    function renderCalls(){
+      if(!c.calls.length){callsBox.replaceChildren(el("p","rt-note","历史任务：本次网关运行期间没有调用明细。"));return;}
+      const prior=new Map([...callsBox.querySelectorAll(":scope > [data-key]")].map(n=>[n.dataset.key,n]));
+      const items=[];
+      for(const r of c.calls){
+        const k="call:"+key(r),signature=JSON.stringify(r),old=prior.get(k);
+        if(old?._signature===signature){items.push(old);continue;}
+        let item;
+        if(c.calls.length===1){
+          item=el("div","rt-call-inline");
+          item.dataset.key=k;
+          fillCall(item,r,()=>item.isConnected);
+        }else{
+          item=accordion(k,"rt-invocation",[el("span","",r.tool+(r.command?" · "+r.command:"")+" · "+when(r.started)),el("span","rt-meta",callLabel(r,c)+" · "+(r.ended?fmt(r.ended-r.started):"等待中"))]);
+          item.dataset.key=k;
+          const detail=el("div","rt-command-body");
+          item.append(detail);
+          let loaded=false;
+          const expand=()=>{if(!item.open||loaded)return;loaded=true;fillCall(detail,r,()=>item.isConnected);};
+          item.addEventListener("toggle",expand);
+          if(item.open)queueMicrotask(expand);
         }
-        if(tab!=="calls"&&renderedCall===callSignature){
-          if(renderedCalls===callsSignature)return;
-          if(tab==="request"||tab==="response"||tab==="output"){
-            const body=content.querySelector(".rt-tab-body");
-            if(body){
-              let select=body.querySelector(".rt-call-select");
-              if(c.calls.length>1){
-                if(!select){select=el("select","rt-call-select");body.prepend(select);}
-                const options=c.calls.map(x=>{const o=el("option","",x.tool+" · "+when(x.started)+" · "+callLabel(x,c));o.value=key(x);return o;});
-                reconcile(select,options);select.value=r?key(r):"";
-                select.onchange=()=>{selectedCalls.set(c.key,select.value);show(true)};
-              }else select?.remove();
-              renderedCalls=callsSignature;
-              return;
-            }
-          }
-        }
-        if(tab==="calls"&&renderedCalls===callsSignature)return;
+        item._signature=signature;
+        items.push(item);
       }
-      const token=++revision;
-      liveReaders.delete(c.key);
-      renderedTab=tab;renderedCall=callSignature;renderedCalls=callsSignature;outputRefresh=null;
-      // Keep existing call detail elements when only a new io arrives.
-      const priorCalls=new Map([...content.querySelectorAll(".rt-invocation[data-key]")].map(n=>[n.dataset.key,n]));
-      const priorBody=content.querySelector(".rt-tab-body");
-      const preserveCalls=tab==="calls"&&priorBody&&priorCalls.size>0;
-
-      const header=el("div","rt-meta",[(c.cwd||"工作目录未提供"),c.handle?"ID "+c.handle:"无执行 ID",c.job?"任务耗时 "+duration:""].filter(Boolean).join(" · "));
-      const strip=el("div","rt-tabs");
-      for(const [id,label] of [["output","终端输出"],["request","发送请求"],["response","返回结果"],["calls","底层调用"]]){
-        const b=el("button","secondary"+(tab===id?" rt-tab-active":""),label);b.type="button";b.onclick=()=>{tabs.set(c.key,id);show(true)};strip.append(b);
+      reconcile(callsBox,items);
+    }
+    async function buildOutput(token){
+      const stdout=pre(""),stderr=pre(""),next=el("button","secondary","读取更多"),note=el("p","rt-note"),out=el("div","rt-output");
+      next.type="button";next.hidden=true;note.hidden=true;
+      out.append(el("small","rt-meta","终端输出 · stdout"),stdout,el("small","rt-meta","stderr"),stderr,next,note);
+      content.append(out);
+      const render=async(append=true)=>{
+        const v=await loadOutput(c,append);
+        if(token!==revision||!d.isConnected)return;
+        const patch=(n,text)=>{const value=text||"（无文本内容）";if(n.textContent!==value){const bottom=n.scrollTop+n.clientHeight>=n.scrollHeight-8;n.textContent=value;if(bottom)n.scrollTop=n.scrollHeight;}};
+        patch(stdout,v.stdout);patch(stderr,v.stderr);
+        next.hidden=!v.more;
+        note.hidden=!v.capped;note.textContent="界面仅保留最近 512 KB；原始任务日志不受影响。";
+      };
+      next.onclick=()=>render().catch(e=>{note.hidden=false;note.textContent=e.message;});
+      outputRefresh=render;
+      try{await render();}catch(e){if(token===revision){note.hidden=false;note.textContent="读取失败："+e.message;}}
+      if(token===revision&&isActive(c)&&d.isConnected)liveReaders.set(c.key,{card:d,refresh:render,last:Date.now(),busy:false});
+    }
+    async function show(){
+      if(!d.open){revision++;rendered=false;outputRefresh=null;liveReaders.delete(c.key);return;}
+      if(!rendered){
+        rendered=true;
+        const token=++revision;
+        outputRefresh=null;
+        liveReaders.delete(c.key);
+        callsBox=el("div","rt-calls");
+        content.replaceChildren(el("div","rt-meta",metaText()),callsBox);
+        renderedCalls=JSON.stringify(c.calls);
+        renderCalls();
+        if(c.job&&!c.job.id.startsWith("mcpjob-"))await buildOutput(token);
+        return;
       }
-      const body=preserveCalls?priorBody:el("div","rt-tab-body");
-      if(preserveCalls){content.firstElementChild.replaceWith(header);content.children[1].replaceWith(strip);}
-      else content.replaceChildren(header,strip,body);
-      try {
-        if(tab==="output"&&c.job&&!c.job.id.startsWith("mcpjob-")){
-          const stdout=pre(""),stderr=pre(""),ctrl=el("div","rt-tabs"),note=el("p","rt-note");
-          body.replaceChildren(el("small","rt-meta","stdout"),stdout,el("small","rt-meta","stderr"),stderr,ctrl,note);
-          const refresh=el("button","secondary","刷新输出"),next=el("button","secondary","读取更多");ctrl.append(refresh,next);
-          const render=async(append=true)=>{
-            const v=await loadOutput(c,append);
-            if(token!==revision||!d.isConnected)return;
-            const patch=(n,text)=>{const value=text||"（无文本内容）";if(n.textContent!==value){const bottom=n.scrollTop+n.clientHeight>=n.scrollHeight-8;n.textContent=value;if(bottom)n.scrollTop=n.scrollHeight;}};
-            patch(stdout,v.stdout);patch(stderr,v.stderr);
-            next.hidden=!v.more;
-            note.hidden=!v.capped;note.textContent="界面仅保留最近 512 KB；原始任务日志不受影响。";
-          };
-          refresh.onclick=next.onclick=()=>render().catch(e=>{note.hidden=false;note.textContent=e.message;});
-          outputRefresh=render;
-          await render();
-          if(token===revision&&isActive(c)&&d.isConnected)liveReaders.set(c.key,{card:d,refresh:render,last:Date.now(),busy:false});
-          return;
-        }
-        if(tab==="calls"){
-          if(!c.calls.length){body.append(el("p","rt-note","历史任务：本次网关运行期间没有调用明细。"));return;}
-          const items=[];
-          for(const r of c.calls){
-            const k="call:"+key(r);
-            const signature=JSON.stringify(r);
-            const old=priorCalls.get(k);
-            if(old?._signature===signature){items.push(old);continue;}
-            const item=accordion(k,"rt-invocation",[el("span","",r.tool+(r.command?" · "+r.command:"")+" · "+when(r.started)),el("span","rt-meta",callLabel(r,c)+" · "+(r.ended?fmt(r.ended-r.started):"等待中"))]);
-            const detail=el("div","rt-command-body");
-            item.append(detail);
-            let detailLoaded=false,detailLoading=false;
-            const expand=async()=>{
-              if(!item.open||detailLoaded||detailLoading)return;
-              detailLoading=true;
-              const timing=el("p","rt-meta","选择节点 "+(r.routed_at?fmt(r.routed_at-r.started):"未选择")+" · 调用总耗时 "+(r.ended?fmt(r.ended-r.started):"等待中")+" · 节点选择后 "+(r.ended&&r.routed_at?fmt(r.ended-r.routed_at):"—")+"（含执行与等待） · 本地等待 "+(r.waited_ms!==undefined?fmt(r.waited_ms):"未单独测量"));
-              detail.replaceChildren(timing);
-              if(!r.routed){detail.append(el("p","rt-note","未授权或未选择节点；没有请求内容。"));detailLoaded=true;detailLoading=false;return;}
-              try{const v=await loadCall(r);if(!item.isConnected)return;detail.append(el("small","rt-meta","发送请求"),pre(JSON.stringify(v.request||{},null,2)),el("small","rt-meta","返回结果"),pre(v.response),...(v.response_truncated?[el("p","rt-note","返回预览已截断；终端原始日志另见输出。")]:[]));detailLoaded=true;}
-              catch(e){detail.append(el("p","rt-note","调用明细不可用："+e.message));detailLoaded=true;}finally{detailLoading=false;}
-            };
-            item._signature=signature;
-            item.addEventListener("toggle",expand);items.push(item);
-            if(item.open)queueMicrotask(expand);
-          }
-          reconcile(body,items);
-          return;
-        }
-        if(c.calls.length>1){
-          const select=el("select","rt-call-select");
-          for(const x of c.calls){const option=el("option","",x.tool+" · "+when(x.started)+" · "+callLabel(x,c));option.value=key(x);select.append(option);}
-          select.value=r?key(r):"";select.onchange=()=>{selectedCalls.set(c.key,select.value);show(true)};body.append(select);
-        }
-        if(!r){body.append(el("p","rt-note","历史任务没有本次调用明细。"));return;}
-        if(!r.routed){body.append(el("p","rt-note","未选择节点；请求未记录。"));return;}
-        const v=await loadCall(r);if(token!==revision||!d.isConnected)return;
-        if(tab==="request")body.append(pre(JSON.stringify(v.request||{},null,2)));
-        else {if(tab==="output")body.append(el("p","rt-note","远端或 RPC 调用：显示已返回的文本预览，不代表完整终端日志。"));body.append(pre(v.response));if(v.response_truncated)body.append(el("p","rt-note","响应预览已截断（16 KB）。"));}
-      }catch(e){if(token===revision)body.append(el("p","rt-note","读取失败："+e.message));}
+      const signature=JSON.stringify(c.calls);
+      if(renderedCalls!==signature){renderedCalls=signature;renderCalls();}
+      if(outputRefresh&&isActive(c))liveReaders.set(c.key,{card:d,refresh:outputRefresh,last:0,busy:false});
     }
     d.addEventListener("toggle",()=>show());
     d.update=next=>{
@@ -456,9 +423,9 @@ magterm.plugin("routing", ctx => {
       else {delete right.dataset.runningSince;delete right.dataset.state;}
       if(d.open){
         const meta=content.querySelector(":scope > .rt-meta");
-        if(meta)meta.textContent=[c.cwd||"工作目录未提供",c.handle?"ID "+c.handle:"无执行 ID",c.job?"任务耗时 "+duration:""].filter(Boolean).join(" · ");
-        if(renderedTab==="output"&&outputRefresh&&wasActive&&!isActive(c)){liveReaders.delete(c.key);outputRefresh().catch(()=>{});}
-        else show();
+        if(meta)meta.textContent=metaText();
+        if(outputRefresh&&wasActive&&!isActive(c)){liveReaders.delete(c.key);outputRefresh().catch(()=>{});}
+        show();
       }
     };
     if(d.open)queueMicrotask(()=>show());
@@ -471,7 +438,7 @@ magterm.plugin("routing", ctx => {
     const lk=JSON.stringify(data);
     if(lk===ledgerKey){refreshVisibleOutputs();return;}
     ledgerKey=lk;
-    // Preserve the user's disclosure state and selected tabs across snapshots.
+    // Preserve the user's disclosure state across snapshots.
     for(const d of ledger.querySelectorAll("details[data-key]")){if(d.open)openKeys.add(d.dataset.key);else openKeys.delete(d.dataset.key);}
     const anchor=readingAnchor();
     const existing=new Map([...ledger.children].map(n=>[n.dataset.key,n]));
@@ -532,7 +499,7 @@ magterm.plugin("routing", ctx => {
   document.addEventListener("magterm:connection-snapshot",onConnections);
   document.addEventListener("visibilitychange",visibility);
   window.addEventListener("resize",resize);
-  ctx.onDispose(()=>{close();detailsCache.clear();outputCache.clear();liveReaders.clear();groupMembership.clear();openKeys.clear();tabs.clear();selectedCalls.clear();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);});
+  ctx.onDispose(()=>{close();detailsCache.clear();outputCache.clear();liveReaders.clear();groupMembership.clear();openKeys.clear();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);});
   ctx.slots.add("page",{
     key:"routing",title:"调用走向图",icon:'<path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
     html:`<div class="ag-lead"><span>实时观察智能体与执行终端之间的调用。</span><button class="secondary rt-refresh">刷新</button></div>
