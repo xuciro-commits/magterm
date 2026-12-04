@@ -68,5 +68,5 @@ CREATE TABLE IF NOT EXISTS collab_messages (
 | C08 | `collab.wait` 派单 | 子工位挂起 `collab.wait` 时，Master 工位 `collab.send(kind="task")` 秒级唤醒子工位拿到任务单，严守 5 原语不变 | 已通过（`TestC08_CollabCapabilityFiveOpsAndCatalogStability`） |
 | C09 | 8 跳死循环熔断 | 两个 AI 同一 `thread_id` 连续互发第 9 跳时被网关熔断拒绝，主人介入发信立即重置预算 | 已通过（`TestC09_PeerLoopBreakerAndOwnerReset`） |
 | C10 | 管理与手机接口 | `/api/v1/collab/board`、`/api/v1/collab/send` 与手机 `/m/api/collab/send` 鉴权及投递闭环通过 | 已通过（`TestC10_AdminHTTPMobileCompanionAndSSESeq`） |
-| C11 | 桌面与手机 UI | 桌面「待办与运行」显示在岗工牌与快捷捎话，手机端显示在岗工牌与一键捎话，Playwright 真实浏览器零报错通过 | 已通过（`scripts/routing-smoke.mjs`） |
+| C11 | 桌面与手机 UI | 桌面「命令与终端」显示在岗工牌与快捷捎话，手机端显示在岗工牌与一键捎话，Playwright 真实浏览器零报错通过 | 已通过（`scripts/routing-smoke.mjs`） |
 | C12 | 真机在线实测 | 合入主干发版并热重载本机 `Magterm.app` 后，现场读取当前电脑上正在运行的其他 Agent 工牌动态 | 实测验收 |
