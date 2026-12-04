@@ -45,6 +45,9 @@ func scanMCPJob(row interface{ Scan(...any) error }, payload bool) (MCPJob, erro
 	if errors.Is(e, sql.ErrNoRows) {
 		e = ErrNotFound
 	}
+	if j.Node == "" {
+		j.Node = "local"
+	}
 	return j, e
 }
 
@@ -73,9 +76,9 @@ func (s *Store) MCPJobs(p Principal, node string, active bool, limit int) ([]MCP
 	if e != nil {
 		return nil, e
 	}
-	return s.listRPCTasks(fresh, node, active, limit)
+	return s.listRPCTasks(fresh, node, active, "", limit)
 }
-func (s *Store) listRPCTasks(fresh Principal, node string, active bool, limit int) ([]MCPJob, error) {
+func (s *Store) listRPCTasks(fresh Principal, node string, active bool, state string, limit int) ([]MCPJob, error) {
 	q := "SELECT " + mcpJobCols + " FROM mcp_jobs WHERE 1=1"
 	var args []any
 	if !fresh.IsOwner() {
@@ -90,6 +93,10 @@ func (s *Store) listRPCTasks(fresh Principal, node string, active bool, limit in
 	}
 	if active {
 		q += " AND state IN ('running','waiting_for_human')"
+	}
+	if state != "" {
+		q += " AND state=?"
+		args = append(args, state)
 	}
 	q += " ORDER BY (state IN ('running','waiting_for_human')) DESC,created DESC,id DESC LIMIT ?"
 	args = append(args, limit)

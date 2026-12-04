@@ -475,3 +475,72 @@ func TestAXRateLimitsHardCapRetentionTriageAndConcurrency(t *testing.T) {
 		t.Fatal("expected fail-closed error when DB is closed")
 	}
 }
+
+func TestAXContextTimeoutAndStrictTraceAllowlists(t *testing.T) {
+	s, _, p, _ := setupAXTestStore(t)
+	s.CollabConnHeartbeat(p.Name, "conn_ctx")
+	w := s.TouchWorker(p, CollabTouchInput{
+		SessionKey: "conn_ctx",
+		ConvHandle: "",
+		Task:       "测试有界上下文与白名单",
+	})
+	w = s.TouchWorker(p, CollabTouchInput{
+		SessionKey: "conn_ctx",
+		ConvHandle: w.SelfHandle(),
+	})
+
+	// Register one real MCP server ("github") and bind two traces:
+	// 1) valid mcp-github + known operation "mcp/tools"
+	// 2) unregistered mcp-secretToken123 + arbitrary token-like operation "mt_cli_leak999"
+	if _, err := s.AddMCPServer(Admin, MCPServer{Name: "github", Command: "echo"}); err != nil {
+		t.Fatal(err)
+	}
+	id1 := s.Routes.Begin(p.Name, "local", "nodes")
+	s.Routes.BindAXScope(id1, w.ID, "conn_ctx", true, "mcp-github", "mcp/tools")
+	s.Routes.End(id1, false)
+
+	id2 := s.Routes.Begin(p.Name, "local", "exec")
+	s.Routes.BindAXScope(id2, w.ID, "conn_ctx", true, "mcp-secretToken123", "mt_cli_leak999")
+	s.Routes.End(id2, true)
+
+	obs, _, err := s.RecordAXObservationContext(context.Background(), p, AXSubmitInput{
+		SessionKey: "conn_ctx",
+		ConvHandle: w.SelfHandle(),
+		Body:       "验证能力与操作白名单过滤",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs.SanitizedTraces.Calls) != 2 {
+		t.Fatalf("expected 2 traces, got %+v", obs.SanitizedTraces.Calls)
+	}
+	if obs.SanitizedTraces.Calls[0].Capability != "mcp-github" || obs.SanitizedTraces.Calls[0].Operation != "mcp/tools" {
+		t.Fatalf("expected verified mcp-github + mcp/tools, got %+v", obs.SanitizedTraces.Calls[0])
+	}
+	if obs.SanitizedTraces.Calls[1].Capability != "unknown" || obs.SanitizedTraces.Calls[1].Operation != "other" {
+		t.Fatalf("expected unverified capability/operation mapped to unknown/other, got %+v", obs.SanitizedTraces.Calls[1])
+	}
+
+	// Hold axSem to simulate lock contention; a 15ms piggyback context MUST return immediately with EffectNone.
+	unlock, err := s.lockAX(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	t0 := time.Now()
+	shortCtx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+	_, _, ctxErr := s.RecordAXObservationContext(shortCtx, p, AXSubmitInput{
+		SessionKey: "conn_ctx",
+		ConvHandle: w.SelfHandle(),
+		Piggyback:  true,
+		Body:       "锁竞争超时不应阻塞主调用",
+	})
+	if !errors.Is(ctxErr, context.DeadlineExceeded) || ErrorEffect(ctxErr) != EffectNone {
+		t.Fatalf("expected DeadlineExceeded with EffectNone, got err=%v effect=%s", ctxErr, ErrorEffect(ctxErr))
+	}
+	if elapsed := time.Since(t0); elapsed > 250*time.Millisecond {
+		t.Fatalf("RecordAXObservationContext blocked too long under lock contention: %s", elapsed)
+	}
+}

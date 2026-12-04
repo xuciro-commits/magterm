@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -88,9 +89,24 @@ func (t Task) MarshalJSON() ([]byte, error) {
 
 type TaskQuery struct {
 	Node    string
+	State   string
 	Active  bool
 	Limit   int
 	RPCOnly bool
+}
+
+func normalizeTaskQueryState(raw string) (active bool, exact string, err error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "all", "*":
+		return false, "", nil
+	case "active":
+		return true, "", nil
+	case "starting", "running", "waiting_for_human", "succeeded", "failed", "cancelled", "timed_out", "lost", "interrupted":
+		return false, s, nil
+	default:
+		return false, "", WithEffect(fmt.Errorf("未知的任务状态筛选：%q（支持 active|starting|running|waiting_for_human|succeeded|failed|cancelled|timed_out|lost|interrupted|all）", raw), EffectNone)
+	}
 }
 
 // SQL scope is applied before LIMIT. The wildcard follows AllowsNode:
@@ -135,13 +151,18 @@ func (s *Store) Tasks(p Principal, q TaskQuery) ([]Task, error) {
 	if e != nil {
 		return nil, e
 	}
+	stActive, exactState, e := normalizeTaskQueryState(q.State)
+	if e != nil {
+		return nil, e
+	}
+	active := q.Active || stActive
 	limit := q.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 200
 	}
 	out := make([]Task, 0, limit)
 	if !q.RPCOnly {
-		jobs, e := s.listProcessTasks(fresh, q.Node, q.Active, false, limit, false)
+		jobs, e := s.listProcessTasks(fresh, q.Node, active, exactState, false, limit, false)
 		if e != nil {
 			return nil, e
 		}
@@ -149,7 +170,7 @@ func (s *Store) Tasks(p Principal, q TaskQuery) ([]Task, error) {
 			out = append(out, Task{Process: &j})
 		}
 	}
-	rpc, e := s.listRPCTasks(fresh, q.Node, q.Active, limit)
+	rpc, e := s.listRPCTasks(fresh, q.Node, active, exactState, limit)
 	if e != nil {
 		return nil, e
 	}
@@ -252,7 +273,7 @@ func (s *Store) CancelAllTasks(p Principal) error {
 	}
 	// Existing RPC invalidation also closes capability leases and pending asks.
 	s.CancelMCPJobsFor("", "")
-	jobs, e := s.listProcessTasks(p, "", true, false, 0, false)
+	jobs, e := s.listProcessTasks(p, "", true, "", false, 0, false)
 	if e != nil {
 		return e
 	}

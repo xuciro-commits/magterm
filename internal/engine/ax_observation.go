@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -262,6 +263,37 @@ func scrubAXUserText(raw string, maxRunes int) (cleaned string, redacted bool, e
 	return s, redacted, nil
 }
 
+func (s *Store) lockAX(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.Collab.mu.Lock()
+	if s.Collab.axSem == nil {
+		s.Collab.axSem = make(chan struct{}, 1)
+	}
+	sem := s.Collab.axSem
+	s.Collab.mu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, WithEffect(ctx.Err(), EffectNone)
+	}
+}
+
+func (s *Store) validObservedCapability(capName string) string {
+	c := normalizeAXCapability(capName)
+	if strings.HasPrefix(c, "mcp-") {
+		srv := strings.TrimPrefix(c, "mcp-")
+		var cnt int
+		if s.DB != nil && s.DB.QueryRow(`SELECT COUNT(1) FROM mcp_servers WHERE name=?`, srv).Scan(&cnt) == nil && cnt > 0 {
+			return c
+		}
+		return "unknown"
+	}
+	return c
+}
+
 func (s *Store) validObservedNode(node string) string {
 	n := strings.TrimSpace(node)
 	if n == "" || n == "local" {
@@ -353,7 +385,7 @@ func (s *Store) extractAXTraceWindow(actor, workerID, connScope string, confirme
 		calls = append(calls, AXTraceEntry{
 			OffsetMs:    r.Started - now,
 			Tool:        normalizeAXTool(r.Tool),
-			Capability:  normalizeAXCapability(r.capability),
+			Capability:  s.validObservedCapability(r.capability),
 			Operation:   normalizeAXOperation(r.operation),
 			Node:        s.validObservedNode(r.Node),
 			Phase:       phase,
@@ -449,6 +481,19 @@ func scanAXObservation(row interface{ Scan(...any) error }) (AXObservation, erro
 // worker-scoped metadata, enforces atomic SQLite rolling quotas & the 2,000-row
 // hard cap, and commits the observation record.
 func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservation, bool, error) {
+	return s.RecordAXObservationContext(context.Background(), p, in)
+}
+
+// RecordAXObservationContext bounds both in-process contention and SQLite
+// connection/transaction acquisition by ctx so piggyback friction capture
+// cannot block primary tool execution.
+func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in AXSubmitInput) (AXObservation, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return AXObservation{}, false, WithEffect(err, EffectNone)
+	}
 	if s == nil || s.DB == nil || p.Delegated {
 		return AXObservation{}, false, WithEffect(ErrDenied, EffectNone)
 	}
@@ -577,10 +622,13 @@ func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservatio
 		fingerprint = InvocationFingerprint([]string{kind, body, intent, workaround, expectation, hypothesis})
 	}
 
-	s.Collab.axMu.Lock()
-	defer s.Collab.axMu.Unlock()
+	unlock, err := s.lockAX(ctx)
+	if err != nil {
+		return AXObservation{}, false, err
+	}
+	defer unlock()
 
-	tx, err := s.DB.Begin()
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return AXObservation{}, false, WithEffect(err, EffectNone)
 	}
@@ -589,12 +637,12 @@ func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservatio
 	if sendKey != "" {
 		var oldFP string
 		var existingSeq int64
-		err := tx.QueryRow(`SELECT seq, send_fingerprint FROM ax_observations WHERE send_key=?`, sendKey).Scan(&existingSeq, &oldFP)
+		err := tx.QueryRowContext(ctx, `SELECT seq, send_fingerprint FROM ax_observations WHERE send_key=?`, sendKey).Scan(&existingSeq, &oldFP)
 		if err == nil {
 			if oldFP != fingerprint {
 				return AXObservation{}, false, WithEffect(ErrRequestConflict, EffectNone)
 			}
-			obs, sErr := scanAXObservation(tx.QueryRow(`SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, existingSeq))
+			obs, sErr := scanAXObservation(tx.QueryRowContext(ctx, `SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, existingSeq))
 			if sErr != nil {
 				return AXObservation{}, false, WithEffect(sErr, EffectNone)
 			}
@@ -609,13 +657,13 @@ func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservatio
 	if !fresh.Admin {
 		if workerID != "" {
 			var cntMin, cntDay int
-			if err := tx.QueryRow(`SELECT COUNT(1) FROM ax_observations WHERE worker_id=? AND created_at>?`, workerID, now-60*1000).Scan(&cntMin); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations WHERE worker_id=? AND created_at>?`, workerID, now-60*1000).Scan(&cntMin); err != nil {
 				return AXObservation{}, false, WithEffect(err, EffectNone)
 			}
 			if cntMin >= AXWorkerPerMinuteLimit {
 				return AXObservation{}, false, WithEffect(ErrAXRateLimited, EffectNone)
 			}
-			if err := tx.QueryRow(`SELECT COUNT(1) FROM ax_observations WHERE worker_id=? AND created_at>?`, workerID, now-(24*time.Hour).Milliseconds()).Scan(&cntDay); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations WHERE worker_id=? AND created_at>?`, workerID, now-(24*time.Hour).Milliseconds()).Scan(&cntDay); err != nil {
 				return AXObservation{}, false, WithEffect(err, EffectNone)
 			}
 			if cntDay >= AXWorkerPerDayLimit {
@@ -623,13 +671,13 @@ func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservatio
 			}
 		}
 		var actMin, actHour int
-		if err := tx.QueryRow(`SELECT COUNT(1) FROM ax_observations WHERE actor=? AND created_at>?`, actor, now-60*1000).Scan(&actMin); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations WHERE actor=? AND created_at>?`, actor, now-60*1000).Scan(&actMin); err != nil {
 			return AXObservation{}, false, WithEffect(err, EffectNone)
 		}
 		if actMin >= AXActorPerMinuteLimit {
 			return AXObservation{}, false, WithEffect(ErrAXRateLimited, EffectNone)
 		}
-		if err := tx.QueryRow(`SELECT COUNT(1) FROM ax_observations WHERE actor=? AND created_at>?`, actor, now-time.Hour.Milliseconds()).Scan(&actHour); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations WHERE actor=? AND created_at>?`, actor, now-time.Hour.Milliseconds()).Scan(&actHour); err != nil {
 			return AXObservation{}, false, WithEffect(err, EffectNone)
 		}
 		if actHour >= AXActorPerHourLimit {
@@ -639,31 +687,31 @@ func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservatio
 
 	// Enforce hard cap of 2,000 rows while strictly protecting open/triaged items
 	var total int
-	if err := tx.QueryRow(`SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
 		return AXObservation{}, false, WithEffect(err, EffectNone)
 	}
 	if total >= AXObservationHardCap {
 		need := total - AXObservationHardCap + 1
-		if _, err := tx.Exec(`DELETE FROM ax_observations WHERE seq IN (
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ax_observations WHERE seq IN (
 			SELECT seq FROM ax_observations
 			WHERE status IN ('dismissed', 'verified') AND updated_at <= ?
 			ORDER BY seq ASC LIMIT ?
 		)`, now-AXDismissedRetention.Milliseconds(), need); err != nil {
 			return AXObservation{}, false, WithEffect(err, EffectNone)
 		}
-		if err := tx.QueryRow(`SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
 			return AXObservation{}, false, WithEffect(err, EffectNone)
 		}
 		if total >= AXObservationHardCap {
 			need = total - AXObservationHardCap + 1
-			if _, err := tx.Exec(`DELETE FROM ax_observations WHERE seq IN (
+			if _, err := tx.ExecContext(ctx, `DELETE FROM ax_observations WHERE seq IN (
 				SELECT seq FROM ax_observations
 				WHERE status = 'captured' AND created_at <= ?
 				ORDER BY seq ASC LIMIT ?
 			)`, now-AXUnclusteredCapturedLifetime.Milliseconds(), need); err != nil {
 				return AXObservation{}, false, WithEffect(err, EffectNone)
 			}
-			if err := tx.QueryRow(`SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
 				return AXObservation{}, false, WithEffect(err, EffectNone)
 			}
 		}
@@ -676,7 +724,7 @@ func (s *Store) RecordAXObservation(p Principal, in AXSubmitInput) (AXObservatio
 	if redacted {
 		redactedInt = 1
 	}
-	res, err := tx.Exec(`INSERT INTO ax_observations(
+	res, err := tx.ExecContext(ctx, `INSERT INTO ax_observations(
 		send_key, send_fingerprint, created_at, actor, worker_id, identity_kind,
 		product_version, catalog_state, signature_hint, kind, body, intent, workaround,
 		expectation, hypothesis, redacted, context_json, traces_json, status, updated_at
@@ -724,8 +772,11 @@ func (s *Store) SweepAXObservations(now int64) {
 	if s == nil || s.DB == nil {
 		return
 	}
-	s.Collab.axMu.Lock()
-	defer s.Collab.axMu.Unlock()
+	unlock, err := s.lockAX(context.Background())
+	if err != nil {
+		return
+	}
+	defer unlock()
 	_, _ = s.DB.Exec(`DELETE FROM ax_observations WHERE status IN ('dismissed', 'verified') AND updated_at <= ?`, now-AXDismissedRetention.Milliseconds())
 	_, _ = s.DB.Exec(`DELETE FROM ax_observations WHERE status = 'captured' AND created_at <= ?`, now-AXUnclusteredCapturedLifetime.Milliseconds())
 }
@@ -838,8 +889,11 @@ func (s *Store) UpdateAXObservationTriage(viewer Principal, id string, patch AXT
 		return AXObservation{}, WithEffect(err, EffectNone)
 	}
 
-	s.Collab.axMu.Lock()
-	defer s.Collab.axMu.Unlock()
+	unlock, err := s.lockAX(context.Background())
+	if err != nil {
+		return AXObservation{}, err
+	}
+	defer unlock()
 
 	cur, err := scanAXObservation(s.DB.QueryRow(`SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
 	if errors.Is(err, sql.ErrNoRows) {

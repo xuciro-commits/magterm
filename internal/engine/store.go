@@ -903,7 +903,7 @@ func (s *Store) JobsByNode(p Principal, node string) ([]Job, error) {
 	if e != nil {
 		return nil, e
 	}
-	return s.listProcessTasks(fresh, node, false, false, 200, true)
+	return s.listProcessTasks(fresh, node, false, "", false, 200, true)
 }
 func (s *Store) Sessions(p Principal) ([]Job, error) { return s.SessionsByNode(p, "") }
 func (s *Store) SessionsByNode(p Principal, node string) ([]Job, error) {
@@ -911,9 +911,9 @@ func (s *Store) SessionsByNode(p Principal, node string) ([]Job, error) {
 	if e != nil {
 		return nil, e
 	}
-	return s.listProcessTasks(fresh, node, true, true, 0, false)
+	return s.listProcessTasks(fresh, node, true, "", true, 0, false)
 }
-func (s *Store) listProcessTasks(p Principal, node string, active, sessions bool, limit int, preferSessions bool) ([]Job, error) {
+func (s *Store) listProcessTasks(p Principal, node string, active bool, state string, sessions bool, limit int, preferSessions bool) ([]Job, error) {
 	q := "SELECT " + jobCols + " FROM jobs WHERE 1=1"
 	var args []any
 	if !p.Admin {
@@ -929,6 +929,10 @@ func (s *Store) listProcessTasks(p Principal, node string, active, sessions bool
 	args = append(args, vals...)
 	if active {
 		q += " AND state IN ('starting','running')"
+	}
+	if state != "" {
+		q += " AND state=?"
+		args = append(args, state)
 	}
 	if sessions {
 		q += " AND persistent=1"
