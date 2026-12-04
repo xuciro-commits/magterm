@@ -84,6 +84,22 @@ func sanitizeSessionKey(raw string) string {
 	return raw
 }
 
+// NamedLocalTransport identifies the actual random connection IDs emitted by
+// magterm mcp --client. They identify a subprocess, never a conversation.
+func NamedLocalTransport(raw string) bool {
+	id, ok := strings.CutPrefix(sanitizeSessionKey(raw), "stdio_")
+	if !ok || len(id) != 16 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func HasNativeConversation(actor string, meta map[string]any) bool {
+	_, id, _ := extractNativeConversationID(actor, meta)
+	return id != ""
+}
+
 func sanitizeConvHandle(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if !strings.HasPrefix(raw, "ch_") || len(raw) < 7 || len(raw) > 64 {
@@ -645,6 +661,18 @@ func (s *Store) CollabConnDisconnect(actor, connID string) {
 		s.Collab.conns[key] = lease
 	}
 	lease.closedAt = now
+	if NamedLocalTransport(connID) {
+		referenced := false
+		for _, w := range s.Collab.workers {
+			if w.Actor == actor && w.BoundConnID == connID && w.DismissedAt == 0 {
+				referenced = true
+				break
+			}
+		}
+		if !referenced {
+			delete(s.Collab.conns, key)
+		}
+	}
 	delete(s.Collab.byConn, key)
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
@@ -839,16 +867,6 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 	if len(allMetaKeys) > 0 {
 		s.Collab.recordMetaLocked(actor, allMetaKeys, nativeKey, now)
 	}
-	if connID != "" {
-		ck := actor + "\x00" + connID
-		lease := s.Collab.conns[ck]
-		if lease == nil {
-			lease = &collabConnLease{actor: actor, connID: connID}
-			s.Collab.conns[ck] = lease
-		}
-		lease.lastSeenAt = now
-		lease.closedAt = 0
-	}
 
 	var w *CollabWorker
 
@@ -859,7 +877,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		}
 		if w == nil && convHandle != "" {
 			if wid, ok := s.Collab.byHandle[convHandle]; ok {
-				if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.NativeConvID == "" {
+				if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.NativeConvID == "" && (!NamedLocalTransport(connID) || cand.DismissedAt == 0) {
 					w = cand
 					w.NativeConvID = nativeID
 					s.Collab.byNative[natKey] = w.ID
@@ -876,7 +894,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	if w == nil && convHandle != "" {
 		if wid, ok := s.Collab.byHandle[convHandle]; ok {
-			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor {
+			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && (!NamedLocalTransport(connID) || cand.DismissedAt == 0) {
 				w = cand
 				w.HandleConfirmed = true
 				if w.IdentityKind == "connection" {
@@ -895,6 +913,16 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 {
 			w = cand
 		}
+	}
+
+	transportOnly := NamedLocalTransport(connID)
+	if transportOnly && w == nil {
+		if in.Tool != "collab/checkin" || strings.TrimSpace(in.ConvHandle) != "" || explicit != "" {
+			s.Collab.mu.Unlock()
+			return CollabWorker{}
+		}
+		w = s.Collab.allocWorkerLocked(actor, lbl, node, "handle", "", connID, now)
+		w.HandleConfirmed = true
 	}
 
 	sharedMux := strings.HasPrefix(connID, "mux_")
@@ -929,13 +957,24 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		}
 	}
 
+	if connID != "" {
+		ck := actor + "\x00" + connID
+		lease := s.Collab.conns[ck]
+		if lease == nil {
+			lease = &collabConnLease{actor: actor, connID: connID}
+			s.Collab.conns[ck] = lease
+		}
+		lease.lastSeenAt = now
+		lease.closedAt = 0
+	}
+
 	w.ActorLabel = lbl
 	w.CallSeq++
 	w.LastSeenAt = now
 	retirePrevID := ""
 	if connID != "" {
 		w.BoundConnID = connID
-		if !sharedMux {
+		if !sharedMux && !transportOnly {
 			connMapKey := actor + "\x00" + connID
 			if prevID, ok := s.Collab.byConn[connMapKey]; ok && prevID != w.ID {
 				if prev := s.Collab.workers[prevID]; prev != nil && prev.DismissedAt == 0 &&
@@ -1080,7 +1119,7 @@ func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[strin
 		Tool:           "collab/checkin",
 	})
 	if w.ID == "" {
-		return CollabWorker{}, WithEffect(errors.New("管理员身份无需挂工牌，可直接调用 board 或 send"), EffectNone)
+		return CollabWorker{}, WithEffect(errors.New("无法建立会话身份；已有会话请携带原 handle，新会话请用 checkin 且不传旧工牌"), EffectNone)
 	}
 	var toSave *CollabWorker
 	s.Collab.mu.Lock()

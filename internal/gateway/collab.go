@@ -22,11 +22,13 @@ const (
 
 const collabSessionInstructions = `会话身份与多智能体协作（极简规则）：
 1. 身份锚定：返回首行出现 handle=ch_... 时，本对话后续 exec/session/io 必传 handle="ch_..."；新对话首条不传。
-2. 顺风入职与交班：首条 exec 顺手带 task="一句话说明你在干什么"（或调 capability="collab", operation="checkin"）；任务收工带 done="交班小结"（或调 capability="collab", operation="done"）。单机只读查询不强制。
+2. 顺风入职与交班：首条 exec 顺手带 task="一句话说明你在干什么"（或调 capability="collab", operation="checkin"）；任务收工带 done="交班小结"（或调 capability="collab", operation="done"）。临时本地 MCP 连接不是会话；没有原生身份时，普通命令仍可执行，需明确 checkin 一次并沿用返回 handle 才能收发会话消息。
 3. 收发消息：收到 [magterm.mail id=cm_...] 时，可调 exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."})（或顺风带 reply_to+reply_body）；发错未读消息可调 operation="withdraw" 撤回。`
 
+const localIdentityHint = `[magterm.control] identity=unbound; optional enrollment: exec(capability="collab",operation="checkin"); reuse returned handle`
+
 const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra MCP tools needed):
-- Identity: Pass handle="ch_..." from your first status line to preserve your logical conversation badge across MCP restarts. From is verified by the gateway (never pass from).
+- Identity: Native conversation metadata auto-enrolls. A named local MCP process alone is not a conversation: use checkin once when collaboration is needed, then pass the returned handle="ch_..." on later calls. From is verified by the gateway (never pass from).
 - Inline Onboarding & Handoff: Pass task="what you are working on" on your first exec, and done="handoff summary" on your final exec (or standalone exec(done="...")).
 - exec(capability="collab", operation="checkin", arguments={"role":"前端开发","summary":"负责扫码页","claims":["internal/gateway/web/mobile.js"]})
 - exec(capability="collab", operation="done", arguments={"summary":"扫码页已完成并过测"})
@@ -254,6 +256,12 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		Tool:            toolLabel,
 		Command:         cmdSummary,
 	})
+	if w.ID == "" && engine.NamedLocalTransport(sessKey) {
+		if len(meta.AckIDs) > 0 || meta.ReplyTo != "" || meta.ReplyBody != "" || meta.Done != "" || convHandle != "" {
+			return w, false, false, "", engine.WithEffect(errors.New("会话身份未绑定；请携带有效 handle，或新会话先 collab/checkin"), engine.EffectNone)
+		}
+		return w, false, false, localIdentityHint, nil
+	}
 	s.AutoAckPriorDelivered(w, callStartSeq)
 
 	if len(meta.AckIDs) > 0 {
@@ -304,6 +312,12 @@ func finalizeClaimedDelivery(ctx context.Context, s *engine.Store, workerID stri
 }
 
 func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, allowPiggyback, includeRadar bool, replyBanner string, rep *ToolReply, executionReply ...bool) {
+	if worker.ID == "" && replyBanner == localIdentityHint && rep != nil && !rep.IsError {
+		if rep.Native == nil && len(rep.Contents) == 0 {
+			rep.Text = appendHeaderControlTail(rep.Text, replyBanner)
+		}
+		return
+	}
 	if s == nil || !allowPiggyback || worker.ID == "" || rep == nil || rep.IsError {
 		return
 	}
@@ -538,7 +552,17 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 	}
 
+	transportOnly := engine.NamedLocalTransport(sessKey) && !p.Admin && !p.Delegated
+	if transportOnly && op != "checkin" && op != "board" && !engine.HasNativeConversation(p.Name, callMeta) {
+		res, e := s.ResolveCollabIdentityReadOnly(p, engine.CollabReadOnlyIdentityInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, ExplicitWorker: explicitWorker})
+		if e != nil || !res.Confirmed {
+			return ToolReply{}, engine.WithEffect(errors.New("会话身份未绑定；请先 collab/checkin，后续沿用 handle"), engine.EffectNone)
+		}
+	}
 	ackReceipt := func(w engine.CollabWorker) error {
+		if w.ID == "" && len(v.AckIDs) > 0 {
+			return engine.WithEffect(errors.New("请先绑定会话身份"), engine.EffectNone)
+		}
 		s.AutoAckPriorDelivered(w, callStartSeq)
 		if len(v.AckIDs) == 0 {
 			return nil
@@ -728,6 +752,9 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 				"workers":  board.Workers,
 				"messages": board.Messages,
 			},
+		}
+		if transportOnly && self.ID == "" {
+			rep.Text = appendHeaderControlTail(rep.Text, localIdentityHint)
 		}
 		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
 		return rep, nil

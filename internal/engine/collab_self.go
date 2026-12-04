@@ -156,7 +156,7 @@ func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnl
 		}
 	}
 
-	if resolved == nil && connID != "" && !strings.HasPrefix(connID, "mux_") {
+	if resolved == nil && connID != "" && !strings.HasPrefix(connID, "mux_") && !NamedLocalTransport(connID) {
 		if wid, ok := s.Collab.byConn[actor+"\x00"+connID]; ok {
 			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 &&
 				cand.NativeConvID == "" && !cand.HandleConfirmed &&

@@ -282,3 +282,74 @@ func TestOwnerReceiptProjectionAndWakeSuppression(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestNamedLocalTransportDoesNotCreateConversationPerCommand(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "desktop-probe")
+	d := Local(st, p)
+	ctx := func(i int) context.Context {
+		return engine.WithCollabSession(context.Background(), fmt.Sprintf("stdio_%016x", i))
+	}
+	for i := 0; i < 40; i++ {
+		rep := reliabilityCall(t, d, ctx(i), "exec", map[string]any{"command": "printf OK", "task": "temporary command"})
+		if !strings.Contains(rep.Text, "identity=unbound") || strings.Contains(rep.Text, " worker=") || !strings.Contains(rep.Text, "OK") {
+			t.Fatal(rep.Text)
+		}
+	}
+	var count int
+	if e := st.DB.QueryRow("SELECT count(*) FROM collab_workers WHERE actor=?", p.Name).Scan(&count); e != nil || count != 0 {
+		t.Fatalf("temporary connections created %d durable workers: %v", count, e)
+	}
+	enroll := func(i int) (string, string) {
+		r := reliabilityCall(t, d, ctx(i), "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "fixture"}})
+		w, h := extractHeaderToken(r.Text, "worker="), extractHeaderToken(r.Text, "handle=")
+		if w == "" || h == "" {
+			t.Fatal(r.Text)
+		}
+		return w, h
+	}
+	wa, ha := enroll(41)
+	wb, hb := enroll(41)
+	if wa == wb || ha == hb {
+		t.Fatal("shared transport merged two conversations")
+	}
+	m, _, e := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: wa, Kind: "steer", Body: "private owner fixture"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := reliabilityCall(t, d, ctx(41), "exec", map[string]any{"command": "true"})
+	if strings.Contains(r.Text, m.Body) {
+		t.Fatal("anonymous call received private mail")
+	}
+	r = reliabilityCall(t, d, ctx(42), "exec", map[string]any{"command": "true", "handle": hb})
+	if strings.Contains(r.Text, m.Body) {
+		t.Fatal("sibling received private mail")
+	}
+	r = reliabilityCall(t, d, ctx(43), "exec", map[string]any{"command": "true", "handle": ha})
+	if !strings.Contains(r.Text, m.Body) || extractHeaderToken(r.Text, "worker=") != wa {
+		t.Fatal(r.Text)
+	}
+	reliabilityCall(t, d, ctx(44), "exec", map[string]any{"capability": "collab", "operation": "ack", "handle": ha, "ack_ids": []string{m.ID}})
+	if got := reliabilityState(t, st, m.ID); got.State != "acknowledged" {
+		t.Fatal(got)
+	}
+	for _, args := range []map[string]any{
+		{"command": "true", "handle": "ch_invalid"},
+		{"done": "no identified conversation"},
+		{"capability": "collab", "operation": "inbox"},
+	} {
+		raw, _ := json.Marshal(args)
+		if _, err := d(ctx(45), "exec", raw); err == nil {
+			t.Fatalf("unbound identity action unexpectedly succeeded: %v", args)
+		}
+	}
+	native := engine.WithCollabCallMeta(ctx(46), map[string]any{"anthropic/session": "native-fixture"})
+	r = reliabilityCall(t, d, native, "exec", map[string]any{"command": "true"})
+	if extractHeaderToken(r.Text, "worker=") == "" || strings.Contains(r.Text, "identity=unbound") {
+		t.Fatal(r.Text)
+	}
+	if e := st.DB.QueryRow("SELECT count(*) FROM collab_workers WHERE actor=?", p.Name).Scan(&count); e != nil || count != 3 {
+		t.Fatalf("expected exactly two enrolled and one native conversation, got %d: %v", count, e)
+	}
+	t.Log("40 transient commands created zero badges; two conversations on one transport remained isolated, handle survived reconnect, native identity auto-bound")
+}
