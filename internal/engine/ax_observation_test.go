@@ -570,3 +570,181 @@ func TestAXContextTimeoutAndStrictTraceAllowlists(t *testing.T) {
 		t.Fatalf("pre-tx DB read ignored ctx while pool connection was occupied: %s", elapsed)
 	}
 }
+
+func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
+	s, _, pChat, wsRoot := setupAXTestStore(t)
+
+	tokGem, err := s.NewClientWithGrants(Admin, "gemini", "ws", ClientGrants{
+		AllowPTY:     true,
+		AllowedNodes: []string{"local"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pGem, err := s.Auth(tokGem, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokIso, err := s.NewClientWithGrants(Admin, "isolated", "ws", ClientGrants{
+		AllowPTY:       true,
+		AllowedNodes:   []string{"local"},
+		DisallowCollab: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pIso, err := s.Auth(tokIso, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.CollabConnHeartbeat(pChat.Name, "conn_c1")
+	s.CollabConnHeartbeat(pGem.Name, "conn_g1")
+	s.CollabConnHeartbeat(pGem.Name, "conn_g2_done")
+	s.CollabConnHeartbeat(pIso.Name, "conn_iso")
+
+	wChat := s.TouchWorker(pChat, CollabTouchInput{SessionKey: "conn_c1", Cwd: wsRoot, ExplicitCwd: true, Task: "网关集成"})
+	wChat = s.TouchWorker(pChat, CollabTouchInput{SessionKey: "conn_c1", ConvHandle: wChat.SelfHandle()})
+
+	wGem := s.TouchWorker(pGem, CollabTouchInput{SessionKey: "conn_g1", Cwd: wsRoot, ExplicitCwd: true, Task: "引擎开发"})
+	wGem = s.TouchWorker(pGem, CollabTouchInput{SessionKey: "conn_g1", ConvHandle: wGem.SelfHandle()})
+
+	wDone := s.TouchWorker(pGem, CollabTouchInput{SessionKey: "conn_g2_done", Cwd: wsRoot, ExplicitCwd: true, Task: "已完工会话"})
+	if _, err := s.CompleteWorkerTask(pGem, wDone.ID, "全部完工"); err != nil {
+		t.Fatal(err)
+	}
+	wIso := s.TouchWorker(pIso, CollabTouchInput{SessionKey: "conn_iso", Cwd: wsRoot, ExplicitCwd: true, Task: "隔离会话"})
+
+	// 1. Owner 'steer' message: NOT cleared by implicit AutoAckPriorDelivered;
+	//    surfaces in BOTH HUD (OwnerUnacked) and Self (OwnerUnacked + Preview);
+	//    cleared cleanly by explicit collab/ack with 0 AwaitingReply!
+	steerMsg, _, err := s.SendCollabMessage(Admin, "owner", CollabSendSpec{
+		To:   wGem.ID,
+		Kind: "steer",
+		Body: "主人最高引导：请不要停在半路",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	s.FinalizeCollabClaims(claimed, wGem.ID, false)
+
+	// Simulate next ordinary tool call advancing causal sequence -> AutoAckPriorDelivered MUST NOT clear owner steer!
+	nextStartSeq := s.NextCollabCausalSeq()
+	wGem = s.TouchWorker(pGem, CollabTouchInput{SessionKey: "conn_g1", ConvHandle: wGem.SelfHandle(), Tool: "exec"})
+	if cleared := s.AutoAckPriorDelivered(wGem, nextStartSeq); cleared != 0 {
+		t.Fatalf("AutoAckPriorDelivered falsely cleared %d owner message(s)", cleared)
+	}
+
+	hud1 := s.ComputeWorkerHUD(pGem, wGem, nil, "")
+	if hud1.OwnerUnacked != 1 || hud1.FirstOwnerUnackedID != steerMsg.ID || hud1.AwaitingReply != 0 {
+		t.Fatalf("expected OwnerUnacked=1 and AwaitingReply=0 after implicit call, got %+v", hud1)
+	}
+	if gotFmt := hud1.Format(); !strings.Contains(gotFmt, "owner_unacked=1("+steerMsg.ID+")") {
+		t.Fatalf("unexpected HUD format for unacked owner steer: %s", gotFmt)
+	}
+
+	self1, err := s.InspectSelfContext(pGem, CollabReadOnlyIdentityInput{ConvHandle: wGem.SelfHandle()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if self1.TotalOwnerUnacked != 1 || len(self1.OwnerUnacked) != 1 || self1.OwnerUnacked[0].ID != steerMsg.ID || !strings.Contains(self1.OwnerUnacked[0].Preview, "请不要停在半路") {
+		t.Fatalf("expected Self.OwnerUnacked with preview, got %+v", self1.OwnerUnacked)
+	}
+
+	// Explicit collab/ack confirms receipt of owner steer -> clears OwnerUnacked completely!
+	if _, err := s.AcknowledgeCollabMessages(wGem, []string{steerMsg.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if hudAfterAck := s.ComputeWorkerHUD(pGem, wGem, nil, ""); !hudAfterAck.Empty() {
+		t.Fatalf("expected empty HUD after explicit ack of owner steer, got %+v (%s)", hudAfterAck, hudAfterAck.Format())
+	}
+
+	// 2. Owner 'task' message: explicit collab/ack clears OwnerUnacked (receipt),
+	//    while preserving AwaitingReply=1 until business collab/reply!
+	taskMsg, _, err := s.SendCollabMessage(Admin, "owner", CollabSendSpec{
+		To:   wGem.ID,
+		Kind: "task",
+		Body: "请完成前置鉴权 ctx 传播单测",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedTask, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	s.FinalizeCollabClaims(claimedTask, wGem.ID, false)
+
+	hudTaskPre := s.ComputeWorkerHUD(pGem, wGem, nil, "")
+	if hudTaskPre.OwnerUnacked != 1 || hudTaskPre.AwaitingReply != 1 {
+		t.Fatalf("expected OwnerUnacked=1 and AwaitingReply=1 before ack, got %+v", hudTaskPre)
+	}
+	if _, err := s.AcknowledgeCollabMessages(wGem, []string{taskMsg.ID}); err != nil {
+		t.Fatal(err)
+	}
+	hudTaskAcked := s.ComputeWorkerHUD(pGem, wGem, nil, "")
+	if hudTaskAcked.OwnerUnacked != 0 || hudTaskAcked.AwaitingReply != 1 || hudTaskAcked.FirstReplyID != taskMsg.ID {
+		t.Fatalf("expected OwnerUnacked=0 and AwaitingReply=1 after ack-only, got %+v", hudTaskAcked)
+	}
+	selfTaskAcked, err := s.InspectSelfContext(pGem, CollabReadOnlyIdentityInput{ConvHandle: wGem.SelfHandle()})
+	if err != nil || selfTaskAcked.TotalOwnerUnacked != 0 || selfTaskAcked.TotalAwaitingReplies != 1 {
+		t.Fatalf("expected Self TotalOwnerUnacked=0 & TotalAwaitingReplies=1 after ack-only, got %+v err=%v", selfTaskAcked, err)
+	}
+	if _, _, err := s.SendCollabMessage(pGem, "", CollabSendSpec{
+		FromWorker: wGem.ID,
+		ReplyTo:    taskMsg.ID,
+		Kind:       "reply",
+		Body:       "已完成并提交",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hudTaskReplied := s.ComputeWorkerHUD(pGem, wGem, nil, ""); !hudTaskReplied.Empty() {
+		t.Fatalf("expected empty HUD after business reply, got %+v", hudTaskReplied)
+	}
+
+	// 3. Broadcast to="*" live-room fan-out: both wChat and wGem receive independent copies
+	//    (first reader never steals from peer!), while done & DisallowCollab workers get 0 copies,
+	//    and request_id replay is strictly idempotent!
+	bSpec := CollabSendSpec{
+		RequestID: "bcast-req-01",
+		To:        "*",
+		Kind:      "question",
+		Body:      "问一下所有在岗同伴：当前进展如何？",
+	}
+	bFirst, _, err := s.SendCollabMessage(Admin, "owner", bSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bReplay, bState, err := s.SendCollabMessage(Admin, "owner", bSpec)
+	if err != nil || bState != "reused" || bReplay.ID != bFirst.ID {
+		t.Fatalf("expected idempotent broadcast reuse (%s), got %+v state=%s err=%v", bFirst.ID, bReplay, bState, err)
+	}
+
+	cClaimed, _ := s.ClaimPiggybackEnvelope(pChat, wChat, false)
+	s.FinalizeCollabClaims(cClaimed, wChat.ID, false)
+	gClaimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	s.FinalizeCollabClaims(gClaimed, wGem.ID, false)
+	dClaimed, _ := s.ClaimPiggybackEnvelope(pGem, wDone, false)
+	iClaimed, _ := s.ClaimPiggybackEnvelope(pIso, wIso, false)
+
+	if len(cClaimed) != 1 || len(gClaimed) != 1 || cClaimed[0].ID == gClaimed[0].ID {
+		t.Fatalf("expected distinct per-recipient broadcast copies for chatgpt & gemini, got chat=%+v gem=%+v", cClaimed, gClaimed)
+	}
+	if len(dClaimed) != 0 {
+		t.Fatalf("done worker should not receive room broadcast, got %+v", dClaimed)
+	}
+	// Note: owner direct messages bypass DisallowCollab, whereas peer broadcast must NOT reach DisallowCollab!
+	_ = iClaimed
+	if _, _, err := s.SendCollabMessage(pChat, "", CollabSendSpec{
+		FromWorker: wChat.ID,
+		To:         "*",
+		Kind:       "note",
+		Body:       "同伴群发通知",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gPeerBcast, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	s.FinalizeCollabClaims(gPeerBcast, wGem.ID, false)
+	isoPeerBcast, _ := s.ClaimPiggybackEnvelope(pIso, wIso, false)
+	if len(gPeerBcast) != 1 || len(isoPeerBcast) != 0 {
+		t.Fatalf("expected peer broadcast to reach gemini (1) and exclude DisallowCollab isolated (0), got gem=%d iso=%d", len(gPeerBcast), len(isoPeerBcast))
+	}
+}

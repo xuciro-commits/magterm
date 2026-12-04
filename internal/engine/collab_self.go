@@ -46,6 +46,7 @@ type SelfPendingReplySummary struct {
 	ID        string `json:"id"`
 	From      string `json:"from"`
 	Kind      string `json:"kind"`
+	Preview   string `json:"preview,omitempty"`
 	CreatedAt int64  `json:"created_at"`
 }
 
@@ -67,6 +68,8 @@ type CollabSelfSnapshot struct {
 	OpenSessions         []SelfSessionSummary      `json:"open_sessions,omitempty"`
 	TotalOpenSessions    int                       `json:"total_open_sessions,omitempty"`
 	UnreadCount          int                       `json:"unread_count,omitempty"`
+	OwnerUnacked         []SelfPendingReplySummary `json:"owner_unacked,omitempty"`
+	TotalOwnerUnacked    int                       `json:"total_owner_unacked,omitempty"`
 	AwaitingReplies      []SelfPendingReplySummary `json:"awaiting_replies,omitempty"`
 	TotalAwaitingReplies int                       `json:"total_awaiting_replies,omitempty"`
 }
@@ -365,15 +368,54 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		return CollabSelfSnapshot{}, err
 	}
 
+	// 3b. Unacknowledged owner messages (receipt NOT yet confirmed via collab/ack or collab/reply)
+	oRows, err := s.DB.Query(`SELECT id, 'owner', kind, body, created_at
+		FROM collab_messages
+		WHERE delivered_worker = ?
+		AND from_kind = 'owner'
+		AND state = 'delivered'
+		AND ack_required = 1
+		AND replied_by_id = ''
+		AND expires_at > ?
+		ORDER BY created_at ASC, rowid ASC`,
+		w.ID, now,
+	)
+	if err != nil {
+		return CollabSelfSnapshot{}, err
+	}
+	var allOwnerUnacked []SelfPendingReplySummary
+	for oRows.Next() {
+		var item SelfPendingReplySummary
+		var body string
+		if sErr := oRows.Scan(&item.ID, &item.From, &item.Kind, &body, &item.CreatedAt); sErr != nil {
+			oRows.Close()
+			return CollabSelfSnapshot{}, sErr
+		}
+		item.Preview = truncateCollabLine(body, 160)
+		allOwnerUnacked = append(allOwnerUnacked, item)
+	}
+	if rErr := oRows.Err(); rErr != nil {
+		oRows.Close()
+		return CollabSelfSnapshot{}, rErr
+	}
+	oRows.Close()
+	out.TotalOwnerUnacked = len(allOwnerUnacked)
+	if len(allOwnerUnacked) > 5 {
+		out.OwnerUnacked = allOwnerUnacked[:5]
+	} else {
+		out.OwnerUnacked = allOwnerUnacked
+	}
+
+	// 3c. Messages awaiting a business reply (question/task/review; ordinary ack does NOT clear these)
 	mRows, err := s.DB.Query(`SELECT id,
 		CASE WHEN from_kind = 'owner' THEN 'owner' WHEN from_worker <> '' THEN from_worker ELSE from_actor END,
-		kind, created_at
+		kind, body, created_at
 		FROM collab_messages
 		WHERE delivered_worker = ?
 		AND state IN ('delivered', 'acknowledged')
 		AND replied_by_id = ''
 		AND expires_at > ?
-		AND (kind IN ('question', 'task', 'review') OR (from_kind = 'owner' AND kind = 'steer' AND state = 'delivered'))
+		AND kind IN ('question', 'task', 'review')
 		AND (? = 1 OR from_kind = 'owner')
 		ORDER BY created_at ASC, rowid ASC`,
 		w.ID, now, allowPeer,
@@ -384,10 +426,12 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 	var allReplies []SelfPendingReplySummary
 	for mRows.Next() {
 		var item SelfPendingReplySummary
-		if sErr := mRows.Scan(&item.ID, &item.From, &item.Kind, &item.CreatedAt); sErr != nil {
+		var body string
+		if sErr := mRows.Scan(&item.ID, &item.From, &item.Kind, &body, &item.CreatedAt); sErr != nil {
 			mRows.Close()
 			return CollabSelfSnapshot{}, sErr
 		}
+		item.Preview = truncateCollabLine(body, 160)
 		allReplies = append(allReplies, item)
 	}
 	if rErr := mRows.Err(); rErr != nil {

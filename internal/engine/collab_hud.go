@@ -11,19 +11,21 @@ import (
 // items belonging to a single logical conversation worker. It maintains no
 // separate queue, database table, or background poller.
 type CollabWorkerHUD struct {
-	Unread        int    `json:"unread,omitempty"`
-	FirstUnreadID string `json:"first_unread_id,omitempty"`
-	AwaitingReply int    `json:"awaiting_reply,omitempty"`
-	FirstReplyID  string `json:"first_reply_id,omitempty"`
-	BgJobs        int    `json:"bg_jobs,omitempty"`
-	FirstBgJobID  string `json:"first_bg_job_id,omitempty"`
+	Unread              int    `json:"unread,omitempty"`
+	FirstUnreadID       string `json:"first_unread_id,omitempty"`
+	OwnerUnacked        int    `json:"owner_unacked,omitempty"`
+	FirstOwnerUnackedID string `json:"first_owner_unacked_id,omitempty"`
+	AwaitingReply       int    `json:"awaiting_reply,omitempty"`
+	FirstReplyID        string `json:"first_reply_id,omitempty"`
+	BgJobs              int    `json:"bg_jobs,omitempty"`
+	FirstBgJobID        string `json:"first_bg_job_id,omitempty"`
 }
 
 func (h CollabWorkerHUD) Empty() bool {
-	return h.Unread == 0 && h.AwaitingReply == 0 && h.BgJobs == 0
+	return h.Unread == 0 && h.OwnerUnacked == 0 && h.AwaitingReply == 0 && h.BgJobs == 0
 }
 
-// Format renders a compact, bounded level-triggered status signal (<= ~64 chars)
+// Format renders a compact, bounded level-triggered status signal
 // without ever truncating a real message or job identifier into an invalid prefix.
 // Returns "" (0 characters) whenever there are no outstanding items.
 func (h CollabWorkerHUD) Format() string {
@@ -34,8 +36,20 @@ func (h CollabWorkerHUD) Format() string {
 	if h.Unread > 0 {
 		parts = append(parts, fmt.Sprintf("unread=%d", h.Unread))
 	}
+	if h.OwnerUnacked > 0 {
+		if h.OwnerUnacked == 1 && h.FirstOwnerUnackedID != "" {
+			parts = append(parts, fmt.Sprintf("owner_unacked=1(%s)", h.FirstOwnerUnackedID))
+		} else if h.FirstOwnerUnackedID != "" {
+			parts = append(parts, fmt.Sprintf("owner_unacked=%d(%s+)", h.OwnerUnacked, h.FirstOwnerUnackedID))
+		} else {
+			parts = append(parts, fmt.Sprintf("owner_unacked=%d", h.OwnerUnacked))
+		}
+	}
 	if h.AwaitingReply > 0 {
-		if h.AwaitingReply == 1 && h.FirstReplyID != "" {
+		sameSingle := h.OwnerUnacked == 1 && h.AwaitingReply == 1 && h.FirstReplyID != "" && h.FirstReplyID == h.FirstOwnerUnackedID
+		if sameSingle {
+			parts = append(parts, "awaiting_reply=1")
+		} else if h.AwaitingReply == 1 && h.FirstReplyID != "" {
 			parts = append(parts, fmt.Sprintf("awaiting_reply=1(%s)", h.FirstReplyID))
 		} else if h.FirstReplyID != "" {
 			parts = append(parts, fmt.Sprintf("awaiting_reply=%d(%s+)", h.AwaitingReply, h.FirstReplyID))
@@ -45,7 +59,7 @@ func (h CollabWorkerHUD) Format() string {
 	}
 	if h.BgJobs > 0 {
 		curLen := len("[ax.hud] ") + len(strings.Join(parts, " "))
-		if h.BgJobs == 1 && h.FirstBgJobID != "" && curLen+len(" bg_jobs=1()")+len(h.FirstBgJobID) <= 68 {
+		if h.BgJobs == 1 && h.FirstBgJobID != "" && curLen+len(" bg_jobs=1()")+len(h.FirstBgJobID) <= 72 {
 			parts = append(parts, fmt.Sprintf("bg_jobs=1(%s)", h.FirstBgJobID))
 		} else {
 			parts = append(parts, fmt.Sprintf("bg_jobs=%d", h.BgJobs))
@@ -56,10 +70,14 @@ func (h CollabWorkerHUD) Format() string {
 
 // ComputeWorkerHUD projects authoritative outstanding items for worker.ID:
 //   - Unread: queued, unexpired messages targeting this worker (excluding excludeMsgIDs).
+//   - OwnerUnacked: owner messages delivered to THIS worker that have NOT yet been
+//     explicitly acknowledged (collab/ack) or replied to (collab/reply). Implicit
+//     next-call AutoAckPriorDelivered never clears OwnerUnacked; explicit collab/ack
+//     confirms receipt and clears OwnerUnacked.
 //   - AwaitingReply: delivered/acknowledged, unexpired, unreplied messages explicitly
-//     requiring a response (kind IN ('question','task','review')) delivered to THIS
-//     exact worker.ID. 'note', 'reply', and general 'steer' notices NEVER create
-//     reply obligations, and ordinary ACK never clears AwaitingReply.
+//     requiring a business response (kind IN ('question','task','review')) delivered to
+//     THIS exact worker.ID. Explicit collab/ack confirms receipt (clearing OwnerUnacked)
+//     but NEVER clears AwaitingReply; only collab/reply clears AwaitingReply.
 //   - BgJobs: active non-persistent jobs or RPC/human mcp_jobs bound to THIS worker.ID
 //     (excluding excludeJobID already reported in the current response).
 func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs []string, excludeJobID string) CollabWorkerHUD {
@@ -106,7 +124,31 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		uRows.Close()
 	}
 
-	// 2. Delivered/acknowledged messages explicitly awaiting a reply from THIS exact worker
+	// 2. Owner messages delivered to THIS worker awaiting explicit receipt confirmation (collab/ack or collab/reply)
+	oRows, err := s.DB.Query(`SELECT id FROM collab_messages
+		WHERE delivered_worker = ?
+		AND from_kind = 'owner'
+		AND state = 'delivered'
+		AND ack_required = 1
+		AND replied_by_id = ''
+		AND expires_at > ?
+		ORDER BY created_at ASC, rowid ASC`,
+		worker.ID, now,
+	)
+	if err == nil {
+		for oRows.Next() {
+			var id string
+			if oRows.Scan(&id) == nil && !slices.Contains(excludeMsgIDs, id) {
+				if hud.OwnerUnacked == 0 {
+					hud.FirstOwnerUnackedID = id
+				}
+				hud.OwnerUnacked++
+			}
+		}
+		oRows.Close()
+	}
+
+	// 3. Delivered/acknowledged messages explicitly awaiting a business reply from THIS exact worker
 	rRows, err := s.DB.Query(`SELECT id FROM collab_messages
 		WHERE delivered_worker = ?
 		AND state IN ('delivered', 'acknowledged')
@@ -130,7 +172,7 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		rRows.Close()
 	}
 
-	// 3. Active background jobs/RPC tasks bound to THIS exact worker (excluding current response's job)
+	// 4. Active background jobs/RPC tasks bound to THIS exact worker (excluding current response's job)
 	excludeJobID = strings.TrimSpace(excludeJobID)
 	jRows, err := s.DB.Query(`SELECT id FROM (
 		SELECT j.id AS id, j.created AS created
