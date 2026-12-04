@@ -23,6 +23,12 @@ function dialUpgrade(uStr,path,proto,hdrs){
  });
 }
 function startError(msg){return Object.assign(Error(msg),{effect:"none"});}
+function execTimeout(a,pers){
+ if(pers||a.no_timeout)return 0;
+ const n=a.timeout_s??(a.background||a.keep_stdin?0:600);
+ if(!Number.isSafeInteger(n)||n<0||n>9223372036)throw startError("invalid timeout_s");
+ return n;
+}
 function launchArgs(a,pers){
  const argv=a.argv??(IS_WIN?(a.command?[SH,"-NoLogo","-NoProfile","-NonInteractive","-Command",a.command]:pers?[SH,"-NoLogo","-NoProfile","-NoExit","-Command","-"]:null):(a.command?[SH,"-lc",a.command]:pers?[SH]:null));
  if(!Array.isArray(argv)||!argv.length||argv.some(x=>typeof x!=="string"||x.includes("\0"))||!argv[0]||(a.command&&a.argv))throw startError("invalid command or argv");
@@ -37,8 +43,9 @@ function launchArgs(a,pers){
  }
  const env=a.env||{};
  if(typeof env!=="object"||Array.isArray(env)||Object.entries(env).some(([k,v])=>typeof v!=="string"||k.includes("\0")||v.includes("\0")))throw startError("invalid env");
- const fingerprint=crypto.createHash("sha256").update(JSON.stringify([pers,a.workspace||"remote",a.command||"",a.argv??null,argv,cwd,Object.entries(env).sort(),input.toString("base64"),!!a.keep_stdin,!!a.pty,a.timeout_s??(a.background||a.keep_stdin?0:null),a.cols??null,a.rows??null])).digest("hex");
- return {argv,cwd,input,env,fingerprint};
+ const timeout=execTimeout(a,pers);
+ const fingerprint=crypto.createHash("sha256").update(JSON.stringify([pers,a.workspace||"remote",a.command||"",a.argv??null,argv,cwd,Object.entries(env).sort(),input.toString("base64"),!!a.keep_stdin,!!a.pty,timeout,a.cols??null,a.rows??null])).digest("hex");
+ return {argv,cwd,input,env,fingerprint,timeout};
 }
 function startOnce(a,pers,actor){
  const raw=a.request_id??"";
@@ -78,19 +85,23 @@ function waitChange(j,ms){
   j.waiters.add(done);timer=setTimeout(done,Math.max(0,ms));
  });
 }
-function waitBudget(a,def){const n=Number(a.yield_ms??a.wait_ms??def);if(!Number.isFinite(n)||n<0)throw startError("invalid wait");return Math.min(n,20000);}
+function waitBudget(a,def){const n=Number(a.yield_ms??a.wait_ms??def);if(!Number.isFinite(n)||n<0)throw startError("invalid wait");return Math.min(n,15000);}
 function readCursor(a){const n=Number(a.cursor??0);if(!Number.isSafeInteger(n)||n<0)throw startError("invalid cursor");return n;}
 function startJob(a,pers,launch){
- const id=crypto.randomBytes(12).toString("hex"),{cwd,argv,input,env}=launch;
+ const id=crypto.randomBytes(12).toString("hex"),{cwd,argv,input,env,timeout}=launch;
  let p;
  try{p=cp.spawn(argv[0],argv.slice(1),{cwd,env:{...process.env,...env},detached:!IS_WIN,windowsHide:true});}catch(e){throw startError(e.message);}
  const j={id,persistent:pers,state:"running",buf:new OutputBuffer(),code:null,proc:p,waiters:new Set()};
  const notify=()=>{for(const w of [...j.waiters])w();};
+ let timer, timedOut=false;
+ const deadline=performance.now()+timeout*1000;
+ function arm(){timer=setTimeout(()=>{if(j.state!=="running"||p.exitCode!==null||p.signalCode!==null)return;const left=deadline-performance.now();if(left>0){arm();return;}timedOut=true;killJobProc(p,"SIGKILL");},Math.min(2147483647,Math.max(1,deadline-performance.now()))); }
+ if(timeout>0)arm();
  p.stdout.on("data",d=>{j.buf.append(d);notify();});
  p.stderr.on("data",d=>{j.buf.append(d);notify();});
- p.on("error",e=>{j.error=e.message;j.effect=p.pid?"unknown":"none";j.state="failed";notify();});
+ p.on("error",e=>{clearTimeout(timer);j.error=e.message;j.effect=p.pid?"unknown":"none";j.state="failed";notify();});
  p.stdin.on("error",()=>{});
- p.on("close",c=>{j.code=c;j.state=c===0&&!j.error?"succeeded":"failed";if(j.state==="failed"&&!j.effect)j.effect="unknown";notify();});
+ p.on("close",c=>{clearTimeout(timer);j.code=c??-1;j.state=timedOut?"timed_out":c===0&&!j.error?"succeeded":"failed";if(j.state!=="succeeded"&&!j.effect)j.effect="unknown";notify();});
  JOBS.set(id,j);
  if(input.length)p.stdin.write(input);
  if(!pers&&!a.keep_stdin)p.stdin.end();
@@ -108,10 +119,10 @@ async function handleTool(t,a,actor="owner",allowPTY=true){
  if(!allowPTY&&(a.pty||(t==="session"&&(a.action||"open")==="open"&&(a.pty??true))))throw startError("PTY denied");
  if(!["exec","session","io","jobs"].includes(t))throw startError("unknown tool");
  if(t==="exec"){
-  const ms=waitBudget(a,15000),j=startOnce(a,false,actor),end=performance.now()+ms;
+  const ms=a.background?0:waitBudget(a,15000),j=startOnce(a,false,actor),end=performance.now()+ms;
   while(j.state==="running"&&performance.now()<end)await waitChange(j,end-performance.now());
   const raw=j.buf.subarray(0,524288),out=raw.toString("utf8"),tail=" next_cursor="+raw.length+" more="+(j.buf.length>raw.length)+"\n"+out;
-  return j.state==="running"?{text:"state=running job="+j.id+tail}:{text:"exit="+j.code+" job="+j.id+tail,is_error:j.state!=="succeeded",...(j.state==="failed"?{effect:j.effect||"unknown"}:{})};
+  return j.state==="running"?{text:"state=running job="+j.id+tail}:{text:"exit="+j.code+" state="+j.state+" job="+j.id+tail,is_error:j.state!=="succeeded",...(j.state!=="succeeded"?{effect:j.effect||"unknown"}:{})};
  }
  if(t==="session"){
   const act=a.action||"open";

@@ -460,6 +460,13 @@ func (r *Runner) Start(sp JobSpec) (*ManagedJob, error) {
 }
 
 func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
+	if sp.TimeoutS < 0 || int64(sp.TimeoutS) > 9223372036 {
+		return nil, false, errors.New("超时秒数超出有效范围")
+	}
+	if sp.Persistent {
+		sp.TimeoutS = 0
+	}
+
 	if sp.Command != "" && len(sp.Argv) > 0 {
 		return nil, false, errors.New("command 与 argv 不能同时指定")
 	}
@@ -728,14 +735,6 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		}()
 	}
 
-	if sp.TimeoutS > 0 {
-		time.AfterFunc(time.Duration(sp.TimeoutS)*time.Second, func() {
-			if job.Active() {
-				_ = r.Cancel(job.Actor, job.ID)
-			}
-		})
-	}
-
 	r.mu.Lock()
 	r.inflight--
 	r.jobs[id] = job
@@ -744,6 +743,20 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		close(reservation.ready)
 	}
 	r.mu.Unlock()
+	if sp.TimeoutS > 0 {
+		timer := time.AfterFunc(time.Duration(sp.TimeoutS)*time.Second, func() { _ = r.cancelAs(job.Actor, job.ID, "timed_out") })
+		go func() {
+			for {
+				done, ch, unreg := job.buf.subscribeDone()
+				if done {
+					timer.Stop()
+					return
+				}
+				<-ch
+				unreg()
+			}
+		}()
+	}
 	return job, false, nil
 }
 
@@ -912,6 +925,10 @@ func (r *Runner) Signal(actor, id, sig string) error {
 
 // Cancel terminates the job ONLY if it is actively running, preventing OS PID-reuse kills.
 func (r *Runner) Cancel(actor, id string) error {
+	return r.cancelAs(actor, id, "cancelled")
+}
+
+func (r *Runner) cancelAs(actor, id, state string) error {
 	j, err := r.getAuthorized(actor, id)
 	if err != nil {
 		return err
@@ -921,7 +938,7 @@ func (r *Runner) Cancel(actor, id string) error {
 		j.mu.Unlock()
 		return nil
 	}
-	j.State = "cancelled"
+	j.State = state
 	j.CancelRequested = true
 	j.Updated = time.Now().UnixMilli()
 	lp := j.pty

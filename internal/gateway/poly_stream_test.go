@@ -82,3 +82,33 @@ func TestPolyLargeOutputCursorAndZeroYield(t *testing.T) {
 		})
 	}
 }
+
+func TestPolyExecTimeoutContract(t *testing.T) {
+	for _, kind := range []string{"python_cmd", "node_cmd"} {
+		t.Run(kind, func(t *testing.T) {
+			s, node, cleanup := startMutualPolyAgent(t, kind)
+			defer cleanup()
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			call := func(args map[string]any) (ToolReply, error) {
+				args["node"] = node
+				b, _ := json.Marshal(args)
+				return Local(s, engine.Admin)(ctx, "exec", b)
+			}
+			start := time.Now()
+			r, e := call(map[string]any{"command": "sleep 4; printf unexpected", "timeout_s": 1, "yield_ms": 4000})
+			if e != nil || !r.IsError || !strings.Contains(r.Text, "state=timed_out") || strings.Contains(r.Text, "unexpected") || time.Since(start) > 3500*time.Millisecond {
+				t.Fatal("timeout", r.Text, e)
+			}
+			r, e = call(map[string]any{"command": "sleep 1.2; printf allowed", "timeout_s": 1, "no_timeout": true, "yield_ms": 3000})
+			if e != nil || r.IsError || !strings.Contains(r.Text, "allowed") {
+				t.Fatal("no_timeout", r.Text, e)
+			}
+			start = time.Now()
+			r, e = call(map[string]any{"command": "sleep 1", "background": true})
+			if e != nil || r.IsError || !strings.Contains(r.Text, "state=running") || time.Since(start) > 750*time.Millisecond {
+				t.Fatal("background", r.Text, e)
+			}
+		})
+	}
+}

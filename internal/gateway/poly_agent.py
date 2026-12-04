@@ -71,16 +71,25 @@ class Job:
  def __init__(self,jid,persistent=False,use_pty=False,cwd=None):
   self.id,self.persistent,self.pty,self.state=jid,persistent,use_pty,"running"
   self.buf,self.cond,self.exit_code,self.proc,self.master=bytearray(),threading.Condition(),None,None,None
-  self.cwd=cwd or HOME
+  self.cwd=cwd or HOME; self.timed_out=False; self.timer=None
  def append(self,data):
   with self.cond: self.buf.extend(data); self.cond.notify_all()
  def finish(self,code):
-  with self.cond: self.exit_code=code; self.state="succeeded" if code==0 else "failed"; self.cond.notify_all()
+  with self.cond:
+   if self.timer: self.timer.cancel()
+   self.exit_code=code; self.state="timed_out" if self.timed_out else ("succeeded" if code==0 else "failed"); self.cond.notify_all()
 
 def set_winsz(fd,rows,cols):
  if rows and cols and HAS_PTY:
   try: fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,0,0))
   except Exception: pass
+
+def exec_timeout(args,persistent):
+ if persistent or args.get("no_timeout"): return 0
+ n=args.get("timeout_s")
+ if n is None: n=0 if args.get("background") or args.get("keep_stdin") else 600
+ if isinstance(n,bool) or not isinstance(n,int) or not 0<=n<=9223372036: raise StartError("invalid timeout_s","none")
+ return n
 
 def launch_args(args,persistent):
  cwd=args.get("cwd") or HOME
@@ -98,12 +107,13 @@ def launch_args(args,persistent):
  if inp and args.get("stdin_base64"): raise StartError("choose stdin or stdin_base64","none")
  if args.get("stdin_base64"): inp=base64.b64decode(args["stdin_base64"],validate=True)
  else: inp=inp.encode()
- fp=hashlib.sha256(json.dumps([persistent,use_pty,args.get("workspace") or "remote",cmd,args.get("argv"),cwd,argv,env,base64.b64encode(inp).decode(),bool(args.get("keep_stdin")),args.get("timeout_s",0 if args.get("background") or args.get("keep_stdin") else None),args.get("cols"),args.get("rows")],sort_keys=True,separators=(",",":")).encode()).hexdigest()
- return cwd,use_pty,env,argv,inp,fp
+ timeout=exec_timeout(args,persistent)
+ fp=hashlib.sha256(json.dumps([persistent,use_pty,args.get("workspace") or "remote",cmd,args.get("argv"),cwd,argv,env,base64.b64encode(inp).decode(),bool(args.get("keep_stdin")),timeout,args.get("cols"),args.get("rows")],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+ return cwd,use_pty,env,argv,inp,timeout,fp
 
 def start_job(args,persistent,launch,actor):
  jid=os.urandom(12).hex()
- cwd,use_pty,env,argv,inp,_=launch
+ cwd,use_pty,env,argv,inp,timeout,_=launch
  j=Job(jid,persistent,use_pty,cwd);j.actor=actor
  env={**os.environ,**env}
  if use_pty:
@@ -141,6 +151,19 @@ def start_job(args,persistent,launch,actor):
    except (BrokenPipeError,OSError,ValueError): pass
   if inp or (not args.get("keep_stdin") and not persistent): threading.Thread(target=feed,daemon=True).start()
 
+ if timeout>0:
+  deadline=time.monotonic()+timeout
+  def expire():
+   with j.cond:
+    if j.state!="running" or p.poll() is not None: return
+    left=deadline-time.monotonic()
+    if left>0:
+     j.timer=threading.Timer(min(left,86400),expire); j.timer.daemon=True; j.timer.start(); return
+    j.timed_out=True
+   kill_job_proc(p,"SIGKILL")
+  with j.cond:
+   if j.state=="running":
+    j.timer=threading.Timer(min(timeout,86400),expire); j.timer.daemon=True; j.timer.start()
  return j
 
 class StartError(Exception):
@@ -178,7 +201,7 @@ def wait_budget(args,default):
  try: value=int(value)
  except (ValueError,TypeError,OverflowError): raise StartError("invalid wait","none")
  if value<0: raise StartError("invalid wait","none")
- return min(value,20000)
+ return min(value,15000)
 
 def read_cursor(args):
  try: value=int(args.get("cursor") or 0)
@@ -205,7 +228,7 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
  if not allow_pty and (args.get("pty") or (tool=="session" and (args.get("action") or "open")=="open" and args.get("pty",True))): raise StartError("PTY denied","none")
  if tool not in ("exec","session","io","jobs"): raise StartError("unknown tool","none")
  if tool=="exec":
-  wms=wait_budget(args,15000)
+  wms=0 if args.get("background") else wait_budget(args,15000)
   j=start_once(args,False,actor)
   end=time.monotonic()+(wms/1000.0)
   with j.cond:
@@ -213,7 +236,7 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
    raw=bytes(j.buf[:524288]); state,code,more=j.state,j.exit_code,len(j.buf)>len(raw)
   if state=="running":
    return {"text":f"state=running job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace")}
-  return {"text":f"exit={code} job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace"),"is_error":code!=0,**({"effect":"unknown"} if code!=0 else {})}
+  return {"text":f"exit={code} state={state} job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace"),"is_error":state!="succeeded",**({"effect":"unknown"} if state!="succeeded" else {})}
  if tool=="session":
   act=args.get("action") or "open"
   if act=="open":

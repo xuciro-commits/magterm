@@ -16,6 +16,7 @@ import (
 
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
+	"magterm/internal/ptycore"
 )
 
 type ToolReply struct {
@@ -639,17 +640,13 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				Cols:        v.Cols,
 				Rows:        v.Rows,
 			}
-			if v.NoTimeout {
-				spec.NoTimeout = true
-			} else if v.TimeoutS != nil {
-				if *v.TimeoutS == 0 {
-					spec.NoTimeout = true
-				} else {
-					spec.TimeoutS = *v.TimeoutS
-				}
-			} else if v.Background || v.KeepStdin {
-				spec.NoTimeout = true
+			timeoutS, err := ptycore.ResolveExecTimeout(v.TimeoutS, v.NoTimeout, v.Background, v.KeepStdin)
+			if err != nil {
+				return ToolReply{}, err
 			}
+			spec.TimeoutS = timeoutS
+			spec.NoTimeout = timeoutS == 0
+
 			t0 := time.Now()
 			j, reused, err := s.StartWithIdempotency(p, spec)
 			if err != nil {

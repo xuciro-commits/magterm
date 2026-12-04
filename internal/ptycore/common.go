@@ -1,6 +1,7 @@
 package ptycore
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -110,4 +111,22 @@ func MergeEnv(base []string, extra map[string]string) []string {
 		}
 	}
 	return out
+}
+
+// ResolveExecTimeout is the public exec timeout contract shared by native
+// gateway and endpoint. A resolved zero means explicitly unlimited.
+func ResolveExecTimeout(timeout *int, noTimeout, background, keepStdin bool) (int, error) {
+	if noTimeout {
+		return 0, nil
+	}
+	if timeout != nil {
+		if *timeout < 0 || int64(*timeout) > 9223372036 {
+			return 0, errors.New("超时秒数超出有效范围")
+		}
+		return *timeout, nil
+	}
+	if background || keepStdin {
+		return 0, nil
+	}
+	return 600, nil
 }

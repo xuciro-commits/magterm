@@ -455,6 +455,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			KeepStdin   bool              `json:"keep_stdin"`
 			PTY         bool              `json:"pty"`
 			Background  bool              `json:"background"`
+			NoTimeout   bool              `json:"no_timeout"`
 			TimeoutS    *int              `json:"timeout_s"`
 			WaitMs      *int              `json:"wait_ms"`
 			YieldMs     *int              `json:"yield_ms"`
@@ -482,9 +483,10 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				return
 			}
 		}
-		timeoutS := 0
-		if in.TimeoutS != nil && *in.TimeoutS > 0 {
-			timeoutS = *in.TimeoutS
+		timeoutS, err := ptycore.ResolveExecTimeout(in.TimeoutS, in.NoTimeout, in.Background, in.KeepStdin)
+		if err != nil {
+			writeEndpointErr(w, err, "none")
+			return
 		}
 		j, err := runner.Start(JobSpec{
 			Workspace: in.Workspace,
@@ -518,7 +520,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 		v := j.View()
 		hdr := fmt.Sprintf("state=%s job=%s next_cursor=%d more=%t", v.State, j.ID, next, more)
 		if v.State != "running" && v.ExitCode != nil {
-			hdr = fmt.Sprintf("exit=%d job=%s next_cursor=%d more=%t", *v.ExitCode, j.ID, next, more)
+			hdr = fmt.Sprintf("exit=%d state=%s job=%s next_cursor=%d more=%t", *v.ExitCode, v.State, j.ID, next, more)
 		}
 		txt := hdr
 		if len(data) > 0 {
