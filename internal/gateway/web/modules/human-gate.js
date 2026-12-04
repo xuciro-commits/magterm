@@ -283,5 +283,5 @@ export function createHumanGate({api, toast, showError, friendlyNodeName, clearE
     renderHumanAsks();
   }
 
-  return { reset, setAsks, setGate, refreshAsks: refreshHumanAsks, refreshGate: refreshHumanGate, updateActivityBadge, toggleNodeSudo, sudoBusy: name => sudoRequests.has(name) };
+  return { reset, setAsks, setGate, refreshAsks: refreshHumanAsks, refreshGate: refreshHumanGate, updateActivityBadge, toggleNodeSudo, sudoBusy: name => sudoRequests.has(name), sudoList: () => [...sudoRequests] };
 }

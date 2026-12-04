@@ -783,7 +783,7 @@ function renderRoutedDetail(v, box) {
 
 function renderNodesMatrix(force=true) {
   if(!force&&(currentPanel!=="workspaces"||currentView==="directories"))return;
-  const projection=[deviceProjection(fleetNodes),deviceProjection(routedDevices),relayGroups,topologyErrors,configuredRelay,embeddedRelay,deviceSelection,activeNode,nodeTelemetry,[...nodeTelemetryLoading],[...sudoRequests],me?.admin];
+  const projection=[deviceProjection(fleetNodes),deviceProjection(routedDevices),relayGroups,topologyErrors,configuredRelay,embeddedRelay,deviceSelection,activeNode,nodeTelemetry,[...nodeTelemetryLoading],[...humanGate.sudoList()],me?.admin];
   const changed=paints.changed("nodes",projection);
   if(!force&&!changed)return;
   const listEl = $("node-cards"), gwEl = $("gateway-cards"), routedEl = $("routed-device-detail");
