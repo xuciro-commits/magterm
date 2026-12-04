@@ -69,7 +69,7 @@ func fail(w http.ResponseWriter, err error) {
 		status = 403
 	case errors.Is(err, engine.ErrNotFound):
 		status = 404
-	case errors.Is(err, engine.ErrCapacity):
+	case errors.Is(err, engine.ErrCapacity), errors.Is(err, engine.ErrAXRateLimited):
 		status = 429
 	}
 	v := map[string]string{"error": err.Error()}

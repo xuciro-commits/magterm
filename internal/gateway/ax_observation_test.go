@@ -3,6 +3,8 @@ package gateway
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -96,5 +98,82 @@ func TestAXGatewayStructuredMailAndJobsHUD(t *testing.T) {
 	r = reliabilityCall(t, d, ctx, "jobs", map[string]any{"state": "active", "limit": 5})
 	if !strings.Contains(r.Text, "bg_jobs=") || strings.Contains(r.Text, "job_yielded=") {
 		t.Fatal(r.Text)
+	}
+}
+
+func TestAXGatewayFeedbackScopeIdempotencyAndAdmin(t *testing.T) {
+	s, ws := openCollabTestEnv(t)
+	tok, e := s.NewClientWithGrants(engine.Admin, "chatgpt", "main", engine.DefaultClientGrants())
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := s.Auth(tok, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	d := Local(s, p)
+	a := v2Context("ax-a")
+	b := v2Context("ax-b")
+	reliabilityCall(t, d, a, "exec", map[string]any{"command": "true", "cwd": ws, "task": "a"})
+	reliabilityCall(t, d, b, "exec", map[string]any{"command": "echo OTHER_SCOPE_PRIVATE_MARKER", "cwd": ws, "task": "b"})
+	reliabilityCall(t, d, a, "nodes", map[string]any{"action": "search", "query": "wake", "kind": "help"})
+	_, e = d(a, "nodes", json.RawMessage(`{"action":"inspect","id":"missing"}`))
+	if !errors.Is(e, engine.ErrNotFound) {
+		t.Fatal(e)
+	}
+	args := map[string]any{"capability": "feedback", "operation": "submit", "request_id": "ax-feedback-1", "arguments": map[string]any{"body": "目录恢复路径需更直观"}}
+	r := reliabilityCall(t, d, a, "exec", args)
+	r2 := reliabilityCall(t, d, a, "exec", args)
+	if r.Structured["id"] != r2.Structured["id"] || r2.Structured["reused"] != true {
+		t.Fatalf("idempotence: %v %v", r.Structured, r2.Structured)
+	}
+	list, e := s.ListAXObservations(engine.Admin, engine.AXQueryFilter{})
+	if e != nil || len(list.Items) != 1 {
+		t.Fatalf("list: %v %+v", e, list)
+	}
+	obs := list.Items[0]
+	if obs.GatewayContext.WorkerID == "" {
+		t.Fatal("missing scope")
+	}
+	var found bool
+	for _, tr := range obs.SanitizedTraces.Calls {
+		if tr.Tool == "nodes" && tr.Operation == "inspect" && tr.ErrClass == "not_found" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing error evidence: %+v", obs.SanitizedTraces)
+	}
+	raw, _ := json.Marshal(obs)
+	if strings.Contains(string(raw), "OTHER_SCOPE_PRIVATE_MARKER") {
+		t.Fatal("payload leak")
+	}
+	admin, e := s.AdminToken()
+	if e != nil {
+		t.Fatal(e)
+	}
+	h := Server{Store: s, AdminToken: admin}.Handler()
+	call := func(method, path, key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:18780"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	path := "/api/v1/ax/observations"
+	for _, x := range []struct{ method, path, body string }{{"GET", path, ""}, {"GET", path + "/export", ""}, {"PATCH", path + "/" + obs.ID, `{"status":"accepted"}`}} {
+		w := call(x.method, x.path, tok, x.body)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("non-admin %s: %d", x.path, w.Code)
+		}
+	}
+	if w := call("GET", path, admin, ""); w.Code != 200 || !strings.Contains(w.Body.String(), obs.ID) {
+		t.Fatalf("admin list %d %s", w.Code, w.Body.String())
+	}
+	if w := call("PATCH", path+"/"+obs.ID, admin, `{"status":"accepted"}`); w.Code != 200 {
+		t.Fatalf("triage %d %s", w.Code, w.Body.String())
+	}
+	if w := call("GET", path+"/export", admin, ""); w.Code != 200 || !strings.Contains(w.Body.String(), obs.ID) {
+		t.Fatalf("export %d %s", w.Code, w.Body.String())
 	}
 }

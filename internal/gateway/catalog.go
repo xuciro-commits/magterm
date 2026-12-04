@@ -101,6 +101,9 @@ func validateCatalogExec(v ExecArgs) error {
 }
 
 var catalogHelp = []struct{ key, title, terms, example string }{
+	{"feedback.submit", "Report actual friction / 反馈体验摩擦", "feedback friction observation 反馈 摩擦 体验", `exec(capability="feedback",operation="submit",arguments={"body":"实际遇到的问题"}) — optional; omit secrets and private business data; no task creation.`},
+	{"collab.self", "Recover own context / 查询自身状态", "self context identity recover recovery 自身 恢复 状态", `nodes(action="inspect",id="self") or exec(capability="collab",operation="self") — read-only, no mail consumption.`},
+
 	{"collab.done", "Finish a task / 交班", "done finish handoff 完工 交班", `exec(capability="collab",operation="done",arguments={"summary":"..."})`},
 	{"collab.withdraw", "Withdraw a queued message / 撤回消息", "withdraw recall 撤回 消息", `exec(capability="collab",operation="withdraw",arguments={"message_id":"MESSAGE_ID"})`},
 	{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(id="JOB_ID",cursor=NEXT_CURSOR)`},

@@ -252,6 +252,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if handled, rep, err := axSelfDispatch(ctx, s, p, name, raw); handled {
 			return rep, err
 		}
+		if handled, rep, err := axFeedbackDispatch(ctx, s, p, name, raw); handled {
+			return rep, err
+		}
 		// Reject mixed catalog operations before registration, ACK or reply side effects.
 		if name == "exec" {
 			var v ExecArgs
@@ -306,8 +309,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 		traceRaw := raw
 		var traceID uint64
+		callerCtxForTrace := ctx
 		switch name {
-		case "exec", "session", "io":
+		case "exec", "session", "io", "jobs", "nodes":
 			traceID = s.Routes.Begin(p.Name, node, name)
 		}
 		var collabWorker engine.CollabWorker
@@ -340,6 +344,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 						s.Routes.Outcome(traceID, state, exit)
 					}
 				}
+				// Collab resolves its own identity. Bind from the authenticated
+				// context, never a requested worker or returned job identifier.
+				bindAXTrace(callerCtxForTrace, s, p, traceID, name, traceRaw)
+				s.Routes.SetAXErrClass(traceID, axErrorClass(retErr, reply, name))
 				s.Routes.End(traceID, retErr != nil || reply.IsError)
 			}()
 		}
