@@ -64,7 +64,7 @@ func TestHTTPBoundary(t *testing.T) {
 		}
 	}
 
-	for _, asset := range []string{"/", "/style.css", "/app.js", "/modules/api.js", "/modules/events.js", "/modules/device-metrics.js", "/modules/projection.js", "/modules/dom.js", "/modules/agents.js", "/modules/library.js", "/favicon.svg"} {
+	for _, asset := range []string{"/", "/style.css", "/app.js", "/modules/api.js", "/modules/collab-state.js", "/modules/events.js", "/modules/device-metrics.js", "/modules/projection.js", "/modules/dom.js", "/modules/agents.js", "/modules/library.js", "/favicon.svg"} {
 		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18780"+asset, nil)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)

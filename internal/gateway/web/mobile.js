@@ -1,3 +1,4 @@
+import {collabStateInfo,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
@@ -470,22 +471,10 @@ $("push-test-btn").onclick = async () => {
   } catch (e) { toast(e.message); }
 };
 
-function workerStateText(w) {
-  if(w.wake_pending)return "○ "+(({verifying:"正在核验",dispatching:"正在发起续接",wake_dispatched:"等待确认",uncertain:"续接结果不确定",manual_notified:"待人工激活"})[w.wake_state]||"待激活");
-  if(w.reception_state==="inflight_opportunity"&&!w.executing)return "● 工具调用中";
-  if(w.reception_state==="dormant_queued"&&!w.executing&&(w.queued_count||w.pending_ack_count))return "○ 待激活";
-  if (w.state === "running") return w.active_waiter ? "● 执行中 · 监听中" : "● 执行中";
-  if (w.state === "listening") return "● 监听中";
-  if (w.state === "active") return "● 近期活跃";
-  if (w.state === "offline") return w.connection_state === "unknown" ? "◌ 连接未知" : "◌ 离线";
-  return "○ 无网关活动";
-}
-
 function renderCollab(workers, messages) {
   const badge = $("collab-badge"), wBox = $("collab-workers"), sel = $("collab-target"), recBox = $("collab-recent");
   if (!badge || !wBox || !sel) return;
-  const onlineCnt = workers.filter(w => w.active_waiter || w.inflight>0).length;
-  badge.textContent = workers.length ? (workers.length + " 会话 · " + onlineCnt + " 可接收") : "待命";
+  badge.textContent = workers.length ? collabSummary(workers) : "待命";
 
   const prevTarget = sel.value || "*";
   if (document.activeElement !== sel) {
@@ -517,14 +506,15 @@ function renderCollab(workers, messages) {
     left.textContent = w.display_title || w.id;
     const right = document.createElement("span");
     right.style.fontSize = "12px";
-    right.style.color = (w.state === "running" || w.state === "listening" || w.state === "active") ? "var(--green)" : "var(--muted)";
-    right.textContent = workerStateText(w) + (w.queued_count ? (" · 待收 " + w.queued_count) : "") + (w.pending_ack_count ? (" · 待确认 " + w.pending_ack_count) : "");
+    const stInfo = collabStateInfo(w);
+    right.style.color = stInfo.dot === "online" ? "var(--green)" : "var(--muted)";
+    right.textContent = [stInfo.text, ...collabMailText(w)].join(" · ");
     top.append(left, right);
     const sub = document.createElement("div");
     sub.className = "worker-pill-sub";
     const idLabel = w.identity_kind === "native" ? "原生会话" : (w.handle_confirmed ? "会话票据" : "连接级");
     const parts = [w.node === "local" ? "家里电脑" : w.node, idLabel];
-    if(w.reception_state==="dormant_queued") parts.push("暂无即时接收通道");
+    parts.push(w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知");
     if(w.host_kind) parts.push(w.host_kind+(w.locator_verified?" 已确认":" 待确认"));
     if (w.cwd) parts.push(w.cwd.split("/").slice(-2).join("/"));
     if (w.last_command) parts.push(w.last_command);
@@ -576,7 +566,7 @@ if ($("collab-form")) {
       const r = await mapi("/collab/send", "POST", { to, kind: "steer", body });
       inp.value = "";
       const d = r.delivery_state;
-      toast(d === "woke_waiter" ? "已通知等待通道，等待确认" : (d === "inflight_opportunity" ? "已入队，有在途接收机会" : "已入队，暂无即时接收通道"));
+      toast(collabSendNotice(d));
       await refreshStatus();
     } catch (err) {
       toast(err.message);

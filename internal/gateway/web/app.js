@@ -1,3 +1,4 @@
+import {collabStateInfo,collabMailText,collabSummary,collabSendNotice} from "./modules/collab-state.js";
 import {localGuides,isLocal,agentPresets} from "./modules/agents.js";
 import {skillDisplayInfo} from "./modules/library.js";
 import {createAPI} from "./modules/api.js";
@@ -4497,18 +4498,6 @@ if ($("collab-reply-chip")) {
   $("collab-reply-chip").onclick = () => setCollabReplyTo("", "");
 }
 
-function collabStateInfo(w) {
-  if (w.wake_pending) return { dot:"remote",tagCls:"",text:({verifying:"正在核验",dispatching:"正在发起续接",wake_dispatched:"等待确认",uncertain:"续接结果不确定",manual_notified:"待人工激活"})[w.wake_state]||"待激活" };
-  if (w.reception_state === "inflight_opportunity" && !w.executing) return {dot:"online",tagCls:"active",text:"工具调用中"};
-  if (w.reception_state === "dormant_queued" && !w.executing && (w.queued_count || w.pending_ack_count)) return {dot:"remote",tagCls:"",text:"待激活"};
-
-  if (w.state === "running") return { dot: "online", tagCls: "running", text: w.active_waiter ? "执行中 · 监听中" : "执行中" };
-  if (w.state === "listening") return { dot: "online", tagCls: "active", text: "监听中" };
-  if (w.state === "active") return { dot: "online", tagCls: "active", text: "近期活跃" };
-  if (w.state === "offline") return { dot: "offline", tagCls: "", text: w.connection_state === "unknown" ? "连接未知" : "离线" };
-  return { dot: "remote", tagCls: "", text: "无网关活动" };
-}
-
 function collabIdentityTag(w) {
   if (w.identity_kind === "native") return "原生会话";
   if (w.handle_confirmed || w.identity_kind === "handle") return "会话票据";
@@ -4562,11 +4551,10 @@ function renderCollabBoard() {
     return;
   }
   card.hidden = false;
-  const onlineCount = workers.filter(w => w.active_waiter || w.inflight > 0).length;
   const prunableCount = workers.filter(w => !w.wake_pending && !w.queued_count && !w.pending_ack_count && !w.inflight && (w.state === "offline" || w.state === "idle")).length;
   if (sum) {
     if (workers.length) {
-      sum.textContent = workers.length + " 个会话 · " + onlineCount + " 个可接收通道";
+      sum.textContent = collabSummary(workers);
     } else {
       sum.textContent = "暂未检测到会话工牌 · 可提前留口信";
     }
@@ -4609,7 +4597,7 @@ function renderCollabBoard() {
     titleWrap.append(node("span", undefined, "node-dot " + stInfo.dot), node("span", w.display_title || w.id));
 
     const acts = node("div", undefined, "collab-w-acts");
-    acts.append(node("span", stInfo.text + (w.queued_count ? (" · 待收 " + w.queued_count) : "") + (w.pending_ack_count ? (" · 待确认 " + w.pending_ack_count) : ""), "tag " + stInfo.tagCls));
+    acts.append(node("span", [stInfo.text, ...collabMailText(w)].join(" · "), "tag " + stInfo.tagCls));
     const aliasBtn = node("button", "备注", "quiet");
     aliasBtn.type = "button";
     aliasBtn.title = "给这个独立聊天会话起个好认的备注（如前端/后端/平台）";
@@ -4660,7 +4648,6 @@ function renderCollabBoard() {
 
     const metaParts = [friendlyNodeName(w.node || "local"), collabIdentityTag(w), w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知"];
     if (w.host_kind) metaParts.push(w.host_kind + (w.locator_verified ? " 已确认" : " 待确认"));
-    if (w.reception_state==="dormant_queued") metaParts.push("暂无即时接收通道");
     if (w.last_seen_at) metaParts.push("最后调用 " + new Date(w.last_seen_at).toLocaleTimeString());
     if (w.cwd) metaParts.push(w.cwd);
     if (w.last_command) metaParts.push("$ " + w.last_command);
@@ -4758,7 +4745,7 @@ if ($("collab-send-form")) {
       inp.value = "";
       setCollabReplyTo("", "");
       const d = r.delivery_state;
-      toast(d === "woke_waiter" ? "已通知等待通道，等待确认" : (d === "inflight_opportunity" ? "消息已入队，有在途接收机会" : "消息已入队，暂无即时接收通道"));
+      toast(collabSendNotice(d));
       await refreshCollabBoard();
     } catch (err) { showError(err); } finally { btn.disabled = false; }
   };

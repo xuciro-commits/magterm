@@ -67,3 +67,29 @@ test("event decoder preserves chunk boundaries and releases reader; rejects over
   await assert.rejects(async()=>{for await(const _ of eventFrames(large,undefined,10)){}},/oversized/);
   assert.equal(large.locked,false);
 });
+
+
+import {collabStateInfo,collabMailText,collabSummary,collabSendNotice} from "../internal/gateway/web/modules/collab-state.js";
+
+test("collab badge keeps idle, unread, acknowledgement and actual wake separate",()=>{
+  const base={state:"idle",connection_state:"online",reception_state:"dormant_queued",inflight:0,active_waiter:false};
+  assert.equal(collabStateInfo(base).text,"空闲");
+  assert.deepEqual(collabMailText(base),[]);
+  assert.equal(collabStateInfo({...base,queued_count:1}).text,"空闲");
+  assert.deepEqual(collabMailText({...base,queued_count:1,pending_ack_count:2}),["待收 1","待确认 2"]);
+  assert.deepEqual(collabMailText({...base,queued_count:1,wake_pending:true,wake_state:"manual_notified"}),["待收 1","待人工唤醒"]);
+  assert.deepEqual(collabMailText({...base,wake_pending:true,wake_state:"uncertain"}),["唤醒结果不确定"]);
+  assert.equal(collabStateInfo({...base,state:"active"}).text,"近期活跃");
+  assert.equal(collabStateInfo({...base,active_waiter:true}).text,"监听中");
+  assert.equal(collabStateInfo({...base,executing:true,active_waiter:true}).text,"执行中 · 监听中");
+  assert.equal(collabStateInfo({...base,reception_state:"inflight_opportunity"}).text,"工具调用中");
+  assert.equal(collabStateInfo({...base,connection_state:"offline",state:"active"}).text,"离线");
+  assert.equal(collabStateInfo({...base,connection_state:"unknown",state:"offline"}).text,"连接未知");
+  assert.equal(collabSummary([base,{...base,queued_count:1},{...base,active_waiter:true}]),"3 个会话 · 1 个可即时收信 · 1 个有待处理消息");
+  assert.equal(collabSendNotice("dormant_queued"),"消息已存入信箱，等待会话领取");
+  for (const file of ["app.js","mobile.js"]){
+    const js=readFileSync(new URL(file,web),"utf8");
+    assert.match(js,/from "\.\/modules\/collab-state\.js"/);
+    assert.doesNotMatch(js,/暂无即时接收通道|text:"待激活"|○ 待激活/);
+  }
+});
