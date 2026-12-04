@@ -252,7 +252,7 @@ function logout() {
   capabilitiesCtl.reset();
   collab.reset();
   for(const id of ["job-list","workspace-cards","agents-wired","agents-unwired","device-tree","node-cards","gateway-cards","routed-device-detail","output","rpc-result"])$(id)?.replaceChildren();
-  humanGate.reset();$("term-stdin-input").value="";
+  humanGate.reset();$("term-stdin-input").value="";document.documentElement.classList.remove("is-admin");
 
   connectionsCtl.closeEditClient();
   connectionsCtl.closeRotate();
@@ -319,6 +319,7 @@ async function loginWith(value, restoring = false) {
     const scopedPort = me.scoped_mcp_port || 18781;
     if ($("scoped-mcp-url")) $("scoped-mcp-url").textContent = "127.0.0.1:" + scopedPort + "/mcp";
     for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.admin;
+    document.documentElement.classList.toggle("is-admin", !!me.admin);
     syncActiveNodeChrome();
     panel(me.admin ? "clients" : "jobs");
     if (me.admin) {

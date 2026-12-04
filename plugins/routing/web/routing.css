@@ -95,3 +95,9 @@ details[open]>.rt-accordion-head::before{transform:rotate(90deg)}
 .rt-invocation .rt-accordion-head>span:first-of-type{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:650px){.rt-accordion-head{flex-wrap:wrap}.rt-group-title,.rt-command-title{min-width:50%}.rt-command-status{flex:none}.rt-meta{font-size:10px}}
 #jobs + #routing { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.rt-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+.rt-search{flex:1 1 220px;min-width:0}
+.rt-pin{flex:none;padding:2px 8px;font-size:11px}
+.rt-pin.pinned{color:var(--interaction-accent,#5291f1)}
+.rt-actions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.rt-actions:empty{display:none}
