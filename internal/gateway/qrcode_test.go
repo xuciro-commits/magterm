@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/png"
@@ -81,13 +82,19 @@ for r in (req.results ?? []) {
 }`
 			swiftFile := filepath.Join(t.TempDir(), "decode.swift")
 			_ = os.WriteFile(swiftFile, []byte(swiftSrc), 0600)
-			out, err := exec.Command("swift", swiftFile, pngPath).CombinedOutput()
+			// Vision may emit hardware fallback diagnostics on stderr inside a VM.
+			// Only stdout carries decoded payloads; keep exact equality and
+			// retain stderr for diagnosing decoder failures.
+			cmd := exec.Command("swift", swiftFile, pngPath)
+			var diagnostics bytes.Buffer
+			cmd.Stderr = &diagnostics
+			out, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("swift Vision QR decode failed: %v %s", err, string(out))
+				t.Fatalf("swift Vision QR decode failed: %v stdout=%q stderr=%q", err, out, diagnostics.String())
 			}
 			got := strings.TrimSpace(string(out))
 			if got != want {
-				t.Fatalf("Vision QR decoded %q, want %q", got, want)
+				t.Fatalf("Vision QR decoded %q, want %q; stderr=%q", got, want, diagnostics.String())
 			}
 		}
 	}
