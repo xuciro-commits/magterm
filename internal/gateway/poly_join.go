@@ -42,13 +42,9 @@ func buildWindowsInstallAndJoinPS1WithRole(relayURL, encodedBundle, role string)
 	ghURI := `https://github.com/xuciro-commits/magterm/releases/latest/download/` + zipAsset
 	tlsPre := `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; `
 	dlExpr := `Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip`
-	if relayBase != "" {
-		if hasPin {
-			tlsPre += `$__prevCb = [Net.ServicePointManager]::ServerCertificateValidationCallback; `
-			dlExpr = `try { [Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; Invoke-WebRequest -UseBasicParsing -TimeoutSec 6 -Uri "` + relayBase + `/dl/` + zipAsset + `" -OutFile $zip } catch { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri "` + relayBase + `/mcp?dl=` + zipAsset + `" -OutFile $zip } catch { [Net.ServicePointManager]::ServerCertificateValidationCallback = $__prevCb; Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip } } finally { [Net.ServicePointManager]::ServerCertificateValidationCallback = $__prevCb }`
-		} else {
-			dlExpr = `try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 6 -Uri "` + relayBase + `/dl/` + zipAsset + `" -OutFile $zip } catch { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri "` + relayBase + `/mcp?dl=` + zipAsset + `" -OutFile $zip } catch { Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip } }`
-		}
+	// Pinned relay downloads require explicit verification; use public HTTPS release origin instead.
+	if relayBase != "" && !hasPin {
+		dlExpr = `try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 6 -Uri "` + relayBase + `/dl/` + zipAsset + `" -OutFile $zip } catch { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri "` + relayBase + `/mcp?dl=` + zipAsset + `" -OutFile $zip } catch { Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip } }`
 	}
 	return `$ErrorActionPreference='Stop'; $mtJoin = '` + encodedBundle + `'; ` + tlsPre + preCheck + `{ $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }; $dir = Join-Path $env:LOCALAPPDATA 'Magterm\bin'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $zip = Join-Path $env:TEMP ('magterm-' + [guid]::NewGuid().ToString('N') + '.zip'); $ext = Join-Path $env:TEMP ('magterm-' + [guid]::NewGuid().ToString('N')); try { ` + dlExpr + `; Expand-Archive -Force -Path $zip -DestinationPath $ext; $exe = Get-ChildItem -Path $ext -Recurse -Filter '` + exeName + `' | Select-Object -First 1; Copy-Item -Force $exe.FullName (Join-Path $dir '` + exeName + `'); $uPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not ($uPath -split ';' | Where-Object { $_ -eq $dir })) { [Environment]::SetEnvironmentVariable('Path', ($uPath.TrimEnd(';') + ';' + $dir).TrimStart(';'), 'User'); $env:Path += ';' + $dir }; & (Join-Path $dir '` + exeName + `') join --autostart $mtJoin } finally { Remove-Item -Recurse -Force $zip, $ext -ErrorAction SilentlyContinue } }`
 }

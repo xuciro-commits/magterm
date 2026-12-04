@@ -122,6 +122,9 @@ func run(args []string) error {
 		endpoint.StopRunningAgent(dir)
 		return err
 	case "uninstall":
+		if !endpoint.CanCleanEndpointHome(dir) {
+			return errors.New("不是独立受控端目录；拒绝清理主控端或其他目录")
+		}
 		endpoint.UnregisterAutostart()
 		err := endpoint.RemoveBundle(dir)
 		endpoint.StopRunningAgent(dir)
@@ -156,6 +159,9 @@ func runAgentDaemon(dir string) error {
 
 	runner := endpoint.NewRunner(dir)
 	endpoint.RunDaemonLoop(ctx, runner, func(allowExit bool) string {
+		if !endpoint.CanCleanEndpointHome(dir) {
+			return "controller_preserved"
+		}
 		_ = endpoint.RemoveBundle(dir)
 		endpoint.UnregisterAutostart()
 		if allowExit {
@@ -164,8 +170,6 @@ func runAgentDaemon(dir string) error {
 				time.Sleep(200 * time.Millisecond)
 				os.Exit(0)
 			}()
-		} else {
-			endpoint.CleanRuntimeResidue(dir)
 		}
 		return "full_uninstall"
 	})

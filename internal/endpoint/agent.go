@@ -1021,114 +1021,86 @@ func UnregisterAutostart() {
 	}
 }
 
-// CleanRuntimeResidue removes endpoint runtime artifacts (service.log, run/daemon.lock,
-// run/daemon.info, run/windows-task.owned, empty run/) and removes dir itself ONLY
-// when no controller database (magterm.db) exists and dir is empty.
-func CleanRuntimeResidue(dir string) {
+// CanCleanEndpointHome refuses controller stores, roots, relative paths and
+// symlinked directories. A pure terminal must never remove controller locks.
+func CanCleanEndpointHome(dir string) bool {
 	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" || clean == "." || clean == string(filepath.Separator) {
-		return
+	if !filepath.IsAbs(clean) || clean == string(filepath.Separator) {
+		return false
 	}
 	if vol := filepath.VolumeName(clean); vol != "" && strings.EqualFold(clean, vol+string(filepath.Separator)) {
+		return false
+	}
+	if st, e := os.Lstat(clean); e == nil && !st.IsDir() {
+		return false
+	} else if e != nil && !os.IsNotExist(e) {
+		return false
+	}
+	if _, e := os.Lstat(filepath.Join(clean, "magterm.db")); !os.IsNotExist(e) {
+		return false
+	}
+	if st, e := os.Lstat(filepath.Join(clean, "run")); e == nil && !st.IsDir() {
+		return false
+	} else if e != nil && !os.IsNotExist(e) {
+		return false
+	}
+	return true
+}
+
+// Only known endpoint artifacts and empty directories; never recursively
+// remove a configurable home or an installation directory.
+func CleanRuntimeResidue(dir string) {
+	if !CanCleanEndpointHome(dir) || IsDaemonLockHeld(dir) {
 		return
 	}
-	for _, rel := range []string{
-		filepath.Join("run", "daemon.info"),
-		filepath.Join("run", "daemon.lock"),
-		filepath.Join("run", "windows-task.owned"),
-	} {
+	clean := filepath.Clean(dir)
+	for _, rel := range []string{"service.log", filepath.Join("run", "daemon.info"), filepath.Join("run", "daemon.lock"), filepath.Join("run", "windows-task.owned")} {
 		_ = os.Remove(filepath.Join(clean, rel))
 	}
 	_ = os.Remove(filepath.Join(clean, "run"))
-
-	// Only remove service.log and the home directory if no gateway/controller SQLite DB lives here.
-	if _, err := os.Stat(filepath.Join(clean, "magterm.db")); errors.Is(err, os.ErrNotExist) {
-		_ = os.Remove(filepath.Join(clean, "service.log"))
-		_ = os.Remove(clean)
-	}
+	_ = os.Remove(clean)
 }
 
-func SpawnDetachedAgentSelfCleaner(selfPID int, dir string) {
-	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" || clean == "." || clean == string(filepath.Separator) {
+func SpawnDetachedAgentSelfCleaner(_ int, dir string) {
+	if !CanCleanEndpointHome(dir) {
 		return
 	}
-	if vol := filepath.VolumeName(clean); vol != "" && strings.EqualFold(clean, vol+string(filepath.Separator)) {
-		return
-	}
-	hasControllerDB := false
-	if _, err := os.Stat(filepath.Join(clean, "magterm.db")); err == nil {
-		hasControllerDB = true
-	}
-
+	clean := filepath.Clean(dir)
 	exe, _ := os.Executable()
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+	if resolved, e := filepath.EvalSymlinks(exe); e == nil {
 		exe = resolved
 	}
-
 	if runtime.GOOS == "windows" {
-		var exeInstallRoot, singleExe string
-		if !hasControllerDB {
-			if la := os.Getenv("LOCALAPPDATA"); la != "" {
-				cand := filepath.Clean(filepath.Join(la, "Magterm"))
-				if strings.HasPrefix(strings.ToLower(filepath.Clean(exe)), strings.ToLower(cand)+string(filepath.Separator)) {
-					exeInstallRoot = cand
-				}
-			}
-			if exeInstallRoot == "" && strings.EqualFold(filepath.Base(exe), "magterm-agent.exe") {
-				singleExe = exe
+		// The managed binary shares bin/ with the gateway: delete only the agent,
+		// never the entire installation root or user data directory.
+		managedExe := ""
+		if la := os.Getenv("LOCALAPPDATA"); la != "" {
+			cand := filepath.Join(la, "Magterm", "bin", "magterm-agent.exe")
+			if strings.EqualFold(filepath.Clean(exe), filepath.Clean(cand)) {
+				managedExe = cand
 			}
 		}
-		batch := "ping 127.0.0.1 -n 2 >nul"
-		if selfPID > 0 {
-			batch += fmt.Sprintf(" & taskkill /F /PID %d >nul 2>&1 & ping 127.0.0.1 -n 2 >nul", selfPID)
-		}
-		batch += ` & if defined MT_PURGE_ROOT rmdir /s /q "%MT_PURGE_ROOT%" >nul 2>&1`
-		batch += ` & if defined MT_PURGE_EXE del /f /q "%MT_PURGE_EXE%" >nul 2>&1`
-		if !hasControllerDB {
-			batch += ` & if defined MT_PURGE_DIR rmdir /s /q "%MT_PURGE_DIR%" >nul 2>&1`
-		}
-		cmd := exec.Command("cmd.exe", "/d", "/c", batch)
+		script := `ping 127.0.0.1 -n 3 >nul & if exist "%MT_AGENT_HOME%\magterm.db" exit /b 0 & if defined MT_AGENT_EXE del /f /q "%MT_AGENT_EXE%" >nul 2>&1 & del /q "%MT_AGENT_HOME%\service.log" "%MT_AGENT_HOME%\run\daemon.info" "%MT_AGENT_HOME%\run\daemon.lock" "%MT_AGENT_HOME%\run\windows-task.owned" >nul 2>&1 & rmdir "%MT_AGENT_HOME%\run" >nul 2>&1 & rmdir "%MT_AGENT_HOME%" >nul 2>&1`
+		cmd := exec.Command("cmd.exe", "/d", "/v:off", "/c", script)
+		cmd.Env = append(os.Environ(), "MT_AGENT_HOME="+clean, "MT_AGENT_EXE="+managedExe)
 		cmd.Dir = os.TempDir()
-		cmd.Env = append(os.Environ(),
-			"MT_PURGE_ROOT="+exeInstallRoot,
-			"MT_PURGE_EXE="+singleExe,
-			"MT_PURGE_DIR="+clean,
-		)
 		ptycore.SetPgidAttr(cmd)
 		if cmd.Start() == nil {
 			_ = cmd.Process.Release()
 		}
 		return
 	}
-
 	managedExe := ""
-	if !hasControllerDB && !strings.Contains(exe, ".app/Contents/MacOS/") {
-		if home, _ := os.UserHomeDir(); home != "" {
-			cand := filepath.Clean(filepath.Join(home, ".local", "bin", "magterm-agent"))
-			if filepath.Clean(exe) == cand {
-				managedExe = cand
-			}
+	if home, e := os.UserHomeDir(); e == nil {
+		cand := filepath.Join(home, ".local", "bin", "magterm-agent")
+		if filepath.Clean(exe) == filepath.Clean(cand) {
+			managedExe = cand
 		}
 	}
-
-	var script strings.Builder
-	script.WriteString("sleep 0.35; ")
-	if selfPID > 0 {
-		fmt.Fprintf(&script, "kill -TERM %d 2>/dev/null || true; sleep 0.35; ", selfPID)
-	}
-	if managedExe != "" {
-		fmt.Fprintf(&script, "rm -f %s 2>/dev/null || true; ", strconv.Quote(managedExe))
-	}
-	for _, rel := range []string{"run/daemon.info", "run/daemon.lock", "run/windows-task.owned"} {
-		fmt.Fprintf(&script, "rm -f %s 2>/dev/null || true; ", strconv.Quote(filepath.Join(clean, rel)))
-	}
-	fmt.Fprintf(&script, "rmdir %s 2>/dev/null || true; ", strconv.Quote(filepath.Join(clean, "run")))
-	if !hasControllerDB {
-		fmt.Fprintf(&script, "rm -f %s 2>/dev/null || true; ", strconv.Quote(filepath.Join(clean, "service.log")))
-		fmt.Fprintf(&script, "rmdir %s 2>/dev/null || true; ", strconv.Quote(clean))
-	}
-	cmd := exec.Command("/bin/sh", "-c", script.String())
+	// No shell interpolation of paths and no PID killing: the daemon exits on
+	// its existing shutdown path. Recheck the controller boundary after delay.
+	script := `sleep 1; d="$1"; b="$2"; [ -d "$d" ] && [ ! -L "$d" ] && [ ! -e "$d/magterm.db" ] && [ ! -L "$d/magterm.db" ] && [ ! -L "$d/run" ] || exit 0; if [ -n "$b" ]; then rm -f -- "$b"; fi; rm -f -- "$d/service.log" "$d/run/daemon.info" "$d/run/daemon.lock" "$d/run/windows-task.owned"; rmdir -- "$d/run" "$d" 2>/dev/null || true`
+	cmd := exec.Command("/bin/sh", "-c", script, "magterm-agent-cleaner", clean, managedExe)
 	cmd.Dir = os.TempDir()
 	ptycore.SetPgidAttr(cmd)
 	if cmd.Start() == nil {

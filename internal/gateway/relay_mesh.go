@@ -336,11 +336,9 @@ func buildInstallAndJoinCmdWithRole(encodedBundle, relayURL, role string) string
 	}
 	ghURL := `https://github.com/xuciro-commits/magterm/releases/latest/download/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz`
 	dlCmd := `curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"`
-	if relayBase != "" {
+	// Use the release origin rather than bypassing certificate verification for a pinned relay.
+	if relayBase != "" && !hasPin {
 		curlTLS := "-fsSL"
-		if hasPin {
-			curlTLS = "-fsSLk"
-		}
 		dlCmd = `if ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 20 "` + relayBase + `/dl/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null && ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 25 "` + relayBase + `/mcp?dl=` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null; then curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"; fi`
 	}
 	return `set -eu; B='` + encodedBundle + `'; ` + checkExisting + `OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; ` + dlCmd + `; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name ` + binName + ` | head -n 1)" "$HOME/.local/bin/` + binName + `"; chmod 0755 "$HOME/.local/bin/` + binName + `"; "$HOME/.local/bin/` + binName + `" join --autostart "$B"; fi`
