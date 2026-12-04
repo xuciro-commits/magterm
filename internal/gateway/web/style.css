@@ -600,6 +600,8 @@ to{opacity: 1;}
 /* === Collab Worker Badges & Piggyback Mailbox === */
 .collab-workers-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 9px; margin-bottom: 10px; }
 .collab-workers-grid:empty { display: none; }
+.collab-board-empty { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 26px 16px; border: 1px dashed var(--line); border-radius: 12px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.collab-board-empty strong { color: var(--fg); font-size: 14px; font-weight: 600; }
 .collab-outstanding { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .collab-outstanding[hidden] { display: none; }
 .collab-out-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; font-size: 13px; background: var(--amber-soft); color: var(--amber); }

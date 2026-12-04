@@ -222,11 +222,9 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       try{await api("/collab/budget","PUT",{a:a.trim(),b:b.trim(),rounds,ttl_s:28800});await refreshCollabBoard();}catch(e){showError(e);}
     };
 
-    const activeClients = (getClientsCache() || []).filter(c => !c.revoked);
+    // 管理员进入本页时看板卡片始终显示；没有工牌时在网格位置给出空状态说明，页面不再只剩一行字。
     const emptyHint = $("collab-empty");
-    const nothing = !workers.length && !messages.length && !activeClients.length;
-    if (emptyHint) emptyHint.hidden = !nothing;
-    if (nothing) { card.hidden = true; return; }
+    if (emptyHint) emptyHint.hidden = true;
     card.hidden = false;
     renderCollabOutstanding(workers, messages);
     const prunableCount = workers.filter(w => !w.wake_pending && !w.queued_count && !w.pending_ack_count && !w.inflight && (w.state === "offline" || w.state === "idle")).length;
@@ -365,6 +363,11 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     wBox.replaceChildren();
     const {primary: primaryWorkers, archived: archivedWorkers} = collabPartitionWorkers(workers);
     for (const w of primaryWorkers) wBox.append(buildWorkerChip(w));
+    if (!workers.length) {
+      const empty = node("div", undefined, "collab-board-empty");
+      empty.append(node("strong", "还没有 AI 在岗"), node("span", "任意 AI 通过 Magterm 执行第一条命令后，它的工牌会自动出现在这里；也可以先在上方留口信，它上线后会收到。"));
+      wBox.append(empty);
+    }
     if (archivedWorkers.length) {
       const fold = document.createElement("details");
       fold.className = "collab-archive-fold";
