@@ -40,7 +40,8 @@ func TestD11_MailTemplatesTaskInviteAckSeparationAndLevelHUD(t *testing.T) {
 	if _, _, err := st.SendCollabMessage(a, "", engine.CollabSendSpec{FromWorker: "alice#1", To: "bob#1", Kind: "note", Body: "仅同步进度，无需回复"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: "bob#1", Kind: "steer", Body: "主人知会事项"}); err != nil {
+	ownerNote, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: "bob#1", Kind: "steer", Body: "主人知会事项"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	rNote := reliabilityCall(t, db, cb1, "jobs", map[string]any{})
@@ -48,8 +49,13 @@ func TestD11_MailTemplatesTaskInviteAckSeparationAndLevelHUD(t *testing.T) {
 		t.Fatalf("note/steer must not create awaiting_reply on arrival:\n%s", rNote.Text)
 	}
 	rAfterNote := reliabilityCall(t, db, cb1, "jobs", map[string]any{})
-	if strings.Contains(rAfterNote.Text, "[ax.hud]") || strings.Contains(rAfterNote.Text, "awaiting_reply=") {
+	if !strings.Contains(rAfterNote.Text, "owner_unacked=1("+ownerNote.ID+")") || strings.Contains(rAfterNote.Text, "awaiting_reply=") {
 		t.Fatalf("note/steer falsely persisted as awaiting_reply HUD:\n%s", rAfterNote.Text)
+	}
+
+	reliabilityCall(t, db, cb1, "exec", map[string]any{"capability": "collab", "operation": "ack", "arguments": map[string]any{"message_ids": []string{ownerNote.ID}}})
+	if r := reliabilityCall(t, db, cb1, "jobs", map[string]any{}); strings.Contains(r.Text, "owner_unacked=") {
+		t.Fatal(r.Text)
 	}
 
 	// 2. kind="task" delivered via collab/inbox emits explicit task_invite template (ACK != acceptance!),

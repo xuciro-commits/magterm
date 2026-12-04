@@ -95,7 +95,7 @@ type TaskQuery struct {
 	RPCOnly bool
 }
 
-func normalizeTaskQueryState(raw string) (active bool, exact string, err error) {
+func NormalizeTaskQueryState(raw string) (active bool, exact string, err error) {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	switch s {
 	case "", "all", "*":
@@ -151,7 +151,7 @@ func (s *Store) Tasks(p Principal, q TaskQuery) ([]Task, error) {
 	if e != nil {
 		return nil, e
 	}
-	stActive, exactState, e := normalizeTaskQueryState(q.State)
+	stActive, exactState, e := NormalizeTaskQueryState(q.State)
 	if e != nil {
 		return nil, e
 	}

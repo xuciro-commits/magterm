@@ -257,8 +257,13 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
   cur=nxt-len(chunk)
   return {"text":f"state={st} exit={ec} cursor={cur} next_cursor={nxt} more={str(more).lower()}\n"+chunk.decode("utf-8","replace")}
  if tool=="jobs":
-  with LOCK: rows=[f"id={x.id} state={x.state} persistent={x.persistent}" for x in JOBS.values() if actor=="owner" or x.actor==actor]
-  return {"text":"\n".join(rows) or "no jobs"}
+  state=str(args.get("state") or "").strip().lower()
+  if state not in ("","*","all","active","starting","running","waiting_for_human","succeeded","failed","cancelled","timed_out","lost","interrupted"): raise StartError("invalid jobs state","none")
+  limit=args.get("limit") or 30
+  if not isinstance(limit,int) or not 1<=limit<=100: limit=30
+  with LOCK:
+   rows=[f"id={x.id} state={x.state} persistent={x.persistent}" for x in reversed(list(JOBS.values())) if (actor=="owner" or x.actor==actor) and (state in ("","*","all") or state==x.state or state=="active" and x.state in ("starting","running","waiting_for_human"))][:limit]
+  return {"text":"\n".join(rows) or "no matching jobs"}
  return {"text":"ok"}
 
 def bridge_sock(raw,rest):

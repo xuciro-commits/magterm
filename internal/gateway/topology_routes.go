@@ -233,6 +233,12 @@ func dispatchDeviceRoute(ctx context.Context, s *engine.Store, p engine.Principa
 		return ToolReply{}, err
 	}
 	effect = engine.EffectUnknown
+	if tool == "jobs" && !rep.IsError {
+		var v JobsArgs
+		_ = json.Unmarshal(raw, &v)
+		rep.Text = formatRemoteJobs(strings.ReplaceAll(rep.Text, " node="+child, " node="+route), nil, v, route)
+		return rep, nil
+	}
 	rep.Text = attachNodeHeader(strings.Replace(rep.Text, " node="+child, " node="+route, 1), route)
 	return rep, nil
 }

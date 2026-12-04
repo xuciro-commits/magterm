@@ -101,7 +101,7 @@ func TestC24_FiveStateLifecycleTransitionsCwdRetentionAndAutoArchive(t *testing.
 	}
 
 	// 7. Resuming real shell work clears done -> working, and piggybacked done on command marks done again.
-	rResume := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "printf RESUMED", "ack_ids": []string{msg.ID}})
+	rResume := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "printf RESUMED"})
 	if !strings.Contains(rResume.Text, "补查一个边界") {
 		t.Fatalf("expected mail delivery on resume, got %s", rResume.Text)
 	}
@@ -109,7 +109,7 @@ func TestC24_FiveStateLifecycleTransitionsCwdRetentionAndAutoArchive(t *testing.
 	if b7.Workers[0].Lifecycle != "working" || b7.Workers[0].DoneAt != 0 {
 		t.Fatalf("expected resumed shell work to clear done -> working, got %+v", b7.Workers[0])
 	}
-	reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "printf FINAL", "done": "二轮复核完毕"})
+	reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "printf FINAL", "done": "二轮复核完毕", "ack_ids": []string{msg.ID}})
 	b8, _ := st.CollabBoard(engine.Admin, true, 0)
 	if b8.Workers[0].Lifecycle != "done" || b8.Workers[0].DoneSummary != "二轮复核完毕" {
 		t.Fatalf("expected piggybacked done on exec to mark done, got %+v", b8.Workers[0])
@@ -430,7 +430,7 @@ func TestC28_V3CrossReviewCounterexamples(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		_ = st.NextCollabCausalSeq()
 	}
-	mRestart, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: "bob#1", Body: "重启前送达消息"})
+	mRestart, _, err := st.SendCollabMessage(a, "", engine.CollabSendSpec{FromWorker: "alice#1", To: "bob#1", Body: "重启前送达消息"})
 	if err != nil {
 		t.Fatal(err)
 	}

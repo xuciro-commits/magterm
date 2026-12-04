@@ -130,7 +130,7 @@ type JobsArgs struct {
 	AckIDs []string `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle string   `json:"handle,omitempty" jsonschema:"conversation handle from this chat"`
 	Node   string   `json:"node,omitempty"`
-	State  string   `json:"state,omitempty"` // "active" | "all"
+	State  string   `json:"state,omitempty" jsonschema:"all, active, starting, running, waiting_for_human, succeeded, failed, cancelled, timed_out, lost, interrupted"`
 	Limit  int      `json:"limit,omitempty"`
 }
 
@@ -257,6 +257,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 		if handled, rep, err := axFeedbackDispatch(ctx, s, p, name, raw); handled {
 			return rep, err
+		}
+		if name == "jobs" {
+			var v JobsArgs
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &v); err != nil {
+					return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+				}
+			}
+			if _, _, err := engine.NormalizeTaskQueryState(v.State); err != nil {
+				return ToolReply{}, err
+			}
 		}
 		// Reject mixed catalog operations before registration, ACK or reply side effects.
 		if name == "exec" {
@@ -548,22 +559,19 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if dErr != nil {
 					return ToolReply{}, dErr
 				}
-				if name == "jobs" {
+				if name == "jobs" && !rep.IsError {
 					var jv JobsArgs
 					_ = json.Unmarshal(cleanedRaw, &jv)
 					lim := jv.Limit
 					if lim <= 0 || lim > 100 {
 						lim = 30
 					}
-					if localRPC, lErr := s.Tasks(p, engine.TaskQuery{Node: targetNode, State: jv.State, Limit: lim, RPCOnly: true}); lErr == nil && len(localRPC) > 0 {
-						prefix := formatTaskLines(localRPC, time.Now().UnixMilli())
-						if strings.TrimSpace(rep.Text) == "" || strings.TrimSpace(rep.Text) == "no jobs" {
-							rep.Text = strings.Join(prefix, "\n")
-						} else {
-							rep.Text = strings.Join(prefix, "\n") + "\n" + attachNodeHeader(rep.Text, targetNode)
-							return rep, nil
-						}
+					localRPC, lErr := s.Tasks(p, engine.TaskQuery{Node: targetNode, State: jv.State, Limit: lim, RPCOnly: true})
+					if lErr != nil {
+						return ToolReply{}, lErr
 					}
+					rep.Text = formatRemoteJobs(rep.Text, formatTaskLines(localRPC, time.Now().UnixMilli()), jv, targetNode)
+					return rep, nil
 				}
 				rep.Text = attachNodeHeader(rep.Text, targetNode)
 				return rep, nil

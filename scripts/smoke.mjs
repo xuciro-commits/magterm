@@ -77,6 +77,13 @@ try {
     assert.equal(online, true, `${name} failed to come online over E2EE relay`);
     const remExec = await api("/tools/exec", "POST", { node: name, command: `printf '${name}-e2ee-ok'` });
     assert.match(remExec.text, new RegExp(`${name}-e2ee-ok`));
+    const remID=remExec.text.match(/job=([a-f0-9]+)/)[1];
+    const terminalJobs=await api("/tools/jobs","POST",{node:name,state:"succeeded",limit:1});
+    assert.match(terminalJobs.text,new RegExp("id="+remID+" .*state=succeeded"));
+    const runningJobs=await api("/tools/jobs","POST",{node:name,state:"running",limit:1});
+    assert.doesNotMatch(runningJobs.text,/state=succeeded/);
+    assert.match(runningJobs.text,/no matching jobs/);
+
     await api(`/nodes/${name}`, "DELETE");
   }
 

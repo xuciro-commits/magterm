@@ -131,7 +131,10 @@ async function handleTool(t,a,actor="owner",allowPTY=true){
   const [st,ec,ch,nxt,more,cur]=await waitJob(j,cursor,budget);
   return{text:"state="+st+" exit="+ec+" cursor="+cur+" next_cursor="+nxt+" more="+more+"\n"+ch.toString("utf8")};
  }
- return{text:[...JOBS.values()].filter(x=>actor==="owner"||x.actor===actor).map(x=>"id="+x.id+" state="+x.state).join("\n")||"no jobs"};
+ const state=String(a.state||"").trim().toLowerCase();
+ if(!["","*","all","active","starting","running","waiting_for_human","succeeded","failed","cancelled","timed_out","lost","interrupted"].includes(state))throw startError("invalid jobs state");
+ const limit=Number.isInteger(a.limit)&&a.limit>0&&a.limit<=100?a.limit:30;
+ return{text:[...JOBS.values()].reverse().filter(x=>(actor==="owner"||x.actor===actor)&&(["","*","all"].includes(state)||state===x.state||state==="active"&&["starting","running","waiting_for_human"].includes(x.state))).slice(0,limit).map(x=>"id="+x.id+" state="+x.state).join("\n")||"no matching jobs"};
 }
 function serveStream(sid){
  dialUpgrade(CFG.gw,"/v2/bridge","magpiper-bridge",{"X-Magterm-Role":"endpoint","X-Magterm-Stream":sid,"X-Magpiper-Role":"endpoint","X-Magpiper-Stream":sid}).then(([raw,rest])=>{

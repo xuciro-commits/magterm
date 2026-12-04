@@ -107,7 +107,7 @@ export function collabWorkerTone(w) {
 
 export function collabMsgStateInfo(m) {
   if (m.state === "replied") return {text:"已回复 ↩",tone:"neutral",tip:m.replied_by_id ? "已由 "+m.replied_by_id+" 引用回复" : "已被引用回复"};
-  if (m.state === "acknowledged") return {text:"已确认",tone:"neutral",tip:"接收方显式确认消息 ID"};
+  if (m.state === "acknowledged") return {text:"已确认",tone:"neutral",tip:["question","task","review"].includes(m.kind)?"已确认收到，尚待业务回复":"接收方显式确认消息 ID"};
   if (m.state === "delivered") return {text:m.ack_required?"待确认":"已送达",tone:m.ack_required?"attention":"neutral",tip:m.ack_required?"已随响应发出，尚待回执":"网关已发出；不等于模型已读"};
   if (m.state === "inflight") return {text:"投递中",tone:"neutral",tip:"消息已被领取，正在准备响应"};
   if (m.state === "withdrawn") return {text:"已撤回",tone:"neutral",tip:"发送方在领取前撤回消息"};

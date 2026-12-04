@@ -681,14 +681,43 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			v.State, usedCur, next, more, j.ID, string(data))})
 
 	case "jobs":
-		list := runner.List(actor, false)
-		if len(list) == 0 {
-			writeJSON(w, 200, ToolReply{Text: "no matching jobs"})
+		var in struct {
+			State string `json:"state"`
+			Limit int    `json:"limit"`
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &in); err != nil {
+				writeEndpointErr(w, err, "none")
+				return
+			}
+		}
+		state := strings.ToLower(strings.TrimSpace(in.State))
+		switch state {
+		case "", "*", "all", "active", "starting", "running", "waiting_for_human", "succeeded", "failed", "cancelled", "timed_out", "lost", "interrupted":
+		default:
+			writeEndpointErr(w, errors.New("invalid jobs state"), "none")
 			return
 		}
+		if in.Limit <= 0 || in.Limit > 100 {
+			in.Limit = 30
+		}
 		var lines []string
-		for _, j := range list {
-			lines = append(lines, fmt.Sprintf("id=%s state=%s", j.ID, j.View().State))
+		for _, j := range runner.List(actor, false) {
+			st := j.View().State
+			if state == "active" && st != "running" && st != "starting" && st != "waiting_for_human" {
+				continue
+			}
+			if state != "" && state != "*" && state != "all" && state != "active" && state != st {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("id=%s state=%s", j.ID, st))
+			if len(lines) >= in.Limit {
+				break
+			}
+		}
+		if len(lines) == 0 {
+			writeJSON(w, 200, ToolReply{Text: "no matching jobs"})
+			return
 		}
 		writeJSON(w, 200, ToolReply{Text: strings.Join(lines, "\n")})
 
