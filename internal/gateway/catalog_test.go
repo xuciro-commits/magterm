@@ -203,7 +203,8 @@ func TestCatalogColdPartialNoBackgroundJob(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	// An inert fixture exits on EOF, but emits no MCP initialize response.
+	// An inert shell with a child emits no initialize response. Its inherited
+	// descriptors must not extend the bounded cold-discovery deadline.
 	srv, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "slow-fixture", Command: "/bin/sh", Args: []string{"-c", "sleep 30"}})
 	if e != nil {
 		t.Fatal(e)

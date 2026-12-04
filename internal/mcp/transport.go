@@ -201,8 +201,16 @@ func (t *CommandTransport) Connect(_ context.Context) (Connection, error) {
 		_ = stdin.Close()
 		return nil, err
 	}
-	if t.Command.Stderr == nil {
-		t.Command.Stderr = io.Discard
+	dur := t.TerminateDuration
+	if dur <= 0 {
+		dur = time.Second
+	}
+	// A nil stderr is connected directly to the null device by os/exec.
+	// Using io.Discard instead creates a copying pipe which may remain open
+	// in a descendant even after the MCP process has been terminated.
+	// Bound Wait's pipe cleanup for explicitly configured stderr writers too.
+	if t.Command.WaitDelay <= 0 || t.Command.WaitDelay > dur {
+		t.Command.WaitDelay = dur
 	}
 	if err := t.Command.Start(); err != nil {
 		_ = stdin.Close()
@@ -211,10 +219,6 @@ func (t *CommandTransport) Connect(_ context.Context) (Connection, error) {
 	}
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- t.Command.Wait() }()
-	dur := t.TerminateDuration
-	if dur <= 0 {
-		dur = time.Second
-	}
 	return newIOConn(stdout, stdin, func() error {
 		_ = stdin.Close()
 		_ = stdout.Close()
