@@ -489,7 +489,7 @@ func isMutatingToolCall(name string, raw json.RawMessage) bool {
 			Capability string `json:"capability"`
 		}
 		_ = json.Unmarshal(raw, &v)
-		if v.Capability == "human" || v.Capability == "glass" || v.Capability == "collab" {
+		if v.Capability == "human" || v.Capability == "glass" || v.Capability == "collab" || v.Capability == "catalog" {
 			return false
 		}
 		return true

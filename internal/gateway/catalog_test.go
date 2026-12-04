@@ -10,14 +10,21 @@ import (
 	"time"
 
 	"magterm/internal/engine"
+	"magterm/internal/mcp"
 )
 
 func decodeCatalogPage(t *testing.T, reply ToolReply) catalogPage {
 	t.Helper()
-	line, _, _ := strings.Cut(reply.Text, "\n")
 	var p catalogPage
-	if e := json.Unmarshal([]byte(line), &p); e != nil {
-		t.Fatalf("catalog page: %v %s", e, reply.Text)
+	found := false
+	for _, line := range strings.Split(reply.Text, "\n") {
+		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &p) == nil && p.Items != nil {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("catalog page missing: %s", reply.Text)
 	}
 	if len(reply.Text) > catalogPageBudget {
 		t.Fatalf("page exceeds budget: %d", len(reply.Text))
@@ -216,4 +223,136 @@ func TestCatalogColdPartialNoBackgroundJob(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("cold search too slow: %v", elapsed)
 	}
+}
+
+func TestCatalogWireAndLegacyFallback(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// Exercise actual initialize/tools/list and both invocation shapes.
+	srv := NewMCPWithWall(Local(s, engine.Admin), nil, "DO_NOT_EXPOSE_THIS_RESOURCE")
+	a, b := mcp.NewInMemoryTransports()
+	ss, e := srv.Connect(ctx, a, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer ss.Close()
+	cs, e := mcp.NewClient(&mcp.Implementation{Name: "legacy-catalog", Version: "1"}, nil).Connect(ctx, b, &mcp.ClientSessionOptions{ProtocolVersion: "2025-03-26"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer cs.Close()
+	list, e := cs.ListTools(ctx, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(list.Tools) != 5 || mcp.ToolCatalogHash(list.Tools) != ProtocolCatalogHash() {
+		t.Fatal("fixed catalog mismatch")
+	}
+	instructions := cs.InitializeResult().Instructions
+	if strings.Contains(instructions, "DO_NOT_EXPOSE") || len(instructions) > 600 {
+		t.Fatal(instructions)
+	}
+	call := func(name string, args map[string]any) ToolReply {
+		t.Helper()
+		r, e := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if e != nil || r.IsError {
+			t.Fatal(r, e)
+		}
+		return ToolReply{Text: r.Content[0].(*mcp.TextContent).Text}
+	}
+	old := call("exec", map[string]any{"capability": "catalog", "operation": "search", "arguments": map[string]any{"query": "回复消息", "kind": "help"}})
+	modern := call("nodes", map[string]any{"action": "search", "query": "回复消息", "kind": "help"})
+	if old.Text != modern.Text {
+		t.Fatal("legacy/new result mismatch", old, modern)
+	}
+	p := decodeCatalogPage(t, old)
+	if len(p.Items) == 0 || p.Items[0].ID != "collab.reply" {
+		t.Fatal(p)
+	}
+	r := call("exec", map[string]any{"capability": "catalog", "operation": "inspect", "arguments": map[string]any{"id": "collab.reply"}})
+	if !strings.Contains(r.Text, `operation="reply"`) {
+		t.Fatal(r)
+	}
+	if len(s.CapabilityRuntime.Snapshot()) != 0 {
+		t.Fatal("help search launched upstream process")
+	}
+	// Known commands don't require a catalog lookup.
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "wire", Root: t.TempDir()}); e != nil {
+		t.Fatal(e)
+	}
+	r = call("exec", map[string]any{"command": "printf direct-ok", "workspace": "wire"})
+	if !strings.Contains(r.Text, "direct-ok") {
+		t.Fatal(r)
+	}
+	t.Logf("initialize instructions %d bytes; search result %d bytes", len(instructions), len(old.Text))
+}
+
+func TestCatalogServerInspectBounded(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	bin, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	server, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "many-tools", Command: bin, Args: []string{"-test.run=^TestCatalogManyToolsHelper$", "--", "catalog-many-tools-fixture"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SetCapabilityBinding(engine.Admin, server.ID, "local", true); e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req := catalogRequest{Action: "inspect", ID: catalogID("mcp", server.ID)}
+	seen := map[string]bool{}
+	for i := 0; i < 30; i++ {
+		r, e := catalogDispatch(ctx, s, engine.Admin, req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		page := decodeCatalogPage(t, r)
+		if len(page.Items) > 5 || strings.Contains(r.Text, "inputSchema") {
+			t.Fatal("unbounded listing", page)
+		}
+		for _, v := range page.Items {
+			if seen[v.ID] {
+				t.Fatal("duplicate", v.ID)
+			}
+			seen[v.ID] = true
+		}
+		if page.NextCursor == "" {
+			if page.Coverage != "complete" {
+				t.Fatal(page)
+			}
+			break
+		}
+		req.Cursor = page.NextCursor
+	}
+	if len(seen) != 80 {
+		t.Fatal("lost tools", len(seen))
+	}
+}
+
+func TestCatalogManyToolsHelper(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "catalog-many-tools-fixture" {
+		return
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "many-tools", Version: "1"}, nil)
+	for i := 0; i < 80; i++ {
+		mcp.AddTool(s, &mcp.Tool{Name: fmt.Sprintf("tool_%02d", i), Description: strings.Repeat("tool help ", 50)}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{}, nil, nil
+		})
+	}
+	if e := s.Run(context.Background(), &mcp.StdioTransport{}); e != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }

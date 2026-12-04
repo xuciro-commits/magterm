@@ -121,13 +121,13 @@ func TestSkillsExtension(t *testing.T) {
 	if e != nil || res.IsError || res.Content[0].(*mcp.TextContent).Text != string(text) {
 		t.Fatal("legacy fallback", res, e)
 	}
-	// Older hosts can expose nodes() but drop every optional parameter.
+	// Default nodes exposes a short discovery summary, not skill descriptions.
 	summary, e := legacy.CallTool(ctx, &mcp.CallToolParams{Name: "nodes", Arguments: map[string]any{}})
 	if e != nil || summary.IsError {
 		t.Fatal(summary, e)
 	}
 	dir := summary.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(dir, entry.URI) || !strings.Contains(dir, "agent-browser") || strings.Contains(dir, "Use the attached file.") {
+	if !strings.Contains(dir, "skills=1") || !strings.Contains(dir, "search") || strings.Contains(dir, entry.URI) || strings.Contains(dir, "Use the attached file.") {
 		t.Fatal("unexpected summary", dir)
 	}
 	if e = s.SetSkillGrant(engine.Admin, "builtin-agent-browser", "skill-agent", true); e != nil {

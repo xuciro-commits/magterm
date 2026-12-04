@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -24,62 +23,9 @@ type WallSyncResult struct {
 	TotalSkills    int      `json:"total_skills"`
 }
 
-// BuildWallSignboard builds a compact, zero-schema-bloat storefront signboard
-// listing the MCP servers and workflow skills assigned to Principal p.
-// No upstream MCP process is spawned and no skill body is read.
-func BuildWallSignboard(s *engine.Store, p engine.Principal) string {
-	if s == nil || s.DB == nil {
-		return ""
-	}
-	var mcpTags []string
-	if reply, err := mcpLibraryDispatch(context.Background(), s, p, NodesArgs{Action: "mcp/list"}); err == nil {
-		if servers, ok := reply.Structured["servers"].([]map[string]string); ok {
-			for i, sv := range servers {
-				if i >= 20 {
-					mcpTags = append(mcpTags, "...")
-					break
-				}
-				name := strings.Join(strings.Fields(sv["name"]), " ")
-				if len([]rune(name)) > 36 {
-					name = string([]rune(name)[:36]) + "…"
-				}
-				if sv["node"] != "" && sv["node"] != "local" {
-					mcpTags = append(mcpTags, sv["id"]+":"+name+"@"+sv["node"])
-				} else {
-					mcpTags = append(mcpTags, sv["id"]+":"+name)
-				}
-			}
-		}
-	}
-
-	var skillTags []string
-	if views, err := s.SkillViews(p); err == nil {
-		for _, v := range views {
-			if !v.Enabled {
-				continue
-			}
-			if len(skillTags) >= 28 {
-				skillTags = append(skillTags, "...")
-				break
-			}
-			nm := strings.TrimSpace(asString(v.Entry.Frontmatter["name"]))
-			if nm != "" {
-				skillTags = append(skillTags, nm)
-			}
-		}
-	}
-
-	if len(mcpTags) == 0 && len(skillTags) == 0 {
-		return ""
-	}
-	var parts []string
-	if len(mcpTags) > 0 {
-		parts = append(parts, "墙上可用 MCP(调 nodes action=mcp/tools,capability=ID 按需展开，再用 exec capability=ID,operation=NAME 调用): ["+strings.Join(mcpTags, ", ")+"]")
-	}
-	if len(skillTags) > 0 {
-		parts = append(parts, "墙上可用技能(调 nodes action=skills/list 或 skills/read 按需读取): ["+strings.Join(skillTags, ", ")+"]")
-	}
-	return strings.Join(parts, "；")
+// BuildWallSignboard retains the legacy field but returns only a fixed discovery hint.
+func BuildWallSignboard(_ *engine.Store, _ engine.Principal) string {
+	return catalogEntryHint
 }
 
 func asString(v any) string {

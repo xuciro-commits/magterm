@@ -703,70 +703,16 @@ func isRemoteDaemonCuaNode(s *engine.Store, node string) (engine.Node, bool, err
 
 // A compact, authorized first-page directory for hosts that expose only nodes().
 // No skill file is read and no upstream MCP process is started here.
-func resourceDiscoverySummary(ctx context.Context, s *engine.Store, p engine.Principal) []string {
-	const maxEntries = 32
-	short := func(v string) string {
-		r := []rune(strings.Join(strings.Fields(v), " "))
-		if len(r) > 180 {
-			return string(r[:180]) + "…"
-		}
-		return string(r)
-	}
-	lines := []string{}
-	if caps, e := capabilityViews(s, p); e == nil {
-		for _, c := range caps {
-			if !c.Enabled || !c.ShellAllowed {
-				continue
-			}
-			switch c.ID {
-			case "agent-browser":
-				lines = append(lines, fmt.Sprintf("browser node=%s state=%s: %s", c.Node, c.State, browserGuide))
-			case "cua-driver":
-				lines = append(lines, fmt.Sprintf("desktop node=%s state=%s: prefer exec(node=%q,capability=\"cua-driver\",operation=\"run_steps\",arguments={...}) and agent_display virtual screens.", c.Node, c.State, c.Node))
-			case "glass":
-				lines = append(lines, fmt.Sprintf("visual_takeover node=%s state=%s: exec(node=%q,capability=\"glass\",operation=\"request_takeover\",arguments={\"prompt\":\"...\"}) sends a private one-time browser takeover link to the owner.", c.Node, c.State, c.Node))
-			case "collab":
-				lines = append(lines, fmt.Sprintf("collab node=%s state=%s: exec(capability=\"collab\",operation=\"board\"|\"checkin\"|\"send\"|\"reply\"|\"ack\"|\"inbox\"|\"wait\"|\"wake\",arguments={...}) inspects peer workers and exchanges out-of-band messages (From auto-derived; quote-reply via reply_to).", c.Node, c.State))
-			}
-			if len(lines) >= maxEntries {
-				break
-			}
-		}
-	}
-	if skills, e := s.SkillViews(p); e == nil {
-		n := 0
-		for _, x := range skills {
-			if !x.Enabled {
-				continue
-			}
-			if n == maxEntries {
-				lines = append(lines, "More skills: use skills/list or nodes(action=skills/list)")
-				break
-			}
-			lines = append(lines, fmt.Sprintf("skill=%q description=%q uri=%s", short(fmt.Sprint(x.Entry.Frontmatter["name"])), short(fmt.Sprint(x.Entry.Frontmatter["description"])), x.Entry.URI))
-			n++
-		}
-	}
-	if reply, e := mcpLibraryDispatch(ctx, s, p, NodesArgs{Action: "mcp/list"}); e == nil {
-		if servers, ok := reply.Structured["servers"].([]map[string]string); ok {
-			for i, x := range servers {
-				if i == maxEntries {
-					lines = append(lines, "More MCP servers: nodes(action=mcp/list)")
-					break
-				}
-				lines = append(lines, fmt.Sprintf("mcp=%s name=%q node=%s", x["id"], short(x["name"]), x["node"]))
-			}
-		}
-	}
-	return lines
-}
-
 type NodesArgs struct {
+	Query      string   `json:"query,omitempty" jsonschema:"search for a capability, tool, skill or help"`
+	Kind       string   `json:"kind,omitempty"`
+	ID         string   `json:"id,omitempty" jsonschema:"exact catalog result ID to inspect"`
+	Limit      int      `json:"limit,omitempty"`
 	AckIDs     []string `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle     string   `json:"handle,omitempty" jsonschema:"conversation handle from this chat"`
 	URI        string   `json:"uri,omitempty"`
 	Cursor     string   `json:"cursor,omitempty"`
-	Action     string   `json:"action,omitempty" jsonschema:"omit for node status; discover/describe for capabilities; skills/list, skills/get, skills/read for assigned skills"`
+	Action     string   `json:"action,omitempty" jsonschema:"omit for node status; search/inspect for discovery; legacy discover/describe and mcp/* or skills/*"`
 	Node       string   `json:"node,omitempty"`
 	Capability string   `json:"capability,omitempty"`
 	Operation  string   `json:"operation,omitempty"`

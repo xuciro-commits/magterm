@@ -23,20 +23,7 @@ type ProtocolStatus struct {
 	ToolsListedAt       int64  `json:"tools_listed_at,omitempty"`
 }
 
-func expectedCatalogHashForActor(s *engine.Store, actor string) string {
-	if s != nil && actor != "" && actor != "local-admin" {
-		if clients, err := s.Clients(engine.Admin); err == nil {
-			for _, c := range clients {
-				if c.Name == actor && !c.Revoked {
-					wall := BuildWallSignboard(s, engine.Principal{Name: c.Name, Workspace: c.Workspace, Grants: c.Grants})
-					if wall != "" {
-						return mcp.ToolCatalogHash(NewMCPWithWall(nil, nil, wall).Tools())
-					}
-					break
-				}
-			}
-		}
-	}
+func expectedCatalogHashForActor(_ *engine.Store, _ string) string {
 	return ProtocolCatalogHash()
 }
 

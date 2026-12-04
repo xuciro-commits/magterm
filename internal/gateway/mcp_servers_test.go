@@ -102,7 +102,7 @@ func TestLibraryMCP(t *testing.T) {
 	}
 	// A summary must expose only the granted service, not launch its process.
 	summary, e := call(d, "nodes", NodesArgs{})
-	if e != nil || !strings.Contains(summary.Text, "mcp="+v.ID) || strings.Contains(summary.Text, "inputSchema") || strings.Contains(summary.Text, bin) {
+	if e != nil || !strings.Contains(summary.Text, "mcp=1") || strings.Contains(summary.Text, v.ID) || strings.Contains(summary.Text, "inputSchema") || strings.Contains(summary.Text, bin) {
 		t.Fatal(summary, e)
 	}
 	hidden, e := call(d2, "nodes", NodesArgs{})

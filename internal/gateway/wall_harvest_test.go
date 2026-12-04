@@ -132,14 +132,20 @@ command = "/bin/sh"
 		}
 	}
 	for _, want := range []string{"aliyun-openapi", "docs-search", "ponytail-audit"} {
-		if !strings.Contains(nodesDesc, want) {
-			t.Fatalf("nodes description missing %q: %s", want, nodesDesc)
+		if strings.Contains(nodesDesc, want) {
+			t.Fatalf("nodes description leaked %q: %s", want, nodesDesc)
 		}
-		if !strings.Contains(cli.InitializeResult().Instructions, want) {
-			t.Fatalf("initialize instructions missing %q: %s", want, cli.InitializeResult().Instructions)
+		if strings.Contains(cli.InitializeResult().Instructions, want) {
+			t.Fatalf("initialize instructions leaked %q: %s", want, cli.InitializeResult().Instructions)
 		}
 	}
 
+	if !strings.Contains(nodesDesc, "search") || !strings.Contains(cli.InitializeResult().Instructions, "search") {
+		t.Fatal("discovery entry missing")
+	}
+	if mcp.ToolCatalogHash(toolsRes.Tools) != ProtocolCatalogHash() {
+		t.Fatal("dynamic resources changed contract")
+	}
 	if ps := protocolStatus(st, "claude-web"); ps.CatalogState != "bridge_match" {
 		t.Fatalf("expected protocol catalog state bridge_match with wall signboard, got %+v", ps)
 	}

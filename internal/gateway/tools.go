@@ -36,7 +36,7 @@ type ExecArgs struct {
 	Done        string            `json:"done,omitempty" jsonschema:"本会话任务完工交班小结（最后一条命令顺手带上，或单独调 exec(done='...') 自动释放文件占用并标记已完工）"`
 	ReplyTo     string            `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline alongside this call"`
 	ReplyBody   string            `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
-	Capability  string            `json:"capability,omitempty" jsonschema:"optional builtin/approved capability: collab (checkin|done|board|send|reply|withdraw|ack|inbox|wait|wake), human (ask|confirm|handoff), glass, cua-driver, or mcp-<id>; mutually exclusive with command/argv"`
+	Capability  string            `json:"capability,omitempty" jsonschema:"capability ID; use catalog/search or nodes search to discover; mutually exclusive with command/argv"`
 	Operation   string            `json:"operation,omitempty"`
 	Arguments   map[string]any    `json:"arguments,omitempty"`
 	Node        string            `json:"node,omitempty"`
@@ -361,6 +361,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 			}
+			if v.Action == "search" || v.Action == "inspect" {
+				return catalogDispatch(ctx, s, p, catalogRequest{Action: v.Action, Query: v.Query, Kind: v.Kind, Node: v.Node, ID: v.ID, Operation: v.Operation, Limit: v.Limit, Cursor: v.Cursor})
+			}
 			if v.Action == "protocol" {
 				return protocolReply(s, p), nil
 			}
@@ -413,15 +416,32 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if len(lines) == 0 {
 				return ToolReply{Text: "no authorized nodes"}, nil
 			}
-			if caps, e := capabilityViews(s, p); e == nil {
-				for _, c := range caps {
-					if c.Enabled {
-						lines = append(lines, fmt.Sprintf("capability=%s node=%s state=%s native_proxy=%t", c.ID, c.Node, c.State, c.ProxyAllowed))
-					}
-				}
-			}
-			lines = append(lines, resourceDiscoverySummary(ctx, s, p)...)
+			lines = append(lines, catalogSummary(s, p))
 			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text}, nil
+		}
+		if name == "exec" {
+			var v ExecArgs
+			if json.Unmarshal(raw, &v) == nil && v.Capability == "catalog" {
+				if v.Command != "" || len(v.Argv) > 0 || v.PTY || v.KeepStdin || v.Stdin != "" || v.StdinBase64 != "" || v.Cwd != "" || len(v.Env) > 0 || v.Workspace != "" || v.Background || v.Encoding != "" || v.Task != "" || v.Done != "" {
+					return ToolReply{}, engine.WithEffect(errors.New("catalog is a read-only query; use only operation and arguments"), engine.EffectNone)
+				}
+				var req catalogRequest
+				args, err := json.Marshal(v.Arguments)
+				if err != nil {
+					return ToolReply{}, err
+				}
+				if err = json.Unmarshal(args, &req); err != nil {
+					return ToolReply{}, err
+				}
+				req.Action = v.Operation
+				if v.Node != "" {
+					if req.Node != "" && req.Node != v.Node {
+						return ToolReply{}, engine.ErrDenied
+					}
+					req.Node = v.Node
+				}
+				return catalogDispatch(ctx, s, p, req)
+			}
 		}
 		if strings.Contains(node, "/") {
 			return dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
@@ -1027,12 +1047,7 @@ func NewMCPWithWall(d Dispatch, opts *mcp.ServerOptions, wallSignboard string) *
 		opts = &mcp.ServerOptions{}
 	}
 	copyOpts := *opts
-	wallSignboard = strings.TrimSpace(wallSignboard)
-	extraInst := ""
-	if wallSignboard != "" {
-		extraInst = "\n" + wallSignboard
-	}
-	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + capabilityInstructions + "\n" + collabSessionInstructions + "\n" + skillsInstructions + "\n" + mcpLibraryInstructions + extraInst)
+	copyOpts.Instructions = strings.TrimSpace(copyOpts.Instructions + "\n" + catalogInstructions)
 	if copyOpts.Capabilities == nil {
 		copyOpts.Capabilities = &mcp.ServerCapabilities{}
 	} else {
@@ -1048,15 +1063,11 @@ func NewMCPWithWall(d Dispatch, opts *mcp.ServerOptions, wallSignboard string) *
 	copyOpts.Capabilities.Tools = &mcp.ToolCapabilities{ListChanged: true}
 	copyOpts.Capabilities.AddExtension(SkillsExtensionID, map[string]any{})
 	s := mcp.NewServer(&mcp.Implementation{Name: "magterm", Version: engine.Version}, &copyOpts)
-	addPrimitive[ExecArgs](s, d, "exec", "在本机或远端节点(node)执行原生 Shell(command)、程序(argv)或内置/共享能力(capability=collab|human|glass|cua-driver|mcp-<id>)。首条调用可顺手带 task=\"你在干什么\" 自动挂牌入职，收工带 done=\"交班小结\" 自动标记完工；返回首行含 handle=ch_... 时本会话后续原样传入 handle；收到 [magterm.mail] 可调 capability=collab(reply|board|checkin|done|send|withdraw|ack|inbox|wait|wake) 或带 reply_to+reply_body 顺风回复。默认 15s 自动让出返回 job 与 next_cursor 供 io 续读。", false, false)
-	addPrimitive[SessionArgs](s, d, "session", "管理本机或远端节点的持久化交互式 PTY 会话(open / exec / resize / list / close)，支持传 handle 保持会话工牌与 reply_to+reply_body 顺风回复，默认 15s 自动让出。", false, false)
-	addPrimitive[IOArgs](s, d, "io", "按 cursor 续读任务或会话输出、写入 stdin/EOF、发送信号，支持传 handle 保持会话工牌与 reply_to+reply_body 顺风回复。", false, false)
-	addPrimitive[JobsArgs](s, d, "jobs", "列出活跃或近期的任务与持久会话状态。", true, false)
-	nodesDesc := "列出计算节点，或按需发现能力、MCP 与技能(action=discover | describe | mcp/list | mcp/tools | mcp/describe | skills/list | skills/get | skills/read)。"
-	if wallSignboard != "" {
-		nodesDesc += " " + wallSignboard
-	}
-	addPrimitive[NodesArgs](s, d, "nodes", nodesDesc, true, false)
+	addPrimitive[ExecArgs](s, d, "exec", "Execute a shell command, program, or capability on a node. After 15s use io to resume a running job. Optional task/done describe work.", false, false)
+	addPrimitive[SessionArgs](s, d, "session", "Manage persistent PTY sessions (open/exec/resize/list/close).", false, false)
+	addPrimitive[IOArgs](s, d, "io", "Read job/session output at cursor, write stdin/EOF, or signal.", false, false)
+	addPrimitive[JobsArgs](s, d, "jobs", "List active or recent jobs and sessions.", true, false)
+	addPrimitive[NodesArgs](s, d, "nodes", "List nodes; search or inspect available tools, skills and help. "+catalogEntryHint, true, false)
 	addSkillsExtension(s, d)
 	return s
 }
