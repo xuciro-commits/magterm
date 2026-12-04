@@ -22,7 +22,7 @@ type unixPTY struct {
 
 func (u *unixPTY) Read(p []byte) (int, error)     { return u.master.Read(p) }
 func (u *unixPTY) Write(p []byte) (int, error)    { return u.master.Write(p) }
-func (u *unixPTY) Resize(cols, rows uint16) error { return resizePTY(u.master, cols, rows) }
+func (u *unixPTY) Resize(cols, rows uint16) error { return ResizePTY(u.master, cols, rows) }
 func (u *unixPTY) PID() int {
 	if u.cmd != nil && u.cmd.Process != nil {
 		return u.cmd.Process.Pid
@@ -61,7 +61,7 @@ func (u *unixPTY) Signal(sigUpper string, persistent bool) error {
 		return fmt.Errorf("不支持的信号：%s", sigUpper)
 	}
 	if persistent && sig == syscall.SIGINT {
-		if fg, e := ptyForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
+		if fg, e := ForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
 			_ = syscall.Kill(-fg, syscall.SIGINT)
 		} else {
 			_, _ = u.master.Write([]byte{0x03})
@@ -69,14 +69,14 @@ func (u *unixPTY) Signal(sigUpper string, persistent bool) error {
 		return nil
 	}
 	if persistent && sig == syscall.SIGTSTP {
-		if fg, e := ptyForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
+		if fg, e := ForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
 			_ = syscall.Kill(-fg, syscall.SIGTSTP)
 		} else {
 			_, _ = u.master.Write([]byte{0x1a})
 		}
 		return nil
 	}
-	if fg, e := ptyForegroundPgrp(u.master); e == nil && fg > 0 && sig == syscall.SIGCONT {
+	if fg, e := ForegroundPgrp(u.master); e == nil && fg > 0 && sig == syscall.SIGCONT {
 		_ = syscall.Kill(-fg, syscall.SIGCONT)
 	}
 	_ = syscall.Kill(-u.PID(), sig)
@@ -84,7 +84,7 @@ func (u *unixPTY) Signal(sigUpper string, persistent bool) error {
 }
 
 func StartLocalPTY(sp LaunchSpec) (LocalPTY, error) {
-	ptyMaster, ptySlave, err := openPTY(sp.Cols, sp.Rows)
+	ptyMaster, ptySlave, err := OpenPTY(sp.Cols, sp.Rows)
 	if err != nil {
 		return nil, fmt.Errorf("创建伪终端 PTY 失败：%w", err)
 	}

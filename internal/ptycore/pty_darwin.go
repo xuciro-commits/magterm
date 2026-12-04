@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openPTY(cols, rows uint16) (*os.File, *os.File, error) {
+func OpenPTY(cols, rows uint16) (*os.File, *os.File, error) {
 	mfd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, nil, err
@@ -49,14 +49,14 @@ func openPTY(cols, rows uint16) (*os.File, *os.File, error) {
 	return os.NewFile(uintptr(mfd), "/dev/ptmx"), os.NewFile(uintptr(sfd), slaveName), nil
 }
 
-func resizePTY(master *os.File, cols, rows uint16) error {
+func ResizePTY(master *os.File, cols, rows uint16) error {
 	if master == nil {
 		return nil
 	}
 	return unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: cols})
 }
 
-func ptyForegroundPgrp(master *os.File) (int, error) {
+func ForegroundPgrp(master *os.File) (int, error) {
 	if master == nil {
 		return 0, syscall.EINVAL
 	}

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"magterm/internal/ptycore"
 )
 
 type localPTY interface {
@@ -36,7 +38,7 @@ type unixLocalPTY struct {
 func (u *unixLocalPTY) Read(p []byte) (int, error)  { return u.master.Read(p) }
 func (u *unixLocalPTY) Write(p []byte) (int, error) { return u.master.Write(p) }
 func (u *unixLocalPTY) Resize(cols, rows uint16) error {
-	return resizePTY(u.master, cols, rows)
+	return ptycore.ResizePTY(u.master, cols, rows)
 }
 func (u *unixLocalPTY) Close() error {
 	err := u.master.Close()
@@ -70,7 +72,7 @@ func (u *unixLocalPTY) Signal(sigUpper string, persistent bool) error {
 		return fmt.Errorf("不支持的信号：%s", sigUpper)
 	}
 	if persistent && sig == syscall.SIGINT {
-		if fg, e := ptyForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
+		if fg, e := ptycore.ForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
 			_ = syscall.Kill(-fg, syscall.SIGINT)
 		} else {
 			_, _ = u.master.Write([]byte{0x03})
@@ -78,14 +80,14 @@ func (u *unixLocalPTY) Signal(sigUpper string, persistent bool) error {
 		return nil
 	}
 	if persistent && sig == syscall.SIGTSTP {
-		if fg, e := ptyForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
+		if fg, e := ptycore.ForegroundPgrp(u.master); e == nil && fg > 0 && fg != u.PID() {
 			_ = syscall.Kill(-fg, syscall.SIGTSTP)
 		} else {
 			_, _ = u.master.Write([]byte{0x1a})
 		}
 		return nil
 	}
-	if fg, e := ptyForegroundPgrp(u.master); e == nil && fg > 0 && sig == syscall.SIGCONT {
+	if fg, e := ptycore.ForegroundPgrp(u.master); e == nil && fg > 0 && sig == syscall.SIGCONT {
 		_ = syscall.Kill(-fg, syscall.SIGCONT)
 	}
 	_ = syscall.Kill(-u.PID(), sig)
@@ -93,7 +95,7 @@ func (u *unixLocalPTY) Signal(sigUpper string, persistent bool) error {
 }
 
 func startLocalPTY(s *Store, id string, j Job, envBase []string, localCmd string, beforeStart func() (bool, error)) (localPTY, bool, error) {
-	ptyMaster, ptySlave, err := openPTY(j.Spec.Cols, j.Spec.Rows)
+	ptyMaster, ptySlave, err := ptycore.OpenPTY(j.Spec.Cols, j.Spec.Rows)
 	if err != nil {
 		return nil, false, fmt.Errorf("创建伪终端 PTY 失败：%w", err)
 	}
@@ -372,7 +374,7 @@ PROMPT_COMMAND="__mt_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 }
 
 func startSSHPTY(cols, rows uint16, sshBin string, args []string, env []string, beforeStart func() (bool, error)) (localPTY, bool, error) {
-	ptyMaster, ptySlave, err := openPTY(cols, rows)
+	ptyMaster, ptySlave, err := ptycore.OpenPTY(cols, rows)
 	if err != nil {
 		return nil, false, fmt.Errorf("创建伪终端 PTY 失败：%w", err)
 	}
