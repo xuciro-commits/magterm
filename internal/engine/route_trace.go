@@ -267,16 +267,17 @@ func normalizeAXOperation(op string) string {
 	if v == "" {
 		return ""
 	}
-	if len(v) > 32 {
+	switch v {
+	case "open", "exec", "resize", "list", "close",
+		"discover", "search", "inspect", "describe", "help",
+		"mcp/list", "mcp/tools", "mcp/describe",
+		"skills/list", "skills/get", "skills/read",
+		"checkin", "board", "send", "reply", "ack", "inbox", "wait", "wake", "withdraw", "done", "self",
+		"submit", "ask", "status", "cancel":
+		return v
+	default:
 		return "other"
 	}
-	for i := 0; i < len(v); i++ {
-		ch := v[i]
-		if !isASCIIAlnum(ch) && ch != '_' && ch != '-' && ch != '/' {
-			return "other"
-		}
-	}
-	return v
 }
 
 // NormalizeAXErrClass maps arbitrary internal error classifications onto a fixed,

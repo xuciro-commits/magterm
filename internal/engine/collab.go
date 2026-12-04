@@ -309,10 +309,10 @@ type collabConnLease struct {
 
 type CollabRuntime struct {
 	mu            sync.Mutex
-	taskMu        sync.Mutex // serialize BindTaskWorker and CompleteWorkerTask active-task checks
-	axMu          sync.Mutex // serialize AX observation persistence and retention
-	deliveryMu    sync.Mutex // serialize listener registration, notification and mailbox claim
-	sendMu        sync.Mutex // serialize send idempotency and thread sequencing
+	taskMu        sync.Mutex    // serialize BindTaskWorker and CompleteWorkerTask active-task checks
+	axSem         chan struct{} // context-selectable serializer for AX observation persistence
+	deliveryMu    sync.Mutex    // serialize listener registration, notification and mailbox claim
+	sendMu        sync.Mutex    // serialize send idempotency and thread sequencing
 	loaded        bool
 	nextSlot      map[string]int
 	workers       map[string]*CollabWorker                // key: workerID ("chatgpt#1")
