@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"magterm/internal/capability"
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
 )
@@ -36,13 +37,14 @@ type catalogRequest struct {
 }
 
 type catalogItem struct {
-	Kind     string `json:"kind"`
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Summary  string `json:"summary,omitempty"`
-	Node     string `json:"node,omitempty"`
-	State    string `json:"state,omitempty"`
-	Call     string `json:"call,omitempty"`
+	Kind     string          `json:"kind"`
+	ID       string          `json:"id"`
+	Title    string          `json:"title"`
+	Summary  string          `json:"summary,omitempty"`
+	Node     string          `json:"node,omitempty"`
+	State    string          `json:"state,omitempty"`
+	Call     string          `json:"call,omitempty"`
+	Schema   json.RawMessage `json:"input_schema,omitempty"`
 	terms    string
 	revision int64
 }
@@ -54,6 +56,7 @@ type catalogPage struct {
 	Scope      string         `json:"scope,omitempty"`
 	Unexpanded int            `json:"unexpanded_servers,omitempty"`
 	NextCursor string         `json:"next_cursor,omitempty"`
+	Unsearched []string       `json:"unsearched,omitempty"`
 }
 
 func catalogShort(s string, n int) string {
@@ -281,6 +284,29 @@ func catalogRank(items []catalogItem, q string) []catalogItem {
 	return out
 }
 
+func catalogCacheKey(p engine.Principal, server catalogItem) capability.Identity {
+	parts, _ := catalogParts(server.ID, "mcp", 1)
+	resource := ""
+	if len(parts) > 0 {
+		resource = parts[0]
+	}
+	return capability.Identity{Actor: p.Name, Resource: resource, Node: server.Node, Revision: strconv.FormatInt(server.revision, 10)}
+}
+func catalogCached(s *engine.Store, p engine.Principal, server catalogItem) ([]catalogItem, bool, bool) {
+	tools, complete, ok := s.CapabilityRuntime.Catalog(catalogCacheKey(p, server))
+	if !ok {
+		return nil, false, false
+	}
+	parts, err := catalogParts(server.ID, "mcp", 1)
+	if err != nil {
+		return nil, false, false
+	}
+	out := make([]catalogItem, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, catalogItem{Kind: "tool", ID: catalogID("tool", parts[0], t.Name), Title: catalogShort(t.Name, 80), Summary: catalogShort(t.Description, 120), Node: server.Node, Call: catalogToolCall(server.Node, parts[0], t.Name), Schema: t.Schema, terms: server.Title + " " + t.Description, revision: server.revision})
+	}
+	return out, complete, true
+}
 func catalogProbe(ctx context.Context, s *engine.Store, p engine.Principal, server catalogItem) ([]catalogItem, bool) {
 	parts, e := catalogParts(server.ID, "mcp", 1)
 	if e != nil {
@@ -288,23 +314,37 @@ func catalogProbe(ctx context.Context, s *engine.Store, p engine.Principal, serv
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out := []catalogItem{}
+	var tools []capability.ToolSummary
 	complete := false
+	truncated := false
 	e = withMCPServer(ctx, s, p, parts[0], func(c context.Context, cs *mcp.ClientSession) error {
 		cursor := ""
-		for page := 0; page < 2; page++ {
+		seen := map[string]bool{}
+		for page := 0; page < 32; page++ {
 			r, e := cs.ListTools(c, &mcp.ListToolsParams{Cursor: cursor})
 			if e != nil {
 				return e
 			}
 			for _, t := range r.Tools {
-				if len(out) >= 128 {
+				if len(tools) >= 2048 {
 					return nil
 				}
-				out = append(out, catalogItem{Kind: "tool", ID: catalogID("tool", parts[0], t.Name), Title: catalogShort(t.Name, 80), Summary: catalogShort(t.Description, 120), Node: server.Node, Call: catalogToolCall(server.Node, parts[0], t.Name), terms: server.Title + " " + catalogShort(t.Description, 512), revision: server.revision})
+				if seen[t.Name] {
+					continue
+				}
+				seen[t.Name] = true
+				if len(t.Name) > 512 {
+					truncated = true
+					continue
+				}
+				raw, _ := json.Marshal(t.InputSchema)
+				if len(raw) > 512 {
+					raw = nil
+				}
+				tools = append(tools, capability.ToolSummary{Name: t.Name, Description: catalogShort(t.Description, 512), Schema: raw})
 			}
 			if r.NextCursor == "" {
-				complete = true
+				complete = !truncated
 				return nil
 			}
 			if r.NextCursor == cursor {
@@ -315,11 +355,13 @@ func catalogProbe(ctx context.Context, s *engine.Store, p engine.Principal, serv
 		return nil
 	})
 	if e != nil {
-		return nil, false
+		complete = false
 	}
 	if live, e := mcpServerAccess(s, p, parts[0]); e != nil || live.Revision != server.revision || live.Node != server.Node {
 		return nil, false
 	}
+	s.CapabilityRuntime.RememberCatalog(catalogCacheKey(p, server), tools, complete)
+	out, _, _ := catalogCached(s, p, server)
 	return out, complete
 }
 
@@ -348,29 +390,39 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 	}
 	expanded := map[string]int64{}
 	probed := false
-	localMatch := false
 	query := compileCatalogQuery(r.Query)
-	if r.Kind == "" && strings.TrimSpace(r.Query) != "" {
-		for _, v := range items {
-			if v.Kind != "mcp" && query.score(v) >= 60 {
-				localMatch = true
-				break
+	if strings.TrimSpace(r.Query) != "" && (r.Kind == "" || r.Kind == "tool") {
+		var cold []catalogItem
+		localMatch := false
+		if r.Kind == "" {
+			for _, v := range items {
+				if v.Kind != "mcp" && query.score(v) >= 60 {
+					localMatch = true
+					break
+				}
 			}
 		}
-	}
-	if strings.TrimSpace(r.Query) != "" && (r.Kind == "tool" || r.Kind == "" && !localMatch) {
-		ranked := append([]catalogItem{}, servers...)
-		sort.Slice(ranked, func(i, j int) bool {
-			a, b := query.score(ranked[i]), query.score(ranked[j])
+		for _, v := range servers {
+			if tools, complete, ok := catalogCached(s, p, v); ok {
+				items = append(items, tools...)
+				if complete {
+					expanded[v.ID] = v.revision
+				}
+			} else {
+				cold = append(cold, v)
+			}
+		}
+		sort.Slice(cold, func(i, j int) bool {
+			a, b := query.score(cold[i]), query.score(cold[j])
 			if a != b {
 				return a > b
 			}
-			return ranked[i].ID < ranked[j].ID
+			return cold[i].ID < cold[j].ID
 		})
 		probeCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 		defer cancel()
-		for i, v := range ranked {
-			if i >= 2 || probeCtx.Err() != nil {
+		for _, v := range cold {
+			if localMatch || probeCtx.Err() != nil {
 				break
 			}
 			probed = true
@@ -381,6 +433,7 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 			}
 		}
 	}
+
 	current := items
 	if probed {
 		current, e = catalogLocal(s, p, r.Node)
@@ -431,8 +484,22 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 	if e != nil {
 		return ToolReply{}, e
 	}
+	if coverage == "partial" {
+		for _, v := range servers {
+			if rev, ok := expanded[v.ID]; !ok || rev != v.revision {
+				page.Unsearched = append(page.Unsearched, v.ID)
+				if len(page.Unsearched) >= 3 {
+					break
+				}
+			}
+		}
+	}
 	b, _ := json.Marshal(page)
-	return ToolReply{Text: string(b) + "\nCall directly using call; inspect for schema/details. For unseen tools search kind=tool or inspect a server."}, nil
+	for len(b) > catalogPageBudget-160 && len(page.Unsearched) > 0 {
+		page.Unsearched = page.Unsearched[:len(page.Unsearched)-1]
+		b, _ = json.Marshal(page)
+	}
+	return ToolReply{Text: string(b) + "\nCall directly using call; inspect for schema/details. Partial coverage: repeat search or inspect unsearched servers."}, nil
 }
 
 func catalogPaginate(r catalogRequest, ranked []catalogItem, counts map[string]int, coverage string, unexpanded int) (catalogPage, error) {

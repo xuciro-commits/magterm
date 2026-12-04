@@ -42,6 +42,74 @@ type Runtime struct {
 	leases  map[Identity]*lease
 	closed  bool
 	cleanup sync.WaitGroup
+	catalog map[Identity]catalogEntry
+}
+
+type ToolSummary struct {
+	Name, Description string
+	Schema            []byte
+}
+type catalogEntry struct {
+	tools    []ToolSummary
+	complete bool
+	expires  time.Time
+	bytes    int
+}
+
+func (r *Runtime) Catalog(key Identity) ([]ToolSummary, bool, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok := r.catalog[key]
+	if !ok || time.Now().After(entry.expires) {
+		delete(r.catalog, key)
+		return nil, false, false
+	}
+	return entry.tools, entry.complete, true
+}
+func (r *Runtime) RememberCatalog(key Identity, tools []ToolSummary, complete bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if r.catalog == nil {
+		r.catalog = make(map[Identity]catalogEntry)
+	}
+	size := 0
+	for _, t := range tools {
+		size += len(t.Name) + len(t.Description) + len(t.Schema) + 64
+	}
+	const budget = 8 << 20
+	if size > budget {
+		return
+	}
+	delete(r.catalog, key)
+	total := 0
+	for k, v := range r.catalog {
+		if time.Now().After(v.expires) {
+			delete(r.catalog, k)
+			continue
+		}
+		total += v.bytes
+	}
+	for len(r.catalog) >= 128 || total+size > budget {
+		var oldest Identity
+		var deadline time.Time
+		for k, v := range r.catalog {
+			if deadline.IsZero() || v.expires.Before(deadline) {
+				oldest = k
+				deadline = v.expires
+			}
+		}
+		total -= r.catalog[oldest].bytes
+		delete(r.catalog, oldest)
+	}
+
+	ttl := time.Minute
+	if !complete {
+		ttl = 5 * time.Second
+	}
+	r.catalog[key] = catalogEntry{tools: tools, complete: complete, expires: time.Now().Add(ttl), bytes: size}
 }
 
 const idleTTL = 90 * time.Second
@@ -59,8 +127,25 @@ func (r *Runtime) WithTransport(ctx context.Context, key Identity, transport fun
 	l := r.leases[key]
 	if l == nil {
 		if len(r.leases) >= maxLeases {
-			r.mu.Unlock()
-			return errors.New("capability session capacity reached")
+			var oldest Identity
+			var idle *lease
+			for k, v := range r.leases {
+				if v.cancel != nil || v.view.Queued != 0 || len(v.gate) != 0 {
+					continue
+				}
+				if v.view.State != "idle" && v.view.State != "disconnected" {
+					continue
+				}
+				if idle == nil || v.view.LastUsed < idle.view.LastUsed {
+					oldest = k
+					idle = v
+				}
+			}
+			if idle == nil {
+				r.mu.Unlock()
+				return errors.New("capability session capacity reached")
+			}
+			r.detach(oldest, idle)
 		}
 		l = &lease{gate: make(chan struct{}, 1), view: View{Actor: key.Actor, Resource: key.Resource, Node: key.Node, Transport: key.Transport, Revision: key.Revision, State: "queued"}}
 		r.leases[key] = l
@@ -229,6 +314,11 @@ func (r *Runtime) expire(key Identity, l *lease, epoch uint64) {
 func (r *Runtime) Invalidate(actor, resource string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for key := range r.catalog {
+		if (actor == "" || actor == key.Actor) && (resource == "" || resource == key.Resource) {
+			delete(r.catalog, key)
+		}
+	}
 	for key, l := range r.leases {
 		if actor != "" && actor != key.Actor || resource != "" && resource != key.Resource {
 			continue
@@ -258,6 +348,7 @@ func (r *Runtime) detach(key Identity, l *lease) {
 func (r *Runtime) Close() {
 	r.mu.Lock()
 	r.closed = true
+	r.catalog = nil
 	for key, l := range r.leases {
 		r.detach(key, l)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -423,4 +424,61 @@ func TestCatalogOperationShortestPath(t *testing.T) {
 	if state := reliabilityState(t, s, msg.ID).State; state != "queued" {
 		t.Fatal(state)
 	}
+}
+
+func TestCatalogRareThirdServerAndWarmSchema(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	bin, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	type fixture struct{ id, tool string }
+	var servers []fixture
+	for i, tool := range []string{"zzrarealpha", "zzrarebeta", "zzraregamma"} {
+		v, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: fmt.Sprintf("fixture-%d", i), Command: bin, Args: []string{"-test.run=^TestCatalogRareFixture$", "--", "rare-fixture", tool}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = s.SetCapabilityBinding(engine.Admin, v.ID, "local", true); e != nil {
+			t.Fatal(e)
+		}
+		servers = append(servers, fixture{v.ID, tool})
+	}
+	sort.Slice(servers, func(i, j int) bool { return servers[i].id < servers[j].id })
+	target := servers[2]
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for i := 0; i < 2; i++ {
+		start := time.Now()
+		rep, e := catalogDispatch(ctx, s, engine.Admin, catalogRequest{Action: "search", Kind: "tool", Query: target.tool})
+		if e != nil {
+			t.Fatal(e)
+		}
+		page := decodeCatalogPage(t, rep)
+		if len(page.Items) != 1 || page.Items[0].ID != catalogID("tool", target.id, target.tool) || len(page.Items[0].Schema) == 0 || page.Coverage != "complete" {
+			t.Fatalf("blind spot or missing schema: %+v", page)
+		}
+		t.Logf("search %d %v", i+1, time.Since(start))
+	}
+}
+
+func TestCatalogRareFixture(t *testing.T) {
+	if len(os.Args) < 2 || os.Args[len(os.Args)-2] != "rare-fixture" {
+		return
+	}
+	name := os.Args[len(os.Args)-1]
+	srv := mcp.NewServer(&mcp.Implementation{Name: "rare-fixture", Version: "1"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: name, Description: "rare operation"}, func(context.Context, *mcp.CallToolRequest, struct {
+		Value string `json:"value"`
+	}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	if e := srv.Run(context.Background(), &mcp.StdioTransport{}); e != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }
