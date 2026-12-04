@@ -1,0 +1,634 @@
+// 协同面板：工牌、消息、未决条、@ 发送与会话接续。主文件只注入依赖并调用返回的方法，协同状态不再放在全局。
+import {collabPartitionWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice,collabBodyValid} from "./collab-state.js";
+import {createOwnerInboxPanel} from "./owner-inbox.js";
+import {node} from "./dom.js";
+
+export function createCollabBoard({api, toast, showError, friendlyNodeName, getMe, getToken, getCurrentPanel, getClientsCache}) {
+  const $ = id => document.getElementById(id);
+  /* ==================== COLLAB WORKER BADGES & PIGGYBACK MAILBOX ==================== */
+  let collabBoard = { workers: [], messages: [], observed_meta: [] };
+  let lastCollabSeq = null;
+  const collabDrafts = new Map();
+  const collabReplyOpen = new Set();
+  const collabRowsOpen = new Set();
+  const collabDetailOpen = new Set();
+  let collabFocusKey = "";
+
+  function collabFocusWorker(id) {
+    collabFocusKey = "w:" + id;
+    renderCollabBoard();
+  }
+
+  // 卡内与消息内共用的输入框：草稿按 key 保存，刷新重建后内容和焦点都不丢。
+  function collabComposer({key, placeholder, submit, onClose, label = "发送"}) {
+    const form = node("form", undefined, "collab-composer");
+    const inp = document.createElement("input");
+    inp.type = "text"; inp.maxLength = 8000; inp.autocomplete = "off"; inp.required = true;
+    inp.placeholder = placeholder;
+    inp.dataset.composerKey = key;
+    inp.value = collabDrafts.get(key) || "";
+    inp.oninput = () => collabDrafts.set(key, inp.value);
+    const btn = node("button", label, "primary");
+    btn.type = "submit";
+    form.append(inp, btn);
+    if (onClose) {
+      const cancel = node("button", "取消", "quiet");
+      cancel.type = "button";
+      cancel.onclick = onClose;
+      form.append(cancel);
+    }
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const body = inp.value.trim();
+      if (!body) return;
+      if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
+      btn.disabled = true;
+      try {
+        const r = await api("/collab/send", "POST", { ...submit, body });
+        collabDrafts.delete(key);
+        toast(collabSendResultNotice(r));
+        onClose?.();
+        await refreshCollabBoard();
+      } catch (err) { showError(err); } finally { btn.disabled = false; }
+    };
+    if (collabFocusKey === key) {
+      collabFocusKey = "";
+      requestAnimationFrame(() => { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); });
+    }
+    return form;
+  }
+
+  function renderCollabContinuity(workers,links) {
+    const panel=$("collab-continuity"), form=$("collab-continuity-form"), list=$("collab-continuity-links");
+    if(!panel||!form||!list)return;
+    panel.hidden=workers.length<2&&!links.length;
+    const pred=$("collab-continuity-predecessor"),succ=$("collab-continuity-successor");
+    const choices=workers.map(w=>[w.id,w.display_title||w.id]);
+    for(const [el,placeholder] of [[pred,"选择旧会话"],[succ,"选择新会话"]]){
+      if(document.activeElement===el)continue;
+      const previous=el.value;
+      el.replaceChildren(new Option(placeholder,""));
+      for(const [id,label] of choices)el.append(new Option(label===id?id:label+" · "+id,id));
+      if(choices.some(([id])=>id===previous))el.value=previous;
+    }
+    form.hidden=workers.length<2;
+    list.replaceChildren();
+    for(const l of links){
+      const row=node("div",undefined,"collab-msg-row");
+      row.append(node("span",l.predecessor+" → "+l.successor+" · 已接续"));
+      const remove=node("button","解除","quiet");remove.type="button";
+      remove.onclick=async()=>{try{await api("/collab/continuity/"+encodeURIComponent(l.successor),"DELETE");await refreshCollabBoard();}catch(e){showError(e);}};
+      row.append(remove);list.append(row);
+    }
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(!pred.value||!succ.value||pred.value===succ.value){toast("请选择两个不同的会话");return;}
+      const predecessor=pred.value,successor=succ.value;
+      const prior=links.find(l=>l.successor===successor);
+      if(prior&&prior.predecessor!==predecessor&&!confirm("更换 "+successor+" 的前任为 "+predecessor+"？"))return;
+      const button=form.querySelector("button[type=submit]");button.disabled=true;
+      try{await api("/collab/continuity/"+encodeURIComponent(successor),"PUT",{predecessor});toast("已记录工作接续");await refreshCollabBoard();}catch(e){showError(e);}finally{button.disabled=false;}
+    };
+  }
+
+  const collabAgo = at => {
+    if (!Number.isFinite(at) || at <= 0) return "";
+    const sec = Math.max(0, Math.floor((Date.now() - at) / 1000));
+    if (sec < 10) return "刚刚";
+    if (sec < 60) return sec + "秒前";
+    if (sec < 3600) return Math.floor(sec / 60) + "分钟前";
+    if (sec < 86400) return Math.floor(sec / 3600) + "小时前";
+    return Math.floor(sec / 86400) + "天前";
+  };
+  const collabClock = at => at > 0 ? new Date(at).toLocaleString("zh-CN", { hour12: false }) : "";
+  const collabLifecycleText = w => ({ onboarding: "待入职", working: "工作中", done: "已完工", disconnected: "已断开" })[w.lifecycle] || "待命";
+  const collabReceptionText = w => w.active_waiter ? "监听接收" : (w.reception_state === "inflight_opportunity" || w.inflight > 0) ? "随工具结果投递" : "信箱暂存";
+  const collabConnText = w => ({ online: "连接在线", offline: "连接离线" })[w.connection_state] || "连接未知";
+  const collabWakeLabel = w => w.wake_pending ? (({ verifying: "核验中", dispatching: "唤醒中", wake_dispatched: "等待确认", uncertain: "结果不确定", manual_notified: "待人工唤醒" })[w.wake_state] || "待唤醒") : "暂无请求";
+  const collabShortDir = cwd => String(cwd || "").split("/").filter(Boolean).pop() || String(cwd || "");
+
+  // 工牌的完整信息：身份、执行、信箱、命令与目录分区，悬浮或点击时显示。
+  function collabPopSections(w) {
+    const sec = (title, rows) => {
+      const rs = rows.filter(r => r[1] !== "" && r[1] != null && r[1] !== false);
+      if (!rs.length) return null;
+      const s = node("div", undefined, "collab-detail-sec");
+      s.append(node("div", title, "collab-detail-h"));
+      for (const [k, v] of rs) {
+        const r = node("div", undefined, "collab-detail-row");
+        r.append(node("span", k, "collab-detail-k"), node("span", String(v), "collab-detail-v"));
+        s.append(r);
+      }
+      return s;
+    };
+    const kind = ({ native: "原生会话", handle: "会话票据", connection: "连接级" })[w.identity_kind] || w.identity_kind || "";
+    const claims = Array.isArray(w.claims) ? w.claims.join("\n") : "";
+    return [
+      sec("会话身份", [["客户端", w.actor], ["会话 ID", w.id], ["身份级别", kind ? kind + (w.identity_kind === "handle" ? (w.handle_confirmed ? "（已确认）" : "（未确认）") : "") : ""], ["用户备注", w.owner_alias], ["登记角色", w.role], ["宿主", w.host_kind ? w.host_kind + (w.locator_verified ? " · 已绑定" : " · 尚未绑定") : "尚未绑定"]]),
+      sec("执行状态", [["生命周期", collabLifecycleText(w)], ["命令执行", w.executing ? "正在执行" : "未在执行"], ["MCP 连接", collabConnText(w)], ["监听通道", w.active_waiter ? "已开启" : "未开启"], ["最近调用", collabAgo(w.last_seen_at)], ["最近工具", w.last_tool], ["进行中的工具调用", w.inflight > 0 ? w.inflight : ""], ["当前任务编号", w.active_job], ["活动详情", w.activity_detail], ["入职提醒", w.lifecycle === "onboarding" && w.onboard_reminds ? w.onboard_reminds + " 次" : ""]]),
+      sec("信箱", [["待领取", w.queued_count || 0], ["待确认", w.pending_ack_count || 0], ["接收方式", collabReceptionText(w)], ["宿主激活", collabWakeLabel(w)]]),
+      sec("命令与目录", [["最近记录的命令", w.last_command ? "$ " + w.last_command : ""], ["工作目录", w.cwd], ["关注文件", claims]]),
+      sec("完工", [["完工总结", w.done_summary], ["完工时间", collabClock(w.done_at)]]),
+      sec("其他", [["创建时间", collabClock(w.created_at)], ["调用序号", w.call_seq]]),
+    ].filter(Boolean);
+  }
+
+  const collabSeenMsgs = new Set();
+  let collabSeenReady = false;
+  let collabReceiptsOpen = false;
+
+  // 未决事项只在真实存在时出现（电平触发），解决后立即消失，不留空占位。
+  function collabOutstandingItems(workers, messages) {
+    const items = [];
+    for (const w of workers) {
+      const name = w.display_title || w.id;
+      if (w.wake_pending && w.wake_state === "uncertain") items.push({tone: "error", text: name + " 的唤醒结果不确定，请勿重复启动", worker: w});
+      else if (w.wake_pending && w.wake_state === "manual_notified") items.push({tone: "attention", text: name + " 等你手动唤醒", worker: w});
+      if (w.queued_count) items.push({tone: "attention", text: name + " 有 " + w.queued_count + " 条消息待领取", worker: w});
+      if (w.pending_ack_count) items.push({tone: "attention", text: name + " 有 " + w.pending_ack_count + " 条消息待确认", worker: w});
+    }
+    const ownerPending = messages.filter(m => m.state === "delivered" && m.to_actor === "owner").length;
+    if (ownerPending) items.push({tone: "attention", text: ownerPending + " 条消息等你确认", owner: true});
+    return items;
+  }
+
+  function renderCollabOutstanding(workers, messages) {
+    const box = $("collab-outstanding");
+    if (!box) return;
+    const items = collabOutstandingItems(workers, messages);
+    box.replaceChildren();
+    box.hidden = items.length === 0;
+    for (const it of items.slice(0, 5)) {
+      const row = node("div", undefined, "collab-out-row");
+      row.dataset.tone = it.tone;
+      row.append(node("span", undefined, "collab-out-dot"), node("span", it.text, "collab-out-text"));
+      const btn = node("button", it.owner ? "去确认" : "捎句话", "chip-btn");
+      btn.type = "button";
+      btn.onclick = () => {
+        if (it.owner) {
+          const card = $("owner-inbox-card");
+          if (card) { card.open = true; card.scrollIntoView({behavior: "smooth", block: "center"}); }
+          return;
+        }
+        collabFocusWorker(it.worker.id);
+      };
+      row.append(btn);
+      box.append(row);
+    }
+    if (items.length > 5) box.append(node("div", "还有 " + (items.length - 5) + " 项待处理", "collab-out-more"));
+  }
+
+  function renderCollabBoard() {
+    const card = $("collab-board-card"), wBox = $("collab-workers-list"), mBox = $("collab-messages-list"), sum = $("collab-board-summary"), pruneBtn = $("collab-prune-btn");
+    if (!card || !wBox || !mBox) return;
+    const onActivityPage = getCurrentPanel() === "collab";
+    if (!getMe()?.admin || !onActivityPage) { card.hidden = true; return; }
+    const focused = document.activeElement;
+    if (focused && focused.dataset && focused.dataset.composerKey) collabFocusKey = focused.dataset.composerKey;
+    const workers = collabBoard.workers || [];
+    const messages = collabBoard.messages || [];
+    renderCollabContinuity(workers,collabBoard.continuity_links||[]);
+    const budgetBox=$("collab-budgets-list");
+    if(budgetBox){
+      const budgets=collabBoard.budgets||[];
+      budgetBox.replaceChildren();budgetBox.hidden=!budgets.length;
+      for(const b of budgets){
+        const line=node("div",undefined,"collab-msg-row");
+        const label=b.rounds===0?"已关闭":b.expires_at<=Date.now()?"已到期":b.messages_used>=b.rounds*2?"已用完":"有效";
+        line.append(node("span",b.a+" ↔ "+b.b+" · 消息 "+b.messages_used+"/"+(b.rounds*2)+" · 唤醒 "+b.wakes_used+"/"+b.rounds+" · "+label));
+        const renew=node("button","续签","quiet");renew.type="button";renew.disabled=!b.rounds;
+        renew.onclick=async()=>{try{await api("/collab/budget/renew","POST",{a:b.a,b:b.b,generation:b.generation});await refreshCollabBoard();}catch(e){showError(e);}};
+        line.append(renew);budgetBox.append(line);
+      }
+    }
+    const budgetBtn=$("collab-budget-btn");
+    if(budgetBtn)budgetBtn.onclick=async()=>{
+      const ids=workers.map(w=>w.id);
+      if(ids.length<2){toast("需要两个已确认身份的会话");return;}
+      const a=prompt("第一个工牌",ids[0]);if(a===null)return;
+      const b=prompt("第二个工牌",ids.find(x=>x!==a)||"");if(b===null)return;
+      const n=prompt("允许协作轮数（每轮两条消息，最多一次主动续接；0 关闭，默认8小时）","30");if(n===null)return;
+      const rounds=Number(n);
+      if(!Number.isInteger(rounds)||rounds<0||rounds>100){toast("请输入0–100整数");return;}
+      try{await api("/collab/budget","PUT",{a:a.trim(),b:b.trim(),rounds,ttl_s:28800});await refreshCollabBoard();}catch(e){showError(e);}
+    };
+
+    const activeClients = (getClientsCache() || []).filter(c => !c.revoked);
+    const emptyHint = $("collab-empty");
+    const nothing = !workers.length && !messages.length && !activeClients.length;
+    if (emptyHint) emptyHint.hidden = !nothing;
+    if (nothing) { card.hidden = true; return; }
+    card.hidden = false;
+    renderCollabOutstanding(workers, messages);
+    const prunableCount = workers.filter(w => !w.wake_pending && !w.queued_count && !w.pending_ack_count && !w.inflight && (w.state === "offline" || w.state === "idle")).length;
+    if (sum) {
+      if (workers.length) {
+        sum.textContent = collabSummary(workers);
+      } else {
+        sum.textContent = "暂未检测到会话工牌 · 可提前留口信";
+      }
+    }
+    if (pruneBtn) {
+      pruneBtn.hidden = prunableCount === 0;
+      pruneBtn.textContent = "清理闲置/离线工牌 (" + prunableCount + ")";
+    }
+
+    const buildWorkerChip = w => {
+      const client = w.actor_label || w.actor || "AI";
+      const name = client + (w.slot ? " #" + w.slot : "");
+      const offline = w.state === "offline" || w.lifecycle === "disconnected";
+      const chip = node("div", undefined, "collab-worker-chip" + (offline ? " offline" : ""));
+
+      const aliasAction = async () => {
+        const next = prompt("给会话工牌「" + w.id + "」起个好认的备注名（留空恢复默认）：", w.owner_alias || w.role || "");
+        if (next === null) return;
+        try {
+          await api("/collab/workers/" + encodeURIComponent(w.id), "PATCH", { owner_alias: next.trim() });
+          await refreshCollabBoard();
+        } catch (e) { showError(e); }
+      };
+      const bindAction = async () => {
+        const kindInput=prompt("宿主类型：chatgpt-web / gemini-macos / codex-cli / claude-cli / gemini-cli",w.host_kind||"chatgpt-web");if(kindInput===null)return;
+        const value=prompt("确认此工牌的真实会话定位符（对话 URL、AX 标识或 CLI 会话 UUID）",w.host_locator||"");
+        if(value===null||!value.trim())return;
+        const locator=value.trim(), kind=kindInput.trim();
+        try {await api("/collab/workers/"+encodeURIComponent(w.id)+"/locator","PUT",{host_kind:kind,host_locator:locator});await refreshCollabBoard();}catch(e){showError(e);}
+      };
+
+      const popBody = () => {
+        const box = node("div", undefined, "collab-detail-body");
+        box.append(...collabPopSections(w));
+        const acts = node("div", undefined, "collab-detail-acts");
+        const aliasBtn = node("button", w.owner_alias ? "改备注" : "备注", "chip-btn");
+        aliasBtn.type = "button";
+        aliasBtn.onclick = () => aliasAction();
+        const bindBtn = node("button", w.locator_verified ? "重新定位" : "绑定会话", "chip-btn");
+        bindBtn.type = "button";
+        bindBtn.onclick = () => bindAction();
+        acts.append(aliasBtn, bindBtn);
+        if (w.locator_verified && w.host_kind === "chatgpt-web" && /^https:\/\/chatgpt\.com\/c\/[0-9a-f-]{36}$/i.test(w.host_locator || "")) {
+          const openBtn = node("button", "打开对话", "chip-btn");
+          openBtn.type = "button";
+          openBtn.onclick = () => window.open(w.host_locator, "_blank", "noopener,noreferrer");
+          acts.append(openBtn);
+        }
+        box.append(acts);
+        return box;
+      };
+
+      const head = node("div", undefined, "collab-w-head");
+      const idwrap = node("div", undefined, "collab-w-id");
+      const avatar = node("span", Array.from(client.trim())[0] || "?", "collab-avatar");
+      const connectionDot = node("span", undefined, "collab-connection-dot");
+      connectionDot.dataset.connection = w.connection_state || "unknown";
+      avatar.append(connectionDot);
+      const who = node("div", undefined, "collab-w-who");
+      const nameRow = node("div", undefined, "collab-w-namerow");
+      nameRow.append(node("span", name, "collab-w-name"));
+      if (w.owner_alias) nameRow.append(node("span", w.owner_alias, "collab-alias"));
+      who.append(nameRow, node("div", friendlyNodeName(w.node || "local") + (w.cwd ? " · " + collabShortDir(w.cwd) : ""), "collab-w-sub"));
+      idwrap.append(avatar, who);
+      const disBtn = node("button", "×", "collab-dismiss-btn");
+      disBtn.type = "button";
+      disBtn.title = "移除此工牌（会话已结束或上下文已满不再使用时点此清理）";
+      disBtn.onclick = async () => {
+        if (w.state === "running" && !confirm("工位「" + w.id + "」当前正在执行命令，确定移除它的工牌吗？")) return;
+        try {
+          await api("/collab/workers/" + encodeURIComponent(w.id), "DELETE");
+          toast("已移除工牌：" + w.id);
+          await refreshCollabBoard();
+        } catch (e) { showError(e); }
+      };
+      head.append(idwrap, disBtn);
+      chip.append(head);
+
+      const task = w.lifecycle === "done" && w.done_summary ? w.done_summary : (w.summary || "");
+      if (task) chip.append(node("div", task, "collab-w-task"));
+
+      const statusBadge = node("span", undefined, "collab-w-status");
+      bindCollabBadge(statusBadge, w);
+      chip.dataset.tone = statusBadge.dataset.statusTone || "neutral";
+      const state = node("div", undefined, "collab-w-state");
+      state.append(statusBadge, node("span", collabConnText(w) + " · " + collabReceptionText(w), "collab-w-comm"));
+      chip.append(state);
+
+      // 折叠行：一行一项，左灰标签、中间截断内容、右侧箭头，点开才看完整内容。
+      const items = [];
+      if (w.lifecycle !== "done" && w.last_command) items.push(["cmd", "最近命令", w.last_command, w.last_command, true]);
+      if (w.cwd) items.push(["cwd", "目录", w.cwd, w.cwd, true]);
+      if (Array.isArray(w.claims) && w.claims.length) items.push(["claims", "关注文件", w.claims.join("，"), w.claims.join("\n"), true]);
+      if (items.length) {
+        const rows = node("div", undefined, "collab-rows");
+        for (const [key, label, brief, full, mono] of items) {
+          const rk = w.id + ":" + key;
+          const row = document.createElement("details");
+          row.className = "collab-row";
+          row.open = collabRowsOpen.has(rk);
+          row.ontoggle = () => { if (row.open) collabRowsOpen.add(rk); else collabRowsOpen.delete(rk); };
+          const sm = document.createElement("summary");
+          sm.append(node("span", label, "collab-row-k"), node("span", brief, "collab-row-v" + (mono ? " mono" : "")), node("span", "›", "collab-row-chev"));
+          row.append(sm, node("div", full, "collab-row-full" + (mono ? " mono" : "")));
+          rows.append(row);
+        }
+        chip.append(rows);
+      }
+
+      const detailBtn = node("button", collabDetailOpen.has(w.id) ? "收起详情" : "详情", "quiet");
+      detailBtn.type = "button";
+      detailBtn.onclick = () => {
+        if (collabDetailOpen.has(w.id)) collabDetailOpen.delete(w.id); else collabDetailOpen.add(w.id);
+        renderCollabBoard();
+      };
+      if (collabDetailOpen.has(w.id)) chip.append(popBody());
+      const foot = node("div", undefined, "collab-w-foot");
+      foot.append(collabComposer({
+        key: "w:" + w.id,
+        label: "捎句话",
+        placeholder: "对 " + name + " 说一句话…",
+        submit: { to: w.id, kind: "steer" },
+      }), detailBtn);
+      chip.append(foot);
+      return chip;
+    };
+
+    wBox.replaceChildren();
+    const {primary: primaryWorkers, archived: archivedWorkers} = collabPartitionWorkers(workers);
+    for (const w of primaryWorkers) wBox.append(buildWorkerChip(w));
+    if (archivedWorkers.length) {
+      const fold = document.createElement("details");
+      fold.className = "collab-archive-fold";
+      const foldSum = document.createElement("summary");
+      foldSum.className = "collab-w-meta";
+      foldSum.style.cursor = "pointer";
+      foldSum.textContent = "已归档与完工会话 (" + archivedWorkers.length + ")";
+      fold.append(foldSum);
+      for (const w of archivedWorkers) fold.append(buildWorkerChip(w));
+      wBox.append(fold);
+    }
+
+    const recent = messages.slice(0, 12);
+    mBox.hidden = recent.length === 0;
+    mBox.replaceChildren();
+    const buildMsgRow = m => {
+      const row = node("div", undefined, "collab-msg-row" + (collabSeenReady && !collabSeenMsgs.has(m.id) ? " collab-enter" : ""));
+      collabSeenMsgs.add(m.id);
+      const head = node("div", undefined, "collab-msg-head");
+      const route = node("div", undefined, "collab-msg-route");
+      const fromStr = m.from_kind === "owner" ? (m.from_actor?.startsWith("mobile:") ? "手机端" : "主人") : ((m.from_worker || m.from_actor) + (m.from_role ? (" (" + m.from_role + ")") : ""));
+      const toStr = m.to_actor === "owner" ? "主人" : (m.to_worker || (m.to_actor === "*" ? (m.to_cwd ? ("目录广播 " + m.to_cwd) : "全部在岗 AI") : m.to_actor));
+      route.append(node("span",fromStr,fromStr==="主人"?"collab-owner-badge":undefined),node("span","→"),node("span",toStr,toStr==="主人"?"collab-owner-badge":undefined));
+      if (m.created_at) {
+        route.append(node("span", new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }), "collab-msg-time"));
+      }
+      route.append(node("span", m.id, "collab-msg-time"));
+      if (m.reply_to_id) {
+        route.append(node("span", "↩ 回复 " + m.reply_to_id, "collab-msg-ref"));
+      }
+
+      const right = node("div", undefined, "collab-msg-right");
+      if (m.from_kind === "peer") {
+        const rBtn = node("button", "回复", "chip-btn");
+        rBtn.type = "button";
+        rBtn.onclick = () => {
+          if (collabReplyOpen.has(m.id)) collabReplyOpen.delete(m.id);
+          else { collabReplyOpen.add(m.id); collabFocusKey = "m:" + m.id; }
+          renderCollabBoard();
+        };
+        right.append(rBtn);
+      }
+      if (m.state === "queued") {
+        const wdBtn = node("button", "撤回", "quiet");
+        wdBtn.type = "button";
+        wdBtn.title = "在接收方领取前撤回此条待收口信";
+        wdBtn.onclick = async () => {
+          try {
+            await api("/collab/withdraw", "POST", { message_id: m.id });
+            toast("已撤回消息 " + m.id);
+            await refreshCollabBoard();
+          } catch (e) { showError(e); }
+        };
+        right.append(wdBtn);
+      }
+      if(m.to_worker && (m.state==="queued" || m.state==="inflight" || m.state==="delivered"&&m.ack_required)){
+        const wakeBtn=node("button","请求激活","chip-btn");wakeBtn.type="button";
+        wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(({manual_notified:"已登记待人工激活",wake_dispatched:"已发起续接，等待确认",uncertain:"续接结果不确定，请勿重复启动",budget_exhausted:"协作额度已耗尽，请续签",woke_waiter:"已通知等待通道",confirmed:"已确认"})[r.wake?.state]||"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
+        right.append(wakeBtn);
+        const copyWake=node("button","复制续接语","quiet");copyWake.type="button";
+        copyWake.onclick=()=>navigator.clipboard.writeText("请调用 collab/inbox 查收 "+m.id).then(()=>toast("已复制续接语")).catch(showError);
+        right.append(copyWake);
+      }
+      const stMeta = collabMsgStateInfo(m);
+      const pill = node("span", stMeta.text, "tag collab-mail-state");
+      pill.dataset.statusTone = stMeta.tone;
+      pill.title = stMeta.tip;
+      right.append(pill);
+      head.append(route, right);
+
+      const body = node("div", m.body, "collab-msg-body");
+      row.append(head, body);
+      if (collabReplyOpen.has(m.id)) {
+        row.append(collabComposer({
+          key: "m:" + m.id,
+          placeholder: "回复 " + (m.from_worker || m.from_actor) + "（回车发送）…",
+          submit: { reply_to: m.id, kind: "reply" },
+          onClose: () => { collabReplyOpen.delete(m.id); renderCollabBoard(); },
+        }));
+      }
+      return row;
+    };
+    // 已确认、已回复、已撤回、无需回执的消息收进折叠的回执区；待处理的留在外面。
+    const settledStates = new Set(["replied", "acknowledged", "withdrawn"]);
+    const isSettled = m => settledStates.has(m.state) || (m.state === "delivered" && !m.ack_required && m.to_actor !== "owner");
+    const openMsgs = recent.filter(m => !isSettled(m)), settledMsgs = recent.filter(isSettled);
+    for (const m of openMsgs) mBox.append(buildMsgRow(m));
+    if (settledMsgs.length) {
+      const fold = document.createElement("details");
+      fold.className = "collab-archive-fold collab-receipts";
+      fold.open = collabReceiptsOpen;
+      fold.ontoggle = () => { collabReceiptsOpen = fold.open; };
+      const sum = document.createElement("summary");
+      sum.className = "collab-w-meta";
+      sum.textContent = "已处理的回执 (" + settledMsgs.length + ")";
+      fold.append(sum);
+      for (const m of settledMsgs) fold.append(buildMsgRow(m));
+      mBox.append(fold);
+    }
+    collabSeenReady = true;
+  }
+
+  if ($("collab-prune-btn")) {
+    $("collab-prune-btn").onclick = async () => {
+      const btn = $("collab-prune-btn");
+      btn.disabled = true;
+      try {
+        const r = await api("/collab/workers/prune", "POST", { include_idle: true });
+        toast(r.removed ? ("已清理 " + r.removed + " 个离线/闲置工牌") : "当前没有需要清理的闲置工牌");
+        await refreshCollabBoard();
+      } catch (e) { showError(e); } finally { btn.disabled = false; }
+    };
+  }
+
+  async function refreshCollabBoard() {
+    if (!getMe()?.admin) return;
+    const sessionToken = getToken(), session = api.stamp();
+    const snap = await api("/collab/board?include_idle=1&limit=16");
+    if (getToken() !== sessionToken || api.stamp() !== session || !getMe()?.admin) return;
+    collabBoard = snap || { workers: [], messages: [], observed_meta: [] };
+    const collabBadge = $("badge-collab");
+    if (collabBadge) collabBadge.textContent = String(collabPartitionWorkers(collabBoard.workers || []).primary.length);
+    renderCollabBoard();
+    ownerInboxPanel.setCounts(snap?.owner_inbox_counts);
+    ownerInboxPanel.refreshIfOpen();
+  }
+
+  const collabMentions = [];
+  const collabMentionState = { items: [], index: 0, open: false };
+
+  function collabWorkerLabel(w) {
+    return (w.actor_label || w.actor || "AI") + (w.slot ? " #" + w.slot : "");
+  }
+
+  function renderCollabMentionChips() {
+    const box = $("collab-to-chips");
+    if (!box) return;
+    box.replaceChildren();
+    for (const id of collabMentions) {
+      const w = (collabBoard.workers || []).find(x => x.id === id);
+      const chip = node("span", undefined, "collab-mention-chip");
+      chip.append(node("span", w ? collabWorkerLabel(w) : id));
+      const x = node("button", "×", "quiet");
+      x.type = "button";
+      x.title = "取消 @";
+      x.onclick = () => {
+        collabMentions.splice(collabMentions.indexOf(id), 1);
+        renderCollabMentionChips();
+        $("collab-send-body")?.focus();
+      };
+      chip.append(x);
+      box.append(chip);
+    }
+    const inp = $("collab-send-body");
+    if (inp) inp.placeholder = collabMentions.length ? "写给这 " + collabMentions.length + " 个会话的话（回车发送）…" : "输入 @ 选择会话；不选就发给所有在岗 AI（回车发送）…";
+  }
+
+  function collabMentionQuery(inp) {
+    const upto = inp.value.slice(0, inp.selectionStart ?? inp.value.length);
+    const m = /(^|\s)@([^\s@]*)$/.exec(upto);
+    return m ? { query: m[2], start: upto.length - m[2].length - 1 } : null;
+  }
+
+  function closeCollabMention() {
+    collabMentionState.open = false;
+    const list = $("collab-mention");
+    if (list) { list.hidden = true; list.replaceChildren(); }
+  }
+
+  function renderCollabMention() {
+    const inp = $("collab-send-body"), list = $("collab-mention");
+    if (!inp || !list) return;
+    const q = collabMentionQuery(inp);
+    if (!q) { closeCollabMention(); return; }
+    const needle = q.query.toLowerCase();
+    const items = (collabBoard.workers || []).filter(w =>
+      /^.+#[1-9]\d*$/.test(w.id) && !collabMentions.includes(w.id) &&
+      (!needle || [w.id, w.actor_label, w.actor, w.owner_alias, w.summary, w.cwd].some(v => String(v || "").toLowerCase().includes(needle)))
+    ).slice(0, 8);
+    collabMentionState.items = items;
+    collabMentionState.index = Math.min(collabMentionState.index, Math.max(items.length - 1, 0));
+    collabMentionState.open = true;
+    list.replaceChildren();
+    list.hidden = false;
+    if (!items.length) { list.append(node("div", "没有匹配的在岗会话", "collab-mention-empty")); return; }
+    items.forEach((w, i) => {
+      const row = node("div", undefined, "collab-mention-item" + (i === collabMentionState.index ? " active" : ""));
+      row.append(
+        node("span", collabWorkerLabel(w) + (w.owner_alias ? " · " + w.owner_alias : "")),
+        node("small", friendlyNodeName(w.node || "local") + (w.cwd ? " · " + collabShortDir(w.cwd) : "") + (w.state === "offline" ? " · 离线" : ""))
+      );
+      row.onmousedown = e => { e.preventDefault(); pickCollabMention(w.id); };
+      list.append(row);
+    });
+  }
+
+  function pickCollabMention(id) {
+    const inp = $("collab-send-body");
+    const q = collabMentionQuery(inp);
+    if (q) {
+      const caret = inp.selectionStart;
+      inp.value = inp.value.slice(0, q.start) + inp.value.slice(caret);
+      inp.setSelectionRange(q.start, q.start);
+    }
+    if (!collabMentions.includes(id)) collabMentions.push(id);
+    collabMentionState.index = 0;
+    renderCollabMentionChips();
+    closeCollabMention();
+    inp.focus();
+  }
+
+  const collabBodyInput = $("collab-send-body");
+  if (collabBodyInput) {
+    collabBodyInput.addEventListener("input", () => { collabMentionState.index = 0; renderCollabMention(); });
+    collabBodyInput.addEventListener("click", renderCollabMention);
+    collabBodyInput.addEventListener("blur", closeCollabMention);
+    collabBodyInput.addEventListener("keydown", e => {
+      if (e.isComposing) return;
+      const st = collabMentionState;
+      if (st.open && st.items.length) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const n = st.items.length;
+          st.index = (st.index + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+          renderCollabMention();
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickCollabMention(st.items[st.index].id); return; }
+      }
+      if (e.key === "Escape" && st.open) { e.preventDefault(); closeCollabMention(); return; }
+      if (e.key === "Backspace" && !collabBodyInput.value && collabMentions.length) { collabMentions.pop(); renderCollabMentionChips(); }
+    });
+  }
+  renderCollabMentionChips();
+
+  if ($("collab-send-form")) {
+    $("collab-send-form").onsubmit = async e => {
+      e.preventDefault();
+      const inp = $("collab-send-body"), btn = $("collab-send-submit");
+      const body = inp.value.trim();
+      if (!body) return;
+      if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
+      const live = new Set((collabBoard.workers || []).map(w => w.id));
+      if (collabMentions.some(id => !live.has(id))) { toast("所 @ 的会话已不在岗，请重新选择"); return; }
+      const payload = collabMentions.length === 0 ? { to: "*" } : collabMentions.length === 1 ? { to: collabMentions[0] } : { to_workers: [...collabMentions] };
+      btn.disabled = true;
+      try {
+        const r = await api("/collab/send", "POST", { ...payload, kind: "steer", body });
+        inp.value = "";
+        collabMentions.length = 0;
+        renderCollabMentionChips();
+        closeCollabMention();
+        toast(collabSendResultNotice(r));
+        await refreshCollabBoard();
+      } catch (err) { showError(err); } finally { btn.disabled = false; }
+    };
+  }
+
+  const ownerInboxPanel=createOwnerInboxPanel({root:$("owner-inbox-panel"),count:$("owner-inbox-count"),request:(...args)=>api(...args),notify:toast,onChanged:()=>refreshCollabBoard()});
+
+  function reset() {
+    ownerInboxPanel.reset();
+    lastCollabSeq = null;
+    collabBoard = { workers: [], messages: [] };
+    for (const id of ["collab-workers-list", "collab-messages-list"]) $(id)?.replaceChildren();
+    if ($("collab-board-card")) $("collab-board-card").hidden = true;
+  }
+
+  // 连接快照里的协同序号变化时刷新看板；首次快照只记录，不触发刷新。
+  function onSeq(seq) {
+    if (seq === lastCollabSeq) return;
+    const prev = lastCollabSeq;
+    lastCollabSeq = seq;
+    if (prev !== null) refreshCollabBoard().catch(() => {});
+  }
+
+  return { render: renderCollabBoard, refresh: refreshCollabBoard, reset, onSeq, ownerInboxPanel };
+}
