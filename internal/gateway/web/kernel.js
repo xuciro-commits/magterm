@@ -91,6 +91,6 @@
       current = key; const page = pages.get(key); if(page) run(page,"open");
     },
     pages() { return [...pages.values()].map(p=>p.part); },
-    reset() { epoch++; for(const p of pages.values()){ disposePage(p); p.main.remove(); p.nav.remove(); } pages.clear(); active.clear(); current=""; const n=document.querySelector("#activity-nav");n.dataset.panel="jobs";n.onclick=()=>{document.querySelector("#activity-tabs [data-panel=jobs]").click()}; }
+    reset() { epoch++; for(const p of pages.values()){ disposePage(p); p.main.remove(); p.nav.remove(); } pages.clear(); active.clear(); current=""; }
   };
 })();

@@ -137,8 +137,7 @@ function syncNavigation() {
     el.classList.toggle("selected", on);
     el.classList.toggle("nav-parent-active", !on && el.dataset.navRoot === "true" && (
       el.dataset.panel === currentPanel ||
-      (currentPanel === "desktop" && el.dataset.panel === "capabilities") ||
-      (currentPanel === "routing" && el.id === "activity-nav")
+      (currentPanel === "desktop" && el.dataset.panel === "capabilities")
     ));
     if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
   }
@@ -156,12 +155,13 @@ function triggerEnterMotion(el) {
 
 function panel(name, view = "") {
   if (["clients", "gateway", "desktop", "capabilities", "routing", "collab"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
+  if (name === "routing") name = "jobs"; // 走向图已并入命令与终端页
   const prevPanel = currentPanel, prevView = currentView;
   if(prevPanel==="jobs"&&name!=="jobs")taskView.stopJobSSE();
   currentPanel = name;
   currentView = name === "workspaces" ? (view === "directories" ? "directories" : "") : name === "capabilities" ? (view || "skills") : "";
   for (const el of document.querySelectorAll(".panel")) {
-    const show = el.id === name;
+    const show = el.id === name || (name === "jobs" && el.id === "routing" && !!me?.admin);
     el.hidden = !show;
     if (show && (prevPanel !== name || prevView !== currentView)) triggerEnterMotion(el);
   }
@@ -171,7 +171,6 @@ function panel(name, view = "") {
   if (name === "capabilities") capabilitiesCtl.selectLibraryTab(currentView);
   if ($("node-switcher-wrap")) $("node-switcher-wrap").hidden = name !== "jobs";
   $("resource-tabs").hidden = !(name === "desktop" || name === "capabilities");
-  $("activity-tabs").hidden = !(me?.admin && (name === "routing" || name === "jobs") && document.getElementById("routing"));
   collab.render();
   if (name === "gateway") { refreshRelaySettings().catch(showError); mobileRemote.refreshWebPushConfig().catch(() => {}); mobileRemote.refreshMobileRemote().catch(() => {}); }
   syncNavigation();
@@ -191,7 +190,7 @@ function panel(name, view = "") {
     capabilitiesCtl.refreshCapabilities().catch(showError);
     if (currentView === "system") storageView.refreshStorage().catch(() => {});
   }
-  window.magterm?.navigate(name);
+  window.magterm?.navigate(name === "jobs" && me?.admin ? "routing" : name);
   if(name==="jobs"&&prevPanel!=="jobs")taskView.resumeJobStream();
 }
 
@@ -329,10 +328,10 @@ async function loginWith(value, restoring = false) {
       connectionsCtl.startConnectionEvents();
       upgradeCtl.checkForUpdates(false).catch(() => {});
       window.magterm?.load(api, panel).then(() => {
-        if (currentPanel === "jobs" || currentPanel === "routing") {
-          $("activity-tabs").hidden = !(me?.admin && document.getElementById("routing"));
-          syncNavigation();
-        }
+        // 走向图并进「命令与终端」页，放在任务列表下方。
+        const rt = document.getElementById("routing");
+        if (rt) $("jobs").after(rt);
+        if (currentPanel === "jobs") panel("jobs");
       }).catch(() => {});
     }
   } catch (err) {

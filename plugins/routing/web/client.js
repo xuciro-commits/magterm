@@ -508,8 +508,8 @@ magterm.plugin("routing", ctx => {
       <section class="rt"><div class="rt-head"><strong>每一次调用，都有迹可循</strong><span class="rt-live">等待连接</span></div>
       <div class="rt-summary">正在读取网关调用记录…</div><p class="rt-note rt-delivery">隧道交付：等待统计</p><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>这台电脑</small></div><div class="rt-carriers" hidden></div><div class="rt-gateways" hidden></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
       <div class="rt-foot"><span><i class="rt-legend-dot"></i> 请求　<i class="rt-legend-dot returned"></i> 返回　<i class="rt-legend-dot failed"></i> 失败</span><span class="rt-clock"></span></div></section>
-      <div class="ag-lead"><strong>未关联任务的调用</strong><span>失败、查询类或任务已不在列表里的调用 · 其余调用见「命令与终端」的任务详情</span></div><div class="rt-ledger"></div><p class="rt-note">命令和文本可能含敏感信息，仅管理员可查看。调用明细仅本次网关运行期间最近 256 条；环境变量、输入流、任意能力参数及非文本响应不记录。历史任务复用原有日志。</p>
-      <p class="rt-note">飞行按实际选中的逻辑路由展示，并非逐包网络测量。节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期见「命令与终端」。</p>`,
+      <div class="ag-lead"><strong>未关联任务的调用</strong><span>失败、查询类或任务已不在列表里的调用 · 其余调用见上方任务列表里的任务详情</span></div><div class="rt-ledger"></div><p class="rt-note">命令和文本可能含敏感信息，仅管理员可查看。调用明细仅本次网关运行期间最近 256 条；环境变量、输入流、任意能力参数及非文本响应不记录。历史任务复用原有日志。</p>
+      <p class="rt-note">飞行按实际选中的逻辑路由展示，并非逐包网络测量。节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期见上方任务列表。</p>`,
     mount,open,close
   });
 });

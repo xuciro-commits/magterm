@@ -94,3 +94,4 @@ details[open]>.rt-accordion-head::before{transform:rotate(90deg)}
 .rt-invocation .rt-accordion-head{font-size:12px;justify-content:space-between}
 .rt-invocation .rt-accordion-head>span:first-of-type{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:650px){.rt-accordion-head{flex-wrap:wrap}.rt-group-title,.rt-command-title{min-width:50%}.rt-command-status{flex:none}.rt-meta{font-size:10px}}
+#jobs + #routing { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }

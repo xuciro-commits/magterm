@@ -257,10 +257,9 @@ try {
   await page.waitForFunction(()=>document.querySelector("#output").textContent==="O11_STREAM_STARTO11_STREAM_END");
   console.log("✔ O12 completed process: zero idle output reads; explicit filter reload is lossless");
 
-  // Execution timeline: #activity-nav opens #jobs by default; sub-tab opens #routing.
+  // Execution page: #activity-nav opens #jobs with the routing view merged below it.
   await page.locator('#activity-nav').click();
   await page.locator('#jobs:not([hidden])').waitFor();
-  await page.locator('#activity-tabs [data-panel="routing"]').click();
   await page.locator('#routing:not([hidden])').waitFor();
   const activityExec=await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_SMOKE_OUT; sleep 2; printf TRACE_SMOKE_ERR >&2",yield_ms:10,timeout_s:10});
   const activityID=activityExec.text.match(/job=([a-f0-9]{32})/)?.[1];
