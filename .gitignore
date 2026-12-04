@@ -5,3 +5,4 @@
 *.db-wal
 .DS_Store
 /dist/
+/magterm-dev
