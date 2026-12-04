@@ -261,10 +261,13 @@ type CollabMessage struct {
 	RepliedAt       int64  `json:"replied_at,omitempty"`
 }
 
+const CollabMaxExplicitRecipients = 16
+
 type CollabSendSpec struct {
 	RequestID  string
 	FromWorker string
 	To         string
+	ToWorkers  []string `json:"to_workers,omitempty"`
 	ReplyTo    string
 	Kind       string
 	Body       string
@@ -1596,16 +1599,27 @@ func (s *Store) RequeueExpiredInflightAt(nowMs int64) {
 // (client vs exact worker vs owner), links ReplyTo threads, persists the message,
 // and wakes any active wait on the target worker.
 func (s *Store) SendCollabMessage(sender Principal, fromSource string, spec CollabSendSpec) (CollabMessage, string, error) {
-	s.Collab.sendMu.Lock()
-	defer s.Collab.sendMu.Unlock()
+	res, err := s.SendCollabMessages(sender, fromSource, spec)
+	if err != nil {
+		return CollabMessage{}, "", err
+	}
+	if res.State == "reused" {
+		return res.Message, "reused", nil
+	}
+	return res.Message, res.Delivery, nil
+}
+
+func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource string, spec CollabSendSpec) (CollabMessage, string, error) {
 	requestID, err := normalizeRequestID(spec.RequestID)
 	if err != nil {
 		return CollabMessage{}, "", WithEffect(err, EffectNone)
 	}
 	sendKey, fingerprint := "", ""
 	if requestID != "" {
+		canon := spec
+		canon.ToWorkers = nil
 		sendKey = InvocationFingerprint([]string{sender.Name, fromSource, spec.FromWorker, requestID})
-		fingerprint = InvocationFingerprint(spec)
+		fingerprint = InvocationFingerprint(canon)
 		var msg CollabMessage
 		var oldFingerprint string
 		err := s.DB.QueryRow(`SELECT id,thread_id,reply_to_id,hop,from_kind,from_actor,from_worker,from_role,to_actor,to_worker,to_cwd,kind,body,created_at,expires_at,state,delivered_at,send_fingerprint FROM collab_messages WHERE send_key=?`, sendKey).Scan(&msg.ID, &msg.ThreadID, &msg.ReplyToID, &msg.Hop, &msg.FromKind, &msg.FromActor, &msg.FromWorker, &msg.FromRole, &msg.ToActor, &msg.ToWorker, &msg.ToCwd, &msg.Kind, &msg.Body, &msg.CreatedAt, &msg.ExpiresAt, &msg.State, &msg.DeliveredAt, &oldFingerprint)
