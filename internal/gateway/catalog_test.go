@@ -357,3 +357,20 @@ func TestCatalogManyToolsHelper(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+func TestCatalogBroadcastDiscovery(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "axprobe")
+	d := Local(s, p)
+	ctx := v2Context("axprobe")
+	for _, q := range []string{"broadcast", "多人", "群发"} {
+		r := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "search", "query": q, "kind": "help", "limit": 5})
+		if !strings.Contains(r.Text, "collab.broadcast") {
+			t.Fatalf("query %q: %s", q, r.Text)
+		}
+	}
+	r := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "id": "collab.broadcast"})
+	if !strings.Contains(r.Text, `"to":"*"`) || !strings.Contains(r.Text, "cwd:") {
+		t.Fatal(r.Text)
+	}
+}

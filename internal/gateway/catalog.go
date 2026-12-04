@@ -116,6 +116,7 @@ var catalogHelp = []struct{ key, title, terms, example string }{
 	{"collab.ack", "Acknowledge delivery / 确认收到", "ack receipt 确认 收到", `exec(capability="collab",operation="ack",arguments={"message_ids":["MESSAGE_ID"]}) — receipt only, not task acceptance.`},
 	{"collab.board", "See coworkers / 查看工牌", "board coworkers agents 工牌 同伴 在岗", `exec(capability="collab",operation="board",arguments={})`},
 	{"collab.send", "Send a message / 发消息", "send message question task review note 发信 发消息 提问", `exec(capability="collab",operation="send",arguments={"to":"WORKER_ID","kind":"note","body":"..."}) — note: FYI; question/task/review: reply expected; ACK is receipt only.`},
+	{"collab.broadcast", "Broadcast to eligible coworkers / 在岗广播", "broadcast all group multicast 多人 群发 广播 全员", `exec(capability="collab",operation="send",arguments={"to":"*","kind":"note","body":"..."}) — all eligible current coworkers, independent delivery and ACK. Use to="cwd:/absolute/path" for a directory-scoped broadcast. This is not a selected-recipient list; use a specific worker ID for one recipient. Sending does not prove receipt.`},
 	{"collab.inbox", "Read pending messages / 领取消息", "mail inbox unread 信箱 未读 收信", `exec(capability="collab",operation="inbox",arguments={})`},
 }
 
