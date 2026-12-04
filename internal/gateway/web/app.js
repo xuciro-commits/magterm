@@ -1858,6 +1858,17 @@ $("device-invite-form").onsubmit = async e => {
 /* ==================== 任务视图（实现见 modules/task-view.js） ==================== */
 const taskView=createTaskView({api,clearError,fillSelect,jobCalls:{clear:(...a)=>jobCalls.clear(...a),show:(...a)=>jobCalls.show(...a)},jobView,nodePath,panel,refresh,showError,toast,getMe:()=>me,getToken:()=>token,getActiveNode:()=>activeNode,getCurrentPanel:()=>currentPanel,getJobs:()=>jobs,getWorkspaces:()=>workspaces});
 
+// 执行记录卡片里的「打开交互终端」：必要时先切到该任务所在节点，再打开原终端视图。
+document.addEventListener("magterm:open-job", async e => {
+  const d = e.detail || {};
+  if (!d.id) return;
+  try {
+    if (d.node && d.node !== activeNode) await switchActiveNode(d.node);
+    await taskView.openJob(d.id);
+    $("detail").scrollIntoView({ block: "nearest" });
+  } catch (err) { showError(err); }
+});
+
 /* ==================== 连接与客户端（实现见 modules/connections.js） ==================== */
 const connectionsCtl=createConnections({api,applyConsoleSections,clearError,collab:{render:()=>collab.render(),onSeq:s=>collab.onSeq(s)},deviceGrantNames,friendlyNodeName,mobileRemote:{onStamp:s=>mobileRemote.onStamp(s)},paints,panel,refresh,refreshCapabilities:(...a)=>capabilitiesCtl.refreshCapabilities(...a),refreshFleet,resumeJobStream:(...a)=>taskView.resumeJobStream(...a),showError,stopJobSSE:(...a)=>taskView.stopJobSSE(...a),toast,getMe:()=>me,getToken:()=>token,getActiveNode:()=>activeNode,getSelected:()=>taskView.selected(),getWorkspaces:()=>workspaces,getFleetNodes:()=>fleetNodes,getCapData:()=>capabilitiesCtl.capData(),getSkillData:()=>capabilitiesCtl.skillData(),getCurrentPanel:()=>currentPanel,streamDown:()=>{consoleStreamReady=false;consoleEpoch++;},streamReset:()=>{consoleSections={};}});
 

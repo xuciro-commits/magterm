@@ -468,5 +468,5 @@ export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, 
   // 定时巡检：选中任务且没有实时流时按轮询补日志。
   function pollLog() { if (selected && !$("jobs").hidden && !sseAbort) loadLog().catch(() => {}); }
 
-  return { renderWorkspaces, renderJobs, resetWorkspaceEditor, startNewSession, resumeJobStream, stopJobSSE, selected: () => selected, resetSelection, resetCursor, pollLog };
+  return { openJob, renderWorkspaces, renderJobs, resetWorkspaceEditor, startNewSession, resumeJobStream, stopJobSSE, selected: () => selected, resetSelection, resetCursor, pollLog };
 }
