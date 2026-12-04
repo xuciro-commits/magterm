@@ -268,24 +268,8 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	}
 
 	now := time.Now().UnixMilli()
-	if !p.IsOwner() {
-		var recent int
-		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM memos WHERE author_kind = 'agent' AND author_actor = ? AND created_at > ?`,
-			authorActor, now-60_000).Scan(&recent); err != nil {
-			return Memo{}, false, err
-		}
-		if recent >= MemoActorPerMinuteLimit {
-			return Memo{}, false, WithEffect(ErrMemoRateLimited, EffectNone)
-		}
-	}
-	var totalActive int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM memos WHERE status IN ('open', 'triaged')`).Scan(&totalActive); err != nil {
-		return Memo{}, false, err
-	}
-	if totalActive >= MemoHardCap {
-		return Memo{}, false, WithEffect(errors.New("未归档备忘数量已达上限，请先整理归档后再添加"), EffectNone)
-	}
-
+	// An INSERT guarded by counts in the same statement is atomic even across
+	// independently opened stores. A duplicate request still takes precedence.
 	rawHex, _ := Random(6)
 	id := "mm_" + rawHex
 	redInt := 0
@@ -297,10 +281,12 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 		id, send_key, send_fingerprint, kind, status, title, body, when_hint,
 		workspace, node, cwd, author_kind, author_actor, source_worker, updated_by_actor,
 		resolution, redacted, created_at, updated_at, closed_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+	) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0
+ WHERE (SELECT COUNT(*) FROM memos WHERE status IN ('open','triaged')) < ?
+ AND (? = 'owner' OR (SELECT COUNT(*) FROM memos WHERE author_kind='agent' AND author_actor=? AND created_at>?) < ?)`,
 		id, sendKey, fp, kind, "open", title, body, whenHint,
 		ws, node, cwdClean, authorKind, authorActor, sourceWorker, authorActor,
-		"", redInt, now, now,
+		"", redInt, now, now, MemoHardCap, authorKind, authorActor, now-60_000, MemoActorPerMinuteLimit,
 	)
 	if err != nil {
 		if sendKey != "" {
@@ -315,6 +301,37 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 			}
 		}
 		return Memo{}, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return Memo{}, false, err
+	}
+	if affected == 0 {
+		if sendKey != "" {
+			existing, prevFP, ok, e := s.memoBySendKey(ctx, sendKey)
+			if e != nil {
+				return Memo{}, false, e
+			}
+			if ok {
+				if !memoCanAccess(effective, existing) {
+					return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+				}
+				if prevFP != fp {
+					return Memo{}, false, WithEffect(errors.New("同一 request_id 不能用于不同内容的备忘提交"), EffectNone)
+				}
+				return existing, true, nil
+			}
+		}
+		if authorKind != "owner" {
+			var recent int
+			if e := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM memos WHERE author_kind='agent' AND author_actor=? AND created_at>?", authorActor, now-60_000).Scan(&recent); e != nil {
+				return Memo{}, false, e
+			}
+			if recent >= MemoActorPerMinuteLimit {
+				return Memo{}, false, WithEffect(ErrMemoRateLimited, EffectNone)
+			}
+		}
+		return Memo{}, false, WithEffect(errors.New("未归档备忘数量已达上限，请先整理归档后再添加"), EffectNone)
 	}
 	seq, _ := res.LastInsertId()
 	_ = s.Audit(p.Name, "memo.add", id)
@@ -663,9 +680,10 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 	res, err := s.DB.ExecContext(ctx, `UPDATE memos SET
 		kind=?, status=?, title=?, body=?, when_hint=?, workspace=?, node=?, cwd=?,
 		updated_by_actor=?, resolution=?, redacted=?, updated_at=?, closed_at=?
-		WHERE id=? AND updated_at=?`,
+		WHERE id=? AND updated_at=?
+ AND (status IN ('open','triaged') OR ? NOT IN ('open','triaged') OR (SELECT COUNT(*) FROM memos WHERE status IN ('open','triaged')) < ?)`,
 		cur.Kind, cur.Status, cur.Title, cur.Body, cur.WhenHint, cur.Workspace, cur.Node, cur.Cwd,
-		cur.UpdatedByActor, cur.Resolution, redInt, cur.UpdatedAt, cur.ClosedAt, cur.ID, previousUpdate,
+		cur.UpdatedByActor, cur.Resolution, redInt, cur.UpdatedAt, cur.ClosedAt, cur.ID, previousUpdate, cur.Status, MemoHardCap,
 	)
 	if err != nil {
 		return Memo{}, err
@@ -675,7 +693,7 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 		return Memo{}, err
 	}
 	if affected != 1 {
-		return Memo{}, WithEffect(errors.New("备忘已被其他操作修改，请重新读取再更新"), EffectNone)
+		return Memo{}, WithEffect(errors.New("备忘已被其他操作修改或未结项数量达上限，请重新读取再更新"), EffectNone)
 	}
 	_ = s.Audit(p.Name, "memo.update", cur.ID+":"+cur.Status)
 	return cur, nil

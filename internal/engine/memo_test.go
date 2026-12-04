@@ -2,7 +2,9 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -228,5 +230,71 @@ func TestMemoReplayAfterOwnerRescopeDenied(t *testing.T) {
 	}
 	if _, _, err = s.AddMemo(p, in); !errors.Is(err, ErrDenied) {
 		t.Fatalf("replay leaked moved memo: %v", err)
+	}
+}
+
+func TestMemoConcurrentQuotaAndReopen(t *testing.T) {
+	s, _, p, _ := setupAXTestStore(t)
+	var wg sync.WaitGroup
+	results := make(chan error, 40)
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _, e := s.AddMemo(p, MemoAddInput{Title: fmt.Sprintf("burst-%d", i)})
+			results <- e
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	ok, limited := 0, 0
+	for e := range results {
+		if e == nil {
+			ok++
+		} else if errors.Is(e, ErrMemoRateLimited) {
+			limited++
+		} else {
+			t.Fatal(e)
+		}
+	}
+	if ok != MemoActorPerMinuteLimit || limited != 40-MemoActorPerMinuteLimit {
+		t.Fatalf("ok=%d limited=%d", ok, limited)
+	}
+	a, _, e := s.AddMemo(Admin, MemoAddInput{Title: "archived fixture"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	archived := "archived"
+	if _, e = s.UpdateMemo(Admin, a.ID, MemoUpdateInput{Status: &archived}); e != nil {
+		t.Fatal(e)
+	}
+	// Seed the capacity boundary without expensive per-record audit calls.
+	_, e = s.DB.Exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO memos(id,title,author_kind,author_actor,created_at,updated_at) SELECT 'fixture-'||i,'fixture','owner','owner',1,1 FROM n", MemoHardCap-ok-1)
+	if e != nil {
+		t.Fatal(e)
+	}
+	results = make(chan error, 2)
+	wg.Add(2)
+	go func() { defer wg.Done(); _, _, e := s.AddMemo(Admin, MemoAddInput{Title: "last slot"}); results <- e }()
+	go func() {
+		defer wg.Done()
+		open := "open"
+		_, e := s.UpdateMemo(Admin, a.ID, MemoUpdateInput{Status: &open})
+		results <- e
+	}()
+	wg.Wait()
+	close(results)
+	ok = 0
+	for e := range results {
+		if e == nil {
+			ok++
+		}
+	}
+	var n int
+	if e = s.DB.QueryRow("SELECT COUNT(*) FROM memos WHERE status IN ('open','triaged')").Scan(&n); e != nil {
+		t.Fatal(e)
+	}
+	if ok != 1 || n != MemoHardCap {
+		t.Fatal(ok, n)
 	}
 }
