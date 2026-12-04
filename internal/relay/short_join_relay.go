@@ -286,7 +286,7 @@ details.offline-fold summary{cursor:pointer;font-size:12.5px;color:var(--muted);
 <main class="card">
   <div class="brand">MAGTERM · 零信任短码取令</div>
   <h1 id="page-title">输入一次性验证码提取一行连接命令</h1>
-  <p class="sub" id="page-sub">在主控端的「添加电脑 → 无账号验证码连入」查看 8 位验证码（5 分钟内一次有效，无需输入横杠）。</p>
+  <p class="sub" id="page-sub">在主控端的「添加电脑 → 无账号验证码连入」查看 8 位验证码（5 分钟内一次有效，无需输入横杠）。仅在浏览器确认此网址证书可信时取令；固定公钥中继请优先从可信主控复制直连命令。</p>
 
   <form id="claim-form">
     <div class="pin-row">
@@ -398,7 +398,7 @@ details.offline-fold summary{cursor:pointer;font-size:12.5px;color:var(--muted);
         const execURL = buildExecURL(data.exec_token);
         primaryMap = {
           irm_one: "irm " + execURL + " | iex",
-          curl_one: "curl -fsSL " + execURL + " | sh"
+          curl_one: "(set -eu; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; curl -fsS -o \"$f\" '" + execURL + "' && sh \"$f\")"
         };
       } else {
         primaryMap = {

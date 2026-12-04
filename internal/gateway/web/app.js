@@ -1702,6 +1702,7 @@ function renderShortJoinCard(data) {
   $("short-join-code").textContent = data.short_code;
   $("short-join-irm").textContent = data.irm_cmd || "";
   $("short-join-curl").textContent = data.curl_cmd || "";
+  if ($("short-join-trust-hint")) $("short-join-trust-hint").hidden = !(data.curl_cmd || "").includes("--pinnedpubkey");
   const expAt = Number(data.short_expires_at) || (Date.now() + 300000);
   const ttlEl = $("short-join-ttl");
   const tick = () => {

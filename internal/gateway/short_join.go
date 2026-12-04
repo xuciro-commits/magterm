@@ -2,8 +2,13 @@ package gateway
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -646,17 +651,11 @@ func serveShortJoinOverMCPQuery(w http.ResponseWriter, r *http.Request, dir stri
 }
 
 func (s Server) buildShortJoinEndpoints(ctx context.Context, normRelay, rawCode string) (claimURL, irmCmd, curlCmd string) {
-	pubBase := relay.PublicMCPBase(normRelay)
-	if pubBase == "" {
+	u, pin, err := relay.ParseAddress(normRelay)
+	if err != nil {
 		return "", "", ""
 	}
-	hasPin := strings.Contains(normRelay, "#pk_")
-	curlFlags := "-fsSL"
-	irmPrefix := ""
-	if hasPin {
-		curlFlags = "-fsSLk"
-		irmPrefix = "[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}; "
-	}
+	pubBase := u.String()
 
 	isLocalEmbedded := false
 	if s.EmbeddedRelay != nil {
@@ -684,27 +683,53 @@ func (s Server) buildShortJoinEndpoints(ctx context.Context, normRelay, rawCode 
 		}
 	}
 
+	var scriptURL string
 	switch {
 	case useNativeRootJ:
 		claimURL = pubBase + "/j"
-		scriptURL := pubBase + "/j/" + rawCode
-		if hasPin {
-			irmCmd = irmPrefix + "irm '" + scriptURL + "' | iex"
-			curlCmd = "curl " + curlFlags + " '" + scriptURL + "' | sh"
-		} else {
-			irmCmd = "irm " + scriptURL + " | iex"
-			curlCmd = "curl " + curlFlags + " " + scriptURL + " | sh"
-		}
+		scriptURL = claimURL + "/" + rawCode
 	case useLegacyMCPQuery:
 		claimURL = pubBase + "/mcp?j"
-		scriptURL := pubBase + "/mcp?j=" + rawCode
-		irmCmd = irmPrefix + "irm '" + scriptURL + "' | iex"
-		curlCmd = "curl " + curlFlags + " '" + scriptURL + "' | sh"
+		scriptURL = claimURL + "=" + rawCode
 	default:
 		claimURL = pubBase + "/m/" + ingressID + "/j"
-		scriptURL := pubBase + "/m/" + ingressID + "/j/" + rawCode
-		irmCmd = irmPrefix + "irm '" + scriptURL + "' | iex"
-		curlCmd = "curl " + curlFlags + " '" + scriptURL + "' | sh"
+		scriptURL = claimURL + "/" + rawCode
 	}
-	return claimURL, irmCmd, curlCmd
+	irmCmd, curlCmd = shortJoinDownloadCommands(scriptURL, pin)
+	return
+}
+
+// The pin comes from the owner's authenticated console, not the webpage.
+// curl's SPKI pin is the SHA-256 of the DER SubjectPublicKeyInfo. Replace
+// platform PKI only with this explicit key check; unsupported curl backends
+// must fail rather than silently execute an unverified bootstrap.
+func shortJoinDownloadCommands(scriptURL, pin string) (ps, sh string) {
+	shellQuote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
+	psQuote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+	winURL := scriptURL
+	if strings.Contains(winURL, "?") {
+		winURL += "&os=windows"
+	} else {
+		winURL += "?os=windows"
+	}
+	flags := "-fsS"
+	if pin != "" {
+		pub, e := hex.DecodeString(strings.TrimPrefix(pin, "pk_"))
+		if e != nil || len(pub) != ed25519.PublicKeySize || !strings.HasPrefix(pin, "pk_") {
+			return "", ""
+		}
+		der, e := x509.MarshalPKIXPublicKey(ed25519.PublicKey(pub))
+		if e != nil {
+			return "", ""
+		}
+		sum := sha256.Sum256(der)
+		flags += " --proto '=https' --tlsv1.3 --insecure --pinnedpubkey 'sha256//" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	}
+	sh = `(set -eu; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl ` + flags + ` -o "$f" ` + shellQuote(scriptURL) + ` && sh "$f")`
+	if pin == "" {
+		ps = "& ([scriptblock]::Create((Invoke-RestMethod -ErrorAction Stop -MaximumRedirection 0 " + psQuote(winURL) + ")))"
+	} else {
+		ps = "& { $f=[IO.Path]::GetTempFileName(); try { curl.exe " + flags + " -o $f " + psQuote(winURL) + "; if ($LASTEXITCODE -ne 0) { throw 'Pinned download failed; use the trusted console offline installer' }; & ([scriptblock]::Create([IO.File]::ReadAllText($f))) } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }"
+	}
+	return
 }
