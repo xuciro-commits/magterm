@@ -133,6 +133,12 @@ async function handleTool(t,a,actor="owner",allowPTY=true){
  }
  if(t==="io"){
   const j=JOBS.get(a.id||"");if(!j||(actor!=="owner"&&j.actor!==actor))return{text:"job not found",is_error:true,effect:"none"};
+  if(a.stream==="status"){
+   if(a.cursor!=null||a.encoding||a.stdin||a.stdin_base64||a.eof||a.signal)throw startError("io stream=status is read-only; omit cursor, encoding, stdin and signal");
+   const end=performance.now()+waitBudget(a,0);
+   while(j.state==="running"&&performance.now()<end)await waitChange(j,end-performance.now());
+   return{text:"state="+j.state+(j.code!=null?" exit="+j.code:"")+" id="+j.id+" output=not_read",effect:"none"};
+  }
   const cursor=readCursor(a),budget=waitBudget(a,2000);
   if(a.signal){killJobProc(j.proc,a.signal);}
   if(a.stdin)j.proc.stdin.write(a.stdin);

@@ -636,9 +636,41 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			Signal      string `json:"signal"`
 			Cursor      *int64 `json:"cursor"`
 			WaitMs      *int   `json:"wait_ms"`
+			YieldMs     *int   `json:"yield_ms"`
+			Stream      string `json:"stream"`
+			Encoding    string `json:"encoding"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeEndpointErr(w, err, "none")
+			return
+		}
+		if in.Stream == "status" {
+			if in.Cursor != nil || in.Encoding != "" || in.Stdin != "" || in.StdinBase64 != "" || in.EOF || in.Signal != "" {
+				writeEndpointErr(w, errors.New("io stream=status is read-only; omit cursor, encoding, stdin and signal"), "none")
+				return
+			}
+			j, err := runner.Get(actor, in.ID)
+			if err != nil {
+				writeEndpointErr(w, err, "none")
+				return
+			}
+			wait := 0
+			if in.YieldMs != nil {
+				wait = *in.YieldMs
+			} else if in.WaitMs != nil {
+				wait = *in.WaitMs
+			}
+			runner.WaitCompletion(r.Context(), j, wait)
+			if err := r.Context().Err(); err != nil {
+				writeEndpointErr(w, err, "none")
+				return
+			}
+			v := j.View()
+			exit := ""
+			if v.ExitCode != nil {
+				exit = fmt.Sprintf(" exit=%d", *v.ExitCode)
+			}
+			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s%s id=%s output=not_read", v.State, exit, j.ID), Effect: "none"})
 			return
 		}
 		if in.Stdin != "" || in.StdinBase64 != "" || in.EOF {
@@ -667,7 +699,9 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			cur = *in.Cursor
 		}
 		waitMs := 2000
-		if in.WaitMs != nil {
+		if in.YieldMs != nil {
+			waitMs = *in.YieldMs
+		} else if in.WaitMs != nil {
 			waitMs = *in.WaitMs
 		}
 		j, data, usedCur, next, more, err := runner.WaitOutput(r.Context(), actor, in.ID, cur, waitMs, 128<<10)
@@ -676,8 +710,12 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			return
 		}
 		v := j.View()
-		writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s cursor=%d next_cursor=%d more=%t id=%s\n%s",
-			v.State, usedCur, next, more, j.ID, string(data))})
+		exit := ""
+		if v.ExitCode != nil {
+			exit = fmt.Sprintf(" exit=%d", *v.ExitCode)
+		}
+		writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s%s cursor=%d next_cursor=%d more=%t id=%s\n%s",
+			v.State, exit, usedCur, next, more, j.ID, string(data))})
 
 	case "jobs":
 		var in struct {

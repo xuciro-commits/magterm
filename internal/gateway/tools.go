@@ -581,6 +581,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if traceID != 0 {
 					s.Routes.Route(traceID)
 				}
+				if ioCheck.Stream == "status" {
+					return jobStatus(ctx, s, p, strings.TrimSpace(targetNode), ioCheck, collabWorker, dispatchStart, traceID)
+				}
 				return mcpJobIO(ctx, s, p, strings.TrimSpace(targetNode), ioCheck, dispatchStart)
 			}
 		}
@@ -947,6 +950,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			if j, e := s.Job(p, v.ID); e == nil && j.Node == execNode {
 				s.Routes.Bind(traceID, v.ID)
+			}
+			if v.Stream == "status" {
+				return jobStatus(ctx, s, p, execNode, v, collabWorker, dispatchStart, traceID)
 			}
 			if typedEncoding(v.Encoding) && (v.Stdin != "" || v.StdinBase64 != "" || v.Signal != "" || v.EOF) {
 				return ToolReply{}, errors.New("typed io is read-only")

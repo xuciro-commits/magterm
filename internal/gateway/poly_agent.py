@@ -265,6 +265,14 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
  if tool=="io":
   with LOCK: j=JOBS.get(args.get("id") or "")
   if not j or (actor!="owner" and j.actor!=actor): return {"text":"job not found","is_error":True,"effect":"none"}
+  if args.get("stream")=="status":
+   if args.get("cursor") is not None or any(args.get(k) for k in ("encoding","stdin","stdin_base64","eof","signal")): raise StartError("io stream=status is read-only; omit cursor, encoding, stdin and signal","none")
+   end=time.monotonic()+wait_budget(args,0)/1000.0
+   with j.cond:
+    while j.state=="running" and time.monotonic()<end: j.cond.wait(timeout=max(0,end-time.monotonic()))
+    state,code=j.state,j.exit_code
+   exitpart=f" exit={code}" if code is not None else ""
+   return {"text":f"state={state}{exitpart} id={j.id} output=not_read","effect":"none"}
   cur=read_cursor(args); budget=wait_budget(args,2000)
   sig=args.get("signal")
   if sig:

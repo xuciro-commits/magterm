@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"magterm/internal/engine"
 	"strings"
+	"time"
 )
 
 func formatTaskLines(tasks []engine.Task, now int64) []string {
@@ -63,4 +66,51 @@ func formatRemoteJobs(remote string, local []string, v JobsArgs, node string) st
 		return "no matching jobs"
 	}
 	return strings.Join(lines[:min(lim, len(lines))], "\n")
+}
+
+// jobStatus observes the same authorized task as io. It never consumes a log
+// cursor, writes stdin, signals a process, or decodes an external RPC result.
+// An explicit bounded wait follows completion, not the next stdout byte.
+func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node string, v IOArgs, worker engine.CollabWorker, started time.Time, traceID uint64) (ToolReply, error) {
+	if v.Stdin != "" || v.StdinBase64 != "" || v.EOF || v.Signal != "" || v.Encoding != "" || v.Cursor != nil {
+		return ToolReply{}, engine.WithEffect(errors.New("io stream=status is read-only; omit cursor, encoding, stdin and signal"), engine.EffectNone)
+	}
+	t, err := s.Task(p, v.ID, node)
+	if err != nil {
+		return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+	}
+	if t.RPC != nil && !rpcJobAuthorized(s, p, *t.RPC) {
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
+	}
+	s.Routes.Bind(traceID, t.ID())
+	waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, 0, started)
+	if waitMs > 0 && t.Active() {
+		wctx, stop, woke := collabWakeContext(ctx, s, p, worker, 0)
+		waitStarted := time.Now()
+		_, err = s.WaitTask(wctx, p, v.ID, node, waitMs)
+		stop()
+		s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
+		if err != nil && !(ctx.Err() == nil && *woke) {
+			return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+		}
+		// Re-read with current authorization after the wait, including revocation.
+		t, err = s.Task(p, v.ID, node)
+		if err != nil {
+			return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+		}
+		if t.RPC != nil && !rpcJobAuthorized(s, p, *t.RPC) {
+			return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
+		}
+	}
+	state := ""
+	exit := ""
+	if t.Process != nil {
+		state = t.Process.State
+		if t.Process.ExitCode != nil {
+			exit = fmt.Sprintf(" exit=%d", *t.Process.ExitCode)
+		}
+	} else {
+		state = t.RPC.State
+	}
+	return ToolReply{Text: attachNodeHeader(fmt.Sprintf("state=%s%s id=%s output=not_read", state, exit, t.ID()), t.Node()), Effect: engine.EffectNone}, nil
 }
