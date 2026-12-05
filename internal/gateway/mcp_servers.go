@@ -126,24 +126,63 @@ func withMCPServer(ctx context.Context, s *engine.Store, p engine.Principal, id 
 	}, authorize, fn)
 
 }
-func mcpLibraryDispatch(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
-	if v.Action == "mcp/list" {
-		all, e := s.MCPServers(engine.Admin)
+func runMCPList(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	all, e := s.MCPServers(engine.Admin)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	out := []map[string]string{}
+	for _, x := range all {
+		if _, e = mcpServerAccess(s, p, x.ID); e == nil && (v.Node == "" || v.Node == x.Node) {
+			out = append(out, map[string]string{"id": x.ID, "name": x.Name, "node": x.Node})
+		}
+	}
+	raw, _ := json.Marshal(out)
+	return ToolReply{Text: mcpLibraryInstructions + "\n" + string(raw), Structured: map[string]any{"servers": out}}, nil
+}
+func runMCPTools(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	return readMCPToolCatalog(ctx, s, p, v, projectMCPTools)
+}
+func runMCPDescribe(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	return readMCPToolCatalog(ctx, s, p, v, projectMCPDescription)
+}
+func projectMCPTools(c context.Context, cs *mcp.ClientSession, v NodesArgs, rep *ToolReply) error {
+	r, e := cs.ListTools(c, &mcp.ListToolsParams{Cursor: v.Cursor})
+	if e != nil {
+		return e
+	}
+	list := []map[string]string{}
+	for _, t := range r.Tools {
+		desc := []rune(t.Description)
+		if len(desc) > 300 {
+			desc = desc[:300]
+		}
+		list = append(list, map[string]string{"name": t.Name, "description": string(desc)})
+	}
+	rep.Structured = map[string]any{"tools": list, "nextCursor": r.NextCursor}
+	return nil
+}
+func projectMCPDescription(c context.Context, cs *mcp.ClientSession, v NodesArgs, rep *ToolReply) error {
+	count := 0
+	for t, e := range cs.Tools(c, nil) {
 		if e != nil {
-			return ToolReply{}, e
+			return e
 		}
-		out := []map[string]string{}
-		for _, x := range all {
-			if _, e = mcpServerAccess(s, p, x.ID); e == nil && (v.Node == "" || v.Node == x.Node) {
-				out = append(out, map[string]string{"id": x.ID, "name": x.Name, "node": x.Node})
-			}
+		count++
+		if count > 2048 {
+			return errors.New("tool catalog limit reached")
 		}
-		raw, _ := json.Marshal(out)
-		return ToolReply{Text: mcpLibraryInstructions + "\n" + string(raw), Structured: map[string]any{"servers": out}}, nil
+		if t.Name == v.Operation {
+			rep.Structured = map[string]any{"tool": t}
+			break
+		}
 	}
-	if v.Action != "mcp/tools" && v.Action != "mcp/describe" {
-		return ToolReply{}, errors.New("unknown MCP library action")
+	if rep.Structured == nil {
+		return engine.ErrNotFound
 	}
+	return nil
+}
+func readMCPToolCatalog(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs, project func(context.Context, *mcp.ClientSession, NodesArgs, *ToolReply) error) (ToolReply, error) {
 	cfg, e := mcpServerAccess(s, p, v.Capability)
 	if e != nil {
 		return ToolReply{}, e
@@ -155,39 +194,10 @@ func mcpLibraryDispatch(ctx context.Context, s *engine.Store, p engine.Principal
 	defer cancel()
 	var rep ToolReply
 	e = withMCPServer(ctx, s, p, v.Capability, func(c context.Context, cs *mcp.ClientSession) error {
-		if v.Action == "mcp/tools" {
-			r, e := cs.ListTools(c, &mcp.ListToolsParams{Cursor: v.Cursor})
-			if e != nil {
-				return e
-			}
-			list := []map[string]string{}
-			for _, t := range r.Tools {
-				desc := []rune(t.Description)
-				if len(desc) > 300 {
-					desc = desc[:300]
-				}
-				list = append(list, map[string]string{"name": t.Name, "description": string(desc)})
-			}
-			rep.Structured = map[string]any{"tools": list, "nextCursor": r.NextCursor}
-		} else {
-			count := 0
-			for t, e := range cs.Tools(c, nil) {
-				if e != nil {
-					return e
-				}
-				count++
-				if count > 2048 {
-					return errors.New("tool catalog limit reached")
-				}
-				if t.Name == v.Operation {
-					rep.Structured = map[string]any{"tool": t}
-					break
-				}
-			}
-			if rep.Structured == nil {
-				return engine.ErrNotFound
-			}
+		if e := project(c, cs, v, &rep); e != nil {
+			return e
 		}
+
 		raw, e := json.Marshal(rep.Structured)
 		if e != nil {
 			return e
@@ -497,7 +507,7 @@ func (s Server) registerMCPServers(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /api/v1/mcp-servers/{id}/probe", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		id := r.PathValue("id")
-		rep, e := mcpLibraryDispatch(r.Context(), s.Store, p, NodesArgs{Action: "mcp/tools", Capability: id})
+		rep, e := dispatchNodeOperation(r.Context(), s.Store, p, NodesArgs{Action: "mcp/tools", Capability: id})
 		if e != nil {
 			fail(w, fmt.Errorf("MCP connection failed: %w", e))
 			return

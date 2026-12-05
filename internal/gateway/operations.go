@@ -24,7 +24,8 @@ var catalogHelp []operationSpec
 func init() {
 	ownerOperations = buildOwnerOperations()
 	catalogOperations = buildCatalogOperations()
-	catalogHelp = append(append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), catalogHelpEntries()...), []operationSpec{
+	nodeOperations = buildNodeOperations()
+	catalogHelp = append(append(append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), catalogHelpEntries()...), nodeHelpEntries()...), []operationSpec{
 
 		{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `exec(node="local",command="magterm update-diagnostics") — authorized local shell; records persist across daemon restarts.`},
 
@@ -45,13 +46,6 @@ func init() {
 		{"job.signal", "Signal a job / 发送进程信号", "signal interrupt terminate cancel 中断 取消", `io(id="JOB_ID",signal="SIGINT")`},
 		{"job.eof", "Close input / 结束输入", "stdin eof close input 结束 输入", `io(id="JOB_ID",eof=true)`},
 		{"node.list", "List execution nodes / 查询设备", "node device fleet endpoint 设备 节点", `nodes()`},
-		{"node.protocol", "Inspect protocol / 查询协议", "protocol schema hash 版本 协议", `nodes(action="protocol")`},
-		{"skills.list", "List skills / 查询技能", "skill workflow list 技能 工作流", `nodes(action="skills/list")`},
-		{"skills.get", "Get skill metadata / 技能详情", "skill metadata get 技能 详情", `nodes(action="skills/get",uri="SKILL_URI")`},
-		{"skills.read", "Read a skill / 读取技能", "skill read resource 技能 读取", `nodes(action="skills/read",uri="SKILL_URI")`},
-		{"mcp.list", "List shared servers / 查询共享 MCP", "mcp list server 工具 服务", `nodes(action="mcp/list")`},
-		{"mcp.tools", "List server tools / 查看服务工具", "mcp tools list tool 工具 列表", `nodes(action="mcp/tools",capability="SERVER_ID")`},
-		{"mcp.describe", "Read tool schema / 查看工具参数", "mcp describe schema 参数 工具", `nodes(action="mcp/describe",capability="SERVER_ID",operation="TOOL")`},
 		{"mcp.invoke", "Invoke shared tool / 调用共享工具", "mcp invoke call tool 调用 执行", `exec(node="NODE",capability="SERVER_ID",operation="TOOL",arguments={...})`},
 	}...)
 }
@@ -124,6 +118,9 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
 		}
 		if op, ok := catalogContractByHelp(h.key); ok {
+			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
+		}
+		if op, ok := nodeContractByHelp(h.key); ok {
 			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
 		}
 		return ToolReply{Text: h.example}, true, nil

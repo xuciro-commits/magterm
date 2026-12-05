@@ -733,7 +733,7 @@ func catalogInspect(ctx context.Context, s *engine.Store, p engine.Principal, r 
 		if kind == "mcp" {
 			return catalogInspectServer(ctx, s, p, catalogItem{ID: r.ID, Node: v.Node, Revision: v.Revision}, parts[0], r)
 		}
-		rep, err := mcpLibraryDispatch(ctx, s, p, NodesArgs{Action: "mcp/describe", Capability: parts[0], Node: v.Node, Operation: parts[1]})
+		rep, err := dispatchNodeOperation(ctx, s, p, NodesArgs{Action: "mcp/describe", Capability: parts[0], Node: v.Node, Operation: parts[1]})
 		if err != nil {
 			return ToolReply{}, err
 		}

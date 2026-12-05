@@ -518,15 +518,13 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 			}
-			if v.Action == "protocol" {
-				return protocolReply(s, p), nil
+			if op, ok := nodeOperationByAction(v.Action); ok {
+				return op.run(ctx, s, p, v)
 			}
-			if strings.HasPrefix(v.Action, "mcp/") {
-				return mcpLibraryDispatch(ctx, s, p, v)
+			if strings.HasPrefix(v.Action, "mcp/") || strings.HasPrefix(v.Action, "skills/") {
+				return dispatchNodeOperation(ctx, s, p, v)
 			}
-			if strings.HasPrefix(v.Action, "skills/") {
-				return skillDispatch(ctx, s, p, v)
-			}
+
 			if v.Action != "" {
 				return discoverCapabilities(ctx, s, p, v)
 			}

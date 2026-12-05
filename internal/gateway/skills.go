@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,67 +37,71 @@ type SkillGetResult struct {
 
 var privateSkillCache = mcp.Cacheable{TTLMs: 0, CacheScope: "private"}
 
-func skillDispatch(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
-	switch v.Action {
-	case "skills/read":
-		f, e := s.ReadSkillFile(p, v.URI)
-		if e != nil {
-			return ToolReply{}, e
-		}
-		rep := ToolReply{Structured: map[string]any{"file": f}}
-		if f.IsText() && len(f.Data) <= 512<<10 {
-			rep.Text = string(f.Data)
-		} else {
-			rep.Text = fmt.Sprintf("Skill file %s (%d bytes). Read using resources/read for exact content.", f.URI, len(f.Data))
-		}
-		return rep, nil
-	case "skills/list", "skills/get":
-		MaybeSyncHostSkills(s)
-		views, e := s.SkillViews(p)
-		if e != nil {
-			return ToolReply{}, e
-		}
-		if v.Action == "skills/get" {
-			for _, x := range views {
-				if x.Entry.URI == v.URI {
-					return ToolReply{Text: fmt.Sprint(x.Entry.Frontmatter["description"]) + "\n" + x.Entry.URI, Structured: map[string]any{"skill": x.Entry}}, nil
-				}
-			}
-			return ToolReply{}, engine.ErrNotFound
-		}
-		list := []engine.SkillEntry{}
-		next := ""
-		size := 0
-		last := ""
-		var summaries []string
-		for _, x := range views {
-			if x.ID <= v.Cursor {
-				continue
-			}
-			b, _ := json.Marshal(x.Entry)
-			if len(list) > 0 && (len(list) >= 32 || size+len(b) > 1<<20) {
-				next = last
-				break
-			}
-			list = append(list, x.Entry)
-			size += len(b)
-			last = x.ID
-			name := fmt.Sprint(x.Entry.Frontmatter["name"])
-			if x.Source.Package != "" {
-				name += " [" + x.Source.Package + "]"
-			}
-			summaries = append(summaries, fmt.Sprintf("%s — %s (%s)", name, x.Entry.Frontmatter["description"], x.Entry.URI))
-		}
-		text := strings.Join(summaries, "\n")
-		if text == "" {
-			text = "No assigned skills."
-		}
-		if next != "" {
-			text += "\nNext cursor: " + next
-		}
-		return ToolReply{Text: text, Structured: map[string]any{"skills": list, "nextCursor": next}}, nil
+func runSkillRead(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	f, e := s.ReadSkillFile(p, v.URI)
+	if e != nil {
+		return ToolReply{}, e
 	}
-	return ToolReply{}, errors.New("unknown skill action")
+	rep := ToolReply{Structured: map[string]any{"file": f}}
+	if f.IsText() && len(f.Data) <= 512<<10 {
+		rep.Text = string(f.Data)
+	} else {
+		rep.Text = fmt.Sprintf("Skill file %s (%d bytes). Read using resources/read for exact content.", f.URI, len(f.Data))
+	}
+	return rep, nil
+
+}
+func runSkillGet(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	MaybeSyncHostSkills(s)
+	views, e := s.SkillViews(p)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	for _, x := range views {
+		if x.Entry.URI == v.URI {
+			return ToolReply{Text: fmt.Sprint(x.Entry.Frontmatter["description"]) + "\n" + x.Entry.URI, Structured: map[string]any{"skill": x.Entry}}, nil
+		}
+	}
+	return ToolReply{}, engine.ErrNotFound
+}
+func runSkillList(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	MaybeSyncHostSkills(s)
+	views, e := s.SkillViews(p)
+	if e != nil {
+		return ToolReply{}, e
+	}
+
+	list := []engine.SkillEntry{}
+	next := ""
+	size := 0
+	last := ""
+	var summaries []string
+	for _, x := range views {
+		if x.ID <= v.Cursor {
+			continue
+		}
+		b, _ := json.Marshal(x.Entry)
+		if len(list) > 0 && (len(list) >= 32 || size+len(b) > 1<<20) {
+			next = last
+			break
+		}
+		list = append(list, x.Entry)
+		size += len(b)
+		last = x.ID
+		name := fmt.Sprint(x.Entry.Frontmatter["name"])
+		if x.Source.Package != "" {
+			name += " [" + x.Source.Package + "]"
+		}
+		summaries = append(summaries, fmt.Sprintf("%s — %s (%s)", name, x.Entry.Frontmatter["description"], x.Entry.URI))
+	}
+	text := strings.Join(summaries, "\n")
+	if text == "" {
+		text = "No assigned skills."
+	}
+	if next != "" {
+		text += "\nNext cursor: " + next
+	}
+	return ToolReply{Text: text, Structured: map[string]any{"skills": list, "nextCursor": next}}, nil
 }
 
 func dispatchSkillValue(ctx context.Context, d Dispatch, action string, p *SkillParams, out any) error {

@@ -131,3 +131,33 @@ func TestCatalogRegisteredOperationsProjection(t *testing.T) {
 		t.Fatal(count, e)
 	}
 }
+
+func TestNodeRegisteredOperationsProjection(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "registry-nodes")
+	d, ctx := Local(s, p), v2Context("registry-nodes")
+	if len(nodeOperations) != 7 {
+		t.Fatal(len(nodeOperations))
+	}
+	seen := map[string]bool{}
+	for _, op := range nodeOperations {
+		if seen[op.action] || op.run == nil {
+			t.Fatal(op.action)
+		}
+		seen[op.action] = true
+		contract, ok := nodeContractByHelp(op.help.key)
+		if !ok || !contract.ReadOnly {
+			t.Fatal(op.help.key)
+		}
+		help := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "id": op.help.key})
+		if help.Structured["canonical_id"] != op.help.key || !reflect.DeepEqual(help.Structured["input_schema"], contract.Schema) {
+			t.Fatal(help.Structured)
+		}
+	}
+	for _, action := range []string{"skills/unknown", "mcp/unknown"} {
+		raw, _ := json.Marshal(NodesArgs{Action: action})
+		if _, e := d(ctx, "nodes", raw); e == nil {
+			t.Fatal(action)
+		}
+	}
+}
