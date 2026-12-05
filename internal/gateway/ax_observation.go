@@ -361,7 +361,7 @@ func axErrorClass(err error, rep ToolReply, tool string) string {
 		return "invalid_arg"
 	case err != nil:
 		return "internal"
-	case rep.IsError:
+	case rep.IsError || (rep.Native != nil && rep.Native.IsError):
 		if tool == "exec" || tool == "session" || tool == "io" {
 			_, exit := traceReplyOutcome(tool, rep)
 			if exit != nil && *exit != 0 {

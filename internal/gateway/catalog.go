@@ -189,7 +189,7 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		}
 		human := helpVisible(s, p, fresh, "human.ask")
 		for i, v := range catalogHelp {
-			if strings.HasPrefix(v.key, "collab.") && !collab || strings.HasPrefix(v.key, "human.") && !human {
+			if strings.HasPrefix(v.key, "collab.") && !collab || (strings.HasPrefix(v.key, "human.") || strings.HasPrefix(v.key, "glass.")) && !human {
 				continue
 			}
 			out = append(out, helpItem(i))

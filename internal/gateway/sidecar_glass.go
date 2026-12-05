@@ -544,73 +544,68 @@ func invokeGlassCapability(ctx context.Context, s *engine.Store, p engine.Princi
 	if !p.AllowsNode(node) || (!p.Admin && !capabilityShell(s, p)) {
 		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
-	op := strings.ToLower(strings.TrimSpace(v.Operation))
-	switch op {
-	case "status":
-		st := ProbeGlassSidecar(ctx, s, node)
-		raw, _ := json.Marshal(st)
-		return ToolReply{
-			Text:       string(raw),
-			Structured: map[string]any{"glass": st},
-		}, nil
+	return runOwnerOperation(ctx, s, p, node, v)
+}
 
-	case "request_takeover", "handoff":
-		reqID, rErr := mergeCapabilityRequestID(v.RequestID, v.Arguments)
-		if rErr != nil {
-			return ToolReply{}, rErr
-		}
-		prompt, _ := v.Arguments["prompt"].(string)
-		if strings.TrimSpace(prompt) == "" {
-			prompt = "智能体请求你通过 Glass 浏览器远程桌面临时接管操作"
-		}
-		anywhere := true
-		if b, ok := v.Arguments["anywhere"].(bool); ok {
-			anywhere = b
-		}
-		viewOnly, _ := v.Arguments["view_only"].(bool)
-		dur, _ := v.Arguments["duration"].(string)
+func runGlassStatus(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs, _ struct{}) (ToolReply, error) {
+	st := ProbeGlassSidecar(ctx, s, node)
+	raw, _ := json.Marshal(st)
+	return ToolReply{Text: string(raw), Structured: map[string]any{"glass": st}}, nil
+}
 
-		started := time.Now()
-		j, rec, reused, err := s.StartHumanAsk(p, engine.HumanAskSpec{
-			Node:       node,
-			Kind:       "handoff",
-			Prompt:     prompt,
-			Choices:    []string{"已完成视觉接管，继续"},
-			AllowInput: true,
-			TTLS:       toInt(v.Arguments["ttl_s"]),
-			RequestID:  reqID,
-		})
-		if err != nil {
-			return ToolReply{}, err
-		}
-		leaseOK := false
-		if !reused {
-			if _, lErr := CreateGlassTakeoverLink(ctx, s, node, j.ID, dur, anywhere, viewOnly); lErr == nil {
-				leaseOK = true
-			}
-			notifyHumanAskCreated(s, rec)
-		} else {
-			_, leaseOK = GetGlassLeaseForJob(j.ID, s)
-		}
-		wait := 0
-		if !v.Background {
-			wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
-		}
-		rep, err := awaitRPCLaunch(ctx, s, p, j, wait)
-		if err != nil {
-			return ToolReply{}, err
-		}
-		if rep.Structured != nil {
-			rep.Structured["glass_link_delivered_to_owner"] = leaseOK
-		}
-		if node != "local" {
-			rep.Text = attachNodeHeader(rep.Text, node)
-		}
-		return rep, nil
-
-	default:
-		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 glass 操作 %q，支持 status、request_takeover", v.Operation), engine.EffectNone)
+func runGlassTakeover(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs, args glassOperationArgs) (ToolReply, error) {
+	reqID, rErr := mergeCapabilityRequestID(v.RequestID, v.Arguments)
+	if rErr != nil {
+		return ToolReply{}, rErr
 	}
+	prompt := args.Prompt
+	if strings.TrimSpace(prompt) == "" {
+		prompt = "智能体请求你通过 Glass 浏览器远程桌面临时接管操作"
+	}
+	anywhere := true
+	if args.Anywhere != nil {
+		anywhere = *args.Anywhere
+	}
+	viewOnly := args.ViewOnly
+	dur := args.Duration
+
+	started := time.Now()
+	j, rec, reused, err := s.StartHumanAsk(p, engine.HumanAskSpec{
+		Node:       node,
+		Kind:       "handoff",
+		Prompt:     prompt,
+		Choices:    []string{"已完成视觉接管，继续"},
+		AllowInput: true,
+		TTLS:       args.TTLS,
+		RequestID:  reqID,
+	})
+	if err != nil {
+		return ToolReply{}, err
+	}
+	leaseOK := false
+	if !reused {
+		if _, lErr := CreateGlassTakeoverLink(ctx, s, node, j.ID, dur, anywhere, viewOnly); lErr == nil {
+			leaseOK = true
+		}
+		notifyHumanAskCreated(s, rec)
+	} else {
+		_, leaseOK = GetGlassLeaseForJob(j.ID, s)
+	}
+	wait := 0
+	if !v.Background {
+		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
+	}
+	rep, err := awaitRPCLaunch(ctx, s, p, j, wait)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	if rep.Structured != nil {
+		rep.Structured["glass_link_delivered_to_owner"] = leaseOK
+	}
+	if node != "local" {
+		rep.Text = attachNodeHeader(rep.Text, node)
+	}
+	return rep, nil
 }
 
 func (s Server) registerGlassSidecarRoutes(mux *http.ServeMux) {

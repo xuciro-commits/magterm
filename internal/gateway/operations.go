@@ -22,7 +22,8 @@ type operationContract struct {
 var catalogHelp []operationSpec
 
 func init() {
-	catalogHelp = append(append(memoHelpEntries(), collabHelpEntries()...), []operationSpec{
+	ownerOperations = buildOwnerOperations()
+	catalogHelp = append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), []operationSpec{
 
 		{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `exec(node="local",command="magterm update-diagnostics") — authorized local shell; records persist across daemon restarts.`},
 
@@ -53,9 +54,6 @@ func init() {
 		{"mcp.tools", "List server tools / 查看服务工具", "mcp tools list tool 工具 列表", `nodes(action="mcp/tools",capability="SERVER_ID")`},
 		{"mcp.describe", "Read tool schema / 查看工具参数", "mcp describe schema 参数 工具", `nodes(action="mcp/describe",capability="SERVER_ID",operation="TOOL")`},
 		{"mcp.invoke", "Invoke shared tool / 调用共享工具", "mcp invoke call tool 调用 执行", `exec(node="NODE",capability="SERVER_ID",operation="TOOL",arguments={...})`},
-		{"human.ask", "Ask owner / 向主人提问", "human ask owner question 人工 提问", `exec(capability="human",operation="ask",arguments={"prompt":"..."})`},
-		{"human.confirm", "Request confirmation / 请求确认", "human confirm owner 人工 确认", `exec(capability="human",operation="confirm",arguments={"prompt":"..."})`},
-		{"human.handoff", "Hand off to owner / 人工接管", "human handoff owner 人工 接管", `exec(capability="human",operation="handoff",arguments={"prompt":"..."})`},
 	}...)
 }
 
@@ -75,7 +73,7 @@ func helpVisible(s *engine.Store, p, fresh engine.Principal, key string) bool {
 	case strings.HasPrefix(key, "collab."):
 		return p.AllowsNode("local") && fresh.AllowsNode("local") &&
 			(fresh.Admin || (fresh.AllowsCollab() && capabilityShell(s, fresh)))
-	case strings.HasPrefix(key, "human."):
+	case strings.HasPrefix(key, "human."), strings.HasPrefix(key, "glass."):
 		return p.AllowsNode("local") && fresh.AllowsNode("local") && capabilityShell(s, fresh)
 	default:
 		return true
@@ -123,6 +121,9 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 		if op, ok := collabContractByHelp(h.key); ok {
 			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
 		}
+		if op, ok := ownerContractByHelp(h.key); ok {
+			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
+		}
 		return ToolReply{Text: h.example}, true, nil
 	}
 	var items []catalogItem
@@ -136,7 +137,7 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 		collab := helpVisible(s, p, fresh, "collab.self")
 		human := helpVisible(s, p, fresh, "human.ask")
 		for i, h := range catalogHelp {
-			if strings.HasPrefix(h.key, "collab.") && !collab || strings.HasPrefix(h.key, "human.") && !human {
+			if strings.HasPrefix(h.key, "collab.") && !collab || (strings.HasPrefix(h.key, "human.") || strings.HasPrefix(h.key, "glass.")) && !human {
 				continue
 			}
 			items = append(items, helpItem(i))

@@ -740,37 +740,12 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 	x := filtered[0]
 	out := map[string]any{"capability": x, "guide": x.Descriptor.Guide}
 	text := x.Descriptor.Guide
-	if x.ID == "glass" {
-		schema := map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"prompt":    map[string]any{"type": "string", "description": "Reason the owner needs to visually inspect or take over"},
-				"anywhere":  map[string]any{"type": "boolean", "description": "Allow browser connection from outside tailnet/LAN (default true)"},
-				"view_only": map[string]any{"type": "boolean", "description": "Read-only screen viewing without input"},
-				"duration":  map[string]any{"type": "string", "description": "Bounded pass duration: 15m, 30m, 1h, 2h, 4h, 24h"},
-				"ttl_s":     map[string]any{"type": "integer", "description": "Handoff wait window in seconds (default 1800)"},
-			},
+	if x.ID == "glass" || x.ID == "human" {
+		guide, err := describeOwnerOperation(x.ID, v.Operation, out)
+		if err != nil {
+			return ToolReply{}, err
 		}
-		out["operations"] = []string{"status", "request_takeover"}
-		out["input_schema"] = schema
-		out["broker_schema"] = schema
-		return ToolReply{Text: text, Structured: out}, nil
-	}
-	if x.ID == "human" {
-		schema := map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"prompt":      map[string]any{"type": "string", "description": "Question, 2FA prompt, or risky action summary shown to the owner"},
-				"choices":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional quick-reply buttons"},
-				"allow_input": map[string]any{"type": "boolean", "description": "Allow free-text / verification code input"},
-				"ttl_s":       map[string]any{"type": "integer", "description": "Expiration seconds (default 1800)"},
-			},
-			"required": []string{"prompt"},
-		}
-		out["operations"] = []string{"ask", "confirm", "handoff"}
-		out["input_schema"] = schema
-		out["broker_schema"] = schema
-		return ToolReply{Text: text, Structured: out}, nil
+		return ToolReply{Text: text + "\n" + guide, Structured: out}, nil
 	}
 	if x.ID == "collab" {
 		if err := describeCollabOperation(v.Operation, out); err != nil {
@@ -890,36 +865,30 @@ func invokeHumanCapability(ctx context.Context, s *engine.Store, p engine.Princi
 	if !p.Admin && !capabilityShell(s, p) {
 		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
-	args := v.Arguments
-	prompt, _ := args["prompt"].(string)
+	return runOwnerOperation(ctx, s, p, node, v)
+}
+
+func runHumanAsk(ctx context.Context, s *engine.Store, p engine.Principal, node string, v ExecArgs, args humanOperationArgs) (ToolReply, error) {
+	prompt := args.Prompt
 	if prompt == "" {
-		prompt, _ = args["text"].(string)
+		prompt = args.Text
 	}
 	allowInput := v.Operation != "confirm"
-	if b, ok := args["allow_input"].(bool); ok {
-		allowInput = b
+	if args.AllowInput != nil {
+		allowInput = *args.AllowInput
 	}
-	var choices []string
-	if rawC, ok := args["choices"].([]any); ok {
-		for _, item := range rawC {
-			if str, ok := item.(string); ok {
-				choices = append(choices, str)
-			}
-		}
-	}
-	reqID, rErr := mergeCapabilityRequestID(v.RequestID, args)
+	reqID, rErr := mergeCapabilityRequestID(v.RequestID, v.Arguments)
 	if rErr != nil {
 		return ToolReply{}, rErr
 	}
-	ttlS := toInt(args["ttl_s"])
 	started := time.Now()
 	j, rec, reused, err := s.StartHumanAsk(p, engine.HumanAskSpec{
 		Node:       node,
 		Kind:       v.Operation,
 		Prompt:     prompt,
-		Choices:    choices,
+		Choices:    args.Choices,
 		AllowInput: allowInput,
-		TTLS:       ttlS,
+		TTLS:       args.TTLS,
 		RequestID:  reqID,
 	})
 	if err != nil {

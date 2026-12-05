@@ -68,3 +68,37 @@ func TestCollabRegisteredOperationsProjection(t *testing.T) {
 		t.Fatal("invalid args registered worker", count, e)
 	}
 }
+
+func TestOwnerRegisteredOperationsProjection(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "registry-owner")
+	d, ctx := Local(s, p), v2Context("registry-owner")
+	if len(ownerOperations) != 5 {
+		t.Fatal(len(ownerOperations))
+	}
+	for _, op := range ownerOperations {
+		domain, name, _ := strings.Cut(op.help.key, ".")
+		out := map[string]any{}
+		if _, e := describeOwnerOperation(domain, name, out); e != nil || !reflect.DeepEqual(out["input_schema"], op.schema) || out["read_only"] != op.readOnly {
+			t.Fatal(name, out, e)
+		}
+		help := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "id": op.help.key})
+		if help.Structured["canonical_id"] != op.help.key || !reflect.DeepEqual(help.Structured["input_schema"], op.schema) {
+			t.Fatal(help.Structured)
+		}
+		raw, _ := json.Marshal(map[string]any{"capability": domain, "operation": name, "arguments": map[string]any{"undeclared": "x"}})
+		if _, e := d(ctx, "exec", raw); e == nil || engine.ErrorEffect(e) != engine.EffectNone {
+			t.Fatal(name, e)
+		}
+		for _, alias := range op.aliases {
+			got, ok := ownerOperationByName(domain, alias)
+			if !ok || got.help.key != op.help.key {
+				t.Fatal(domain, alias)
+			}
+		}
+	}
+	asks, e := s.PendingHumanAsks("")
+	if e != nil || len(asks) != 0 {
+		t.Fatal("invalid args created ask", asks, e)
+	}
+}
