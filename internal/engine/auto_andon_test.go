@@ -102,8 +102,36 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 		t.Fatalf("tool_edit double-counted overlapping window on subsequent ok call")
 	}
 
+	// Negative 4: spaced-out (>45s apart) heavy-payload non-zero exits (normal long compile/test) -> must NOT fire.
+	results["tool_edit"].negSamples++
+	for i := 0; i < 3; i++ {
+		now = now.Add(50 * time.Second)
+		if delta := observe(RouteFinishEvent{
+			Actor: p.Name, WorkerID: "w_slow_heavy", ConnScope: "c_sh", Confirmed: true,
+			Node: "local", Tool: "exec", Kind: "execute", ErrClass: "exec_nonzero", ArgumentBytes: 400,
+			Started: now.UnixMilli(), Ended: now.UnixMilli(),
+		}); delta != 0 {
+			results["tool_edit"].negFalsePos++
+			t.Fatalf("tool_edit false positive on spaced-out heavy commands")
+		}
+	}
+
 	// --- Domain 2: long_poll ---
-	// Negative 1: normal pagination (large TextBytes >= 512) -> must NOT fire.
+	// Negative 1: short incremental pages (TextBytes = 400 > 320) -> must NOT fire.
+	results["long_poll"].negSamples++
+	for i := 0; i < 5; i++ {
+		now = now.Add(time.Second)
+		if delta := observe(RouteFinishEvent{
+			Actor: p.Name, WorkerID: "w_short_page", ConnScope: "c_sp", Confirmed: true,
+			Node: "local", Tool: "io", Kind: "resume", Handle: "job_short_page",
+			State: "running", WaitedMs: 10, TextBytes: 400,
+			Started: now.UnixMilli(), Ended: now.UnixMilli(),
+		}); delta != 0 {
+			results["long_poll"].negFalsePos++
+			t.Fatalf("long_poll false positive on short incremental page")
+		}
+	}
+	// Negative 2: normal pagination (large TextBytes >= 512) -> must NOT fire.
 	results["long_poll"].negSamples++
 	for i := 0; i < 5; i++ {
 		now = now.Add(time.Second)
@@ -419,6 +447,83 @@ func TestAutoAndonStoreHookIntegration(t *testing.T) {
 	raw, _ := json.Marshal(s.Andon.Stats())
 	if !strings.Contains(string(raw), `"observed_events":1`) {
 		t.Fatalf("unexpected stats JSON: %s", raw)
+	}
+}
+
+func TestAutoAndonBucketHardCapInFlightUnsentEvictionAndTransientSQL(t *testing.T) {
+	s, _, p, _ := setupAXTestStore(t)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	andon := NewAutoAndon(s, AutoAndonConfig{
+		MaxBuckets:       2,
+		MaxPendingFlush:  4,
+		SurfaceThreshold: 2,
+		MaxFlushRetries:  2,
+		Now:              func() time.Time { return now },
+	})
+	andon.RegisterDetector("cap_test", func(ev RouteFinishEvent, _ []RouteFinishEvent) *AndonSignal {
+		if ev.Capability == "human" {
+			return &AndonSignal{
+				Domain: "cap_test", SignatureHint: ev.Handle, Kind: "noise",
+				Summary: "cap test", HighImpact: ev.Operation == "ask",
+			}
+		}
+		return nil
+	})
+
+	// 1) Fill 2 buckets, both queued (HighImpact -> immediately queued). 3rd distinct bucket MUST be dropped without exceeding MaxBuckets=2.
+	for i := 0; i < 2; i++ {
+		now = now.Add(time.Second)
+		andon.Observe(RouteFinishEvent{
+			Actor: p.Name, WorkerID: "w_cap", ConnScope: "c_cap", Confirmed: true,
+			Node: "local", Tool: "exec", Kind: "control", Capability: "human", Operation: "ask",
+			Handle: fmt.Sprintf("q_%d", i), Started: now.UnixMilli(), Ended: now.UnixMilli(),
+		})
+	}
+	now = now.Add(time.Second)
+	andon.Observe(RouteFinishEvent{
+		Actor: p.Name, WorkerID: "w_cap", ConnScope: "c_cap", Confirmed: true,
+		Node: "local", Tool: "exec", Kind: "control", Capability: "human", Operation: "ask",
+		Handle: "q_overflow", Started: now.UnixMilli(), Ended: now.UnixMilli(),
+	})
+	st := andon.Stats()
+	if st.BucketsActive != 2 || st.DroppedBucketCapacity != 1 {
+		t.Fatalf("expected hard cap BucketsActive=2 and DroppedBucketCapacity=1, got %+v", st)
+	}
+
+	// 2) Flush the 2 queued buckets, then insert 2 unqueued unsent-delta buckets + evict 1 -> EvictedUnsentDelta must increment.
+	if n := andon.FlushNow(context.Background()); n != 2 {
+		t.Fatalf("expected 2 flushed, got %d", n)
+	}
+	andon.mu.Lock()
+	andon.buckets = make(map[string]*andonBucket)
+	andon.mu.Unlock()
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Second)
+		andon.Observe(RouteFinishEvent{
+			Actor: p.Name, WorkerID: "w_cap", ConnScope: "c_cap", Confirmed: true,
+			Node: "local", Tool: "exec", Kind: "control", Capability: "human", Operation: "confirm",
+			Handle: fmt.Sprintf("u_%d", i), Started: now.UnixMilli(), Ended: now.UnixMilli(),
+		})
+	}
+	st2 := andon.Stats()
+	if st2.BucketsActive != 2 || st2.EvictedUnsentDelta != 1 {
+		t.Fatalf("expected BucketsActive=2 and EvictedUnsentDelta=1, got %+v", st2)
+	}
+
+	// 3) Transient SQL error (closed DB) MUST increment FlushFailed & requeue, NEVER DroppedRevoked.
+	now = now.Add(time.Second)
+	andon.Observe(RouteFinishEvent{
+		Actor: p.Name, WorkerID: "w_cap", ConnScope: "c_cap", Confirmed: true,
+		Node: "local", Tool: "exec", Kind: "control", Capability: "human", Operation: "ask",
+		Handle: "sql_err_case", Started: now.UnixMilli(), Ended: now.UnixMilli(),
+	})
+	_ = s.DB.Close()
+	if n := andon.FlushNow(context.Background()); n != 0 {
+		t.Fatalf("expected 0 flushed on closed DB, got %d", n)
+	}
+	st3 := andon.Stats()
+	if st3.FlushFailed == 0 || st3.DroppedRevoked != 0 {
+		t.Fatalf("transient SQL error misclassified as revoked: %+v", st3)
 	}
 }
 

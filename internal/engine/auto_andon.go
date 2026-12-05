@@ -77,17 +77,19 @@ func defaultAutoAndonConfig(cfg AutoAndonConfig) AutoAndonConfig {
 
 // AutoAndonStats exposes operational counters for telemetry and regression tests.
 type AutoAndonStats struct {
-	ObservedEvents      uint64 `json:"observed_events"`
-	SignalsDetected     uint64 `json:"signals_detected"`
-	BucketsActive       int    `json:"buckets_active"`
-	PendingFlush        int    `json:"pending_flush"`
-	FlushSucceeded      uint64 `json:"flush_succeeded"`
-	FlushFailed         uint64 `json:"flush_failed"`
-	FlushRequeued       uint64 `json:"flush_requeued"`
-	FlushDropped        uint64 `json:"flush_dropped"`
-	DroppedBackpressure uint64 `json:"dropped_backpressure"`
-	DroppedRevoked      uint64 `json:"dropped_revoked"`
-	CoverageGapUnknown  uint64 `json:"coverage_gap_unknown"`
+	ObservedEvents        uint64 `json:"observed_events"`
+	SignalsDetected       uint64 `json:"signals_detected"`
+	BucketsActive         int    `json:"buckets_active"`
+	PendingFlush          int    `json:"pending_flush"`
+	FlushSucceeded        uint64 `json:"flush_succeeded"`
+	FlushFailed           uint64 `json:"flush_failed"`
+	FlushRequeued         uint64 `json:"flush_requeued"`
+	FlushDropped          uint64 `json:"flush_dropped"`
+	DroppedBackpressure   uint64 `json:"dropped_backpressure"`
+	DroppedBucketCapacity uint64 `json:"dropped_bucket_capacity"`
+	EvictedUnsentDelta    uint64 `json:"evicted_unsent_delta"`
+	DroppedRevoked        uint64 `json:"dropped_revoked"`
+	CoverageGapUnknown    uint64 `json:"coverage_gap_unknown"`
 }
 
 type andonScopeKey struct {
@@ -128,6 +130,7 @@ type andonBucket struct {
 	lastSurfacedAt int64
 	traces         []AXTraceEntry
 	queued         bool
+	inFlight       bool
 }
 
 type andonFlushItem struct {
@@ -175,15 +178,17 @@ type AutoAndon struct {
 	doneCh   chan struct{}
 	started  atomic.Bool
 
-	observedEvents      atomic.Uint64
-	signalsDetected     atomic.Uint64
-	flushSucceeded      atomic.Uint64
-	flushFailed         atomic.Uint64
-	flushRequeued       atomic.Uint64
-	flushDropped        atomic.Uint64
-	droppedBackpressure atomic.Uint64
-	droppedRevoked      atomic.Uint64
-	coverageGapUnknown  atomic.Uint64
+	observedEvents        atomic.Uint64
+	signalsDetected       atomic.Uint64
+	flushSucceeded        atomic.Uint64
+	flushFailed           atomic.Uint64
+	flushRequeued         atomic.Uint64
+	flushDropped          atomic.Uint64
+	droppedBackpressure   atomic.Uint64
+	droppedBucketCapacity atomic.Uint64
+	evictedUnsentDelta    atomic.Uint64
+	droppedRevoked        atomic.Uint64
+	coverageGapUnknown    atomic.Uint64
 }
 
 // NewAutoAndon constructs an AutoAndon instance with the 5 built-in detectors.
@@ -269,17 +274,19 @@ func (a *AutoAndon) Stats() AutoAndonStats {
 	pendingFlush := len(a.pending)
 	a.mu.Unlock()
 	return AutoAndonStats{
-		ObservedEvents:      a.observedEvents.Load(),
-		SignalsDetected:     a.signalsDetected.Load(),
-		BucketsActive:       bucketsActive,
-		PendingFlush:        pendingFlush,
-		FlushSucceeded:      a.flushSucceeded.Load(),
-		FlushFailed:         a.flushFailed.Load(),
-		FlushRequeued:       a.flushRequeued.Load(),
-		FlushDropped:        a.flushDropped.Load(),
-		DroppedBackpressure: a.droppedBackpressure.Load(),
-		DroppedRevoked:      a.droppedRevoked.Load(),
-		CoverageGapUnknown:  a.coverageGapUnknown.Load(),
+		ObservedEvents:        a.observedEvents.Load(),
+		SignalsDetected:       a.signalsDetected.Load(),
+		BucketsActive:         bucketsActive,
+		PendingFlush:          pendingFlush,
+		FlushSucceeded:        a.flushSucceeded.Load(),
+		FlushFailed:           a.flushFailed.Load(),
+		FlushRequeued:         a.flushRequeued.Load(),
+		FlushDropped:          a.flushDropped.Load(),
+		DroppedBackpressure:   a.droppedBackpressure.Load(),
+		DroppedBucketCapacity: a.droppedBucketCapacity.Load(),
+		EvictedUnsentDelta:    a.evictedUnsentDelta.Load(),
+		DroppedRevoked:        a.droppedRevoked.Load(),
+		CoverageGapUnknown:    a.coverageGapUnknown.Load(),
 	}
 }
 
@@ -437,12 +444,12 @@ func (a *AutoAndon) evictOldestScopeLocked() {
 	}
 }
 
-func (a *AutoAndon) evictOldestBucketLocked() {
+func (a *AutoAndon) evictOldestBucketLocked() bool {
 	var oldestKey string
 	var oldestTS int64
 	first := true
 	for k, b := range a.buckets {
-		if b.queued {
+		if b.queued || b.inFlight {
 			continue
 		}
 		if first || b.lastSeenAt < oldestTS {
@@ -451,9 +458,14 @@ func (a *AutoAndon) evictOldestBucketLocked() {
 			first = false
 		}
 	}
-	if !first {
-		delete(a.buckets, oldestKey)
+	if first {
+		return false
 	}
+	if victim := a.buckets[oldestKey]; victim != nil && victim.deltaCount > 0 {
+		a.evictedUnsentDelta.Add(uint64(victim.deltaCount))
+	}
+	delete(a.buckets, oldestKey)
+	return true
 }
 
 func autoAndonKeys(actor, node, domain, sigHint string) (bucketKey, sendKey string) {
@@ -472,7 +484,11 @@ func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, no
 	b := a.buckets[key]
 	if b == nil {
 		if len(a.buckets) >= a.cfg.MaxBuckets {
-			a.evictOldestBucketLocked()
+			if !a.evictOldestBucketLocked() {
+				// All buckets are queued or in-flight; strictly enforce MaxBuckets hard cap.
+				a.droppedBucketCapacity.Add(1)
+				return false
+			}
 		}
 		b = &andonBucket{
 			key:           key,
@@ -518,7 +534,7 @@ func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, no
 	if b.lastSurfacedAt > 0 && nowMs-b.lastSurfacedAt < cooldownMs {
 		return false
 	}
-	if b.queued || b.deltaCount <= 0 {
+	if b.queued || b.inFlight || b.deltaCount <= 0 {
 		return false
 	}
 	if len(a.pending) >= a.cfg.MaxPendingFlush {
@@ -597,6 +613,7 @@ func (a *AutoAndon) FlushNow(ctx context.Context) int {
 		for _, item := range batch {
 			if b := a.buckets[item.bucketKey]; b != nil {
 				b.queued = false
+				b.inFlight = true
 			}
 		}
 		a.mu.Unlock()
@@ -633,34 +650,39 @@ func (a *AutoAndon) FlushNow(ctx context.Context) int {
 				flushed++
 			}
 		}
+		a.mu.Lock()
+		for _, item := range batch {
+			if b := a.buckets[item.bucketKey]; b != nil {
+				b.inFlight = false
+			}
+		}
 		if len(retryList) > 0 {
-			a.mu.Lock()
 			a.requeueItemsLocked(retryList)
 			a.mu.Unlock()
 			// Stop draining immediately on failure/timeout to avoid spin loops.
 			return flushed
 		}
+		a.mu.Unlock()
 		if aborted {
 			return flushed
 		}
 	}
 }
 
-// isActorAuthorizedForNode verifies live principal revocation, workspace
-// existence, and current node grant before persisting any observation.
-func (a *AutoAndon) isActorAuthorizedForNode(ctx context.Context, actor, node string) bool {
+// checkActorAuthorizedForNodeTx verifies live principal revocation, workspace
+// existence, and current node grant inside the same SQLite write transaction
+// to close revocation TOCTOU windows and distinguish transient SQL errors from
+// real revocation.
+func checkActorAuthorizedForNodeTx(ctx context.Context, tx *sql.Tx, actor, node string) (bool, error) {
 	if actor == "" {
-		return false
+		return false, nil
 	}
 	if actor == "owner" || actor == "local-admin" {
-		return true
-	}
-	if a.store == nil || a.store.DB == nil {
-		return false
+		return true, nil
 	}
 	var workspace, rawNodes string
 	var allowPTY, allowRemote, disallowCollab bool
-	err := a.store.DB.QueryRowContext(ctx, `SELECT c.workspace,
+	err := tx.QueryRowContext(ctx, `SELECT c.workspace,
 		COALESCE(g.allow_pty, 1),
 		COALESCE(g.allowed_nodes, '["local"]'),
 		COALESCE(g.allow_remote_ingress, 0),
@@ -671,8 +693,11 @@ func (a *AutoAndon) isActorAuthorizedForNode(ctx context.Context, actor, node st
 		WHERE c.name=? AND c.revoked=0`, actor).Scan(
 		&workspace, &allowPTY, &rawNodes, &allowRemote, &disallowCollab,
 	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	var allowedNodes []string
 	_ = json.Unmarshal([]byte(rawNodes), &allowedNodes)
@@ -686,7 +711,7 @@ func (a *AutoAndon) isActorAuthorizedForNode(ctx context.Context, actor, node st
 			DisallowCollab:     disallowCollab,
 		}),
 	}
-	return p.AllowsNode(node)
+	return p.AllowsNode(node), nil
 }
 
 type andonPersistedStats struct {
@@ -699,20 +724,52 @@ type andonPersistedStats struct {
 	LastSeenAt     int64  `json:"last_seen_at"`
 }
 
-func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool, error) {
-	if !a.isActorAuthorizedForNode(ctx, item.actor, item.node) {
-		a.droppedRevoked.Add(1)
-		return false, nil
+func validObservedNodeTx(ctx context.Context, tx *sql.Tx, node string) (string, error) {
+	n := strings.TrimSpace(node)
+	if n == "" || n == "local" {
+		return "local", nil
 	}
+	base, _, _ := strings.Cut(n, "/")
+	if !validName.MatchString(base) {
+		return "(invalid)", nil
+	}
+	var cnt int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM nodes WHERE name=?`, base).Scan(&cnt)
+	if err != nil {
+		return "", err
+	}
+	if cnt > 0 {
+		return n, nil
+	}
+	return "(invalid)", nil
+}
+
+func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool, error) {
 	unlock, err := a.store.lockAX(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
 
+	tx, err := a.store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	authorized, err := checkActorAuthorizedForNodeTx(ctx, tx, item.actor, item.node)
+	if err != nil {
+		// Transient SQL/context error: return error for bounded requeue, NEVER count as revoked.
+		return false, err
+	}
+	if !authorized {
+		a.droppedRevoked.Add(1)
+		return false, nil
+	}
+
 	now := a.cfg.Now().UnixMilli()
 	sigKey := item.domain + ":" + item.signatureHint
-	obsNode, err := a.store.validObservedNodeContext(ctx, item.node)
+	obsNode, err := validObservedNodeTx(ctx, tx, item.node)
 	if err != nil {
 		return false, err
 	}
@@ -736,12 +793,6 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 	}
 	ctxRaw, _ := json.Marshal(gwCtx)
 	tracesRaw, _ := json.Marshal(traces)
-
-	tx, err := a.store.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
 
 	var existingSeq int64
 	var existingStatus, existingTriage string
@@ -1046,19 +1097,19 @@ func detectToolEditFriction(ev RouteFinishEvent, history []RouteFinishEvent) *An
 		Domain:        "tool_edit",
 		SignatureHint: sig,
 		Kind:          "recovery",
-		Summary:       fmt.Sprintf("同会话在节点 %s 出现连续重载荷执行失败与补偿重试轨迹（窗口内失败 %d 次）", ev.Node, failCount),
+		Summary:       fmt.Sprintf("[候选/启发式] 同会话在节点 %s 出现连续重载荷执行失败与补偿重试轨迹（窗口内失败 %d 次，需人工确认是否为编辑摩擦）", ev.Node, failCount),
 		CostBytes:     costBytes,
 		DurationUs:    durUs,
 		Traces:        toTraceEntries(recent, ev.Ended),
 	}
 }
 
-// 2. long_poll: hot polling inflation on the same running job handle.
+// 2. long_poll: heuristic candidate for hot polling inflation on the same running job handle.
 // Real Magterm io/jobs status headers are ~160-280B even with zero new output,
 // whereas real paginated output chunks are >= 512B.
 // Positive: >= 4 rapid io/jobs calls on same Handle within 30s with running/starting state,
-// low wait (<500ms), and header-only/minimal response size (<=320B).
-// Negative: normal pagination (output >=512B), proper blocking wait (>=500ms), or <=3 checks.
+// low wait (<500ms), and small response size (<=320B).
+// Negative: normal pagination (output >320B, including short incremental pages), proper blocking wait (>=500ms), or <=3 checks.
 func detectLongPollFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
 	if (ev.Tool != "io" && ev.Tool != "jobs") || ev.Handle == "" {
 		return nil
@@ -1116,7 +1167,7 @@ func detectLongPollFriction(ev RouteFinishEvent, history []RouteFinishEvent) *An
 		Domain:        "long_poll",
 		SignatureHint: fmt.Sprintf("%s:hot_poll", ev.Tool),
 		Kind:          "noise",
-		Summary:       fmt.Sprintf("同一任务在 30s 内触发 %d 次低等待无净输出轮询，未使用阻塞等待或 status 流", len(matched)),
+		Summary:       fmt.Sprintf("[候选/启发式] 同一任务在 30s 内触发 %d 次低等待小响应轮询（<=320B，需核对是否存在增量短页或空转）", len(matched)),
 		CostBytes:     costBytes,
 		DurationUs:    durUs,
 		Traces:        toTraceEntries(matched, ev.Ended),
