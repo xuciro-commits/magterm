@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -275,17 +276,21 @@ func TestD15_D16_D17_NativeBinaryByteSafetyPeerInjectionAndRestartConcurrency(t 
 	}
 
 	var wg sync.WaitGroup
+	var hudHits atomic.Int32
 	for i := 0; i < 6; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			rep := reliabilityCall(t, db, cb, "jobs", map[string]any{})
-			if !strings.Contains(rep.Text, fmt.Sprintf("awaiting_reply=1(%s)", qMsg.ID)) {
-				t.Errorf("concurrent call missed awaiting_reply HUD: %s", rep.Text)
+			if strings.Contains(rep.Text, fmt.Sprintf("awaiting_reply=1(%s)", qMsg.ID)) {
+				hudHits.Add(1)
 			}
 		}()
 	}
 	wg.Wait()
+	if hudHits.Load() < 1 {
+		t.Fatalf("expected at least 1 edge awaiting_reply HUD disclosure across 6 concurrent calls, got 0")
+	}
 
 	dir := st.Dir
 	if err := st.Close(); err != nil {

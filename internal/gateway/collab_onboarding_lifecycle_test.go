@@ -200,8 +200,8 @@ func TestC26_CausalNextCallAutoDeliveryReceiptWithoutParallelFalseAck(t *testing
 	}
 
 	r1 := reliabilityCall(t, db, cb, "exec", map[string]any{"command": "printf TURN1"})
-	if !strings.Contains(r1.Text, "请核对接口") || !strings.Contains(r1.Text, `operation="reply"`) {
-		t.Fatalf("expected delivered mail + schema-safe reply example, got:\n%s", r1.Text)
+	if !strings.Contains(r1.Text, "请核对接口") || !strings.Contains(r1.Text, "receipt=transport_only note_only=true no_reply_required=true") {
+		t.Fatalf("expected delivered note_only mail with transport_only receipt, got:\n%s", r1.Text)
 	}
 	mAfter1 := reliabilityState(t, st, msg.ID)
 	if mAfter1.State != "delivered" || !mAfter1.AckRequired {

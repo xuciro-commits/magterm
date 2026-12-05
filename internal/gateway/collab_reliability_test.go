@@ -141,8 +141,12 @@ func TestC14_WorkLeaseAndIndependentRunningListening(t *testing.T) {
 	id := extractHeaderToken(r.Text, "worker=")
 	job := extractHeaderToken(r.Text, "job=")
 	handle := extractHeaderToken(r.Text, "handle=")
-	if !strings.Contains(r.Text, "resume_wait") {
-		t.Fatal("missing recovery hint")
+	if strings.Contains(r.Text, "resume_wait") {
+		t.Fatal("unknown host should not receive implicit resume_wait hint")
+	}
+	rOpt := reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "checkin", "handle": handle, "arguments": map[string]any{"listen": true}})
+	if !strings.Contains(rOpt.Text, "resume_wait") {
+		t.Fatalf("explicit listen=true missing recovery hint: %s", rOpt.Text)
 	}
 	r = reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "true", "handle": handle})
 	if strings.Contains(r.Text, "resume_wait") {

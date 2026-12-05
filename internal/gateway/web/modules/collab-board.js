@@ -564,10 +564,10 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       const toStr = toIsOwner ? "主人" : (m.to_worker || (toIsAll ? (m.to_cwd ? ("目录广播 " + m.to_cwd) : "全部在岗 AI") : m.to_actor));
       const fromActor = fromIsOwner ? "" : (m.from_actor || String(m.from_worker || "").split("#")[0]);
       const toActor = (toIsOwner || toIsAll) ? "" : (m.to_actor || String(m.to_worker || "").split("#")[0]);
-      const fromWrap = node("span", undefined, "collab-msg-party" + (fromIsOwner ? " collab-owner-badge" : ""));
-      fromWrap.append(makeMiniAvatar(fromActor, fromIsOwner, false), node("span", fromStr));
-      const toWrap = node("span", undefined, "collab-msg-party" + (toIsOwner ? " collab-owner-badge" : ""));
-      toWrap.append(makeMiniAvatar(toActor, toIsOwner, toIsAll), node("span", toStr));
+      const fromWrap = node("span", undefined, "collab-msg-party");
+      fromWrap.append(makeMiniAvatar(fromActor, fromIsOwner, false), node("span", fromStr, fromIsOwner ? "collab-owner-badge" : undefined));
+      const toWrap = node("span", undefined, "collab-msg-party");
+      toWrap.append(makeMiniAvatar(toActor, toIsOwner, toIsAll), node("span", toStr, toIsOwner ? "collab-owner-badge" : undefined));
       route.append(fromWrap, node("span", "→", "collab-msg-arrow"), toWrap);
       if (m.created_at) {
         route.append(node("span", new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }), "collab-msg-time"));
@@ -643,7 +643,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const isPending = m => !isExpired(m) && !isSettled(m);
     const pendingCnt = recent.filter(isPending).length;
     const expiredCnt = recent.filter(isExpired).length;
-    const ownerTodoCnt = Number(collabBoard.owner_inbox_counts?.owner_unread || 0) + Number(collabBoard.owner_inbox_counts?.owner_unreplied || 0);
+    const ownerTodoCnt = Number(collabBoard.owner_inbox_counts?.owner_unacked || 0) + Number(collabBoard.owner_inbox_counts?.owner_awaiting_reply || 0);
 
     const tabsBox = $("collab-msg-tabs");
     const ownerCard = $("owner-inbox-card");

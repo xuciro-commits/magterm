@@ -349,20 +349,21 @@ try {
   }
   await page.evaluate(()=>delete document.documentElement.dataset.theme);
 
-  await page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" }).waitFor();
-  await page.locator("#collab-continuity summary").click();
-  await page.locator("#collab-continuity-predecessor").selectOption("remote-mcp#1");
-  await page.locator("#collab-continuity-successor").selectOption("remote-mcp#2");
-  await page.locator("#collab-continuity-form button[type=submit]").click();
-  await page.locator("#collab-continuity-links").getByText("remote-mcp#1 → remote-mcp#2 · 已接续").waitFor();
+  const contChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" });
+  await contChip2.waitFor();
+  await contChip2.getByRole("button", { name: "详情", exact: true }).click();
+  await contChip2.getByRole("button", { name: "接续前任", exact: true }).click();
+  await contChip2.locator(".collab-inline-continuity select").selectOption("remote-mcp#1");
+  await contChip2.getByRole("button", { name: "确认接续", exact: true }).click();
+  await contChip2.locator(".collab-inline-continuity").getByText("已接续前任：remote-mcp#1").waitFor();
   const continuity=await agentTool("smoke_tab_2","exec",{capability:"collab",operation:"continuity"});
   assert.match(continuity.text,/"linked":true/);
   assert.match(continuity.text,/前端联调/);
-  await page.locator("#collab-continuity-links").getByRole("button",{name:"解除"}).click();
-  await page.locator("#collab-continuity-links .collab-msg-row").waitFor({state:"detached"});
+  await contChip2.getByRole("button", { name: "解除接续", exact: true }).click();
+  await contChip2.locator(".collab-inline-continuity").getByText("已接续前任：remote-mcp#1").waitFor({state:"detached"});
   const detached=await agentTool("smoke_tab_2","exec",{capability:"collab",operation:"continuity"});
   assert.match(detached.text,/"linked":false/);
-  await page.locator("#collab-continuity summary").click();
+  await contChip2.getByRole("button", { name: "收起详情", exact: true }).click();
   const memo=await agentTool("smoke_tab_1","exec",{capability:"memo",operation:"add",request_id:"smoke-runner-memo",arguments:{title:"Runner 调度真实案例",kind:"ops",body:"在线忙碌不是离线",when_hint:"本波收口后"}});
   const memoID=memo.text.match(/"id":"(mm_[a-f0-9]+)"/)?.[1];
   assert.ok(memoID,memo.text);
@@ -405,7 +406,9 @@ try {
   assert.equal(await workerComposer.evaluate(e=>e.dataset.focusRegression),"retained","send must not replace focused composer");
   assert.equal(await workerComposer.evaluate(e=>document.activeElement===e),true,"send retains focus while history updates");
   assert.equal(await workerComposer.inputValue(),"","successful send clears the draft");
-  const ownerBadge=page.locator(".collab-msg-row",{hasText:"来自电脑面板的顺风口信"}).locator(".collab-owner-badge");
+  const sentRow = page.locator(".collab-msg-row",{hasText:"来自电脑面板的顺风口信"});
+  assert.equal(await sentRow.locator(".collab-msg-avatar").count(), 2, "desktop message row must render sender and recipient mini avatars");
+  const ownerBadge = sentRow.locator(".collab-owner-badge");
   assert.equal(await ownerBadge.textContent(),"主人");
   assert.match(await ownerBadge.evaluate(e=>getComputedStyle(e).backgroundImage),/linear-gradient/);
 
@@ -416,7 +419,9 @@ try {
   await mPill1.click();
   await mobPage.locator("#collab-input").fill("来自手机遥控的顺风口信");
   await mobPage.locator("#collab-submit").click();
-  await mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" }).waitFor();
+  const mobSentItem = mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" });
+  await mobSentItem.waitFor();
+  assert.equal(await mobSentItem.locator(".collab-recent-avatar").count(), 2, "mobile message row must render sender and recipient mini avatars");
 
   const claimRep = await agentTool("smoke_tab_1", "exec", { command: "printf GOT_PIGGYBACK" });
   assert.match(claimRep.text, /来自电脑面板的顺风口信/);
@@ -445,18 +450,13 @@ try {
   await mobPage.locator("#refresh-btn").click();
   await mobileMail.locator('[data-status-tone="attention"]',{hasText:"已续调 · 待确认"}).waitFor({timeout:5000});
   await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"ack",arguments:{message_ids:[ids[1]]}});
-  const openReceipts=async()=>{
-    const fold=page.locator(".collab-receipts").first();
-    await fold.waitFor({state:"attached",timeout:5000});
-    if(!(await fold.evaluate(n=>n.open)))await fold.locator(":scope > summary").click();
-  };
-  await openReceipts();
+  await page.locator('#collab-msg-tabs button[data-tab="settled"]').click();
   await page.locator(".collab-msg-row",{hasText:"已确认"}).first().waitFor({timeout:5000});
+  await page.locator('#collab-msg-tabs button[data-tab="all"]').click();
 
   await agentTool("smoke_tab_1", "exec", { command: "printf REPLIED_OK", reply_to: msgIdMatch[1], reply_body: "收到主人口信，前端联调已完成" });
-  await openReceipts();
   await page.locator(".collab-msg-row", { hasText: "已回复 ↩" }).first().waitFor({ timeout: 5000 });
-  await page.locator(".collab-msg-row", { hasText: "收到主人口信，前端联调已完成" }).waitFor({ timeout: 5000 });
+  await page.locator(".collab-msg-row", { hasText: "收到主人口信，前端联调已完成" }).first().waitFor({ timeout: 5000 });
 
   for(const label of ["remote-mcp #1","remote-mcp #2"]){
     await page.locator("#collab-send-body").fill("@");
