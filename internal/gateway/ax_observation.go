@@ -231,6 +231,9 @@ func axFeedbackDispatch(ctx context.Context, s *engine.Store, p engine.Principal
 	if e := decodeBytes(raw, &v); e != nil {
 		return invalid("feedback/submit accepts operation, arguments, handle and request_id only")
 	}
+	if err := (memoCall{ctx, s, p, v.Handle, v.RequestID}).admitWrite("feedback.submit"); err != nil {
+		return true, ToolReply{}, err
+	}
 	in := axSubmitContext(ctx, s, p, v.Handle)
 	in.RequestID = v.RequestID
 	in.Kind = v.Arguments.Kind
@@ -270,7 +273,7 @@ func readRouteEnvelope(raw json.RawMessage) routeEnvelope {
 	var v routeEnvelope
 	// The real dispatch validates its own arguments; observation is best effort.
 	_ = json.Unmarshal(raw, &v)
-	if v.Handle == "" {
+	if v.Capability == "catalog" && v.Handle == "" {
 		v.Handle = v.Arguments.Handle
 	}
 	if v.Capability == "catalog" && v.Node == "" {

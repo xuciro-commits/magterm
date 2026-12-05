@@ -250,9 +250,14 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		toolLabel = "exec/" + capName
 	}
 
-	convHandle, err := operationHandle(meta.Handle, meta.Arguments)
-	if err != nil {
-		return engine.CollabWorker{}, false, false, "", err
+	convHandle := strings.TrimSpace(meta.Handle)
+	// Downstream capability arguments belong to that capability, not to identity.
+	if capName == "catalog" {
+		var err error
+		convHandle, err = operationHandle(meta.Handle, meta.Arguments)
+		if err != nil {
+			return engine.CollabWorker{}, false, false, "", err
+		}
 	}
 	taskSummary := strings.TrimSpace(meta.Task)
 	if taskSummary == "" && meta.Arguments != nil {

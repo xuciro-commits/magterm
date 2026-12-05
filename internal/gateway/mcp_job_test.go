@@ -21,7 +21,8 @@ func TestLibraryMCPJobs(t *testing.T) {
 	started := make(chan struct{}, 8)
 	cancelled := make(chan struct{}, 8)
 	type input struct {
-		Slow bool `json:"slow"`
+		Slow   bool `json:"slow"`
+		Handle int  `json:"handle,omitempty"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "work"}, func(ctx context.Context, _ *mcp.CallToolRequest, in input) (*mcp.CallToolResult, any, error) {
 		started <- struct{}{}
@@ -71,7 +72,7 @@ func TestLibraryMCPJobs(t *testing.T) {
 		return d(ctx, method, b)
 	}
 	zero := 0
-	req := ExecArgs{Capability: cfg.ID, Operation: "work", Background: true, RequestID: "once"}
+	req := ExecArgs{Capability: cfg.ID, Operation: "work", Background: true, RequestID: "once", Arguments: map[string]any{"handle": 7}}
 	r, e := call(d, "exec", req)
 	if e != nil || r.Structured["state"] != "running" {
 		t.Fatal(r, e)

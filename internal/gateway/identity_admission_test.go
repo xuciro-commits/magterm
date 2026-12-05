@@ -89,6 +89,10 @@ func TestIdentityAdmissionIssueMemoWrites(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	feedback := json.RawMessage(`{"capability":"feedback","operation":"submit","arguments":{"body":"must enroll"}}`)
+	if _, e := d(ctx, "exec", feedback); e == nil || engine.ErrorEffect(e) != engine.EffectNone {
+		t.Fatal(e)
+	}
 	var n int
 	if e := st.DB.QueryRow("SELECT count(*) FROM memos").Scan(&n); e != nil || n != 0 {
 		t.Fatal(n, e)
