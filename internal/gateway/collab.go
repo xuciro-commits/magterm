@@ -962,9 +962,12 @@ func runCollabWake(c *collabCall, a collabWakeArgs) (ToolReply, error) {
 	}
 	rep := ToolReply{Text: fmt.Sprintf("state=%s worker=%s message_id=%s new_request=%t", result.State, result.Worker, result.MessageID, result.New), Structured: map[string]any{"wake": result}}
 	if result.State == "manual_notified" {
-		reason := s.ExplainCollabWakeManualReason(result.Worker, result.MessageID, p.IsOwner())
-		rep.Structured["reason"] = reason
-		rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主（原因：" + reason + "）。请主人打开已绑定的原会话并续接。"
+		if result.Reason != "" {
+			rep.Structured["reason"] = result.Reason
+			rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主（原因：" + result.Reason + "）。请主人打开已绑定的原会话并续接。"
+		} else {
+			rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主。请主人打开已绑定的原会话并续接。"
+		}
 	}
 	applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
 	return rep, nil

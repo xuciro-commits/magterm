@@ -217,7 +217,10 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		jRows.Close()
 	}
 
-	// One-shot completion glint for previously yielded background jobs.
+	fresh, freshErr := s.CurrentPrincipalContext(context.Background(), p)
+
+	// One-shot completion glint for previously yielded background jobs:
+	// batched SQL (<=2 queries), live grant filtering, and atomic in-lock pop.
 	var trackedIDs []string
 	s.Collab.mu.Lock()
 	if tracked := s.Collab.bgTracked[worker.ID]; len(tracked) > 0 {
@@ -231,53 +234,93 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 	s.Collab.mu.Unlock()
 	if len(trackedIDs) > 0 {
 		sort.Strings(trackedIDs)
-		var toClear []string
-		for _, id := range trackedIDs {
-			var state string
-			var exitCode sql.NullInt64
-			err := s.DB.QueryRow(`SELECT state, exit_code FROM jobs WHERE id = ? AND persistent = 0`, id).Scan(&state, &exitCode)
-			if err == nil {
-				if state == "starting" || state == "running" || state == "waiting_for_human" {
+		placeholders := strings.Repeat("?,", len(trackedIDs))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(trackedIDs))
+		for i, id := range trackedIDs {
+			args[i] = id
+		}
+
+		type jobSnap struct {
+			found     bool
+			active    bool
+			allowed   bool
+			completed CompletedJobHUD
+		}
+		snaps := make(map[string]jobSnap, len(trackedIDs))
+
+		if rows, qErr := s.DB.Query(`SELECT id, state, exit_code, node, workspace FROM jobs WHERE persistent = 0 AND id IN (`+placeholders+`)`, args...); qErr == nil {
+			for rows.Next() {
+				var id, state, node, ws string
+				var exitCode sql.NullInt64
+				if rows.Scan(&id, &state, &exitCode, &node, &ws) != nil {
 					continue
 				}
+				active := state == "starting" || state == "running" || state == "waiting_for_human"
+				allowed := freshErr == nil && (node == "" || fresh.AllowsNode(node)) && (ws == "" || fresh.Workspace == "" || ws == fresh.Workspace)
 				item := CompletedJobHUD{ID: id, State: state}
 				if exitCode.Valid {
 					v := int(exitCode.Int64)
 					item.ExitCode = &v
 				}
-				hud.CompletedJobs = append(hud.CompletedJobs, item)
-				toClear = append(toClear, id)
-				continue
+				snaps[id] = jobSnap{found: true, active: active, allowed: allowed, completed: item}
 			}
-			var mcpState string
-			if mErr := s.DB.QueryRow(`SELECT state FROM mcp_jobs WHERE id = ?`, id).Scan(&mcpState); mErr == nil {
-				if mcpState == "starting" || mcpState == "running" || mcpState == "waiting_for_human" {
+			rows.Close()
+		}
+
+		var mcpMissing []any
+		for _, id := range trackedIDs {
+			if !snaps[id].found {
+				mcpMissing = append(mcpMissing, id)
+			}
+		}
+		if len(mcpMissing) > 0 {
+			mp := strings.Repeat("?,", len(mcpMissing))
+			mp = mp[:len(mp)-1]
+			if mRows, mErr := s.DB.Query(`SELECT id, state, node FROM mcp_jobs WHERE id IN (`+mp+`)`, mcpMissing...); mErr == nil {
+				for mRows.Next() {
+					var id, state, node string
+					if mRows.Scan(&id, &state, &node) != nil {
+						continue
+					}
+					active := state == "starting" || state == "running" || state == "waiting_for_human"
+					allowed := freshErr == nil && (node == "" || fresh.AllowsNode(node))
+					snaps[id] = jobSnap{found: true, active: active, allowed: allowed, completed: CompletedJobHUD{ID: id, State: state}}
+				}
+				mRows.Close()
+			}
+		}
+
+		// Atomic check-and-delete under Collab.mu so concurrent calls never double-consume.
+		s.Collab.mu.Lock()
+		if tracked := s.Collab.bgTracked[worker.ID]; tracked != nil {
+			for _, id := range trackedIDs {
+				snap, ok := snaps[id]
+				if !ok || !snap.found {
+					delete(tracked, id)
 					continue
 				}
-				hud.CompletedJobs = append(hud.CompletedJobs, CompletedJobHUD{ID: id, State: mcpState})
-				toClear = append(toClear, id)
-				continue
-			}
-			// Job row no longer exists or is a persistent PTY session; stop tracking.
-			toClear = append(toClear, id)
-		}
-		if len(toClear) > 0 {
-			s.Collab.mu.Lock()
-			if tracked := s.Collab.bgTracked[worker.ID]; tracked != nil {
-				for _, id := range toClear {
-					delete(tracked, id)
+				if snap.active {
+					continue
 				}
-				if len(tracked) == 0 {
-					delete(s.Collab.bgTracked, worker.ID)
+				if _, stillTracked := tracked[id]; !stillTracked {
+					continue
+				}
+				delete(tracked, id)
+				if snap.allowed {
+					hud.CompletedJobs = append(hud.CompletedJobs, snap.completed)
 				}
 			}
-			s.Collab.mu.Unlock()
+			if len(tracked) == 0 {
+				delete(s.Collab.bgTracked, worker.ID)
+			}
 		}
+		s.Collab.mu.Unlock()
 	}
 
 	// Only expose assigned issue numbers within the current grants. Use the
 	// partial index so a normal tool call does not scan all historical Issues.
-	if fresh, e := s.CurrentPrincipalContext(context.Background(), p); e == nil {
+	if freshErr == nil {
 		iRows, err := s.DB.Query(`SELECT seq,workspace,node,author_actor FROM memos
     WHERE status IN ('open','triaged')
     AND json_extract(issue_meta,'$.assignee')=?

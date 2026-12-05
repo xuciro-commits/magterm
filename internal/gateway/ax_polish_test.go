@@ -26,16 +26,20 @@ func TestIssue403SpecificPermissionFeedback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reading an issue in another workspace must wrap ErrDenied AND name the missing workspace.
+	// Reading an unauthorized issue must wrap ErrDenied, state missing permission category & caller's own grant,
+	// and MUST NOT leak the unauthorized target's workspace name ("secret-ws").
 	_, err = st.GetMemo(a, mOtherWS.ID)
 	if !errors.Is(err, engine.ErrDenied) {
 		t.Fatalf("expected errors.Is(err, ErrDenied), got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "secret-ws") {
-		t.Fatalf("expected missing workspace name in 403 error, got: %v", err)
+	if strings.Contains(err.Error(), "secret-ws") {
+		t.Fatalf("403 error must not leak unauthorized target workspace name, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "工作区") || !strings.Contains(err.Error(), a.Workspace) {
+		t.Fatalf("expected missing permission category and caller workspace %q, got: %v", a.Workspace, err)
 	}
 
-	// Creating an issue in an unauthorized node must wrap ErrDenied AND name the missing node.
+	// Creating an issue in an unauthorized node (caller-supplied input) wraps ErrDenied and names node permission.
 	_, _, err = st.AddMemo(a, engine.MemoAddInput{
 		Title: "forbidden node issue",
 		Node:  "edge-gpu-9",
@@ -43,8 +47,8 @@ func TestIssue403SpecificPermissionFeedback(t *testing.T) {
 	if !errors.Is(err, engine.ErrDenied) {
 		t.Fatalf("expected errors.Is(err, ErrDenied), got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "edge-gpu-9") {
-		t.Fatalf("expected missing node name in 403 error, got: %v", err)
+	if !strings.Contains(err.Error(), "节点") {
+		t.Fatalf("expected missing node permission category in 403 error, got: %v", err)
 	}
 }
 
@@ -66,7 +70,7 @@ func TestCollabWakeManualNotifiedReasonAndRadarCooldown(t *testing.T) {
 	aid := extractHeaderToken(ra.Text, "worker=")
 	bid := extractHeaderToken(rb.Text, "worker=")
 
-	// Send peer message from a -> b (no budget yet), then wake -> manual_notified with budget reason.
+	// Send peer message from a -> b (no budget yet), then wake -> manual_notified with real budget reason.
 	sendRaw, _ := json.Marshal(map[string]any{
 		"capability": "collab",
 		"operation":  "send",
@@ -90,7 +94,7 @@ func TestCollabWakeManualNotifiedReasonAndRadarCooldown(t *testing.T) {
 		t.Fatalf("expected manual_notified with budget reason, got:\n%s", wakeRep1.Text)
 	}
 
-	// Grant budget, still no verified locator -> reason explains unbound/unverified locator.
+	// Grant budget, still no verified locator -> real locator reason from WakeCollabConversation.
 	if _, err := st.SetCollabBudget(engine.Admin, aid, bid, 5, 3600); err != nil {
 		t.Fatal(err)
 	}
@@ -102,12 +106,16 @@ func TestCollabWakeManualNotifiedReasonAndRadarCooldown(t *testing.T) {
 		t.Fatalf("expected manual_notified with locator reason, got:\n%s", wakeRep2.Text)
 	}
 
-	// Bind verified locator for a host without headless adapter -> reason names the host kind.
+	// Bind verified locator for claude-cli without headless adapter -> real adapter-missing reason.
 	if _, err := st.SetCollabLocator(engine.Admin, bid, "claude-cli", "11111111-2222-3333-4444-555555555555", true); err != nil {
 		t.Fatal(err)
 	}
-	if reason := st.ExplainCollabWakeManualReason(bid, msgID, false); !strings.Contains(reason, "claude-cli") || !strings.Contains(reason, "适配器") {
-		t.Fatalf("expected missing adapter reason for claude-cli, got: %q", reason)
+	wakeRep3, err := da(ctxA, "exec", wakeRaw)
+	if err != nil {
+		t.Fatalf("wake 3 failed: %v", err)
+	}
+	if !strings.Contains(wakeRep3.Text, "state=manual_notified") || !strings.Contains(wakeRep3.Text, "claude-cli") || !strings.Contains(wakeRep3.Text, "适配器") {
+		t.Fatalf("expected missing adapter reason for claude-cli, got:\n%s", wakeRep3.Text)
 	}
 	_ = context.Background()
 }

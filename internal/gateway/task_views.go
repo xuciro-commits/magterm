@@ -125,6 +125,7 @@ func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node st
 	}
 	state := ""
 	exit := ""
+	var processExit *int
 	if !t.Active() && worker.ID != "" {
 		s.ClearTrackedBgJob(worker.ID, t.ID())
 	}
@@ -132,6 +133,7 @@ func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node st
 		state = t.Process.State
 		if t.Process.ExitCode != nil {
 			exit = fmt.Sprintf(" exit=%d", *t.Process.ExitCode)
+			processExit = t.Process.ExitCode
 		}
 	} else {
 		state = t.RPC.State
@@ -142,5 +144,5 @@ func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node st
 			clampedPart = fmt.Sprintf(" yield_clamped=%d", clamped)
 		}
 	}
-	return ToolReply{Text: attachNodeHeader(fmt.Sprintf("state=%s%s id=%s output=not_read%s", state, exit, t.ID(), clampedPart), t.Node()), Effect: engine.EffectNone}, nil
+	return ToolReply{Text: attachNodeHeader(fmt.Sprintf("state=%s%s id=%s output=not_read%s", state, exit, t.ID(), clampedPart), t.Node()), Effect: engine.EffectNone, ProcessExit: processExit}, nil
 }

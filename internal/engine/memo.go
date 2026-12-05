@@ -206,17 +206,17 @@ func memoDenyError(p Principal, m Memo) error {
 		return fmt.Errorf("%w: 委托会话无权访问备忘/事项", ErrDenied)
 	}
 	if m.Node != "" && !p.AllowsNode(m.Node) {
-		return fmt.Errorf("%w: 缺少节点 %q 访问权限", ErrDenied, m.Node)
+		return fmt.Errorf("%w: 缺少目标节点访问权限（当前令牌授权节点：%v）", ErrDenied, p.Grants.AllowedNodes)
 	}
 	if p.Workspace != "" {
 		if m.Workspace != "" && m.Workspace != p.Workspace {
-			return fmt.Errorf("%w: 缺少工作区 %q 访问权限（当前令牌仅授权工作区 %q）", ErrDenied, m.Workspace, p.Workspace)
+			return fmt.Errorf("%w: 缺少目标工作区访问权限（当前令牌仅授权工作区 %q）", ErrDenied, p.Workspace)
 		}
 		if m.Workspace == "" && m.AuthorActor != p.Name {
-			return fmt.Errorf("%w: 当前令牌限定在工作区 %q，无权访问其他主体的全局事项", ErrDenied, p.Workspace)
+			return fmt.Errorf("%w: 缺少全局事项访问权限（当前令牌仅授权工作区 %q）", ErrDenied, p.Workspace)
 		}
 	} else if m.Workspace != "" {
-		return fmt.Errorf("%w: 缺少工作区 %q 访问权限（当前令牌未绑定该工作区）", ErrDenied, m.Workspace)
+		return fmt.Errorf("%w: 缺少目标工作区访问权限（当前令牌未绑定工作区）", ErrDenied)
 	}
 	return ErrDenied
 }
