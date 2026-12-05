@@ -69,7 +69,7 @@ test("event decoder preserves chunk boundaries and releases reader; rejects over
 });
 
 
-import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges,collabWorkerTone,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "../internal/gateway/web/modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges,collabWorkerTone,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice, collabOrderWorkers} from "../internal/gateway/web/modules/collab-state.js";
 
 test("collab badge keeps idle, unread, acknowledgement and actual wake separate",()=>{
   const base={state:"idle",connection_state:"online",reception_state:"dormant_queued",inflight:0,active_waiter:false};
@@ -197,4 +197,22 @@ test("multiple explicit recipients preserve selection; losing targets cannot sen
  sel.options[0].selected=true;
  assert.deepEqual(collabRecipientPayload(sel),{to:"*"});
  assert.equal(collabSendResultNotice({recipients:[{},{}]}),"已存入 2 个会话信箱，等待各自确认");
+});
+
+test("offline conversation with lingering background job is distinguished from live execution", () => {
+  const w = { id: "claude-desktop#23", lifecycle: "working", executing: true, connection_state: "offline" };
+  const st = collabStateInfo(w);
+  assert.equal(st.text, "会话已离线 · 后台任务运行中");
+  assert.equal(st.tagCls, "warning");
+  assert.equal(collabWorkerTone(w), "attention");
+});
+
+test("worker card ordering stays pinned by saved drag order without jumping on activity updates", () => {
+  const workers = [
+    { id: "gemini#21", created_at: 200, last_seen_at: 9999 },
+    { id: "chatgpt#7", created_at: 100, last_seen_at: 5000 },
+    { id: "claude-desktop#23", created_at: 300, last_seen_at: 1000 },
+  ];
+  assert.deepEqual(collabOrderWorkers(workers, []).map(w => w.id), ["chatgpt#7", "gemini#21", "claude-desktop#23"]);
+  assert.deepEqual(collabOrderWorkers(workers, ["claude-desktop#23", "gemini#21"]).map(w => w.id), ["claude-desktop#23", "gemini#21", "chatgpt#7"]);
 });

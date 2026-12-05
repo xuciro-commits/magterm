@@ -1017,7 +1017,7 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		if tasks, err := store.Tasks(engine.Admin, engine.TaskQuery{Active: true, Limit: 50}); err == nil {
 			activeTasks = len(tasks)
 		}
-		collabBoard, _ := store.CollabBoard(engine.Admin, true, 12)
+		collabBoard, _ := store.CollabBoard(engine.Admin, true, 40)
 		ownerCounts, ownerCountsErr := store.OwnerInboxCountsContext(r.Context(), engine.Admin)
 		var ownerCountsView *engine.OwnerInboxCounts
 		if ownerCountsErr == nil {

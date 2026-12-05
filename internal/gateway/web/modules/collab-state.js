@@ -6,6 +6,7 @@ export function collabStateInfo(w) {
       return {dot:"online",tagCls:"warning",text:(w.onboard_reminds >= 3 ? "未登记" : "待入职")};
     }
     if (w.lifecycle === "working") {
+      if (w.executing && w.connection_state === "offline") return {dot:"remote",tagCls:"warning",text:"会话已离线 · 后台任务运行中"};
       if (w.executing && w.active_waiter) return {dot:"online",tagCls:"running",text:"执行中 · 监听中"};
       if (w.executing) return {dot:"online",tagCls:"running",text:"执行中"};
       if (w.active_waiter) return {dot:"online",tagCls:"active",text:"监听中"};
@@ -14,6 +15,7 @@ export function collabStateInfo(w) {
     }
     return {dot:"remote",tagCls:"",text:w.last_seen_at ? "最近活跃" : "等指令"};
   }
+  if (w.executing && w.connection_state === "offline") return {dot:"remote",tagCls:"warning",text:"会话已离线 · 后台任务运行中"};
   if (w.executing || w.state === "running") return {dot:"online",tagCls:"running",text:w.active_waiter?"执行中 · 监听中":"执行中"};
   if (w.active_waiter || w.state === "listening") return {dot:"online",tagCls:"active",text:"监听中"};
   if (w.reception_state === "inflight_opportunity" || w.inflight > 0) return {dot:"online",tagCls:"active",text:"工具调用中"};
@@ -96,7 +98,7 @@ export function collabSendNotice(state) {
 
 export function collabWorkerTone(w) {
   if (w.wake_pending && w.wake_state === "uncertain") return "error";
-  if (w.queued_count || w.pending_ack_count || (w.wake_pending && w.wake_state === "manual_notified") || w.lifecycle === "onboarding") return "attention";
+  if (w.queued_count || w.pending_ack_count || (w.wake_pending && w.wake_state === "manual_notified") || w.lifecycle === "onboarding" || (w.executing && w.connection_state === "offline")) return "attention";
   if (w.executing || w.active_waiter || w.inflight > 0 || w.state === "running") return "normal";
   return "neutral";
 }
@@ -158,3 +160,19 @@ export function collabSendResultNotice(r){
 }
 
 export function collabBodyValid(body){return Array.from(String(body).trim()).length<=4000;}
+
+export function collabOrderWorkers(workers, savedOrder = []) {
+  const list = Array.isArray(workers) ? workers.slice() : [];
+  const rank = new Map();
+  if (Array.isArray(savedOrder)) {
+    savedOrder.forEach((id, idx) => { if (id && !rank.has(id)) rank.set(id, idx); });
+  }
+  return list.sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
+    const rb = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    const ca = Number(a.created_at) || 0, cb = Number(b.created_at) || 0;
+    if (ca !== cb) return ca - cb;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+}

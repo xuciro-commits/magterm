@@ -610,7 +610,9 @@ to{opacity: 1;}
 @keyframes collab-enter-kf { 0% { opacity: 0; transform: translateY(-4px) scale(.985); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
 .collab-enter { animation: collab-enter-kf .36s var(--ease-out); }
 @media (prefers-reduced-motion: reduce) { .collab-enter { animation: none; } }
-.collab-worker-chip { position: relative; display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 13px 14px 11px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); overflow: hidden; transition: border-color .16s, box-shadow .16s; }
+.collab-worker-chip { position: relative; display: flex; flex-direction: column; gap: 9px; min-width: 0; align-self: start; padding: 13px 14px 11px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); overflow: hidden; transition: border-color .16s, box-shadow .16s; cursor: grab; }
+.collab-worker-chip.dragging { opacity: .55; cursor: grabbing; }
+.collab-worker-chip.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
 .collab-worker-chip::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--faint); opacity: .45; }
 .collab-worker-chip[data-tone="normal"]::before { background: var(--green); opacity: 1; }
 .collab-worker-chip[data-tone="attention"]::before { background: var(--amber); opacity: 1; }
@@ -646,7 +648,8 @@ to{opacity: 1;}
 .collab-row-v.mono, .collab-row-full.mono { font-family: var(--code); font-size: 12px; }
 .collab-row-chev { flex: none; color: var(--faint); transition: transform .18s var(--ease-out); }
 .collab-row[open] .collab-row-chev { transform: rotate(90deg); }
-.collab-row-full { padding: 2px 10px 9px; color: var(--fg-2); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.collab-row-full { padding: 2px 10px 9px; color: var(--fg-2); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; max-height: 150px; overflow-y: auto; }
+.collab-detail-body { max-height: 260px; overflow-y: auto; padding-right: 4px; }
 .collab-composer { display: flex; align-items: center; gap: 6px; }
 .collab-composer input { flex: 1 1 auto; min-width: 0; }
 .collab-broadcast { margin-bottom: 12px; }
@@ -666,7 +669,8 @@ to{opacity: 1;}
 .collab-send-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .collab-send-bar select.std-select { width: 226px; flex: none; }
 .collab-send-bar input { flex: 1 1 220px; min-width: 180px; }
-.collab-msg-list { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 7px; max-height: 300px; overflow-y: auto; }
+.collab-msg-list { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 7px; max-height: min(62vh, 640px); overflow-y: auto; }
+.collab-load-more { align-self: center; margin-top: 4px; }
 .collab-msg-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line-2); font-size: 12px; color: var(--fg-2); }
 .collab-msg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .collab-msg-route { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; font-weight: 600; color: var(--fg); }

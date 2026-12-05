@@ -1,4 +1,4 @@
-import {collabPartitionWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice,collabBodyValid} from "./collab-state.js";
+import {collabPartitionWorkers,collabOrderWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice,collabBodyValid} from "./collab-state.js";
 import {createOwnerInboxPanel} from "./owner-inbox.js";
 import {node,brandIcon} from "./dom.js";
 import {agentPresets} from "./agents.js";
@@ -21,6 +21,16 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabDetailOpen = new Set();
   let collabFocusKey = "";
   let pendingBoardRender = false;
+  let collabMsgLimit = 60;
+  let draggingWorkerId = "";
+  const WORKER_ORDER_KEY = "magterm.collab.workerOrder.v1";
+  const loadWorkerOrder = () => {
+    try { const raw = localStorage.getItem(WORKER_ORDER_KEY); const arr = raw ? JSON.parse(raw) : []; return Array.isArray(arr) ? arr.filter(x => typeof x === "string") : []; } catch { return []; }
+  };
+  const saveWorkerOrder = ids => {
+    try { localStorage.setItem(WORKER_ORDER_KEY, JSON.stringify(ids)); } catch {}
+  };
+  let workerOrder = loadWorkerOrder();
 
   function collabFocusWorker(id) {
     collabFocusKey = "w:" + id;
@@ -363,8 +373,50 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     };
 
     wBox.replaceChildren();
-    const {primary: primaryWorkers, archived: archivedWorkers} = collabPartitionWorkers(workers);
-    for (const w of primaryWorkers) wBox.append(buildWorkerChip(w));
+    const {primary: rawPrimary, archived: archivedWorkers} = collabPartitionWorkers(workers);
+    const primaryWorkers = collabOrderWorkers(rawPrimary, workerOrder);
+    const primaryIds = primaryWorkers.map(w => w.id);
+    if (primaryIds.length && primaryIds.some(id => !workerOrder.includes(id))) {
+      workerOrder = [...workerOrder.filter(id => primaryIds.includes(id) || workers.some(w => w.id === id)), ...primaryIds.filter(id => !workerOrder.includes(id))];
+      saveWorkerOrder(workerOrder);
+    }
+    for (const w of primaryWorkers) {
+      const chip = buildWorkerChip(w);
+      chip.dataset.workerId = w.id;
+      chip.draggable = true;
+      chip.addEventListener("dragstart", e => {
+        if (e.target?.closest?.("input,textarea,button,summary,a")) { e.preventDefault(); return; }
+        draggingWorkerId = w.id;
+        chip.classList.add("dragging");
+        e.dataTransfer?.setData("text/plain", w.id);
+      });
+      chip.addEventListener("dragend", () => {
+        draggingWorkerId = "";
+        chip.classList.remove("dragging");
+        for (const el of wBox.querySelectorAll(".collab-worker-chip.drag-over")) el.classList.remove("drag-over");
+      });
+      chip.addEventListener("dragover", e => {
+        if (!draggingWorkerId || draggingWorkerId === w.id) return;
+        e.preventDefault();
+        chip.classList.add("drag-over");
+      });
+      chip.addEventListener("dragleave", () => chip.classList.remove("drag-over"));
+      chip.addEventListener("drop", e => {
+        e.preventDefault();
+        chip.classList.remove("drag-over");
+        const srcId = draggingWorkerId || e.dataTransfer?.getData("text/plain");
+        if (!srcId || srcId === w.id) return;
+        const order = primaryWorkers.map(x => x.id);
+        const from = order.indexOf(srcId), to = order.indexOf(w.id);
+        if (from < 0 || to < 0) return;
+        order.splice(from, 1);
+        order.splice(to, 0, srcId);
+        workerOrder = order;
+        saveWorkerOrder(workerOrder);
+        renderCollabBoard();
+      });
+      wBox.append(chip);
+    }
     if (!workers.length) {
       const empty = node("div", undefined, "collab-board-empty");
       empty.append(node("strong", "还没有 AI 在岗"), node("span", "任意 AI 通过 Magterm 执行第一条命令后，它的工牌会自动出现在这里；也可以先在上方留口信，它上线后会收到。"));
@@ -382,7 +434,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       wBox.append(fold);
     }
 
-    const recent = messages.slice(0, 12);
+    const recent = messages;
     mBox.hidden = recent.length === 0;
     mBox.replaceChildren();
     const buildMsgRow = m => {
@@ -473,6 +525,16 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       for (const m of settledMsgs) fold.append(buildMsgRow(m));
       mBox.append(fold);
     }
+    if (messages.length >= collabMsgLimit && collabMsgLimit < 200) {
+      const moreBtn = node("button", "加载更多历史（当前 " + messages.length + " 条）", "quiet collab-load-more");
+      moreBtn.type = "button";
+      moreBtn.onclick = async () => {
+        collabMsgLimit = Math.min(200, collabMsgLimit + 60);
+        moreBtn.disabled = true;
+        try { await refreshCollabBoard(); } catch (e) { showError(e); }
+      };
+      mBox.append(moreBtn);
+    }
     collabSeenReady = true;
   }
 
@@ -491,7 +553,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   async function refreshCollabBoard() {
     if (!getMe()?.admin) return;
     const sessionToken = getToken(), session = api.stamp();
-    const snap = await api("/collab/board?include_idle=1&limit=16");
+    const snap = await api("/collab/board?include_idle=1&limit=" + collabMsgLimit);
     if (getToken() !== sessionToken || api.stamp() !== session || !getMe()?.admin) return;
     collabBoard = snap || { workers: [], messages: [], observed_meta: [] };
     const collabBadge = $("badge-collab");

@@ -564,7 +564,7 @@ function renderCollab(workers, messages) {
 
   if (recBox) {
     recBox.replaceChildren();
-    const recent = (messages || []).slice(0, 6);
+    const recent = messages || [];
     for (const m of recent) {
       const row = document.createElement("div");
       row.className = "collab-recent-item";
