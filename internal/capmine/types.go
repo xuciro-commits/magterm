@@ -4,7 +4,7 @@ package capmine
 type ScanOptions struct {
 	DBPath        string         `json:"db_path"`
 	RepoRoot      string         `json:"repo_root,omitempty"`
-	Workspace     string         `json:"workspace,omitempty"`
+	Workspace     string         `json:"workspace,omitempty"` // Review suppression scope, not a job filter.
 	SinceMs       int64          `json:"since_ms,omitempty"`
 	UntilMs       int64          `json:"until_ms,omitempty"`
 	MaxCandidates int            `json:"max_candidates,omitempty"`
@@ -34,18 +34,20 @@ type ProposedAbstraction struct {
 }
 
 type SnapshotMeta struct {
-	TotalJobs      int            `json:"total_jobs"`
-	BoundJobs      int            `json:"bound_jobs"`
-	UnboundJobs    int            `json:"unbound_jobs"`
-	RecognizedJobs int            `json:"recognized_jobs"`
-	MCPJobsCount   int            `json:"mcp_jobs_count"`
-	ByState        map[string]int `json:"by_state"`
-	ByActor        map[string]int `json:"by_actor"`
-	ByWorkspace    map[string]int `json:"by_workspace"`
-	ByNode         map[string]int `json:"by_node"`
-	ByParseKind    map[string]int `json:"by_parse_kind"`
-	SinceMs        int64          `json:"since_ms,omitempty"`
-	UntilMs        int64          `json:"until_ms,omitempty"`
+	TotalJobs          int            `json:"total_jobs"`
+	BoundJobs          int            `json:"bound_jobs"`
+	UnboundJobs        int            `json:"unbound_jobs"`
+	RecognizedJobs     int            `json:"recognized_jobs"`
+	MCPJobsCount       *int           `json:"mcp_jobs_count"`
+	ReviewWorkspace    string         `json:"review_workspace,omitempty"`
+	UnavailableSources []string       `json:"unavailable_sources,omitempty"`
+	ByState            map[string]int `json:"by_state"`
+	ByActor            map[string]int `json:"by_actor"`
+	ByWorkspace        map[string]int `json:"by_workspace"`
+	ByNode             map[string]int `json:"by_node"`
+	ByParseKind        map[string]int `json:"by_parse_kind"`
+	SinceMs            int64          `json:"since_ms,omitempty"`
+	UntilMs            int64          `json:"until_ms,omitempty"`
 }
 
 type ActionAtom struct {
@@ -72,7 +74,7 @@ type NormalizedJob struct {
 	CreatedMs     int64        `json:"created_ms"`
 	UpdatedMs     int64        `json:"updated_ms"`
 	DurationMs    int64        `json:"duration_ms"`
-	PromptBytes   int          `json:"prompt_bytes"`
+	SpecBytes     int          `json:"spec_bytes"`
 	ParseKind     string       `json:"parse_kind"`
 	Opaque        bool         `json:"opaque,omitempty"`
 	PythonClass   string       `json:"python_class,omitempty"`
@@ -130,17 +132,17 @@ type Views struct {
 	Friction      FrictionView     `json:"friction"`
 }
 
-// CostVector keeps every dimension strictly separate; cross-unit addition is forbidden.
+// CostVector contains observed job records, not host invocation or execution traces.
 type CostVector struct {
-	ObservedMCPCalls           int    `json:"observed_mcp_calls"`
-	ObservedShellActions       int    `json:"observed_shell_actions"`
-	ObservedWallMs             int64  `json:"observed_wall_ms"`
-	ObservedWaitMs             string `json:"observed_wait_ms"`
-	ObservedFailures           int    `json:"observed_failures"`
-	AvoidableMCPCallsPerRun    int    `json:"avoidable_mcp_calls_per_run"`
-	AvoidablePromptBytesPerRun int    `json:"avoidable_prompt_bytes_per_run"`
-	HumanInterventions         string `json:"human_interventions"`
-	TokenCost                  string `json:"token_cost"`
+	ObservedJobs     int    `json:"observed_jobs"`
+	ParsedAtoms      int    `json:"parsed_atoms"`
+	JobDurationSumMs int64  `json:"job_duration_sum_ms"`
+	SpecBytes        int    `json:"spec_bytes"`
+	FailedJobs       int    `json:"failed_jobs"`
+	UnresolvedJobs   int    `json:"unresolved_jobs"`
+	TokenCost        string `json:"token_cost"`
+	HostCalls        string `json:"host_calls"`
+	AvoidableCost    string `json:"avoidable_cost"`
 }
 
 type ReverseLookupHit struct {
@@ -158,23 +160,23 @@ type CounterexampleNote struct {
 }
 
 type CandidateCard struct {
-	Fingerprint          string               `json:"fingerprint"`
-	BehaviorFamily       string               `json:"behavior_family"`
-	Title                string               `json:"title"`
-	Direction            string               `json:"direction"`
-	EvidenceGrade        string               `json:"evidence_grade"`
-	RecommendedTier      string               `json:"recommended_tier"`
-	TierRationale        string               `json:"tier_rationale"`
-	IndependentInstances int                  `json:"independent_instances"`
-	DistinctScopes       int                  `json:"distinct_scopes"`
-	DistinctWorkers      int                  `json:"distinct_workers"`
-	RepresentativeSteps  []string             `json:"representative_steps"`
-	EvidenceShortIDs     []string             `json:"evidence_short_ids"`
-	ReverseLookup        []ReverseLookupHit   `json:"reverse_lookup"`
-	Cost                 CostVector           `json:"cost"`
-	Counterexamples      []CounterexampleNote `json:"counterexamples,omitempty"`
-	Vetoed               bool                 `json:"vetoed,omitempty"`
-	VetoReason           string               `json:"veto_reason,omitempty"`
+	Fingerprint         string               `json:"fingerprint"`
+	BehaviorFamily      string               `json:"behavior_family"`
+	Title               string               `json:"title"`
+	Direction           string               `json:"direction"`
+	EvidenceGrade       string               `json:"evidence_grade"`
+	RecommendedTier     string               `json:"recommended_tier"`
+	TierRationale       string               `json:"tier_rationale"`
+	SupportSamples      int                  `json:"support_samples"`
+	DistinctScopes      int                  `json:"distinct_scopes"`
+	DistinctWorkers     int                  `json:"distinct_workers"`
+	RepresentativeSteps []string             `json:"representative_steps"`
+	EvidenceShortIDs    []string             `json:"evidence_short_ids"`
+	ReverseLookup       []ReverseLookupHit   `json:"reverse_lookup"`
+	Cost                CostVector           `json:"cost"`
+	Counterexamples     []CounterexampleNote `json:"counterexamples,omitempty"`
+	Vetoed              bool                 `json:"vetoed,omitempty"`
+	VetoReason          string               `json:"veto_reason,omitempty"`
 }
 
 type AssetHealth struct {
@@ -196,5 +198,5 @@ type Report struct {
 	SuppressedFingerprints []string        `json:"suppressed_fingerprints,omitempty"`
 	AssetMetabolism        []AssetHealth   `json:"asset_metabolism,omitempty"`
 	ScanElapsedMs          int64           `json:"scan_elapsed_ms"`
-	PeakAllocBytes         uint64          `json:"peak_alloc_bytes"`
+	HeapAllocAfterBytes    uint64          `json:"heap_alloc_after_bytes"`
 }

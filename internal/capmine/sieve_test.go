@@ -364,8 +364,8 @@ func TestProductionReadOnlySnapshotGate(t *testing.T) {
 	if rep.ScanElapsedMs > 3000 {
 		t.Fatalf("A03 violated: scan took %dms (> 3000ms)", rep.ScanElapsedMs)
 	}
-	if rep.PeakAllocBytes > 128<<20 {
-		t.Fatalf("A03 violated: peak heap %d bytes (> 128 MiB)", rep.PeakAllocBytes)
+	if rep.HeapAllocAfterBytes > 128<<20 {
+		t.Fatalf("A03 violated: final heap sample %d bytes (> 128 MiB)", rep.HeapAllocAfterBytes)
 	}
 	if len(rep.Candidates) == 0 || len(rep.Candidates) > 10 {
 		t.Fatalf("A10 violated: expected 1..10 converged candidates, got %d", len(rep.Candidates))

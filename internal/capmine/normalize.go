@@ -139,7 +139,7 @@ func NormalizeJob(id, workspace, actor, node, state string, exitCode *int, creat
 		State:       state,
 		CreatedMs:   createdMs,
 		UpdatedMs:   updatedMs,
-		PromptBytes: len(specJSON),
+		SpecBytes:   len(specJSON),
 	}
 	if updatedMs >= createdMs && createdMs > 0 {
 		nj.DurationMs = updatedMs - createdMs
@@ -156,9 +156,13 @@ func NormalizeJob(id, workspace, actor, node, state string, exitCode *int, creat
 		return nj
 	}
 	slots := newSlotTable()
+	objectScope := scope + "|" + sp.Cwd
+	if boundWorker == "" {
+		objectScope += "|" + id
+	}
 	if len(sp.Argv) > 0 {
 		nj.ParseKind = "argv"
-		if atom, ok := classifyTokens(sp.Argv, "", slots, hmacKey, scope); ok {
+		if atom, ok := classifyTokens(sp.Argv, "", slots, hmacKey, objectScope); ok {
 			nj.Atoms = append(nj.Atoms, atom)
 		} else {
 			nj.Opaque = true
@@ -192,7 +196,7 @@ func NormalizeJob(id, workspace, actor, node, state string, exitCode *int, creat
 			hBody = heredocBodies[heredocIdx]
 			heredocIdx++
 		}
-		atom, ok := classifyTokens(toks, hBody, slots, hmacKey, scope)
+		atom, ok := classifyTokens(toks, hBody, slots, hmacKey, objectScope)
 		if !ok {
 			if atom.Family == "skip.aux" {
 				continue
@@ -223,8 +227,9 @@ func finalizePythonAttribution(nj *NormalizedJob) {
 	}
 	if hasPyWrite {
 		nj.PythonClass = "py.patch_write"
-		failed := nj.State != "succeeded" || (nj.HasExitCode && nj.ExitCode != 0)
-		if !failed {
+		if !nj.terminal() {
+			nj.PythonOutcome = "unknown"
+		} else if !nj.failed() {
 			nj.PythonOutcome = "succeeded"
 		} else if hasTest {
 			// Offline spec alone cannot prove whether python3 failed before test ran (e.g. set -e) or test failed after patch.
@@ -234,7 +239,9 @@ func finalizePythonAttribution(nj *NormalizedJob) {
 		}
 	} else if hasPyInspect {
 		nj.PythonClass = "py.inspect_ro"
-		if nj.State == "succeeded" && (!nj.HasExitCode || nj.ExitCode == 0) {
+		if !nj.terminal() {
+			nj.PythonOutcome = "unknown"
+		} else if !nj.failed() {
 			nj.PythonOutcome = "succeeded"
 		} else {
 			nj.PythonOutcome = "inspect_error"
@@ -459,8 +466,8 @@ func extractFileSlot(arg string, slots *slotTable, hmacKey []byte, scope string)
 		remotePrefix = slots.bind("N", a[:colon]) + ":"
 		pathPart = a[colon+1:]
 	}
-	base := strings.ToLower(filepath.Base(pathPart))
-	ext := strings.ToLower(filepath.Ext(base))
+	base := a // Preserve the exact path spelling, directory, and remote authority.
+	ext := strings.ToLower(filepath.Ext(pathPart))
 	if mediaExtMap[ext] {
 		s := slots.bind("M", base)
 		return remotePrefix + s, keyedObjectRef(hmacKey, scope, "media", base), true

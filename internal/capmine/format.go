@@ -10,12 +10,16 @@ import (
 func FormatMarkdown(r Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Capability Mining 离线反审报告\n\n")
-	fmt.Fprintf(&b, "- **快照规模**：总任务 `%d`（绑定工牌 `%d` / 未绑定 `%d` / 识别动作 `%d` / MCP 任务 `%d`）\n",
-		r.Snapshot.TotalJobs, r.Snapshot.BoundJobs, r.Snapshot.UnboundJobs, r.Snapshot.RecognizedJobs, r.Snapshot.MCPJobsCount)
-	fmt.Fprintf(&b, "- **扫描性能**：耗时 `%dms`，堆内存 `%d KiB`\n", r.ScanElapsedMs, r.PeakAllocBytes/1024)
+	fmt.Fprintf(&b, "- **快照规模**：总任务 `%d`（绑定工牌 `%d` / 未绑定 `%d` / 识别动作 `%d` / MCP 任务 `%v`）\n",
+		r.Snapshot.TotalJobs, r.Snapshot.BoundJobs, r.Snapshot.UnboundJobs, r.Snapshot.RecognizedJobs, optionalCount(r.Snapshot.MCPJobsCount))
+	fmt.Fprintf(&b, "- **扫描性能**：耗时 `%dms`，结束时进程堆内存 `%d KiB`\n", r.ScanElapsedMs, r.HeapAllocAfterBytes/1024)
 	fmt.Fprintf(&b, "- **治理收敛**：待审候选 `%d` 张，自否决反例 `%d` 项，已拒/已抑制指纹 `%d` 项\n\n",
 		len(r.Candidates), len(r.VetoedCandidates), r.SuppressedCount)
 
+	fmt.Fprintf(&b, "- **范围**：全部工作区任务；审核抑制工作区 %q\n", r.Snapshot.ReviewWorkspace)
+	if len(r.Snapshot.UnavailableSources) > 0 {
+		fmt.Fprintf(&b, "- **不可用数据源**：%s\n", strings.Join(r.Snapshot.UnavailableSources, ", "))
+	}
 	pf := r.Views.Friction.PythonFriction
 	fmt.Fprintf(&b, "## 一、摩擦与突发折叠视图（可逆摘要）\n\n")
 	fmt.Fprintf(&b, "- **连续同动作突发（≥3 跳）**：共 `%d` 段\n", r.Views.Friction.BurstTotal)
@@ -28,12 +32,10 @@ func FormatMarkdown(r Report) string {
 	}
 	for i, c := range r.Candidates {
 		fmt.Fprintf(&b, "### %d. [%s · %s] %s (`%s`)\n", i+1, c.EvidenceGrade, c.RecommendedTier, c.Title, c.Fingerprint)
-		fmt.Fprintf(&b, "- **方向与支持度**：`%s` · 独立支持 `%d` · 作用域 `%d` · 代表步骤 `%s`\n",
-			c.Direction, c.IndependentInstances, c.DistinctScopes, strings.Join(c.RepresentativeSteps, " -> "))
+		fmt.Fprintf(&b, "- **方向与支持度**：`%s` · 支持样本 `%d` · 作用域 `%d` · 代表步骤 `%s`\n",
+			c.Direction, c.SupportSamples, c.DistinctScopes, strings.Join(c.RepresentativeSteps, " -> "))
 		fmt.Fprintf(&b, "- **五级落位理由**：%s\n", c.TierRationale)
-		fmt.Fprintf(&b, "- **同量纲成本向量**：观测 MCP 调用 `%d` | Shell 动作 `%d` | 墙钟 `%dms` (%s) | 失败 `%d` | 预计单次可省往返 `%d` | 单次可省拼装字节 `%dB` | Token `%s`\n",
-			c.Cost.ObservedMCPCalls, c.Cost.ObservedShellActions, c.Cost.ObservedWallMs, c.Cost.ObservedWaitMs,
-			c.Cost.ObservedFailures, c.Cost.AvoidableMCPCallsPerRun, c.Cost.AvoidablePromptBytesPerRun, c.Cost.TokenCost)
+		fmt.Fprintf(&b, "- **观察成本**：%s\n", FormatCost(c.Cost))
 		for _, rev := range c.ReverseLookup {
 			fmt.Fprintf(&b, "- **既有能力反查**：`[%s]` `%s` (%s) — %s\n", rev.Layer, rev.AssetID, rev.Status, rev.Summary)
 		}
@@ -54,4 +56,15 @@ func FormatMarkdown(r Report) string {
 		}
 	}
 	return b.String()
+}
+
+func optionalCount(n *int) any {
+	if n == nil {
+		return "unknown"
+	}
+	return *n
+}
+
+func FormatCost(c CostVector) string {
+	return fmt.Sprintf("任务 %d | 解析动作 %d | 任务时长之和 %dms | spec %dB | 失败任务 %d | 未决 %d | 宿主调用 %s | Token %s | 可节省成本 %s", c.ObservedJobs, c.ParsedAtoms, c.JobDurationSumMs, c.SpecBytes, c.FailedJobs, c.UnresolvedJobs, c.HostCalls, c.TokenCost, c.AvoidableCost)
 }

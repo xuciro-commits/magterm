@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -28,11 +27,8 @@ const (
 )
 
 type dbCatalogSnapshot struct {
-	skills       []string
-	capabilities []string
-	mcpServers   []string
-	repoScripts  []string
-	suppressed   map[string]string // fingerprint -> issue #seq or id
+	repoScripts []string
+	suppressed  map[string]string
 }
 
 func candidateFingerprint(family string) string {
@@ -75,17 +71,21 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 		ctx = context.Background()
 	}
 	t0 := time.Now()
-	var mBefore, mAfter runtime.MemStats
-	runtime.ReadMemStats(&mBefore)
+	var mAfter runtime.MemStats
 
 	maxCand := opts.MaxCandidates
-	if maxCand <= 0 || maxCand > 10 {
+	if maxCand == 0 {
 		maxCand = defaultMaxCandidates
+	} else if maxCand < 1 || maxCand > 10 {
+		return Report{}, errors.New("max_candidates must be in 1..10")
+	}
+	if opts.SinceMs < 0 || opts.UntilMs < 0 || (opts.UntilMs > 0 && opts.SinceMs >= opts.UntilMs) {
+		return Report{}, errors.New("invalid observation time range")
 	}
 
 	hmacKey := make([]byte, 32)
 	if _, err := rand.Read(hmacKey); err != nil {
-		copy(hmacKey, "magterm-offline-ephemeral-key-01")
+		return Report{}, fmt.Errorf("generate observation key: %w", err)
 	}
 
 	db, err := openReadOnlySQLite(opts.DBPath)
@@ -100,9 +100,11 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 	}
 	defer tx.Rollback()
 
-	cat := loadCatalogAndSuppressions(ctx, tx, opts.RepoRoot, opts.Workspace)
-	bindings := loadTaskBindings(ctx, tx)
-	mcpCount := countTableOptional(ctx, tx, "mcp_jobs", opts.SinceMs, opts.UntilMs)
+	sources, err := loadObservationSources(ctx, tx, opts)
+	if err != nil {
+		return Report{}, err
+	}
+	cat, bindings := sources.catalog, sources.bindings
 
 	var conds []string
 	var args []any
@@ -125,21 +127,19 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 	}
 
 	snap := SnapshotMeta{
-		MCPJobsCount: mcpCount,
-		ByState:      map[string]int{},
-		ByActor:      map[string]int{},
-		ByWorkspace:  map[string]int{},
-		ByNode:       map[string]int{},
-		ByParseKind:  map[string]int{},
-		SinceMs:      opts.SinceMs,
-		UntilMs:      opts.UntilMs,
+		MCPJobsCount:       sources.mcpCount,
+		UnavailableSources: sources.unavailable,
+		ReviewWorkspace:    opts.Workspace,
+		ByState:            map[string]int{},
+		ByActor:            map[string]int{},
+		ByWorkspace:        map[string]int{},
+		ByNode:             map[string]int{},
+		ByParseKind:        map[string]int{},
+		SinceMs:            opts.SinceMs,
+		UntilMs:            opts.UntilMs,
 	}
 
 	jobs := make([]NormalizedJob, 0, 1024)
-	assetHits := map[string]*AssetHealth{}
-	for _, a := range opts.KnownAssets {
-		assetHits[a.ID] = &AssetHealth{AssetID: a.ID, Tier: a.Tier}
-	}
 
 	for rows.Next() {
 		var id, ws, actor, node, state, specRaw string
@@ -170,27 +170,6 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 		snap.ByWorkspace[nonEmpty(nj.Workspace, "unknown")]++
 		snap.ByNode[nonEmpty(nj.Node, "local")]++
 		snap.ByParseKind[nonEmpty(nj.ParseKind, "unknown")]++
-
-		// Track asset hits directly against raw spec in memory without retaining specRaw.
-		for _, ka := range opts.KnownAssets {
-			if ka.RegisteredAtMs > 0 && created < ka.RegisteredAtMs {
-				continue
-			}
-			matched := false
-			for _, sub := range ka.MatchSubstrings {
-				if sub != "" && strings.Contains(specRaw, sub) {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				ah := assetHits[ka.ID]
-				ah.Hits++
-				if nj.State != "succeeded" || (nj.HasExitCode && nj.ExitCode != 0) {
-					ah.Failures++
-				}
-			}
-		}
 
 		jobs = append(jobs, nj)
 	}
@@ -225,15 +204,9 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 		kept = kept[:maxCand]
 	}
 
-	metabolism := evaluateAssetMetabolism(jobs, opts.KnownAssets, assetHits)
+	metabolism := evaluateAssetMetabolism(jobs, opts.KnownAssets)
 
 	runtime.ReadMemStats(&mAfter)
-	var peak uint64
-	if mAfter.TotalAlloc >= mBefore.TotalAlloc {
-		peak = mAfter.HeapAlloc
-	} else {
-		peak = mAfter.Alloc
-	}
 
 	return Report{
 		Snapshot:               snap,
@@ -244,7 +217,7 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 		SuppressedFingerprints: suppressedFPs,
 		AssetMetabolism:        metabolism,
 		ScanElapsedMs:          time.Since(t0).Milliseconds(),
-		PeakAllocBytes:         peak,
+		HeapAllocAfterBytes:    mAfter.HeapAlloc,
 	}, nil
 }
 
@@ -253,113 +226,6 @@ func nonEmpty(v, fallback string) string {
 		return fallback
 	}
 	return v
-}
-
-func loadTaskBindings(ctx context.Context, tx *sql.Tx) map[string]string {
-	out := map[string]string{}
-	rows, err := tx.QueryContext(ctx, `SELECT task_id, worker_id FROM collab_task_bindings WHERE worker_id <> ''`)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid, wid string
-		if rows.Scan(&tid, &wid) == nil && tid != "" && wid != "" {
-			out[tid] = wid
-		}
-	}
-	return out
-}
-
-func countTableOptional(ctx context.Context, tx *sql.Tx, table string, sinceMs, untilMs int64) int {
-	q := "SELECT count(*) FROM " + table
-	var conds []string
-	var args []any
-	if sinceMs > 0 {
-		conds = append(conds, "created >= ?")
-		args = append(args, sinceMs)
-	}
-	if untilMs > 0 {
-		conds = append(conds, "created < ?")
-		args = append(args, untilMs)
-	}
-	if len(conds) > 0 {
-		q += " WHERE " + strings.Join(conds, " AND ")
-	}
-	var n int
-	if tx.QueryRowContext(ctx, q, args...).Scan(&n) != nil {
-		return 0
-	}
-	return n
-}
-
-func loadCatalogAndSuppressions(ctx context.Context, tx *sql.Tx, repoRoot, workspace string) dbCatalogSnapshot {
-	snap := dbCatalogSnapshot{suppressed: map[string]string{}}
-	if rows, err := tx.QueryContext(ctx, `SELECT uri FROM skill_entries WHERE enabled=1`); err == nil {
-		for rows.Next() {
-			var u string
-			if rows.Scan(&u) == nil {
-				snap.skills = append(snap.skills, u)
-			}
-		}
-		rows.Close()
-	}
-	if rows, err := tx.QueryContext(ctx, `SELECT DISTINCT capability FROM capability_bindings WHERE enabled=1`); err == nil {
-		for rows.Next() {
-			var c string
-			if rows.Scan(&c) == nil {
-				snap.capabilities = append(snap.capabilities, c)
-			}
-		}
-		rows.Close()
-	}
-	if rows, err := tx.QueryContext(ctx, `SELECT DISTINCT name FROM mcp_servers`); err == nil {
-		for rows.Next() {
-			var n string
-			if rows.Scan(&n) == nil {
-				snap.mcpServers = append(snap.mcpServers, n)
-			}
-		}
-		rows.Close()
-	}
-	// Load suppressed candidate fingerprints from memos.issue_meta (rejected/deferred or closed not_planned/duplicate),
-	// scoped to the requested workspace (plus global workspace='') when workspace is specified.
-	ws := strings.TrimSpace(workspace)
-	supQuery := `SELECT seq, status, issue_meta FROM memos WHERE issue_meta <> '{}'`
-	var supArgs []any
-	if ws != "" {
-		supQuery += ` AND (workspace = '' OR workspace = ?)`
-		supArgs = append(supArgs, ws)
-	}
-	if rows, err := tx.QueryContext(ctx, supQuery, supArgs...); err == nil {
-		for rows.Next() {
-			var seq int64
-			var status, metaRaw string
-			if rows.Scan(&seq, &status, &metaRaw) == nil {
-				var meta struct {
-					ReviewState          string `json:"review_state"`
-					CandidateFingerprint string `json:"candidate_fingerprint"`
-					CloseReason          string `json:"close_reason"`
-				}
-				if json.Unmarshal([]byte(metaRaw), &meta) == nil && meta.CandidateFingerprint != "" {
-					if meta.ReviewState == "rejected" || meta.ReviewState == "deferred" || meta.CloseReason == "not_planned" || meta.CloseReason == "duplicate" {
-						snap.suppressed[meta.CandidateFingerprint] = fmt.Sprintf("#%d", seq)
-					}
-				}
-			}
-		}
-		rows.Close()
-	}
-	if repoRoot != "" {
-		if entries, err := os.ReadDir(filepath.Join(repoRoot, "scripts")); err == nil {
-			for _, e := range entries {
-				if !e.IsDir() && (strings.HasSuffix(e.Name(), ".mjs") || strings.HasSuffix(e.Name(), ".sh")) && !strings.HasSuffix(e.Name(), ".test.mjs") {
-					snap.repoScripts = append(snap.repoScripts, e.Name())
-				}
-			}
-		}
-	}
-	return snap
 }
 
 type objectPosting struct {
@@ -395,6 +261,9 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 				hasSedInplace = true
 			}
 			for _, ref := range a.ObjectRefs {
+				if j.BoundWorker == "" {
+					continue
+				}
 				objIndex[j.Scope+"|"+ref] = append(objIndex[j.Scope+"|"+ref], objectPosting{jobIdx: idx, family: a.Family})
 			}
 		}
@@ -420,7 +289,7 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 		}
 		if hasSedInplace {
 			pyFric.SedInplaceJobs++
-			if j.State != "succeeded" || (j.HasExitCode && j.ExitCode != 0) {
+			if j.failed() {
 				pyFric.SedInplaceFailed++
 			}
 		}
@@ -431,7 +300,7 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 	var allBursts []BurstSummary
 	byWorkerScope := map[string][]NormalizedJob{}
 	for _, j := range jobs {
-		if j.BoundWorker == "" || len(j.Atoms) == 0 {
+		if j.BoundWorker == "" {
 			continue
 		}
 		byWorkerScope[j.Scope] = append(byWorkerScope[j.Scope], j)
@@ -447,7 +316,7 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 			end := i + 1
 			dur := seq[i].DurationMs
 			failed := 0
-			if seq[i].State != "succeeded" || (seq[i].HasExitCode && seq[i].ExitCode != 0) {
+			if seq[i].failed() {
 				failed++
 			}
 			for end < len(seq) {
@@ -455,11 +324,11 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 					break
 				}
 				gap := seq[end].CreatedMs - seq[end-1].UpdatedMs
-				if gap < -1000 || gap > maxSessionGapMs {
+				if gap < 0 || gap > maxSessionGapMs {
 					break
 				}
 				dur += seq[end].DurationMs
-				if seq[end].State != "succeeded" || (seq[end].HasExitCode && seq[end].ExitCode != 0) {
+				if seq[end].failed() {
 					failed++
 				}
 				end++
@@ -484,7 +353,13 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 		if allBursts[i].Count != allBursts[j].Count {
 			return allBursts[i].Count > allBursts[j].Count
 		}
-		return allBursts[i].TotalDurationMs > allBursts[j].TotalDurationMs
+		if allBursts[i].TotalDurationMs != allBursts[j].TotalDurationMs {
+			return allBursts[i].TotalDurationMs > allBursts[j].TotalDurationMs
+		}
+		if allBursts[i].Scope != allBursts[j].Scope {
+			return allBursts[i].Scope < allBursts[j].Scope
+		}
+		return allBursts[i].FirstJobShortID < allBursts[j].FirstJobShortID
 	})
 	topBursts := allBursts
 	if len(topBursts) > 12 {
@@ -525,24 +400,22 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 }
 
 func primaryFamily(j NormalizedJob) string {
-	if len(j.Atoms) == 0 {
+	if !j.terminal() || j.Opaque || len(j.Atoms) == 0 {
 		return ""
 	}
-	if len(j.Atoms) == 1 {
-		return j.Atoms[0].Family
-	}
-	// If all atoms share the same family (e.g. cat; sed; head -> code.read_slice), fold as that family.
 	first := j.Atoms[0].Family
+	same, polling := true, strings.HasPrefix(first, "gh.run_")
 	for _, a := range j.Atoms[1:] {
-		if a.Family != first {
-			// Recognize gh run polling composite
-			if strings.HasPrefix(first, "gh.run_") && strings.HasPrefix(a.Family, "gh.run_") {
-				return "gh.run_poll"
-			}
-			return ""
-		}
+		same = same && a.Family == first
+		polling = polling && strings.HasPrefix(a.Family, "gh.run_")
 	}
-	return first
+	if same {
+		return first
+	}
+	if polling {
+		return "gh.run_poll"
+	}
+	return ""
 }
 
 func redactScope(scope string) string {
@@ -648,11 +521,7 @@ func missingSafetySteps(sourceSteps, proposedSteps []string) []string {
 func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPosting, cat dbCatalogSnapshot) (CandidateCard, bool) {
 	var intraCompositeIdx []int
 	var transferOnlyIdx []int
-	scopes := map[string]bool{}
-	workers := map[string]bool{}
-	var wallMs int64
-	var shellActions int
-	var promptBytes int
+	observed := newEvidence()
 	var evidence []string
 	var counterexamples []CounterexampleNote
 
@@ -672,13 +541,7 @@ func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPost
 		}
 		if hasTransfer {
 			transferOnlyIdx = append(transferOnlyIdx, i)
-			scopes[j.Scope] = true
-			if j.BoundWorker != "" {
-				workers[j.BoundWorker] = true
-			}
-			wallMs += j.DurationMs
-			shellActions += len(j.Atoms)
-			promptBytes += j.PromptBytes
+			observed.add(i, j)
 			if len(evidence) < 6 {
 				evidence = append(evidence, j.ShortID)
 			}
@@ -703,8 +566,24 @@ func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPost
 	independentCrossPairs := 0
 	unverifiedBasenamePairs := 0
 
-	for key, postings := range objIndex {
-		_ = key
+	keys := make([]string, 0, len(objIndex))
+	for key := range objIndex {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := objIndex[keys[i]], objIndex[keys[j]]
+		for k := 0; k < min(len(a), len(b)); k++ {
+			if a[k].jobIdx != b[k].jobIdx {
+				return a[k].jobIdx < b[k].jobIdx
+			}
+			if a[k].family != b[k].family {
+				return a[k].family < b[k].family
+			}
+		}
+		return len(a) < len(b)
+	})
+	for _, key := range keys {
+		postings := objIndex[key]
 		for a := 0; a < len(postings); a++ {
 			if postings[a].family != "file.transfer" {
 				continue
@@ -754,6 +633,7 @@ func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPost
 					EvidenceShortID: []string{j1.ShortID, j2.ShortID},
 				})
 				independentCrossPairs++
+				observed.add(postings[b].jobIdx, j2)
 				break
 			}
 		}
@@ -801,51 +681,31 @@ func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPost
 		})
 	}
 
-	avgBytes := 0
-	if totalTransferJobs > 0 {
-		avgBytes = max(0, (promptBytes/totalTransferJobs)-90)
-	}
-
 	return CandidateCard{
-		Fingerprint:          candidateFingerprint("transfer.verified_copy"),
-		BehaviorFamily:       "transfer.verified_copy",
-		Title:                "跨节点/隔离目录可靠文件传输与双端 SHA256 原子落位",
-		Direction:            "positive_pattern",
-		EvidenceGrade:        grade,
-		RecommendedTier:      tier,
-		TierRationale:        rationale,
-		IndependentInstances: max(indep, 1),
-		DistinctScopes:       len(scopes),
-		DistinctWorkers:      len(workers),
-		RepresentativeSteps:  []string{"fs.temp_stage", "file.transfer($M1 -> $N1:$P1)", "file.checksum(src==dst)", "fs.mv(atomic)"},
-		EvidenceShortIDs:     evidence,
-		ReverseLookup:        rev,
-		Cost: CostVector{
-			ObservedMCPCalls:           totalTransferJobs + independentCrossPairs,
-			ObservedShellActions:       shellActions,
-			ObservedWallMs:             wallMs,
-			ObservedWaitMs:             "includes_network_io",
-			ObservedFailures:           countFailedIndices(jobs, transferOnlyIdx),
-			AvoidableMCPCallsPerRun:    1,
-			AvoidablePromptBytesPerRun: avgBytes,
-			HumanInterventions:         "0",
-			TokenCost:                  "unknown",
-		},
-		Counterexamples: counterexamples,
+		Fingerprint:         candidateFingerprint("transfer.verified_copy"),
+		BehaviorFamily:      "transfer.verified_copy",
+		Title:               "跨节点/隔离目录可靠文件传输与双端 SHA256 原子落位",
+		Direction:           "positive_pattern",
+		EvidenceGrade:       grade,
+		RecommendedTier:     tier,
+		TierRationale:       rationale,
+		SupportSamples:      indep,
+		DistinctScopes:      len(observed.scopes),
+		DistinctWorkers:     len(observed.workers),
+		RepresentativeSteps: []string{"fs.temp_stage", "file.transfer($M1 -> $N1:$P1)", "file.checksum(src==dst)", "fs.mv(atomic)"},
+		EvidenceShortIDs:    evidence,
+		ReverseLookup:       rev,
+		Cost:                observed.cost,
+		Counterexamples:     counterexamples,
 	}, true
 }
 
 func mineRepoAndCISnapshot(jobs []NormalizedJob, views Views, cat dbCatalogSnapshot) (CandidateCard, bool) {
-	repoComboJobs := 0
-	ciComboJobs := 0
-	var wallMs int64
-	var shellActions int
-	var promptBytes int
-	scopes := map[string]bool{}
-	workers := map[string]bool{}
+
+	observed := newEvidence()
 	var evidence []string
 
-	for _, j := range jobs {
+	for i, j := range jobs {
 		hasStatus := false
 		hasGitExtra := false
 		hasGHRun := false
@@ -863,26 +723,14 @@ func mineRepoAndCISnapshot(jobs []NormalizedJob, views Views, cat dbCatalogSnaps
 			}
 		}
 		if (hasStatus && hasGitExtra) || (hasGHRun && (hasGHRel || hasStatus)) {
-			if hasStatus && hasGitExtra {
-				repoComboJobs++
-			}
-			if hasGHRun && (hasGHRel || hasStatus) {
-				ciComboJobs++
-			}
-			scopes[j.Scope] = true
-			if j.BoundWorker != "" {
-				workers[j.BoundWorker] = true
-			}
-			wallMs += j.DurationMs
-			shellActions += len(j.Atoms)
-			promptBytes += j.PromptBytes
+			observed.add(i, j)
 			if len(evidence) < 6 {
 				evidence = append(evidence, j.ShortID)
 			}
 		}
 	}
 	ghBursts := views.Friction.BurstsByFamily["gh.run_list"] + views.Friction.BurstsByFamily["gh.run_view"] + views.Friction.BurstsByFamily["gh.run_poll"]
-	totalMatched := repoComboJobs + ciComboJobs
+	totalMatched := observed.cost.ObservedJobs
 	if totalMatched == 0 && ghBursts == 0 {
 		return CandidateCard{}, false
 	}
@@ -913,48 +761,27 @@ func mineRepoAndCISnapshot(jobs []NormalizedJob, views Views, cat dbCatalogSnaps
 	ce = append(ce, CounterexampleNote{
 		Rule:        "intra_job_vs_mcp_call_separation",
 		Disposition: "separated_in_cost_vector",
-		Reason:      "单次 exec 内组合 git status && git log 计为 1 次 MCP 调用而非 2 次，收益主要来自减少跨轮询往返（burst=" + fmt.Sprint(ghBursts) + "）与无关输出字节",
+		Reason:      "同条 job 只计一次，真实宿主往返及收益未测（burst=" + fmt.Sprint(ghBursts) + "）与无关输出字节",
 	})
 
 	grade := "E1"
-	if len(scopes) >= 2 && totalMatched >= 3 {
-		grade = "E2"
-	}
-	avoidCalls := 0
-	if ghBursts > 0 {
-		avoidCalls = 2
-	}
-	avgBytes := 120
-	if totalMatched > 0 && promptBytes/totalMatched > 140 {
-		avgBytes = (promptBytes / totalMatched) - 80
-	}
 
 	return CandidateCard{
-		Fingerprint:          candidateFingerprint("repo_ci.readonly_snapshot"),
-		BehaviorFamily:       "repo_ci.readonly_snapshot",
-		Title:                "仓库工作树与精确 Commit 的 CI / Release 状态单次只读快照",
-		Direction:            "positive_pattern",
-		EvidenceGrade:        grade,
-		RecommendedTier:      tier,
-		TierRationale:        rationale,
-		IndependentInstances: totalMatched,
-		DistinctScopes:       len(scopes),
-		DistinctWorkers:      len(workers),
-		RepresentativeSteps:  []string{"git.status", "git.rev-parse(HEAD)", "gh.run_list(--commit=$SHA1)", "gh.release_view"},
-		EvidenceShortIDs:     evidence,
-		ReverseLookup:        rev,
-		Cost: CostVector{
-			ObservedMCPCalls:           totalMatched,
-			ObservedShellActions:       shellActions,
-			ObservedWallMs:             wallMs,
-			ObservedWaitMs:             "ci_poll_bursts=" + fmt.Sprint(ghBursts),
-			ObservedFailures:           0,
-			AvoidableMCPCallsPerRun:    avoidCalls,
-			AvoidablePromptBytesPerRun: avgBytes,
-			HumanInterventions:         "0",
-			TokenCost:                  "unknown",
-		},
-		Counterexamples: ce,
+		Fingerprint:         candidateFingerprint("repo_ci.readonly_snapshot"),
+		BehaviorFamily:      "repo_ci.readonly_snapshot",
+		Title:               "仓库工作树与精确 Commit 的 CI / Release 状态单次只读快照",
+		Direction:           "positive_pattern",
+		EvidenceGrade:       grade,
+		RecommendedTier:     tier,
+		TierRationale:       rationale,
+		SupportSamples:      totalMatched,
+		DistinctScopes:      len(observed.scopes),
+		DistinctWorkers:     len(observed.workers),
+		RepresentativeSteps: []string{"git.status", "git.rev-parse(HEAD)", "gh.run_list(--commit=$SHA1)", "gh.release_view"},
+		EvidenceShortIDs:    evidence,
+		ReverseLookup:       rev,
+		Cost:                observed.cost,
+		Counterexamples:     ce,
 	}, true
 }
 
@@ -963,21 +790,13 @@ func minePythonPatchFriction(jobs []NormalizedJob, views Views, cat dbCatalogSna
 	if pf.PatchWriteJobs == 0 && pf.SedInplaceJobs == 0 {
 		return CandidateCard{}, false
 	}
-	scopes := map[string]bool{}
-	workers := map[string]bool{}
-	var wallMs int64
-	var shellActions int
+	observed := newEvidence()
 	var evidence []string
 	var redTestEvidence []string
 
-	for _, j := range jobs {
-		if j.PythonClass == "py.patch_write" {
-			scopes[j.Scope] = true
-			if j.BoundWorker != "" {
-				workers[j.BoundWorker] = true
-			}
-			wallMs += j.DurationMs
-			shellActions += len(j.Atoms)
+	for i, j := range jobs {
+		if j.PythonClass == "py.patch_write" || hasFamily(j, "sed.inplace") {
+			observed.add(i, j)
 			if j.PythonOutcome == "patch_error" && len(evidence) < 6 {
 				evidence = append(evidence, j.ShortID)
 			}
@@ -1027,44 +846,32 @@ func minePythonPatchFriction(jobs []NormalizedJob, views Views, cat dbCatalogSna
 	}
 
 	return CandidateCard{
-		Fingerprint:          candidateFingerprint("friction.python_heredoc_patch"),
-		BehaviorFamily:       "friction.python_heredoc_patch",
-		Title:                "手写 python3 heredoc / sed -i 改代码摩擦归因与安全编辑引导",
-		Direction:            "negative_friction",
-		EvidenceGrade:        "E2",
-		RecommendedTier:      "L2_simplify",
-		TierRationale:        fmt.Sprintf("识别出改写候选 %d 次（纯补丁失败 %d 次、含测试未定归因失败 %d 次；另 sed -i %d 次失败 %d 次），属工具使用摩擦，严禁封装为业务工作流或第 6 原语", pf.PatchWriteJobs, pf.PatchErrorFailed, pf.PatchWithTestAmbiguous, pf.SedInplaceJobs, pf.SedInplaceFailed),
-		IndependentInstances: pf.PatchWriteJobs,
-		DistinctScopes:       len(scopes),
-		DistinctWorkers:      len(workers),
-		RepresentativeSteps:  []string{"py.patch_write(heredoc)", "retry_on_mismatch"},
-		EvidenceShortIDs:     evidence,
-		ReverseLookup:        rev,
-		Cost: CostVector{
-			ObservedMCPCalls:           pf.PatchWriteJobs + pf.SedInplaceJobs,
-			ObservedShellActions:       shellActions,
-			ObservedWallMs:             wallMs,
-			ObservedWaitMs:             "0",
-			ObservedFailures:           pf.PatchErrorFailed + pf.SedInplaceFailed,
-			AvoidableMCPCallsPerRun:    1,
-			AvoidablePromptBytesPerRun: 240,
-			HumanInterventions:         "0",
-			TokenCost:                  "unknown",
-		},
-		Counterexamples: ce,
+		Fingerprint:         candidateFingerprint("friction.python_heredoc_patch"),
+		BehaviorFamily:      "friction.python_heredoc_patch",
+		Title:               "手写 python3 heredoc / sed -i 改代码摩擦归因与安全编辑引导",
+		Direction:           "negative_friction",
+		EvidenceGrade:       "E1",
+		RecommendedTier:     "L2_simplify",
+		TierRationale:       fmt.Sprintf("识别出改写候选 %d 次（纯补丁失败 %d 次、含测试未定归因失败 %d 次；另 sed -i %d 次失败 %d 次），属工具使用摩擦，严禁封装为业务工作流或第 6 原语", pf.PatchWriteJobs, pf.PatchErrorFailed, pf.PatchWithTestAmbiguous, pf.SedInplaceJobs, pf.SedInplaceFailed),
+		SupportSamples:      observed.cost.ObservedJobs,
+		DistinctScopes:      len(observed.scopes),
+		DistinctWorkers:     len(observed.workers),
+		RepresentativeSteps: []string{"py.patch_write(heredoc)", "retry_on_mismatch"},
+		EvidenceShortIDs:    evidence,
+		ReverseLookup:       rev,
+		Cost:                observed.cost,
+		Counterexamples:     ce,
 	}, true
 }
 
 func mineCodeSearchAndRead(jobs []NormalizedJob, views Views, _ dbCatalogSnapshot) (CandidateCard, bool) {
 	sameFileCount := 0
 	distinctOrUnknownCount := 0
-	var wallMs int64
-	var shellActions int
-	scopes := map[string]bool{}
+	observed := newEvidence()
 	var evidence []string
 	var distinctEvidence []string
 
-	for _, j := range jobs {
+	for i, j := range jobs {
 		var searchRefs, readRefs []string
 		hasSearch := false
 		hasRead := false
@@ -1079,9 +886,7 @@ func mineCodeSearchAndRead(jobs []NormalizedJob, views Views, _ dbCatalogSnapsho
 			}
 		}
 		if hasSearch && hasRead && j.State == "succeeded" {
-			wallMs += j.DurationMs
-			shellActions += len(j.Atoms)
-			scopes[j.Scope] = true
+			observed.add(i, j)
 			if sharesAnyRef(searchRefs, readRefs) {
 				sameFileCount++
 				if len(evidence) < 5 {
@@ -1106,35 +911,25 @@ func mineCodeSearchAndRead(jobs []NormalizedJob, views Views, _ dbCatalogSnapsho
 		grade = "E1"
 	}
 	return CandidateCard{
-		Fingerprint:          candidateFingerprint("code_nav.search_and_slice"),
-		BehaviorFamily:       "code_nav.search_and_slice",
-		Title:                "源码检索与局部上下文切片连跳（优先复用 rg -n -C 与宿主读文件工具）",
-		Direction:            "positive_pattern",
-		EvidenceGrade:        grade,
-		RecommendedTier:      "L1_discovery",
-		TierRationale:        "既有 rg -n -C <N> 与宿主原生文件读取工具已覆盖该能力；不同文件的连续阅读属于正常探索，严禁包装同义新工具",
-		IndependentInstances: sameFileCount + readBursts,
-		DistinctScopes:       len(scopes),
-		DistinctWorkers:      0,
-		RepresentativeSteps:  []string{"code.search", "code.read_slice"},
-		EvidenceShortIDs:     append(evidence, distinctEvidence...),
+		Fingerprint:         candidateFingerprint("code_nav.search_and_slice"),
+		BehaviorFamily:      "code_nav.search_and_slice",
+		Title:               "源码检索与局部上下文切片连跳（优先复用 rg -n -C 与宿主读文件工具）",
+		Direction:           "positive_pattern",
+		EvidenceGrade:       grade,
+		RecommendedTier:     "L1_discovery",
+		TierRationale:       "既有 rg -n -C <N> 与宿主原生文件读取工具已覆盖该能力；不同文件的连续阅读属于正常探索，严禁包装同义新工具",
+		SupportSamples:      sameFileCount + readBursts,
+		DistinctScopes:      len(observed.scopes),
+		DistinctWorkers:     len(observed.workers),
+		RepresentativeSteps: []string{"code.search", "code.read_slice"},
+		EvidenceShortIDs:    append(evidence, distinctEvidence...),
 		ReverseLookup: []ReverseLookupHit{{
 			Layer:   "L1_discovery",
 			AssetID: "rg -n -C <lines>",
 			Status:  "sufficient",
 			Summary: "标准 ripgrep 上下文参数 (-C/-A/-B) 已可直接一次返回命中行及局部上下文，无需新建包装脚本或工具",
 		}},
-		Cost: CostVector{
-			ObservedMCPCalls:           sameFileCount + distinctOrUnknownCount,
-			ObservedShellActions:       shellActions,
-			ObservedWallMs:             wallMs,
-			ObservedWaitMs:             "read_bursts=" + fmt.Sprint(readBursts),
-			ObservedFailures:           0,
-			AvoidableMCPCallsPerRun:    1,
-			AvoidablePromptBytesPerRun: 60,
-			HumanInterventions:         "0",
-			TokenCost:                  "unknown",
-		},
+		Cost: observed.cost,
 		Counterexamples: []CounterexampleNote{{
 			Rule:            "distinct_file_read_exploration",
 			Disposition:     "capped_at_E1_L1_only",
@@ -1146,11 +941,9 @@ func mineCodeSearchAndRead(jobs []NormalizedJob, views Views, _ dbCatalogSnapsho
 
 func mineAppBuildSignChain(jobs []NormalizedJob, cat dbCatalogSnapshot) (CandidateCard, bool) {
 	count := 0
-	var wallMs int64
-	var actions int
-	scopes := map[string]bool{}
+	observed := newEvidence()
 	var evidence []string
-	for _, j := range jobs {
+	for i, j := range jobs {
 		hasBuild := false
 		hasSignOrScript := false
 		for _, a := range j.Atoms {
@@ -1163,9 +956,7 @@ func mineAppBuildSignChain(jobs []NormalizedJob, cat dbCatalogSnapshot) (Candida
 		}
 		if hasBuild && hasSignOrScript {
 			count++
-			wallMs += j.DurationMs
-			actions += len(j.Atoms)
-			scopes[j.Scope] = true
+			observed.add(i, j)
 			if len(evidence) < 5 {
 				evidence = append(evidence, j.ShortID)
 			}
@@ -1184,39 +975,27 @@ func mineAppBuildSignChain(jobs []NormalizedJob, cat dbCatalogSnapshot) (Candida
 		})
 	}
 	return CandidateCard{
-		Fingerprint:          candidateFingerprint("app_release.build_sign_verify"),
-		BehaviorFamily:       "app_release.build_sign_verify",
-		Title:                "macOS 应用打包、签名校验与隔离实例冒烟链",
-		Direction:            "positive_pattern",
-		EvidenceGrade:        "E1",
-		RecommendedTier:      "L1_discovery",
-		TierRationale:        "固定机械打包签名步骤已在 Makefile / scripts 中固化，且真实 UI 与签名门禁不可省略，仅需保持脚本入口清晰",
-		IndependentInstances: count,
-		DistinctScopes:       len(scopes),
-		RepresentativeSteps:  []string{"go.build", "app.codesign", "isolation_smoke"},
-		EvidenceShortIDs:     evidence,
-		ReverseLookup:        rev,
-		Cost: CostVector{
-			ObservedMCPCalls:           count,
-			ObservedShellActions:       actions,
-			ObservedWallMs:             wallMs,
-			ObservedWaitMs:             "0",
-			ObservedFailures:           0,
-			AvoidableMCPCallsPerRun:    0,
-			AvoidablePromptBytesPerRun: 80,
-			HumanInterventions:         "preserve_real_ui_gate",
-			TokenCost:                  "unknown",
-		},
+		Fingerprint:         candidateFingerprint("app_release.build_sign_verify"),
+		BehaviorFamily:      "app_release.build_sign_verify",
+		Title:               "macOS 应用打包、签名校验与隔离实例冒烟链",
+		Direction:           "positive_pattern",
+		EvidenceGrade:       "E1",
+		RecommendedTier:     "L1_discovery",
+		TierRationale:       "固定机械打包签名步骤已在 Makefile / scripts 中固化，且真实 UI 与签名门禁不可省略，仅需保持脚本入口清晰",
+		SupportSamples:      count,
+		DistinctScopes:      len(observed.scopes),
+		RepresentativeSteps: []string{"go.build", "app.codesign", "isolation_smoke"},
+		EvidenceShortIDs:    evidence,
+		ReverseLookup:       rev,
+		Cost:                observed.cost,
 	}, true
 }
 
 func mineProcessPortDiagnostics(jobs []NormalizedJob, _ dbCatalogSnapshot) (CandidateCard, bool) {
 	count := 0
-	var wallMs int64
-	var actions int
-	scopes := map[string]bool{}
+	observed := newEvidence()
 	var evidence []string
-	for _, j := range jobs {
+	for i, j := range jobs {
 		diagAtoms := 0
 		hasKill := false
 		for _, a := range j.Atoms {
@@ -1229,9 +1008,7 @@ func mineProcessPortDiagnostics(jobs []NormalizedJob, _ dbCatalogSnapshot) (Cand
 		}
 		if diagAtoms >= 2 && !hasKill && j.State == "succeeded" {
 			count++
-			wallMs += j.DurationMs
-			actions += len(j.Atoms)
-			scopes[j.Scope] = true
+			observed.add(i, j)
 			if len(evidence) < 5 {
 				evidence = append(evidence, j.ShortID)
 			}
@@ -1241,34 +1018,24 @@ func mineProcessPortDiagnostics(jobs []NormalizedJob, _ dbCatalogSnapshot) (Cand
 		return CandidateCard{}, false
 	}
 	return CandidateCard{
-		Fingerprint:          candidateFingerprint("diagnostics.process_port_probe"),
-		BehaviorFamily:       "diagnostics.process_port_probe",
-		Title:                "本机进程与监听端口只读联合诊断（严禁混入 kill/重启副作用）",
-		Direction:            "positive_pattern",
-		EvidenceGrade:        "E1",
-		RecommendedTier:      "L3_script",
-		TierRationale:        "多客户端重复拼装 ps/pgrep/lsof 只读排查；若沉淀必须保持纯只读诊断边界，禁止混入进程终止操作",
-		IndependentInstances: count,
-		DistinctScopes:       len(scopes),
-		RepresentativeSteps:  []string{"ops.lsof", "ops.ps"},
-		EvidenceShortIDs:     evidence,
+		Fingerprint:         candidateFingerprint("diagnostics.process_port_probe"),
+		BehaviorFamily:      "diagnostics.process_port_probe",
+		Title:               "本机进程与监听端口只读联合诊断（严禁混入 kill/重启副作用）",
+		Direction:           "positive_pattern",
+		EvidenceGrade:       "E1",
+		RecommendedTier:     "L3_script",
+		TierRationale:       "多客户端重复拼装 ps/pgrep/lsof 只读排查；若沉淀必须保持纯只读诊断边界，禁止混入进程终止操作",
+		SupportSamples:      count,
+		DistinctScopes:      len(observed.scopes),
+		RepresentativeSteps: []string{"ops.lsof", "ops.ps"},
+		EvidenceShortIDs:    evidence,
 		ReverseLookup: []ReverseLookupHit{{
 			Layer:   "primitive",
 			AssetID: "jobs() + magterm status",
 			Status:  "partial",
 			Summary: "受管任务可用 jobs() 查询，系统级端口占用仍需 lsof/ps 只读组合",
 		}},
-		Cost: CostVector{
-			ObservedMCPCalls:           count,
-			ObservedShellActions:       actions,
-			ObservedWallMs:             wallMs,
-			ObservedWaitMs:             "0",
-			ObservedFailures:           0,
-			AvoidableMCPCallsPerRun:    0,
-			AvoidablePromptBytesPerRun: 75,
-			HumanInterventions:         "0",
-			TokenCost:                  "unknown",
-		},
+		Cost: observed.cost,
 	}, true
 }
 
@@ -1282,30 +1049,6 @@ func sharesAnyRef(a, b []string) bool {
 		}
 	}
 	return false
-}
-
-func countNonOverlapping(jobs []NormalizedJob, indices []int) int {
-	count := 0
-	var lastEnd int64 = -1
-	for _, idx := range indices {
-		j := jobs[idx]
-		if j.CreatedMs >= lastEnd {
-			count++
-			lastEnd = max(j.UpdatedMs, j.CreatedMs)
-		}
-	}
-	return count
-}
-
-func countFailedIndices(jobs []NormalizedJob, indices []int) int {
-	n := 0
-	for _, idx := range indices {
-		j := jobs[idx]
-		if j.State != "succeeded" || (j.HasExitCode && j.ExitCode != 0) {
-			n++
-		}
-	}
-	return n
 }
 
 func appendUniqueCounterexample(list []CounterexampleNote, item CounterexampleNote) []CounterexampleNote {
@@ -1333,65 +1076,58 @@ func candidateScoreRank(c CandidateCard) int {
 	case "L4_skill":
 		tierBonus = 40
 	}
-	return gradeWeight + tierBonus + min(c.IndependentInstances, 50)
+	return gradeWeight + tierBonus + min(c.SupportSamples, 50)
 }
 
-func evaluateAssetMetabolism(jobs []NormalizedJob, assets []TrackedAsset, hitMap map[string]*AssetHealth) []AssetHealth {
-	if len(assets) == 0 {
-		return nil
-	}
+func evaluateAssetMetabolism(jobs []NormalizedJob, assets []TrackedAsset) []AssetHealth {
 	out := make([]AssetHealth, 0, len(assets))
 	for _, ka := range assets {
-		ah := *hitMap[ka.ID]
-		// Count post-registration manual bypasses where an agent ran replaced raw families without invoking the asset.
-		if len(ka.ReplacesFamilies) > 0 {
-			for _, j := range jobs {
-				if ka.RegisteredAtMs > 0 && j.CreatedMs < ka.RegisteredAtMs {
-					continue
-				}
-				usedAsset := false
-				for _, a := range j.Atoms {
-					for _, sub := range ka.MatchSubstrings {
-						if sub != "" && strings.Contains(a.RawTarget, filepath.Base(sub)) {
-							usedAsset = true
-						}
+		ah := AssetHealth{AssetID: ka.ID, Tier: ka.Tier}
+		if ka.RegisteredAtMs <= 0 {
+			ah.Status = "observation_window_unknown"
+			ah.Advice = "未提供资产登记时间，不能判断沉淀后命中率"
+			out = append(out, ah)
+			continue
+		}
+		for _, j := range jobs {
+			if j.CreatedMs < ka.RegisteredAtMs {
+				continue
+			}
+			used := false
+			for _, a := range j.Atoms {
+				for _, target := range ka.MatchSubstrings {
+					if target != "" && a.RawTarget != "" && a.RawTarget == filepath.Base(target) {
+						used = true
 					}
 				}
-				if usedAsset {
-					continue
+			}
+			if used {
+				ah.Hits++
+				if j.failed() {
+					ah.Failures++
 				}
-				matchedAll := true
-				for _, rf := range ka.ReplacesFamilies {
-					found := false
-					for _, a := range j.Atoms {
-						if a.Family == rf {
-							found = true
-							break
-						}
-					}
-					if !found {
-						matchedAll = false
-						break
-					}
+				continue
+			}
+			if len(ka.ReplacesFamilies) > 0 {
+				matched := true
+				for _, f := range ka.ReplacesFamilies {
+					matched = matched && hasFamily(j, f)
 				}
-				if matchedAll {
+				if matched {
 					ah.ManualBypasses++
 				}
 			}
 		}
 		switch {
-		case ah.Hits == 0 && ah.ManualBypasses > 0:
-			ah.Status = "zombie_zero_hit"
-			ah.Advice = "沉淀后零次命中且仍存在手写绕过，需补强目录发现入口或评估下线清理"
 		case ah.Hits == 0:
 			ah.Status = "zombie_zero_hit"
-			ah.Advice = "观察窗口内零次调用，若长期无真实需求建议归档下线以防资产膨胀"
+			ah.Advice = "窗口内未识别到该资产调用，需核查发现入口与实际需求"
 		case ah.Failures*2 >= ah.Hits || (ah.ManualBypasses > ah.Hits && ah.ManualBypasses >= 2):
 			ah.Status = "degraded_high_fallback"
-			ah.Advice = "调用失败率偏高或大量退回手写原命令，建议修缮契约参数或降级精简"
+			ah.Advice = "观察到失败或手写替代较多，需进一步核查原因"
 		default:
-			ah.Status = "healthy"
-			ah.Advice = "已被真实任务命中复用且运行稳定，继续保留观察"
+			ah.Status = "observed_use"
+			ah.Advice = "识别到资产调用样本，不能仅据此证明运行健康"
 		}
 		out = append(out, ah)
 	}

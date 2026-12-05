@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"magterm/internal/capmine"
@@ -86,6 +87,9 @@ func runCapabilityMine(args []string) error {
 	}
 
 	if *submitReview {
+		if slices.Contains(rep.Snapshot.UnavailableSources, "memos") {
+			return fmt.Errorf("审核抑制数据不可用，拒绝自动投递")
+		}
 		remote, rErr := localRemote(false)
 		if rErr != nil {
 			return rErr
@@ -105,13 +109,12 @@ func runCapabilityMine(args []string) error {
 				labels = append(labels, "friction")
 			}
 			body := fmt.Sprintf(
-				"【能力挖掘待审候选 · %s · %s】\n- 行为族：%s\n- 独立样本：%d（作用域：%d）\n- 代表步骤：%s\n- 五级落位理由：%s\n- 同量纲成本向量：MCP 调用=%d，Shell 动作=%d，墙钟=%dms (%s)，失败=%d，预计单次可省往返=%d，单次可省拼装字节=%dB，Token=%s\n- 候选指纹：%s",
+				"【能力挖掘待审候选 · %s · %s】\n- 行为族：%s\n- 支持样本：%d（作用域：%d）\n- 代表步骤：%s\n- 五级落位理由：%s\n- 观察成本：%s\n- 候选指纹：%s",
 				c.EvidenceGrade, c.RecommendedTier, c.BehaviorFamily,
-				c.IndependentInstances, c.DistinctScopes,
+				c.SupportSamples, c.DistinctScopes,
 				strings.Join(c.RepresentativeSteps, " -> "),
 				c.TierRationale,
-				c.Cost.ObservedMCPCalls, c.Cost.ObservedShellActions, c.Cost.ObservedWallMs, c.Cost.ObservedWaitMs,
-				c.Cost.ObservedFailures, c.Cost.AvoidableMCPCallsPerRun, c.Cost.AvoidablePromptBytesPerRun, c.Cost.TokenCost,
+				capmine.FormatCost(c.Cost),
 				c.Fingerprint,
 			)
 			payload, _ := json.Marshal(map[string]any{
