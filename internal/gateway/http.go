@@ -769,7 +769,9 @@ func (s Server) Handler() http.Handler {
 		if callMeta := decodeMCPCallMetaFromHTTP(r); len(callMeta) > 0 {
 			callCtx = engine.WithCollabCallMeta(callCtx, callMeta)
 		}
+		dispatchStart := time.Now()
 		v, e := LocalWithBase(s.Store, p, base)(callCtx, r.PathValue("name"), raw)
+		w.Header().Set(gatewayTimingHeader, strconv.FormatInt(time.Since(dispatchStart).Microseconds(), 10))
 		if e == nil && !p.Admin {
 			s.Store.MCP.Record(p.Name, "gateway/call", v.IsError)
 		}
@@ -909,12 +911,19 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 		req.Header.Set(delegatedPTYHeader, pty)
 	}
 	req.GetBody = nil
+	clock, _ := ctx.Value(httpTimingKey{}).(*HTTPCallClock)
 	resp, e := r.HTTP.Do(req)
 	if e != nil {
 		return nil, engine.WithEffect(fmt.Errorf("服务不可用：%w", e), effect())
 	}
 	defer resp.Body.Close()
+	if clock != nil {
+		clock.receivedHeaders(resp.Header.Get(gatewayTimingHeader))
+	}
 	raw, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if clock != nil && e == nil {
+		clock.mark(&clock.body)
+	}
 	if e != nil {
 		return nil, engine.WithEffect(e, effect())
 	}

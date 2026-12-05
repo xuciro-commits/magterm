@@ -154,12 +154,18 @@ func sanitizeBridgeErr(err error) string {
 	}
 }
 
-func logSlowBridgeCall(w io.Writer, tool string, total, dispatch, heal, retry time.Duration, err error) {
+func logSlowBridgeCall(w io.Writer, tool string, total, dispatch, heal, retry time.Duration, err error, stages ...gateway.HTTPCallTiming) {
 	if w == nil || (total < slowBridgeLogThreshold && err == nil) {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "[magterm.bridge.slow] tool=%s total_ms=%d dispatch_ms=%d heal_ms=%d retry_ms=%d err=%s\n",
-		tool, total.Milliseconds(), dispatch.Milliseconds(), heal.Milliseconds(), retry.Milliseconds(), sanitizeBridgeErr(err))
+	var b strings.Builder
+	fmt.Fprintf(&b, "[magterm.bridge.slow] tool=%s total_ms=%d dispatch_ms=%d heal_ms=%d retry_ms=%d err=%s", tool, total.Milliseconds(), dispatch.Milliseconds(), heal.Milliseconds(), retry.Milliseconds(), sanitizeBridgeErr(err))
+	for i, t := range stages {
+		// Milestones are elapsed from each attempt's start, not additive stages.
+		fmt.Fprintf(&b, " attempt%d_conn_us=%d attempt%d_write_us=%d attempt%d_first_byte_us=%d attempt%d_headers_us=%d attempt%d_body_us=%d attempt%d_gateway_us=%d", i+1, t.ConnUs, i+1, t.WriteUs, i+1, t.FirstByteUs, i+1, t.HeadersUs, i+1, t.BodyUs, i+1, t.GatewayUs)
+	}
+	b.WriteString(" host_delivery_us=unknown model_tokens=unknown model_turns=unknown\n")
+	_, _ = io.WriteString(w, b.String())
 }
 
 func isLoopbackBase(base string) bool {
@@ -316,9 +322,11 @@ func dispatchLocalBridge(ctx context.Context, remote gateway.Remote, name string
 		defer callCancel()
 	}
 	tStart := time.Now()
-	v, e := remote.Dispatch(callCtx, name, raw)
+	firstCtx, firstClock := gateway.WithHTTPCallClock(callCtx)
+	v, e := remote.Dispatch(firstCtx, name, raw)
 	dispatchDur := time.Since(tStart)
 	var healDur, retryDur time.Duration
+	var retryClock *gateway.HTTPCallClock
 	if shouldAutoHealRetry(u, e) && callCtx.Err() == nil {
 		tHeal := time.Now()
 		hctx, hcancel := context.WithTimeout(callCtx, 5*time.Second)
@@ -327,10 +335,18 @@ func dispatchLocalBridge(ctx context.Context, remote gateway.Remote, name string
 		healDur = time.Since(tHeal)
 		if healErr == nil && callCtx.Err() == nil {
 			tRetry := time.Now()
-			v, e = remote.Dispatch(callCtx, name, raw)
+			var retryCtx context.Context
+			retryCtx, retryClock = gateway.WithHTTPCallClock(callCtx)
+			v, e = remote.Dispatch(retryCtx, name, raw)
 			retryDur = time.Since(tRetry)
 		}
 	}
-	logSlowBridgeCall(errOut, name, time.Since(tStart), dispatchDur, healDur, retryDur, e)
+	if total := time.Since(tStart); total >= slowBridgeLogThreshold || e != nil {
+		stages := []gateway.HTTPCallTiming{firstClock.Snapshot()}
+		if retryClock != nil {
+			stages = append(stages, retryClock.Snapshot())
+		}
+		logSlowBridgeCall(errOut, name, total, dispatchDur, healDur, retryDur, e, stages...)
+	}
 	return v, e
 }
