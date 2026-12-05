@@ -27,19 +27,7 @@ const collabSessionInstructions = `会话身份与多智能体协作（极简规
 
 const localIdentityHint = `[magterm.control] identity=unbound; optional enrollment: exec(capability="collab",operation="checkin"); reuse returned handle`
 
-const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra MCP tools needed):
-- Identity: Native conversation metadata auto-enrolls. A named local MCP process alone is not a conversation: use checkin once when collaboration is needed, then pass the returned handle="ch_..." on later calls. From is verified by the gateway (never pass from).
-- Inline Onboarding & Handoff: Pass task="what you are working on" on your first exec, and done="handoff summary" on your final exec (or standalone exec(done="...")).
-- exec(capability="collab", operation="checkin", arguments={"role":"前端开发","summary":"负责扫码页","claims":["internal/gateway/web/mobile.js"]})
-- exec(capability="collab", operation="done", arguments={"summary":"扫码页已完成并过测"})
-- exec(capability="collab", operation="board") -> inspect peer workers (<actor>#<slot>, lifecycle, state, role, cwd, running command, claims)
-- exec(capability="collab", operation="send", arguments={"to":"chatgpt#1"|"chatgpt"|"owner"|"*","kind":"review"|"task"|"question"|"contract"|"reply"|"note","body":"..."})
-- exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}) -> quote-reply to original sender & auto-link thread
-- exec(capability="collab", operation="withdraw", arguments={"message_id":"cm_..."}) -> withdraw an undelivered (queued) message sent by this conversation
-- exec(capability="collab", operation="ack", arguments={"message_ids":["cm_..."]}) -> explicitly acknowledge received IDs
-- exec(capability="collab", operation="inbox") -> claim pending messages explicitly; optional arguments={"message_id":"cm_..."} recovers only that authorized message
-- exec(capability="collab", operation="wake", arguments={"worker":"chatgpt#1","message_id":"cm_..."}) -> request delivery of an existing pending message
-- exec(capability="collab", operation="wait", yield_ms=12000) -> stand by in listening state (12s default tail window)`
+const collabGuide = `Conversation-scoped collaboration (no extra MCP tools). Native conversation identity auto-enrolls; a named local process alone is not a conversation. Check in once if needed, reuse returned handle, and never pass from. Inline task/done can register or finish work. Inspect a specific operation for exact arguments. Message storage, transport, receipt and business acceptance are distinct.`
 
 func extractRequestCallMeta(req *mcp.CallToolRequest) map[string]any {
 	if req == nil {
@@ -521,6 +509,20 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 	if op == "" {
 		op = "board"
 	}
+	registered, ok := collabOperationByName(op)
+	if !ok || registered.run == nil || registered.readOnly {
+		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，inspect collab.* in catalog", op), engine.EffectNone)
+	}
+	if op == "send" || op == "reply" {
+		for _, key := range []string{"from", "from_worker"} {
+			if raw, ok := v.Arguments[key]; ok {
+				if !p.Admin && raw != nil && strings.TrimSpace(fmt.Sprint(raw)) != "" {
+					return ToolReply{}, engine.WithEffect(fmt.Errorf("From 由网关根据当前会话自动识别，禁止手动指定 %s", key), engine.EffectNone)
+				}
+				delete(v.Arguments, key)
+			}
+		}
+	}
 	args := v.Arguments
 	sessKey := engine.CollabSessionFromContext(ctx)
 	callMeta := engine.CollabCallMetaFromContext(ctx)
@@ -556,455 +558,521 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			return ToolReply{}, engine.WithEffect(errors.New("会话身份未绑定；请先 collab/checkin，后续沿用 handle"), engine.EffectNone)
 		}
 	}
-	ackReceipt := func(w engine.CollabWorker) error {
-		if w.ID == "" && len(v.AckIDs) > 0 {
-			return engine.WithEffect(errors.New("请先绑定会话身份"), engine.EffectNone)
-		}
-		s.AutoAckPriorDelivered(w, callStartSeq)
-		if len(v.AckIDs) == 0 {
-			return nil
-		}
-		_, err := s.AcknowledgeCollabMessages(w, v.AckIDs)
-		return err
-	}
-	switch op {
-	case "checkin":
-		role, _ := args["role"].(string)
-		summary, _ := args["summary"].(string)
-		if role == "" && argTask != "" {
-			role = argTask
-		}
-		claims := stringSliceArg(args["claims"])
-		w, err := s.CheckinWorker(p, sessKey, callMeta, engine.CollabCheckinSpec{
-			Worker:      explicitWorker,
-			Handle:      convHandle,
-			Role:        role,
-			Summary:     summary,
-			Claims:      claims,
-			Cwd:         argCwd,
-			ExplicitCwd: explicitCwd,
-			FallbackCwd: fallbackCwd,
-			Node:        node,
-		})
-		if err == nil {
-			if e := ackReceipt(w); e != nil {
-				return ToolReply{}, e
-			}
-		}
-		if err != nil {
-			return ToolReply{}, err
-		}
-		if kind, _ := args["host_kind"].(string); kind != "" {
-			locator, _ := args["host_locator"].(string)
-			l, e := s.SetCollabLocator(p, w.ID, kind, locator, false)
-			if e != nil {
-				return ToolReply{}, e
-			}
-			w.HostKind, w.HostLocator, w.LocatorVerified = l.Kind, l.Locator, l.Verified
-		}
-		if want, ok := args["listen"].(bool); ok {
-			s.SetCollabListenIntent(w.ID, want)
-		}
-		board, _ := s.CollabBoard(p, false, 0)
-		var peers []engine.CollabWorker
-		var lines []string
-		lines = append(lines, fmt.Sprintf("state=ok op=checkin worker=%s identity=%s title=%q cwd=%s peers=%d", w.ID, w.IdentityKind, w.DisplayTitle, w.Cwd, max(0, len(board.Workers)-1)))
-		for _, pw := range board.Workers {
-			if pw.ID == w.ID {
-				continue
-			}
-			peers = append(peers, pw)
-			lines = append(lines, fmt.Sprintf("peer=%s title=%q state=%s node=%s cwd=%s cmd=%q claims=%v",
-				pw.ID, pw.DisplayTitle, pw.State, pw.Node, pw.Cwd, pw.LastCommand, pw.Claims))
-		}
-		if peers == nil {
-			peers = []engine.CollabWorker{}
-		}
-		rep := ToolReply{
-			Text: strings.Join(lines, "\n"),
-			Structured: map[string]any{
-				"worker": w,
-				"peers":  peers,
-			},
-		}
-		applyPiggybackReply(ctx, s, p, w, true, false, "", &rep)
-		return rep, nil
+	c := collabCall{ctx: ctx, s: s, p: p, node: node, v: v, op: op, dispatchStart: dispatchStart, sessKey: sessKey, callMeta: callMeta, convHandle: convHandle, callStartSeq: callStartSeq, explicitWorker: explicitWorker, argCwd: argCwd, explicitCwd: explicitCwd, fallbackCwd: fallbackCwd, argTask: argTask, transportOnly: transportOnly}
+	return registered.run(&c)
+}
 
-	case "done":
-		if p.Admin || p.Delegated {
-			return ToolReply{}, engine.WithEffect(errors.New("管理员无需调用 collab/done"), engine.EffectNone)
+type collabCall struct {
+	ctx                                          context.Context
+	s                                            *engine.Store
+	p                                            engine.Principal
+	node                                         string
+	v                                            ExecArgs
+	op                                           string
+	dispatchStart                                time.Time
+	sessKey                                      string
+	callMeta                                     map[string]any
+	convHandle                                   string
+	callStartSeq                                 uint64
+	explicitWorker, argCwd, fallbackCwd, argTask string
+	explicitCwd, transportOnly                   bool
+}
+
+func (c *collabCall) touch() engine.CollabWorker {
+	return c.s.TouchWorker(c.p, engine.CollabTouchInput{SessionKey: c.sessKey, CallMeta: c.callMeta, ConvHandle: c.convHandle, ExplicitWorker: c.explicitWorker, Node: c.node, Cwd: c.argCwd, ExplicitCwd: c.explicitCwd, FallbackCwd: c.fallbackCwd, Task: c.argTask, Tool: "collab/" + c.op})
+}
+func (c *collabCall) ackReceipt(w engine.CollabWorker) error {
+	if w.ID == "" && len(c.v.AckIDs) > 0 {
+		return engine.WithEffect(errors.New("请先绑定会话身份"), engine.EffectNone)
+	}
+	c.s.AutoAckPriorDelivered(w, c.callStartSeq)
+	if len(c.v.AckIDs) == 0 {
+		return nil
+	}
+	_, err := c.s.AcknowledgeCollabMessages(w, c.v.AckIDs)
+	return err
+}
+func cleanCollabStrings(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
 		}
-		self := s.TouchWorker(p, engine.CollabTouchInput{
-			SessionKey:     sessKey,
-			CallMeta:       callMeta,
-			ConvHandle:     convHandle,
-			ExplicitWorker: explicitWorker,
-			Node:           node,
-			Cwd:            argCwd,
-			ExplicitCwd:    explicitCwd,
-			FallbackCwd:    fallbackCwd,
-			Task:           argTask,
-			Tool:           "collab/done",
-		})
-		if e := ackReceipt(self); e != nil {
+	}
+	return out
+}
+
+func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	node := c.node
+	sessKey := c.sessKey
+	callMeta := c.callMeta
+	convHandle := c.convHandle
+	explicitWorker := c.explicitWorker
+	argCwd := c.argCwd
+	explicitCwd := c.explicitCwd
+	fallbackCwd := c.fallbackCwd
+	argTask := c.argTask
+	role := a.Role
+	summary := a.Summary
+	if role == "" && argTask != "" {
+		role = argTask
+	}
+	claims := cleanCollabStrings(a.Claims)
+	w, err := s.CheckinWorker(p, sessKey, callMeta, engine.CollabCheckinSpec{
+		Worker:      explicitWorker,
+		Handle:      convHandle,
+		Role:        role,
+		Summary:     summary,
+		Claims:      claims,
+		Cwd:         argCwd,
+		ExplicitCwd: explicitCwd,
+		FallbackCwd: fallbackCwd,
+		Node:        node,
+	})
+	if err == nil {
+		if e := c.ackReceipt(w); e != nil {
 			return ToolReply{}, e
 		}
-		sum, _ := args["summary"].(string)
-		if sum == "" {
-			sum, _ = args["done"].(string)
-		}
-		if sum == "" {
-			sum = v.Done
-		}
-		wDone, err := completeWorkerTask(s, p, self.ID, sum)
-		if err != nil {
-			return ToolReply{}, err
-		}
-		rep := ToolReply{
-			Text:       fmt.Sprintf("state=ok op=done lifecycle=done worker=%s summary=%q", wDone.ID, wDone.DoneSummary),
-			Structured: map[string]any{"worker": wDone},
-		}
-		applyPiggybackReply(ctx, s, p, wDone, true, false, "", &rep)
-		return rep, nil
-
-	case "withdraw":
-		var self engine.CollabWorker
-		if !p.Admin && !p.Delegated {
-			self = s.TouchWorker(p, engine.CollabTouchInput{
-				SessionKey:     sessKey,
-				CallMeta:       callMeta,
-				ConvHandle:     convHandle,
-				ExplicitWorker: explicitWorker,
-				Node:           node,
-				Cwd:            argCwd,
-				ExplicitCwd:    explicitCwd,
-				FallbackCwd:    fallbackCwd,
-				Task:           argTask,
-				Tool:           "collab/withdraw",
-			})
-			if e := ackReceipt(self); e != nil {
-				return ToolReply{}, e
-			}
-		}
-		msgID, _ := args["message_id"].(string)
-		if msgID == "" {
-			msgID, _ = args["id"].(string)
-		}
-		m, err := s.WithdrawCollabMessage(p, self.ID, msgID)
-		if err != nil {
-			return ToolReply{}, err
-		}
-		rep := ToolReply{
-			Text:       fmt.Sprintf("state=withdrawn id=%s to=%s", m.ID, firstNonEmpty(m.ToWorker, m.ToActor)),
-			Structured: map[string]any{"message": m},
-		}
-		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
-		return rep, nil
-
-	case "board":
-		var self engine.CollabWorker
-		if !p.Admin && !p.Delegated {
-			self = s.TouchWorker(p, engine.CollabTouchInput{
-				SessionKey:     sessKey,
-				CallMeta:       callMeta,
-				ConvHandle:     convHandle,
-				ExplicitWorker: explicitWorker,
-				Node:           node,
-				Cwd:            argCwd,
-				ExplicitCwd:    explicitCwd,
-				FallbackCwd:    fallbackCwd,
-				Task:           argTask,
-				Tool:           "collab/board",
-			})
-			if e := ackReceipt(self); e != nil {
-				return ToolReply{}, e
-			}
-		}
-		includeIdle := true
-		if v, ok := args["include_idle"].(bool); ok {
-			includeIdle = v
-		}
-		limit := toInt(args["limit"])
-		if limit <= 0 {
-			limit = 10
-		}
-		board, err := s.CollabBoard(p, includeIdle, limit, self.ID)
-		if err != nil {
-			return ToolReply{}, err
-		}
-		var lines []string
-		hdr := fmt.Sprintf("state=ok op=board workers=%d", len(board.Workers))
-		if self.ID != "" {
-			hdr += " self=" + self.ID
-		}
-		lines = append(lines, hdr)
-		for _, w := range board.Workers {
-			lines = append(lines, fmt.Sprintf("worker=%s title=%q state=%s node=%s cwd=%s queued=%d cmd=%q claims=%v",
-				w.ID, w.DisplayTitle, w.State, w.Node, w.Cwd, w.QueuedCount, w.LastCommand, w.Claims))
-		}
-		rep := ToolReply{
-			Text: strings.Join(lines, "\n"),
-			Structured: map[string]any{
-				"self":     self.ID,
-				"workers":  board.Workers,
-				"messages": board.Messages,
-			},
-		}
-		if transportOnly && self.ID == "" {
-			rep.Text = appendHeaderControlTail(rep.Text, localIdentityHint)
-		}
-		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
-		return rep, nil
-
-	case "send", "reply":
-		targets, err := collabExplicitTargets(args, op, v.ReplyTo)
-		if err != nil {
-			return ToolReply{}, err
-		}
-		if !p.Admin {
-			if rawFrom, ok := args["from"]; ok && rawFrom != nil && strings.TrimSpace(fmt.Sprint(rawFrom)) != "" {
-				return ToolReply{}, engine.WithEffect(errors.New("From 由网关根据当前会话自动识别，禁止手动指定 from"), engine.EffectNone)
-			}
-			if rawFW, ok := args["from_worker"]; ok && rawFW != nil && strings.TrimSpace(fmt.Sprint(rawFW)) != "" {
-				return ToolReply{}, engine.WithEffect(errors.New("From 由网关根据当前会话自动识别，禁止手动指定 from_worker"), engine.EffectNone)
-			}
-		}
-		var self engine.CollabWorker
-		if !p.Admin && !p.Delegated {
-			self = s.TouchWorker(p, engine.CollabTouchInput{
-				SessionKey:     sessKey,
-				CallMeta:       callMeta,
-				ConvHandle:     convHandle,
-				ExplicitWorker: explicitWorker,
-				Node:           node,
-				Cwd:            argCwd,
-				ExplicitCwd:    explicitCwd,
-				FallbackCwd:    fallbackCwd,
-				Task:           argTask,
-				Tool:           "collab/" + op,
-			})
-			if e := ackReceipt(self); e != nil {
-				return ToolReply{}, e
-			}
-		}
-		to, _ := args["to"].(string)
-		replyTo, _ := args["reply_to"].(string)
-		if replyTo == "" {
-			replyTo = strings.TrimSpace(v.ReplyTo)
-		}
-		onboardHint := ""
-		if !p.Admin && !p.Delegated && op == "send" && strings.TrimSpace(replyTo) == "" && strings.TrimSpace(to) != "owner" && strings.TrimSpace(to) != "主人" && strings.TrimSpace(self.Role) == "" && strings.TrimSpace(self.OwnerAlias) == "" {
-			if _, mHint := s.NextOnboardingPrompt(self.ID); mHint != "" {
-				onboardHint = "[magterm.control] " + mHint
-			}
-		}
-		if op == "reply" && strings.TrimSpace(replyTo) == "" {
-			return ToolReply{}, engine.WithEffect(errors.New("collab/reply 需要提供 reply_to（所回复的原消息 ID，如 cm_...）"), engine.EffectNone)
-		}
-		kind, _ := args["kind"].(string)
-		if op == "reply" && kind == "" {
-			kind = "reply"
-		}
-		body, _ := args["body"].(string)
-		if body == "" {
-			body, _ = args["message"].(string)
-		}
-		if body == "" {
-			body = v.ReplyBody
-		}
-		threadID, _ := args["thread_id"].(string)
-		ttlS := toInt(args["ttl_s"])
-		if targets != nil {
-			res, err := s.SendCollabMessages(p, "", engine.CollabSendSpec{
-				FromWorker: self.ID, RequestID: v.RequestID, ToWorkers: targets,
-				Kind: kind, Body: body, ThreadID: threadID, TTLS: ttlS,
-			})
-			if err != nil {
-				return ToolReply{}, err
-			}
-			rep := collabMultiReply(res)
-			applyPiggybackReply(ctx, s, p, self, self.ID != "", false, onboardHint, &rep)
-			return rep, nil
-		}
-		msg, dState, err := s.SendCollabMessage(p, "", engine.CollabSendSpec{
-			FromWorker: self.ID,
-			RequestID:  v.RequestID,
-			To:         to,
-			ReplyTo:    replyTo,
-			Kind:       kind,
-			Body:       body,
-			ThreadID:   threadID,
-			TTLS:       ttlS,
-		})
-		if err != nil {
-			return ToolReply{}, err
-		}
-		note := ""
-		switch dState {
-		case "reused":
-			note = "同一 request_id 已发送，返回原消息。"
-		case "delivered_owner":
-			note = "已存入主人收件箱，等待主人查看。"
-		case "woke_waiter":
-			note = "已通知对方等待中的调用；尚未确认收到。"
-		case "inflight_opportunity":
-			note = "对方有在途文本工具调用，存在捎带机会；尚未确认送达。"
-		case "dormant_queued":
-			note = "当前没有已知即时接收通道，消息已持久保存；必要时可调用 wake 请求激活。"
-		default:
-			note = "对方当前未在执行命令或挂起监听，口信已存入该会话专属信箱，将在其下次调用时送达。"
-		}
-		resolvedTo := msg.ToWorker
-		if resolvedTo == "" {
-			resolvedTo = msg.ToActor
-		}
-		hdr := fmt.Sprintf("state=sent id=%s from=%s to=%s delivery=%s thread=%s hop=%d",
-			msg.ID, firstNonEmpty(msg.FromWorker, msg.FromActor), resolvedTo, dState, msg.ThreadID, msg.Hop)
-		if msg.ReplyToID != "" {
-			hdr += " reply_to=" + msg.ReplyToID
-		}
-		rep := ToolReply{
-			Text: hdr + "\n" + note,
-			Structured: map[string]any{
-				"message":        msg,
-				"delivery_state": dState,
-				"idle_hop":       msg.Hop,
-			},
-		}
-		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, onboardHint, &rep)
-		return rep, nil
-
-	case "wake":
-		var self engine.CollabWorker
-		if !p.Admin && !p.Delegated {
-			self = s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, ExplicitCwd: explicitCwd, FallbackCwd: fallbackCwd, Task: argTask, Tool: "collab/wake"})
-			if e := ackReceipt(self); e != nil {
-				return ToolReply{}, e
-			}
-		}
-		target, _ := args["worker"].(string)
-		message, _ := args["message_id"].(string)
-		result, e := s.WakeCollabConversation(ctx, p, self.ID, strings.TrimSpace(target), strings.TrimSpace(message))
+	}
+	if err != nil {
+		return ToolReply{}, err
+	}
+	if kind := a.HostKind; kind != "" {
+		locator := a.HostLocator
+		l, e := s.SetCollabLocator(p, w.ID, kind, locator, false)
 		if e != nil {
 			return ToolReply{}, e
 		}
-		if result.New && result.State != "wake_dispatched" && result.State != "confirmed" {
-			RecordMobileNotice(s.Dir, "collab_wake", "会话待激活", result.Worker+" 有待领取消息 "+result.MessageID, "")
+		w.HostKind, w.HostLocator, w.LocatorVerified = l.Kind, l.Locator, l.Verified
+	}
+	if a.Listen != nil {
+		s.SetCollabListenIntent(w.ID, *a.Listen)
+	}
+	board, _ := s.CollabBoard(p, false, 0)
+	var peers []engine.CollabWorker
+	var lines []string
+	lines = append(lines, fmt.Sprintf("state=ok op=checkin worker=%s identity=%s title=%q cwd=%s peers=%d", w.ID, w.IdentityKind, w.DisplayTitle, w.Cwd, max(0, len(board.Workers)-1)))
+	for _, pw := range board.Workers {
+		if pw.ID == w.ID {
+			continue
 		}
-		rep := ToolReply{Text: fmt.Sprintf("state=%s worker=%s message_id=%s new_request=%t", result.State, result.Worker, result.MessageID, result.New), Structured: map[string]any{"wake": result}}
-		if result.State == "manual_notified" {
-			rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主。请主人打开已绑定的原会话并续接。"
-		}
-		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
-		return rep, nil
+		peers = append(peers, pw)
+		lines = append(lines, fmt.Sprintf("peer=%s title=%q state=%s node=%s cwd=%s cmd=%q claims=%v",
+			pw.ID, pw.DisplayTitle, pw.State, pw.Node, pw.Cwd, pw.LastCommand, pw.Claims))
+	}
+	if peers == nil {
+		peers = []engine.CollabWorker{}
+	}
+	rep := ToolReply{
+		Text: strings.Join(lines, "\n"),
+		Structured: map[string]any{
+			"worker": w,
+			"peers":  peers,
+		},
+	}
+	applyPiggybackReply(ctx, s, p, w, true, false, "", &rep)
+	return rep, nil
 
-	case "ack":
-		if p.Admin || p.Delegated {
-			return ToolReply{}, engine.WithEffect(errors.New("ack requires recipient conversation"), engine.EffectNone)
+}
+
+func runCollabDone(c *collabCall, a collabDoneArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	v := c.v
+	if p.Admin || p.Delegated {
+		return ToolReply{}, engine.WithEffect(errors.New("管理员无需调用 collab/done"), engine.EffectNone)
+	}
+	self := c.touch()
+	if e := c.ackReceipt(self); e != nil {
+		return ToolReply{}, e
+	}
+	sum := a.Summary
+	if sum == "" {
+		sum = a.Done
+	}
+	if sum == "" {
+		sum = v.Done
+	}
+	wDone, err := completeWorkerTask(s, p, self.ID, sum)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	rep := ToolReply{
+		Text:       fmt.Sprintf("state=ok op=done lifecycle=done worker=%s summary=%q", wDone.ID, wDone.DoneSummary),
+		Structured: map[string]any{"worker": wDone},
+	}
+	applyPiggybackReply(ctx, s, p, wDone, true, false, "", &rep)
+	return rep, nil
+
+}
+
+func runCollabWithdraw(c *collabCall, a collabWithdrawArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	var self engine.CollabWorker
+	if !p.Admin && !p.Delegated {
+		self = c.touch()
+		if e := c.ackReceipt(self); e != nil {
+			return ToolReply{}, e
 		}
-		self := s.TouchWorker(p, engine.CollabTouchInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, Node: node, Cwd: argCwd, ExplicitCwd: explicitCwd, FallbackCwd: fallbackCwd, Task: argTask, Tool: "collab/ack"})
-		s.AutoAckPriorDelivered(self, callStartSeq)
-		ids, err := s.AcknowledgeCollabMessages(self, append(stringSliceArg(args["message_ids"]), v.AckIDs...))
+	}
+	msgID := a.MessageID
+	if msgID == "" {
+		msgID = a.ID
+	}
+	m, err := s.WithdrawCollabMessage(p, self.ID, msgID)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	rep := ToolReply{
+		Text:       fmt.Sprintf("state=withdrawn id=%s to=%s", m.ID, firstNonEmpty(m.ToWorker, m.ToActor)),
+		Structured: map[string]any{"message": m},
+	}
+	applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
+	return rep, nil
+
+}
+
+func runCollabBoard(c *collabCall, a collabBoardArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	transportOnly := c.transportOnly
+	var self engine.CollabWorker
+	if !p.Admin && !p.Delegated {
+		self = c.touch()
+		if e := c.ackReceipt(self); e != nil {
+			return ToolReply{}, e
+		}
+	}
+	includeIdle := true
+	if a.IncludeIdle != nil {
+		includeIdle = *a.IncludeIdle
+	}
+	limit := a.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	board, err := s.CollabBoard(p, includeIdle, limit, self.ID)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	var lines []string
+	hdr := fmt.Sprintf("state=ok op=board workers=%d", len(board.Workers))
+	if self.ID != "" {
+		hdr += " self=" + self.ID
+	}
+	lines = append(lines, hdr)
+	for _, w := range board.Workers {
+		lines = append(lines, fmt.Sprintf("worker=%s title=%q state=%s node=%s cwd=%s queued=%d cmd=%q claims=%v",
+			w.ID, w.DisplayTitle, w.State, w.Node, w.Cwd, w.QueuedCount, w.LastCommand, w.Claims))
+	}
+	rep := ToolReply{
+		Text: strings.Join(lines, "\n"),
+		Structured: map[string]any{
+			"self":     self.ID,
+			"workers":  board.Workers,
+			"messages": board.Messages,
+		},
+	}
+	if transportOnly && self.ID == "" {
+		rep.Text = appendHeaderControlTail(rep.Text, localIdentityHint)
+	}
+	applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
+	return rep, nil
+
+}
+
+func runCollabReply(c *collabCall, a CollabMessageArgs) (ToolReply, error) {
+	return runCollabSend(c, collabSendArgs{CollabMessageArgs: a})
+}
+func runCollabSend(c *collabCall, a collabSendArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	v := c.v
+	op := c.op
+	targets, err := collabExplicitTargets(v.Arguments, a.ToWorkers, op, v.ReplyTo)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	var self engine.CollabWorker
+	if !p.Admin && !p.Delegated {
+		self = c.touch()
+		if e := c.ackReceipt(self); e != nil {
+			return ToolReply{}, e
+		}
+	}
+	to := a.To
+	replyTo := a.ReplyTo
+	if replyTo == "" {
+		replyTo = strings.TrimSpace(v.ReplyTo)
+	}
+	onboardHint := ""
+	if !p.Admin && !p.Delegated && op == "send" && strings.TrimSpace(replyTo) == "" && strings.TrimSpace(to) != "owner" && strings.TrimSpace(to) != "主人" && strings.TrimSpace(self.Role) == "" && strings.TrimSpace(self.OwnerAlias) == "" {
+		if _, mHint := s.NextOnboardingPrompt(self.ID); mHint != "" {
+			onboardHint = "[magterm.control] " + mHint
+		}
+	}
+	if op == "reply" && strings.TrimSpace(replyTo) == "" {
+		return ToolReply{}, engine.WithEffect(errors.New("collab/reply 需要提供 reply_to（所回复的原消息 ID，如 cm_...）"), engine.EffectNone)
+	}
+	kind := a.Kind
+	if op == "reply" && kind == "" {
+		kind = "reply"
+	}
+	body := a.Body
+	if body == "" {
+		body = a.Message
+	}
+	if body == "" {
+		body = v.ReplyBody
+	}
+	threadID := a.ThreadID
+	ttlS := a.TTLS
+	if targets != nil {
+		res, err := s.SendCollabMessages(p, "", engine.CollabSendSpec{
+			FromWorker: self.ID, RequestID: v.RequestID, ToWorkers: targets,
+			Kind: kind, Body: body, ThreadID: threadID, TTLS: ttlS,
+		})
 		if err != nil {
 			return ToolReply{}, err
 		}
-		return ToolReply{Text: attachWorkerIdentityHeader(fmt.Sprintf("state=ok op=ack count=%d", len(ids)), self), Structured: map[string]any{"acknowledged_ids": ids, "worker": self.ID}}, nil
+		rep := collabMultiReply(res)
+		applyPiggybackReply(ctx, s, p, self, self.ID != "", false, onboardHint, &rep)
+		return rep, nil
+	}
+	msg, dState, err := s.SendCollabMessage(p, "", engine.CollabSendSpec{
+		FromWorker: self.ID,
+		RequestID:  v.RequestID,
+		To:         to,
+		ReplyTo:    replyTo,
+		Kind:       kind,
+		Body:       body,
+		ThreadID:   threadID,
+		TTLS:       ttlS,
+	})
+	if err != nil {
+		return ToolReply{}, err
+	}
+	note := ""
+	switch dState {
+	case "reused":
+		note = "同一 request_id 已发送，返回原消息。"
+	case "delivered_owner":
+		note = "已存入主人收件箱，等待主人查看。"
+	case "woke_waiter":
+		note = "已通知对方等待中的调用；尚未确认收到。"
+	case "inflight_opportunity":
+		note = "对方有在途文本工具调用，存在捎带机会；尚未确认送达。"
+	case "dormant_queued":
+		note = "当前没有已知即时接收通道，消息已持久保存；必要时可调用 wake 请求激活。"
+	default:
+		note = "对方当前未在执行命令或挂起监听，口信已存入该会话专属信箱，将在其下次调用时送达。"
+	}
+	resolvedTo := msg.ToWorker
+	if resolvedTo == "" {
+		resolvedTo = msg.ToActor
+	}
+	hdr := fmt.Sprintf("state=sent id=%s from=%s to=%s delivery=%s thread=%s hop=%d",
+		msg.ID, firstNonEmpty(msg.FromWorker, msg.FromActor), resolvedTo, dState, msg.ThreadID, msg.Hop)
+	if msg.ReplyToID != "" {
+		hdr += " reply_to=" + msg.ReplyToID
+	}
+	rep := ToolReply{
+		Text: hdr + "\n" + note,
+		Structured: map[string]any{
+			"message":        msg,
+			"delivery_state": dState,
+			"idle_hop":       msg.Hop,
+		},
+	}
+	applyPiggybackReply(ctx, s, p, self, self.ID != "", false, onboardHint, &rep)
+	return rep, nil
 
-	case "inbox":
-		var reqMsgID string
-		if rawVal, exists := args["message_id"]; exists {
-			sVal, ok := rawVal.(string)
-			if !ok || strings.TrimSpace(sVal) == "" {
-				return ToolReply{}, engine.WithEffect(errors.New("message_id 必须为非空字符串"), engine.EffectNone)
-			}
-			reqMsgID = strings.TrimSpace(sVal)
-		}
-		if p.Admin && !p.Delegated {
-			if reqMsgID != "" {
-				msg, found, err := s.GetCollabMessageByIDAdmin(p, reqMsgID)
-				if err != nil {
-					return ToolReply{}, err
-				}
-				if !found {
-					return ToolReply{
-						Text:       fmt.Sprintf("state=not_found op=inbox message_id=%s", reqMsgID),
-						Structured: map[string]any{"found": false, "message_id": reqMsgID, "messages": []engine.CollabMessage{}},
-					}, nil
-				}
-				return ToolReply{
-					Text:       fmt.Sprintf("state=ok op=inbox messages=1 message_id=%s\n%s", msg.ID, engine.FormatCollabMailBlock(msg, msg.ToWorker)),
-					Structured: map[string]any{"found": true, "message_id": msg.ID, "messages": []engine.CollabMessage{msg}},
-				}, nil
-			}
-			board, err := s.CollabBoard(p, true, 20)
-			if err != nil {
-				return ToolReply{}, err
-			}
-			return ToolReply{
-				Text:       fmt.Sprintf("state=ok messages=%d", len(board.Messages)),
-				Structured: map[string]any{"messages": board.Messages},
-			}, nil
-		}
-		self := s.TouchWorker(p, engine.CollabTouchInput{
-			SessionKey:     sessKey,
-			CallMeta:       callMeta,
-			ConvHandle:     convHandle,
-			ExplicitWorker: explicitWorker,
-			Node:           node,
-			Cwd:            argCwd,
-			ExplicitCwd:    explicitCwd,
-			FallbackCwd:    fallbackCwd,
-			Task:           argTask,
-			Tool:           "collab/inbox",
-		})
-		if e := ackReceipt(self); e != nil {
+}
+
+func runCollabWake(c *collabCall, a collabWakeArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	var self engine.CollabWorker
+	if !p.Admin && !p.Delegated {
+		self = c.touch()
+		if e := c.ackReceipt(self); e != nil {
 			return ToolReply{}, e
 		}
+	}
+	target := a.Worker
+	message := a.MessageID
+	result, e := s.WakeCollabConversation(ctx, p, self.ID, strings.TrimSpace(target), strings.TrimSpace(message))
+	if e != nil {
+		return ToolReply{}, e
+	}
+	if result.New && result.State != "wake_dispatched" && result.State != "confirmed" {
+		RecordMobileNotice(s.Dir, "collab_wake", "会话待激活", result.Worker+" 有待领取消息 "+result.MessageID, "")
+	}
+	rep := ToolReply{Text: fmt.Sprintf("state=%s worker=%s message_id=%s new_request=%t", result.State, result.Worker, result.MessageID, result.New), Structured: map[string]any{"wake": result}}
+	if result.State == "manual_notified" {
+		rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主。请主人打开已绑定的原会话并续接。"
+	}
+	applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
+	return rep, nil
+
+}
+
+func runCollabAck(c *collabCall, a collabAckArgs) (ToolReply, error) {
+	s := c.s
+	p := c.p
+	v := c.v
+	callStartSeq := c.callStartSeq
+	if p.Admin || p.Delegated {
+		return ToolReply{}, engine.WithEffect(errors.New("ack requires recipient conversation"), engine.EffectNone)
+	}
+	self := c.touch()
+	s.AutoAckPriorDelivered(self, callStartSeq)
+	ids, err := s.AcknowledgeCollabMessages(self, append(cleanCollabStrings(a.MessageIDs), v.AckIDs...))
+	if err != nil {
+		return ToolReply{}, err
+	}
+	return ToolReply{Text: attachWorkerIdentityHeader(fmt.Sprintf("state=ok op=ack count=%d", len(ids)), self), Structured: map[string]any{"acknowledged_ids": ids, "worker": self.ID}}, nil
+
+}
+
+func runCollabInbox(c *collabCall, a collabInboxArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	v := c.v
+	reqMsgID := strings.TrimSpace(a.MessageID)
+	if _, present := v.Arguments["message_id"]; present && reqMsgID == "" {
+		return ToolReply{}, engine.WithEffect(errors.New("message_id 必须为非空字符串"), engine.EffectNone)
+	}
+
+	if p.Admin && !p.Delegated {
 		if reqMsgID != "" {
-			msg, found, recovered, banner, err := s.ClaimOrInspectCollabMessageByID(p, self, reqMsgID)
+			msg, found, err := s.GetCollabMessageByIDAdmin(p, reqMsgID)
 			if err != nil {
 				return ToolReply{}, err
 			}
 			if !found {
-				hud := s.ComputeWorkerHUD(p, self, nil, "")
-				hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=not_found op=inbox message_id=%s", reqMsgID), self)
-				if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
-					hdr = appendHeaderControlTail(hdr, hudStr)
-				}
-				st := map[string]any{"worker": self.ID, "found": false, "message_id": reqMsgID, "messages": []engine.CollabMessage{}}
-				if self.IdentityKind != "native" && self.SelfHandle() != "" {
-					st["handle"] = self.SelfHandle()
-				}
-				return ToolReply{Text: hdr, Structured: st}, nil
+				return ToolReply{
+					Text:       fmt.Sprintf("state=not_found op=inbox message_id=%s", reqMsgID),
+					Structured: map[string]any{"found": false, "message_id": reqMsgID, "messages": []engine.CollabMessage{}},
+				}, nil
 			}
-			claimed := []engine.CollabMessage{msg}
-			if !recovered {
-				finalizeClaimedDelivery(ctx, s, self.ID, claimed)
-			}
-			hud := s.ComputeWorkerHUD(p, self, []string{msg.ID}, "")
-			hdrText := fmt.Sprintf("state=ok op=inbox messages=1 message_id=%s", msg.ID)
-			if recovered {
-				hdrText += " recovered=true"
-			}
-			hdr := attachWorkerIdentityHeader(hdrText, self)
+			return ToolReply{
+				Text:       fmt.Sprintf("state=ok op=inbox messages=1 message_id=%s\n%s", msg.ID, engine.FormatCollabMailBlock(msg, msg.ToWorker)),
+				Structured: map[string]any{"found": true, "message_id": msg.ID, "messages": []engine.CollabMessage{msg}},
+			}, nil
+		}
+		board, err := s.CollabBoard(p, true, 20)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		return ToolReply{
+			Text:       fmt.Sprintf("state=ok messages=%d", len(board.Messages)),
+			Structured: map[string]any{"messages": board.Messages},
+		}, nil
+	}
+	self := c.touch()
+	if e := c.ackReceipt(self); e != nil {
+		return ToolReply{}, e
+	}
+	if reqMsgID != "" {
+		msg, found, recovered, banner, err := s.ClaimOrInspectCollabMessageByID(p, self, reqMsgID)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		if !found {
+			hud := s.ComputeWorkerHUD(p, self, nil, "")
+			hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=not_found op=inbox message_id=%s", reqMsgID), self)
 			if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
 				hdr = appendHeaderControlTail(hdr, hudStr)
 			}
-			if banner != "" {
-				hdr += "\n" + banner
-				if !recovered || (msg.State == "delivered" && (msg.AckRequired || msg.FromKind == "owner")) {
-					if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
-						hdr += "\n" + mailCtrl
-					}
-				}
-			}
-			st := map[string]any{"worker": self.ID, "found": true, "recovered": recovered, "message_id": msg.ID, "messages": claimed}
+			st := map[string]any{"worker": self.ID, "found": false, "message_id": reqMsgID, "messages": []engine.CollabMessage{}}
 			if self.IdentityKind != "native" && self.SelfHandle() != "" {
 				st["handle"] = self.SelfHandle()
 			}
 			return ToolReply{Text: hdr, Structured: st}, nil
 		}
-		claimed, banner := s.ClaimInboxEnvelope(p, self)
+		claimed := []engine.CollabMessage{msg}
+		if !recovered {
+			finalizeClaimedDelivery(ctx, s, self.ID, claimed)
+		}
+		hud := s.ComputeWorkerHUD(p, self, []string{msg.ID}, "")
+		hdrText := fmt.Sprintf("state=ok op=inbox messages=1 message_id=%s", msg.ID)
+		if recovered {
+			hdrText += " recovered=true"
+		}
+		hdr := attachWorkerIdentityHeader(hdrText, self)
+		if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
+			hdr = appendHeaderControlTail(hdr, hudStr)
+		}
+		if banner != "" {
+			hdr += "\n" + banner
+			if !recovered || (msg.State == "delivered" && (msg.AckRequired || msg.FromKind == "owner")) {
+				if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
+					hdr += "\n" + mailCtrl
+				}
+			}
+		}
+		st := map[string]any{"worker": self.ID, "found": true, "recovered": recovered, "message_id": msg.ID, "messages": claimed}
+		if self.IdentityKind != "native" && self.SelfHandle() != "" {
+			st["handle"] = self.SelfHandle()
+		}
+		return ToolReply{Text: hdr, Structured: st}, nil
+	}
+	claimed, banner := s.ClaimInboxEnvelope(p, self)
+	finalizeClaimedDelivery(ctx, s, self.ID, claimed)
+	if claimed == nil {
+		claimed = []engine.CollabMessage{}
+	}
+	claimedIDs := make([]string, 0, len(claimed))
+	for _, m := range claimed {
+		claimedIDs = append(claimedIDs, m.ID)
+	}
+	hud := s.ComputeWorkerHUD(p, self, claimedIDs, "")
+	hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=ok messages=%d", len(claimed)), self)
+	if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
+		hdr = appendHeaderControlTail(hdr, hudStr)
+	}
+	if banner != "" {
+		hdr += "\n" + banner
+		if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
+			hdr += "\n" + mailCtrl
+		}
+	}
+	st := map[string]any{
+		"worker":   self.ID,
+		"messages": claimed,
+	}
+	if self.IdentityKind != "native" && self.SelfHandle() != "" {
+		st["handle"] = self.SelfHandle()
+	}
+	return ToolReply{Text: hdr, Structured: st}, nil
+
+}
+
+func runCollabWait(c *collabCall, a collabWaitArgs) (ToolReply, error) {
+	ctx := c.ctx
+	s := c.s
+	p := c.p
+	v := c.v
+	dispatchStart := c.dispatchStart
+	if p.Admin && !p.Delegated {
+		return ToolReply{}, engine.WithEffect(errors.New("管理员无需调用 collab.wait"), engine.EffectNone)
+	}
+	self := c.touch()
+	if e := c.ackReceipt(self); e != nil {
+		return ToolReply{}, e
+	}
+	mkWaitReply := func(stateName string, claimed []engine.CollabMessage, banner, tail string) ToolReply {
 		finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 		if claimed == nil {
 			claimed = []engine.CollabMessage{}
@@ -1014,7 +1082,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			claimedIDs = append(claimedIDs, m.ID)
 		}
 		hud := s.ComputeWorkerHUD(p, self, claimedIDs, "")
-		hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=ok messages=%d", len(claimed)), self)
+		hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=%s count=%d", stateName, len(claimed)), self)
 		if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
 			hdr = appendHeaderControlTail(hdr, hudStr)
 		}
@@ -1023,123 +1091,72 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
 				hdr += "\n" + mailCtrl
 			}
+		} else if tail != "" {
+			hdr += "\n" + tail
 		}
 		st := map[string]any{
+			"state":    stateName,
 			"worker":   self.ID,
 			"messages": claimed,
 		}
 		if self.IdentityKind != "native" && self.SelfHandle() != "" {
 			st["handle"] = self.SelfHandle()
 		}
-		return ToolReply{Text: hdr, Structured: st}, nil
+		return ToolReply{Text: hdr, Structured: st}
+	}
 
-	case "wait":
-		if p.Admin && !p.Delegated {
-			return ToolReply{}, engine.WithEffect(errors.New("管理员无需调用 collab.wait"), engine.EffectNone)
-		}
-		self := s.TouchWorker(p, engine.CollabTouchInput{
-			SessionKey:     sessKey,
-			CallMeta:       callMeta,
-			ConvHandle:     convHandle,
-			ExplicitWorker: explicitWorker,
-			Node:           node,
-			Cwd:            argCwd,
-			ExplicitCwd:    explicitCwd,
-			FallbackCwd:    fallbackCwd,
-			Task:           argTask,
-			Tool:           "collab/wait",
-		})
-		if e := ackReceipt(self); e != nil {
-			return ToolReply{}, e
-		}
-		mkWaitReply := func(stateName string, claimed []engine.CollabMessage, banner, tail string) ToolReply {
-			finalizeClaimedDelivery(ctx, s, self.ID, claimed)
-			if claimed == nil {
-				claimed = []engine.CollabMessage{}
-			}
-			claimedIDs := make([]string, 0, len(claimed))
-			for _, m := range claimed {
-				claimedIDs = append(claimedIDs, m.ID)
-			}
-			hud := s.ComputeWorkerHUD(p, self, claimedIDs, "")
-			hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=%s count=%d", stateName, len(claimed)), self)
-			if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
-				hdr = appendHeaderControlTail(hdr, hudStr)
-			}
-			if banner != "" {
-				hdr += "\n" + banner
-				if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
-					hdr += "\n" + mailCtrl
-				}
-			} else if tail != "" {
-				hdr += "\n" + tail
-			}
-			st := map[string]any{
-				"state":    stateName,
-				"worker":   self.ID,
-				"messages": claimed,
-			}
-			if self.IdentityKind != "native" && self.SelfHandle() != "" {
-				st["handle"] = self.SelfHandle()
-			}
-			return ToolReply{Text: hdr, Structured: st}
-		}
+	mailCh, unreg, stopped := s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
+	defer func() { unreg() }()
+	claimed, banner := s.ClaimWaitEnvelope(p, self)
+	if len(claimed) > 0 {
+		return mkWaitReply("received", claimed, banner, ""), nil
+	}
 
-		mailCh, unreg, stopped := s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
-		defer func() { unreg() }()
-		claimed, banner := s.ClaimWaitEnvelope(p, self)
-		if len(claimed) > 0 {
-			return mkWaitReply("received", claimed, banner, ""), nil
-		}
+	defaultWait := min(12000, MaxMCPYieldMs)
+	if ts := a.TimeoutS; ts > 0 {
+		defaultWait = min(ts*1000, MaxMCPYieldMs)
+	}
+	waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, defaultWait, dispatchStart)
+	if waitMs <= 0 {
+		unreg()
+		return mkWaitReply("idle", nil, "", "暂无新口信（当前未处于挂起监听）。"), nil
+	}
 
-		defaultWait := min(12000, MaxMCPYieldMs)
-		if ts := toInt(args["timeout_s"]); ts > 0 {
-			defaultWait = min(ts*1000, MaxMCPYieldMs)
-		}
-		waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, defaultWait, dispatchStart)
-		if waitMs <= 0 {
-			unreg()
-			return mkWaitReply("idle", nil, "", "暂无新口信（当前未处于挂起监听）。"), nil
-		}
-
-		timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
-		defer timer.Stop()
-		for {
+	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-stopped:
+			return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
+		case <-mailCh:
 			select {
 			case <-stopped:
 				return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
-			case <-mailCh:
-				select {
-				case <-stopped:
-					return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
-				default:
-				}
-				claimed, banner = s.ClaimWaitEnvelope(p, self)
-				if len(claimed) > 0 {
-					return mkWaitReply("received", claimed, banner, ""), nil
-				}
-				select {
-				case <-stopped:
-					return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
-				default:
-				}
-				unreg()
-				mailCh, unreg, stopped = s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
-				claimed, banner = s.ClaimWaitEnvelope(p, self)
-				if len(claimed) > 0 {
-					return mkWaitReply("received", claimed, banner, ""), nil
-				}
-			case <-timer.C:
-				unreg()
-				return mkWaitReply("timeout", nil, "", "本次监听结束；仍在工作或等待回复时，请再次调用 wait。"), nil
-			case <-ctx.Done():
-				return ToolReply{}, engine.WithEffect(ctx.Err(), engine.EffectNone)
+			default:
 			}
+			claimed, banner = s.ClaimWaitEnvelope(p, self)
+			if len(claimed) > 0 {
+				return mkWaitReply("received", claimed, banner, ""), nil
+			}
+			select {
+			case <-stopped:
+				return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
+			default:
+			}
+			unreg()
+			mailCh, unreg, stopped = s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
+			claimed, banner = s.ClaimWaitEnvelope(p, self)
+			if len(claimed) > 0 {
+				return mkWaitReply("received", claimed, banner, ""), nil
+			}
+		case <-timer.C:
+			unreg()
+			return mkWaitReply("timeout", nil, "", "本次监听结束；仍在工作或等待回复时，请再次调用 wait。"), nil
+		case <-ctx.Done():
+			return ToolReply{}, engine.WithEffect(ctx.Err(), engine.EffectNone)
 		}
-
-	default:
-		return ToolReply{}, engine.WithEffect(fmt.Errorf("未知 collab 操作 %q，支持 checkin、done、board、send、reply、withdraw、ack、inbox、wait、wake", op), engine.EffectNone)
 	}
+
 }
 
 func firstNonEmpty(a, b string) string {
@@ -1488,8 +1505,8 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 	}
 }
 
-func collabExplicitTargets(args map[string]any, op, inlineReply string) ([]string, error) {
-	raw, present := args["to_workers"]
+func collabExplicitTargets(args map[string]any, ids []string, op, inlineReply string) ([]string, error) {
+	_, present := args["to_workers"]
 	if !present {
 		return nil, nil
 	}
@@ -1503,12 +1520,7 @@ func collabExplicitTargets(args map[string]any, op, inlineReply string) ([]strin
 	if _, ok := args["reply_to"]; ok {
 		return invalid("reply_to 与 to_workers 互斥")
 	}
-	b, e := json.Marshal(raw)
-	if e != nil {
-		return invalid("to_workers 必须是具体工牌 ID 数组")
-	}
-	var ids []string
-	if json.Unmarshal(b, &ids) != nil || len(ids) == 0 {
+	if len(ids) == 0 {
 		return invalid("to_workers 必须是非空具体工牌 ID 数组")
 	}
 	if len(ids) > 64 {

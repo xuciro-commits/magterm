@@ -16,93 +16,106 @@ import (
 )
 
 func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
-	var v struct {
-		Capability string                     `json:"capability"`
-		Operation  string                     `json:"operation"`
-		Action     string                     `json:"action"`
-		ID         string                     `json:"id"`
-		Handle     string                     `json:"handle"`
-		Arguments  map[string]json.RawMessage `json:"arguments"`
+	var head struct {
+		Capability string `json:"capability"`
+		Operation  string `json:"operation"`
+		Action     string `json:"action"`
+		ID         string `json:"id"`
 	}
-	if json.Unmarshal(raw, &v) != nil {
+	if json.Unmarshal(raw, &head) != nil {
 		return false, ToolReply{}, nil
 	}
-	isNodes := tool == "nodes" && v.Action == "inspect" && v.ID == "self"
-	isContinuity := tool == "exec" && v.Capability == "collab" && v.Operation == "continuity"
-	isExec := tool == "exec" && v.Capability == "collab" && (v.Operation == "self" || isContinuity)
-	if !isNodes && !isExec {
-		return false, ToolReply{}, nil
-	}
-	var keys map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &keys)
-	allowed := map[string]bool{"handle": true}
+	name := head.Operation
+	isNodes := tool == "nodes" && head.Action == "inspect" && head.ID == "self"
 	if isNodes {
-		allowed["action"] = true
-		allowed["id"] = true
-	} else {
-		allowed["capability"] = true
-		allowed["operation"] = true
-		allowed["arguments"] = true
+		name = "self"
+	} else if tool != "exec" || head.Capability != "collab" {
+		return false, ToolReply{}, nil
 	}
-	for k := range keys {
-		if !allowed[k] {
+	op, ok := collabOperationByName(name)
+	if !ok || !op.readOnly {
+		return false, ToolReply{}, nil
+	}
+	// Read-only ingress is deliberately strict: no ACK, task, or other
+	// piggyback effects. Handler and argument schema share the registry.
+	var v ExecArgs
+	if isNodes {
+		var req struct {
+			Action string `json:"action"`
+			ID     string `json:"id"`
+			Handle string `json:"handle,omitempty"`
+		}
+		if e := decodeBytes(raw, &req); e != nil {
 			return true, ToolReply{}, engine.WithEffect(errors.New("self is read-only; use only identity and lookup fields"), engine.EffectNone)
 		}
+		v.Handle = req.Handle
+	} else {
+		var req struct {
+			Capability string         `json:"capability"`
+			Operation  string         `json:"operation"`
+			Handle     string         `json:"handle,omitempty"`
+			Arguments  map[string]any `json:"arguments,omitempty"`
+		}
+		if e := decodeBytes(raw, &req); e != nil {
+			return true, ToolReply{}, engine.WithEffect(errors.New("self is read-only; use only identity and lookup fields"), engine.EffectNone)
+		}
+		v.Handle = req.Handle
+		v.Arguments = req.Arguments
 	}
-	var worker, predecessor string
-	for k, b := range v.Arguments {
-		var value string
-		if json.Unmarshal(b, &value) != nil {
-			return true, ToolReply{}, engine.WithEffect(errors.New("invalid self identity argument"), engine.EffectNone)
+	rep, err := op.run(&collabCall{ctx: ctx, s: s, p: p, v: v, op: name})
+	return true, rep, err
+}
+func collabReadOnlyIdentity(c *collabCall, a CollabSelfArgs) (engine.CollabReadOnlyIdentityInput, error) {
+	handle := c.v.Handle
+	// Preserve the strict identity conflict check including an explicitly
+	// empty arguments.handle.
+	if _, ok := c.v.Arguments["handle"]; ok {
+		if handle != "" && handle != a.Handle {
+			return engine.CollabReadOnlyIdentityInput{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 		}
-		switch k {
-		case "handle":
-			if v.Handle != "" && v.Handle != value {
-				return true, ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
-			}
-			v.Handle = value
-		case "worker":
-			worker = value
-		case "predecessor":
-			if !isContinuity {
-				return true, ToolReply{}, engine.WithEffect(errors.New("unknown self argument"), engine.EffectNone)
-			}
-			predecessor = value
-		default:
-			return true, ToolReply{}, engine.WithEffect(errors.New("unknown self argument"), engine.EffectNone)
-		}
+		handle = a.Handle
 	}
-	identity := engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: v.Handle, ExplicitWorker: worker}
-	if isContinuity {
-		if p.Admin || p.Delegated {
-			return true, ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
-		}
-		view, err := s.InspectCollabContinuityContext(ctx, p, engine.CollabContinuityQuery{Identity: identity, Predecessor: predecessor})
-		if err != nil {
-			return true, ToolReply{}, err
-		}
-		b, err := json.Marshal(view)
-		if err != nil {
-			return true, ToolReply{}, err
-		}
-		return true, ToolReply{Text: "state=ok op=continuity\n" + string(b) + "\nOwner-bound read-only work evidence, not identity or permission transfer. Verify external effects before repeating; do not ACK or act as the predecessor.", Effect: engine.EffectNone, Structured: map[string]any{"continuity": view}}, nil
+	return engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(c.ctx), CallMeta: engine.CollabCallMetaFromContext(c.ctx), ConvHandle: handle, ExplicitWorker: a.Worker}, nil
+}
+func runCollabContinuity(c *collabCall, a collabContinuityArgs) (ToolReply, error) {
+	if c.p.Admin || c.p.Delegated {
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
-	snap, err := s.InspectSelfContext(p, identity)
+	identity, err := collabReadOnlyIdentity(c, a.CollabSelfArgs)
 	if err != nil {
-		return true, ToolReply{}, err
+		return ToolReply{}, err
+	}
+	view, err := c.s.InspectCollabContinuityContext(c.ctx, c.p, engine.CollabContinuityQuery{Identity: identity, Predecessor: a.Predecessor})
+	if err != nil {
+		return ToolReply{}, err
+	}
+	b, err := json.Marshal(view)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	return ToolReply{Text: "state=ok op=continuity\n" + string(b) + "\nOwner-bound read-only work evidence, not identity or permission transfer. Verify external effects before repeating; do not ACK or act as the predecessor.", Effect: engine.EffectNone, Structured: map[string]any{"continuity": view}}, nil
+}
+func runCollabSelf(c *collabCall, a CollabSelfArgs) (ToolReply, error) {
+	identity, err := collabReadOnlyIdentity(c, a)
+	if err != nil {
+		return ToolReply{}, err
+	}
+	snap, err := c.s.InspectSelfContext(c.p, identity)
+	if err != nil {
+		return ToolReply{}, err
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {
-		return true, ToolReply{}, err
+		return ToolReply{}, err
 	}
 	hint := "Gateway-visible state only; not recovered chat instructions. Recent terminal receipts are observed execution outcomes, not proof of external business effects. Verify external state before repeating work. For active process jobs cursor=0 is safe reread; RPC jobs use io(id=...)."
 	if snap.ContinuityLinked {
-		hint += " Owner assigned a predecessor: exec(capability=\"collab\",operation=\"continuity\") to inspect bounded work evidence."
+		hint += ` Owner assigned a predecessor: exec(capability="collab",operation="continuity") to inspect bounded work evidence.`
 	}
 	if snap.IdentityState == "unresolved" {
 		hint = "Conversation unresolved: use the valid handle from this conversation or establish identity with collab/checkin; no other worker's state was read."
 	}
-	return true, ToolReply{Text: "state=ok op=self\n" + string(b) + "\n" + hint, Effect: engine.EffectNone}, nil
+	return ToolReply{Text: "state=ok op=self\n" + string(b) + "\n" + hint, Effect: engine.EffectNone}, nil
 }
 
 func axQueryFilter(r *http.Request) (engine.AXQueryFilter, error) {

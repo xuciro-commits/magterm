@@ -773,32 +773,18 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 		return ToolReply{Text: text, Structured: out}, nil
 	}
 	if x.ID == "collab" {
-		schema := map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"handle":       map[string]any{"type": "string", "description": "Conversation handle (ch_...) echoed on prior call in this chat"},
-				"role":         map[string]any{"type": "string", "description": "Short role label for checkin (e.g. 前端开发 / 后端审计)"},
-				"summary":      map[string]any{"type": "string", "description": "Brief status summary for checkin"},
-				"claims":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Advisory file paths currently being edited"},
-				"to":           map[string]any{"type": "string", "description": "Target worker (e.g. chatgpt#1), unambiguous client (chatgpt), owner, *, or cwd:/path; omit when reply_to is set"},
-				"reply_to":     map[string]any{"type": "string", "description": "Message ID (cm_...) being replied to; auto-resolves recipient & links thread_id"},
-				"kind":         map[string]any{"type": "string", "description": "Message kind: task, question, review, contract, reply, note"},
-				"body":         map[string]any{"type": "string", "description": "Message content (From is strictly gateway-derived; never pass from)"},
-				"thread_id":    map[string]any{"type": "string", "description": "Optional thread identifier"},
-				"timeout_s":    map[string]any{"type": "integer", "description": "Optional standby wait seconds for wait operation"},
-				"worker":       map[string]any{"type": "string", "description": "Exact recipient worker for wake"},
-				"message_id":   map[string]any{"type": "string", "description": "Exact message ID for inbox recovery, withdraw or wake"},
-				"host_kind":    map[string]any{"type": "string", "enum": []string{"chatgpt-web", "gemini-macos", "codex-cli", "claude-cli", "gemini-cli"}, "description": "Optional proposed host locator for checkin"},
-				"host_locator": map[string]any{"type": "string", "description": "Proposed exact conversation URL, AX identifier, or CLI session UUID; requires owner confirmation"},
-				"message_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "IDs explicitly received; for ack operation"},
-				"listen":       map[string]any{"type": "boolean", "description": "checkin: true to renew work listening intent; false when finished"},
-			},
+		if err := describeCollabOperation(v.Operation, out); err != nil {
+			return ToolReply{}, err
 		}
-		out["operations"] = []string{"checkin", "done", "board", "send", "reply", "ack", "inbox", "withdraw", "wait", "wake", "self", "continuity"}
-		out["input_schema"] = schema
-		out["broker_schema"] = schema
+		if v.Operation != "" {
+			op, _ := collabOperationByName(v.Operation)
+			text += "\n" + op.help.example
+		} else {
+			text += "\n" + collabOperationGuide()
+		}
 		return ToolReply{Text: text, Structured: out}, nil
 	}
+
 	if x.ID != "cua-driver" {
 		return ToolReply{Text: text, Structured: out}, nil
 	}
