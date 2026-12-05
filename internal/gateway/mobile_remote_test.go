@@ -348,3 +348,57 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestMobileStatusLiteSkipsBootTicketAndNodes(t *testing.T) {
+	st, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := SetMobileRemoteEnabled(st.Dir, true); err != nil {
+		t.Fatal(err)
+	}
+	mobileMu.Lock()
+	win := ensureMobilePairWindowLocked(st.Dir, true)
+	code := win.PinCode
+	mobileMu.Unlock()
+	tok, _, _, err := redeemMobilePairCode(st.Dir, code, "TestAgent", "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mountMobileCompanionRoutes(mux, st, "http://127.0.0.1:18780")
+
+	call := func(path string) map[string]any {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s status %d: %s", path, w.Code, w.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	liteResp := call("/m/api/status?lite=1&nodes=0")
+	if _, hasNodes := liteResp["nodes"]; hasNodes {
+		t.Fatalf("lite=1&nodes=0 should omit nodes: %v", liteResp["nodes"])
+	}
+	devLite, _ := liteResp["device"].(map[string]any)
+	if _, hasBoot := devLite["boot_ticket"]; hasBoot {
+		t.Fatalf("lite=1 should not mint boot_ticket: %v", devLite)
+	}
+
+	fullResp := call("/m/api/status")
+	if _, hasNodes := fullResp["nodes"]; !hasNodes {
+		t.Fatalf("full status missing nodes")
+	}
+	devFull, _ := fullResp["device"].(map[string]any)
+	if bt, _ := devFull["boot_ticket"].(string); bt == "" {
+		t.Fatalf("full status missing boot_ticket: %v", devFull)
+	}
+}

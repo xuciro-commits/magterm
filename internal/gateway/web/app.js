@@ -407,7 +407,8 @@ function applyConsoleSections(sections){
 }
 
 function refreshMeta(force=false){
-  if(!force&&Date.now()-lastMetaFetch<=8000)return topologyCtl.pending();
+  const metaGap=(consoleStreamReady&&activeNode==="local")?60000:8000;
+  if(!force&&Date.now()-lastMetaFetch<=metaGap)return topologyCtl.pending();
   lastMetaFetch=Date.now();
   if(me?.admin){connectionsCtl.refreshClients(false).catch(showError);refreshBrowserConsole();upgradeCtl.refreshUpdateStatus();}
   return topologyCtl.refreshTopology().catch(()=>{});

@@ -79,9 +79,13 @@ export function createJobCalls({api, root, getMe}) {
     }
     lastFetch = now; flight = true;
     try {
-      const data = await api("/plugins/routing/activity");
+      const q = new URLSearchParams();
+      if (j.node) q.set("node", j.node);
+      if (j.actor) q.set("actor", j.actor);
+      const qs = q.toString();
+      const data = await api("/plugins/routing/job-calls/" + encodeURIComponent(j.id) + (qs ? "?" + qs : ""));
       if (currentId !== j.id) return;
-      const calls = (data.calls || []).filter(r => r.handle === j.id && r.node === j.node && r.actor === j.actor).sort((a, b) => a.started - b.started || a.id - b.id);
+      const calls = (data.calls || []).sort((a, b) => a.started - b.started || a.id - b.id);
       const sig = JSON.stringify(calls);
       if (sig === signature) return;
       signature = sig;

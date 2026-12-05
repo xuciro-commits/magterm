@@ -22,7 +22,7 @@ const (
 
 const collabSessionInstructions = `会话身份与多智能体协作（极简规则）：
 1. 身份锚定：返回首行出现 handle=ch_... 时，本对话后续 exec/session/io 必传 handle="ch_..."；新对话首条不传。
-2. 顺风入职与交班：首条 exec 顺手带 task="一句话说明你在干什么"（或调 capability="collab", operation="checkin"）；任务收工带 done="交班小结"（或调 capability="collab", operation="done"）。临时本地 MCP 连接不是会话；没有原生身份时，普通命令仍可执行，需明确 checkin 一次并沿用返回 handle 才能收发会话消息。
+2. 顺风入职与交班：有原生会话身份或已绑定 handle 时，首条 exec 可顺手带 task="一句话说明你在干什么"，收工带 done="交班小结"；临时本地 MCP 连接不是会话，无原生身份时普通命令照常执行（不建工牌、忽略 task），需要协作消息或交班时先显式调 capability="collab", operation="checkin" 一次并沿用返回的 handle。
 3. 收发消息：收到 [magterm.mail id=cm_...] 时，可调 exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."})（或顺风带 reply_to+reply_body）；发错未读消息可调 operation="withdraw" 撤回。`
 
 const localIdentityHint = `[magterm.control] identity=unbound; optional enrollment: exec(capability="collab",operation="checkin"); reuse returned handle`

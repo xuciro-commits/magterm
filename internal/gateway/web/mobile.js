@@ -366,9 +366,12 @@ function clientPlatformHint() {
 }
 
 let gateState = {};
-async function refreshStatus() {
+let lastFullStatusAt = 0;
+async function refreshStatus(forceFull = false) {
   try {
-    const st = await mapi("/status");
+    const needFull = forceFull || (Date.now() - lastFullStatusAt >= 30000);
+    const st = await mapi(needFull ? "/status" : "/status?lite=1&nodes=0");
+    if (needFull) lastFullStatusAt = Date.now();
     $("pair-view").hidden = true;
     $("app-view").hidden = false;
     $("conn-dot").className = "dot on";
@@ -387,7 +390,7 @@ async function refreshStatus() {
     ownerInboxPanel.setCounts(st.owner_inbox_counts);
     ownerInboxPanel.refreshIfOpen();
     renderGate(gateState, st.active_tasks);
-    renderNodes(st.nodes || []);
+    if (Array.isArray(st.nodes)) renderNodes(st.nodes);
   } catch (e) {
     if (e.status === 401) {
       saveToken("");
@@ -634,11 +637,11 @@ async function boot() {
       saveToken(r.token);
     } catch {}
   }
-  await refreshStatus();
+  await refreshStatus(true);
   setInterval(() => {
     if (!document.hidden && !$("app-view").hidden) {
       refreshCollabBadges($("collab-workers"));
-      refreshStatus();
+      refreshStatus(false);
     }
   }, 4000);
 }

@@ -113,6 +113,33 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"calls": calls, "jobs": jobs})
 }
+func jobCalls(store *engine.Store, w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	node := strings.TrimSpace(r.URL.Query().Get("node"))
+	actor := strings.TrimSpace(r.URL.Query().Get("actor"))
+	rows := store.Routes.Snapshot()
+	calls := make([]activityRow, 0, 4)
+	for _, row := range rows {
+		if row.Handle != id {
+			continue
+		}
+		if node != "" && row.Node != node {
+			continue
+		}
+		if actor != "" && row.Actor != actor {
+			continue
+		}
+		d := row.Detail()
+		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action")})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"calls": calls})
+}
 func callDetail(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	id, e := strconv.ParseUint(r.PathValue("id"), 10, 64)
 	if e != nil {
