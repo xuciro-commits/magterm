@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -190,6 +191,24 @@ func shouldAutoHealRetry(base string, err error) bool {
 	return isLocalUnavailable(base, err)
 }
 
+// Only the installed default listener may be recovered through the fixed
+// OS service name. A custom test listener/home is not a service identity.
+func installedBridgeTarget(base, home string) bool {
+	u, err := url.Parse(base)
+	if err != nil || !isLoopbackBase(base) || u.Scheme != "http" || u.Port() != "18780" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	got, err := filepath.Abs(home)
+	if err != nil {
+		return false
+	}
+	want, err := filepath.Abs(engine.DefaultDir())
+	if err != nil {
+		return false
+	}
+	return got == want
+}
+
 func namedMCP(args []string) error {
 	f := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	name := f.String("client", "", "本地客户端名称")
@@ -210,6 +229,12 @@ func namedMCP(args []string) error {
 		return e
 	}
 	remote := gateway.NewRemote(u, token)
+	heal := func(ctx context.Context, base string) error {
+		if !installedBridgeTarget(base, *home) {
+			return errors.New("自定义实例没有已验证的系统服务归属")
+		}
+		return ensureLocalDaemon(ctx, base)
+	}
 	loopback := isLoopbackBase(u)
 	if loopback && remote.HTTP != nil {
 		remote.HTTP.Timeout = localBridgeCallTimeout
@@ -219,7 +244,7 @@ func namedMCP(args []string) error {
 	cancel()
 	if shouldAutoHealRetry(u, e) {
 		hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
-		healErr := ensureLocalDaemon(hctx, u)
+		healErr := heal(hctx, u)
 		hcancel()
 		if healErr == nil {
 			rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -288,7 +313,7 @@ func namedMCP(args []string) error {
 		}
 	}()
 	srv := gateway.NewMCPWithWall(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
-		v, e := dispatchLocalBridge(ctx, remote, name, raw, ensureLocalDaemon, os.Stderr)
+		v, e := dispatchLocalBridge(ctx, remote, name, raw, heal, os.Stderr)
 		if e == nil {
 			activate()
 		}
@@ -333,6 +358,9 @@ func dispatchLocalBridge(ctx context.Context, remote gateway.Remote, name string
 		healErr := heal(hctx, u)
 		hcancel()
 		healDur = time.Since(tHeal)
+		if healErr != nil {
+			e = engine.WithEffect(fmt.Errorf("网关连接失败；自动恢复未完成 (%s): %w", sanitizeBridgeErr(healErr), e), engine.EffectNone)
+		}
 		if healErr == nil && callCtx.Err() == nil {
 			tRetry := time.Now()
 			var retryCtx context.Context

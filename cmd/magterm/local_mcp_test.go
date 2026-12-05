@@ -220,3 +220,19 @@ func TestAsyncMCPObserverStockCatalogAndCancellation(t *testing.T) {
 		t.Fatal(o.failed.Load())
 	}
 }
+
+func TestInstalledBridgeTargetRejectsCustomInstance(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("MAGTERM_HOME", home)
+	if !installedBridgeTarget(defaultURL, home) {
+		t.Fatal("installed target rejected")
+	}
+	for _, base := range []string{"http://127.0.0.1:12345", "http://localhost:18780/other", "http://localhost:18780?fixture=1", "http://remote:18780"} {
+		if installedBridgeTarget(base, home) {
+			t.Fatal("custom listener accepted", base)
+		}
+	}
+	if installedBridgeTarget(defaultURL, t.TempDir()) {
+		t.Fatal("custom store accepted")
+	}
+}
