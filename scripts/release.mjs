@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync,statSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
+import {localIssueAPI,readyIssues,isAncestor,waitForReleaseWorkflow,reconcilePublishedIssues} from "./issue-release.mjs";
 
 export const stableTag = v => typeof v==="string" && v===v.trim() && /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v);
 export function compare(a,b){
@@ -96,7 +97,7 @@ function manifest(tag,dir,base){
  const result={schema:1,tag,version:tag.slice(1),commit:sha,previous_tag:base,notes_sha256:digest(raw),artifacts:entries,ci_run:process.env.MAGTERM_CI_RUN||null,release_run:process.env.GITHUB_RUN_ID||null,macos_signing:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"?"developer-id":process.env.MAGTERM_COMMUNITY_SHA1?"community":"ad-hoc",macos_signing_certificate:process.env.MAGTERM_COMMUNITY_SHA1||null,macos_notarized:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"};
  writeFileSync(join(dir,"release-manifest.json"),JSON.stringify(result,null,2)+"\n");
 }
-function main(){
+async function main(){
  const [mode,version,dir,base=""]=process.argv.slice(2),tag=valid("v"+(version||"").replace(/^v/,""));
  if(mode==="plan"){
   const sha=git("rev-parse","HEAD"),from=previous(tag,published());verifyBase(from,sha);
@@ -124,6 +125,15 @@ function main(){
   git("tag","-a",tag,sha,"-m","Magterm "+tag);
   execFileSync("git",["push","origin","refs/tags/"+tag],{stdio:"inherit"});
   console.log("已提交不可变 tag，Release 工作流复用相同提交的 CI 结果并构建制品："+tag);
+  const api=await localIssueAPI({optional:true});
+  if(!api){console.log("本机 Issues API 尚不可用；正式发布并升级后可运行 make issue-close-release VERSION="+tag);return;}
+  const candidates=await readyIssues(api,fix=>isAncestor(fix,sha));
+  if(candidates.length){
+   console.log("检测到 "+candidates.length+" 项待发版 Issue，发布成功后核对并关单；失败保持开放。");
+   await waitForReleaseWorkflow(tag,sha);
+   const closed=await reconcilePublishedIssues(tag,api);
+   console.log("正式发布关单："+(closed.map(n=>"#"+n).join(", ")||"无"));
+  }
  }else throw Error("unknown mode")
 }
-if(import.meta.url===pathToFileURL(process.argv[1]||"").href){try{main()}catch(e){console.error(e.message);process.exitCode=1}}
+if(import.meta.url===pathToFileURL(process.argv[1]||"").href){main().catch(e=>{console.error(e.message);process.exitCode=1;});}

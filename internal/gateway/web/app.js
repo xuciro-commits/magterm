@@ -9,7 +9,7 @@ import {createCapabilities} from "./modules/capabilities.js";
 import {createTopology} from "./modules/topology.js";
 import {createTaskView} from "./modules/task-view.js";
 import {createDesktopDriver} from "./modules/desktop-driver.js";
-import {createMemoPanel} from "./modules/memo-panel.js";
+import {createIssuePanel} from "./modules/issue-panel.js";
 import {refreshCollabBadges} from "./modules/collab-state.js";
 
 
@@ -150,7 +150,7 @@ function triggerEnterMotion(el) {
 }
 
 function panel(name, view = "") {
-  if (["clients", "gateway", "desktop", "capabilities", "routing", "collab"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
+  if (["clients", "gateway", "desktop", "capabilities", "routing", "collab", "issues"].includes(name) && !me?.admin) { name = "jobs"; view = ""; }
   if (name === "routing") name = "jobs";
   const prevPanel = currentPanel, prevView = currentView;
   if(prevPanel==="jobs"&&name!=="jobs")taskView.stopJobSSE();
@@ -181,6 +181,7 @@ function panel(name, view = "") {
     if (me?.admin) connectionsCtl.renderClients(connectionsCtl.clients());
   }
   if ((name === "jobs" || name === "routing" || name === "collab") && me?.admin) collab.refresh().catch(() => {});
+  if(name==="issues"&&prevPanel!=="issues")issuePanel.refresh().catch(showError);
   if (name === "desktop") desktopCtl.refreshDesktop().catch(() => {});
   if (name === "capabilities") {
     capabilitiesCtl.refreshCapabilities().catch(showError);
@@ -238,7 +239,7 @@ $("active-node-select").onchange = e => switchActiveNode(e.target.value);
 $("switch-back-local").onclick = () => switchActiveNode("local");
 
 function logout() {
-  memoPanel.reset();
+  issuePanel.reset();
   api.reset();paints.clear();topologyCtl.reset();
   upgradeCtl.reset();
   window.magterm?.reset();
@@ -482,7 +483,7 @@ const storageView=createStorage({api,toast,showError,refresh:(...a)=>refresh(...
 
 const collab=createCollabBoard({api,toast,showError,friendlyNodeName,getMe:()=>me,getToken:()=>token,getCurrentPanel:()=>currentPanel,getClientsCache:()=>connectionsCtl.clients()});
 const jobCalls=createJobCalls({api,root:$("job-calls"),getMe:()=>me});
-const memoPanel=createMemoPanel({root:$("memo-panel"),request:(...args)=>api(...args),notify:toast});
+const issuePanel=createIssuePanel({root:$("issue-panel"),request:(...args)=>api(...args),notify:toast});
 
 const previousSession=savedToken();
 if(previousSession)loginWith(previousSession,true);

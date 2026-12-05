@@ -23,11 +23,15 @@ var catalogHelp []operationSpec
 
 func init() {
 	ownerOperations = buildOwnerOperations()
+	issueOperations = buildIssueOperations()
 	catalogOperations = buildCatalogOperations()
 	nodeOperations = buildNodeOperations()
 	sessionOperations = buildSessionOperations()
 	buildPrimitiveOperations()
 	catalogHelp = append(catalogHelp, memoHelpEntries()...)
+	for _, op := range issueOperations {
+		catalogHelp = append(catalogHelp, op.help)
+	}
 	catalogHelp = append(catalogHelp, collabHelpEntries()...)
 	catalogHelp = append(catalogHelp, ownerHelpEntries()...)
 	catalogHelp = append(catalogHelp, catalogHelpEntries()...)
@@ -133,6 +137,9 @@ var registeredContractList = sync.OnceValue(func() []operationContract {
 		ops = append(ops, operationContract{Key: op.help.key, ReadOnly: op.readOnly, Schema: op.schema, Route: "memo_ingress"})
 	}
 
+	for _, op := range issueOperations {
+		ops = append(ops, operationContract{Key: op.help.key, ReadOnly: op.readOnly, Schema: op.schema, Route: "issue_ingress"})
+	}
 	ops = append(ops, sessionContracts()...)
 	ops = append(ops, feedbackContract())
 	ops = append(ops, primitiveContracts()...)

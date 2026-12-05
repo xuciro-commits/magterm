@@ -121,6 +121,11 @@ type AXQueryFilter struct {
 	WorkerID      string
 	Limit         int
 	BeforeSeq     int64
+	IssueState    string
+	IssueQuery    string
+	ResolutionRef string
+	Unlinked      bool
+	Brief         bool
 }
 
 type AXSignatureSummary struct {
@@ -716,7 +721,7 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 		need := total - AXObservationHardCap + 1
 		if _, err := tx.ExecContext(ctx, `DELETE FROM ax_observations WHERE seq IN (
 			SELECT seq FROM ax_observations
-			WHERE status IN ('dismissed', 'verified') AND updated_at <= ?
+			WHERE status IN ('dismissed', 'verified') AND COALESCE(json_extract(triage_json,'$.resolution_ref'),'')='' AND updated_at <= ?
 			ORDER BY seq ASC LIMIT ?
 		)`, now-AXDismissedRetention.Milliseconds(), need); err != nil {
 			return AXObservation{}, false, WithEffect(err, EffectNone)
@@ -806,6 +811,23 @@ func (s *Store) SweepAXObservations(now int64) {
 func buildAXWhere(f AXQueryFilter) (string, []any) {
 	var conds []string
 	var args []any
+	if f.Unlinked {
+		conds = append(conds, "COALESCE(json_extract(triage_json,'$.resolution_ref'),'')=''")
+	}
+	if f.ResolutionRef != "" {
+		conds = append(conds, "json_extract(triage_json,'$.resolution_ref')=?")
+		args = append(args, f.ResolutionRef)
+	}
+	switch f.IssueState {
+	case "open":
+		conds = append(conds, "status NOT IN ('dismissed','verified')")
+	case "closed":
+		conds = append(conds, "status IN ('dismissed','verified')")
+	}
+	if f.IssueQuery != "" {
+		conds = append(conds, "instr(lower(body||' '||signature_hint||' '||kind||' '||worker_id||' '||actor||' '||identity_kind),lower(?))>0")
+		args = append(args, strings.TrimSpace(f.IssueQuery))
+	}
 	if st := strings.TrimSpace(f.Status); st != "" {
 		conds = append(conds, "status = ?")
 		args = append(args, st)
@@ -862,6 +884,10 @@ func (s *Store) ListAXObservations(viewer Principal, f AXQueryFilter) (AXObserva
 		if sErr != nil {
 			rows.Close()
 			return AXObservationList{}, sErr
+		}
+		if f.Brief {
+			obs.AgentReport.Body = truncateCollabLine(obs.AgentReport.Body, 180)
+			obs.SanitizedTraces.Calls = nil
 		}
 		items = append(items, obs)
 	}

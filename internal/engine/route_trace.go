@@ -560,7 +560,7 @@ func normalizeAXCapability(capName string) string {
 		return ""
 	}
 	switch c {
-	case "memo", "collab", "catalog", "feedback", "human", "glass", "cua-driver", "agent-browser":
+	case "issue", "memo", "collab", "catalog", "feedback", "human", "glass", "cua-driver", "agent-browser":
 		return c
 	}
 	if strings.HasPrefix(c, "mcp-") && len(c) <= 64 && validName.MatchString(strings.TrimPrefix(c, "mcp-")) {

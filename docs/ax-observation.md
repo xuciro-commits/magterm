@@ -144,6 +144,8 @@ CREATE INDEX IF NOT EXISTS ax_obs_sig ON ax_observations(signature_hint, created
 
 ## 5. AX04：管理端查询、归并导出与评估口径
 
+产品入口已统一为 [Issues](issues.md)，下列 AX HTTP 路径保留供诊断和兼容；不再设置独立的安灯反馈或 Memo 管理页面。
+
 - **权限隔离**：`ListAXObservations`、`GetAXObservation`、`UpdateAXObservationTriage`、`ExportAXObservationsMarkdown` 在引擎层强制校验 `viewer.Admin && !viewer.Delegated`，非管理员一律返回 `ErrDenied`（网关映射为 `403`）。
 - **轻量实用入口**：网关暴露 `/api/v1/ax/observations`（GET 列表+聚合统计）、`/api/v1/ax/observations/{id}`（PATCH 归并状态/备注）、`/api/v1/ax/observations/export`（GET Markdown 卡片导出），可由管理脚本或 `curl`/CLI 直接读取，本阶段不造独立重型前端工单页。
 - **归并到现有需求收件箱**：主人可调用 `POST /api/v1/ax/observations/{id}/memo`，提交人工审阅的 `title`、可选 `body/workspace/node/cwd`。使用已有 memo 存储，观察状态为 accepted、`resolution_ref` 回填 memo ID；正文只写来源观察 ID 与显式审阅内容，不自动复制私有报告或轨迹。重复请求复用同一需求；已存在其他结项引用时拒绝覆盖。创建后仍须验证修复与实际基准，不能把立项视为完成。

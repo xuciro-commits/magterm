@@ -47,3 +47,7 @@ release-plan:
 	@node scripts/release.mjs plan "$$VERSION"
 release:
 	@node scripts/release.mjs release "$$VERSION"
+
+.PHONY: issue-close-release
+issue-close-release:
+	@node scripts/issue-release.mjs "$(VERSION)"

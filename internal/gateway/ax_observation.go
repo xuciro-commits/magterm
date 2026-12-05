@@ -316,7 +316,7 @@ func routeKind(tool string, v routeEnvelope) string {
 		switch v.Capability {
 		case "", "cua-driver", "agent-browser":
 			return "execute"
-		case "memo", "collab", "catalog", "feedback", "human", "glass":
+		case "issue", "memo", "collab", "catalog", "feedback", "human", "glass":
 			return "control"
 		default:
 			return "execute"

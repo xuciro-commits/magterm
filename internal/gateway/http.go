@@ -490,6 +490,7 @@ func (s Server) Handler() http.Handler {
 	s.registerHumanGate(mux)
 	s.registerCollabAdminRoutes(mux)
 	s.registerMemoRoutes(mux)
+	s.registerIssueRoutes(mux)
 	s.registerAXRoutes(mux)
 	s.registerMobileRemoteAdminRoutes(mux)
 	mountMobileCompanionRoutes(mux, s.Store, s.BaseURL)

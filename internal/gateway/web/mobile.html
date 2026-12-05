@@ -14,6 +14,7 @@
   <link id="pwa-manifest" rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./modules/status.css">
   <link rel="stylesheet" href="./modules/memo-panel.css">
+  <link rel="stylesheet" href="./modules/issue-panel.css">
   <style>
     :root {
       --bg: #f4f4f6; --card: #ffffff; --line: #e3e3e8; --fg: #1c1c21; --fg2: #4b4b53; --muted: #85858d;
@@ -176,10 +177,9 @@
         </details>
       </section>
 
-      <details class="card memo-section" id="memo-card">
-        <summary>随身备忘 · 需求收件箱</summary>
-        <p class="memo-meta">随时记下，不自动执行。</p>
-        <div id="memo-panel"></div>
+      <details class="card memo-section" id="issues-card">
+        <summary>Issues</summary>
+        <div id="issue-panel"></div>
       </details>
 
       <section class="card">

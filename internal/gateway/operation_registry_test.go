@@ -212,7 +212,7 @@ func TestPrimitiveOperationRegistryComplete(t *testing.T) {
 		}
 		keys[op.Key] = true
 	}
-	if len(keys) != 46 || len(catalogHelp) != 54 {
+	if len(keys) != 51 || len(catalogHelp) != 59 {
 		t.Fatal("canonical/help counts", len(keys), len(catalogHelp))
 	}
 	for _, h := range catalogHelp {

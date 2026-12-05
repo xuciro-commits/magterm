@@ -12,6 +12,7 @@
   <script src="/kernel.js" defer></script>
   <script type="module" src="/app.js"></script>
   <link rel="stylesheet" href="/modules/memo-panel.css">
+  <link rel="stylesheet" href="/modules/issue-panel.css">
 </head>
 <body>
   <section id="login" class="login-shell">
@@ -76,6 +77,10 @@
         <button type="button" data-panel="collab" data-group="日常使用" data-crumb="AI 对话" data-nav-root="true" class="nav admin-only">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="7" cy="8" r="2.5" stroke="currentColor" stroke-width="1.5"/><circle cx="14" cy="9" r="2" stroke="currentColor" stroke-width="1.5"/><path d="M2.8 16c.3-2.4 2-3.6 4.2-3.6s3.9 1.2 4.2 3.6M12.5 12.6c2.2-.2 3.9.8 4.4 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>AI 对话</span><span class="nav-count" id="badge-collab">0</span>
+        </button>
+        <button type="button" data-panel="issues" data-group="日常使用" data-crumb="Issues" data-nav-root="true" class="nav admin-only" id="issues-nav">
+          <svg class="nav-ic" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="2" fill="currentColor"/></svg>
+          <span>Issues</span>
         </button>
         <template data-slot="nav"></template>
       </nav>
@@ -256,13 +261,9 @@
       </div>
       <p id="collab-empty" class="empty" hidden>现在还没有 AI 会话在岗。任意 AI 通过 Magterm 执行第一条命令后，这里会自动出现它的工牌，也可以先在这里留口信。</p>
       </section>
+      <section id="issues" class="panel" hidden><div id="issue-panel"></div></section>
       <template data-slot="page"></template>
       <section id="jobs" class="panel" hidden>
-        <details class="editor-card admin-only memo-section" id="memo-card" hidden>
-          <summary>随身备忘 · 需求收件箱</summary>
-          <p class="memo-meta">灵感、问题与运维待办随时记下，不会自动执行。</p>
-          <div id="memo-panel"></div>
-        </details>
         <div class="ag-lead">
           <span>AI 执行过的命令与打开的终端窗口</span>
           <div class="ag-lead-acts">

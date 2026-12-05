@@ -1,5 +1,5 @@
 import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
-import {createMemoPanel} from "./modules/memo-panel.js";
+import {createIssuePanel} from "./modules/issue-panel.js";
 import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice,collabBodyValid} from "./modules/collab-state.js";
 "use strict";
 const $ = id => document.getElementById(id);
@@ -12,7 +12,7 @@ let pushSubscribed = false;
 const draftInputs = new Map();
 
 function saveToken(t) {
-  if(token!==t){memoPanel.reset();ownerInboxPanel.reset();}
+  if(token!==t){issuePanel.reset();ownerInboxPanel.reset();}
   token = t || "";
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -56,7 +56,7 @@ async function mapi(path, method = "GET", body) {
 }
 
 const ownerInboxPanel=createOwnerInboxPanel({root:$("owner-inbox-panel"),count:$("owner-inbox-count"),request:mapi,notify:toast,onChanged:()=>refreshStatus()});
-const memoPanel=createMemoPanel({root:$("memo-panel"),request:mapi,notify:toast});
+const issuePanel=createIssuePanel({root:$("issue-panel"),request:mapi,notify:toast});
 
 function isIOS() {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);

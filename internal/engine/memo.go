@@ -25,31 +25,33 @@ const (
 var ErrMemoRateLimited = errors.New("备忘提交过于频繁，请稍后再试")
 
 type Memo struct {
-	Seq            int64  `json:"seq"`
-	ID             string `json:"id"`
-	Kind           string `json:"kind"`
-	Status         string `json:"status"`
-	Title          string `json:"title"`
-	Body           string `json:"body,omitempty"`
-	WhenHint       string `json:"when_hint,omitempty"`
-	Workspace      string `json:"workspace,omitempty"`
-	Node           string `json:"node,omitempty"`
-	Cwd            string `json:"cwd,omitempty"`
-	AuthorKind     string `json:"author_kind"`
-	AuthorActor    string `json:"author_actor"`
-	SourceWorker   string `json:"source_worker,omitempty"`
-	UpdatedByActor string `json:"updated_by_actor,omitempty"`
-	Resolution     string `json:"resolution,omitempty"`
-	Redacted       bool   `json:"redacted,omitempty"`
-	CreatedAt      int64  `json:"created_at"`
-	UpdatedAt      int64  `json:"updated_at"`
-	ClosedAt       int64  `json:"closed_at,omitempty"`
+	Seq            int64     `json:"seq"`
+	ID             string    `json:"id"`
+	Kind           string    `json:"kind"`
+	Status         string    `json:"status"`
+	Title          string    `json:"title"`
+	Body           string    `json:"body,omitempty"`
+	WhenHint       string    `json:"when_hint,omitempty"`
+	Workspace      string    `json:"workspace,omitempty"`
+	Node           string    `json:"node,omitempty"`
+	Cwd            string    `json:"cwd,omitempty"`
+	AuthorKind     string    `json:"author_kind"`
+	AuthorActor    string    `json:"author_actor"`
+	SourceWorker   string    `json:"source_worker,omitempty"`
+	UpdatedByActor string    `json:"updated_by_actor,omitempty"`
+	Resolution     string    `json:"resolution,omitempty"`
+	Redacted       bool      `json:"redacted,omitempty"`
+	CreatedAt      int64     `json:"created_at"`
+	UpdatedAt      int64     `json:"updated_at"`
+	ClosedAt       int64     `json:"closed_at,omitempty"`
+	Issue          IssueMeta `json:"issue"`
 }
 
 type MemoAddInput struct {
 	RequestID    string
 	Identity     CollabReadOnlyIdentityInput
 	AuthorSource string
+	Labels       []string
 	Kind         string
 	Title        string
 	Body         string
@@ -72,13 +74,16 @@ type MemoUpdateInput struct {
 }
 
 type MemoListFilter struct {
-	Status    string
-	Kind      string
-	Workspace string
-	Node      string
-	Query     string
-	Limit     int
-	BeforeSeq int64
+	Status     string
+	Kind       string
+	Workspace  string
+	Node       string
+	Query      string
+	Limit      int
+	BeforeSeq  int64
+	Label      string
+	Assignee   string
+	IssueBrief bool
 }
 
 type MemoListResult struct {
@@ -110,11 +115,50 @@ func (s *Store) ensureMemoTable() error {
 		redacted INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL,
-		closed_at INTEGER NOT NULL DEFAULT 0
+		closed_at INTEGER NOT NULL DEFAULT 0,
+ issue_meta TEXT NOT NULL DEFAULT '{}'
 	);
 	CREATE UNIQUE INDEX IF NOT EXISTS memos_send_key ON memos(send_key) WHERE send_key <> '';
 	CREATE INDEX IF NOT EXISTS memos_status_seq ON memos(status, seq DESC);
-	CREATE INDEX IF NOT EXISTS memos_ws_node_seq ON memos(workspace, node, seq DESC);`)
+	CREATE INDEX IF NOT EXISTS memos_ws_node_seq ON memos(workspace, node, seq DESC);
+ CREATE TABLE IF NOT EXISTS issue_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  issue_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL
+ );
+ CREATE INDEX IF NOT EXISTS issue_events_issue_seq ON issue_events(issue_id,seq DESC);`)
+	if err != nil {
+		return err
+	}
+	// Additive migration: existing IDs, descriptions, status and AX links stay intact.
+	rows, err := s.DB.Query("PRAGMA table_info(memos)")
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, nn, pk int
+		var name, typ string
+		var def any
+		if err = rows.Scan(&cid, &name, &typ, &nn, &def, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "issue_meta" {
+			found = true
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if !found {
+		_, err = s.DB.Exec("ALTER TABLE memos ADD COLUMN issue_meta TEXT NOT NULL DEFAULT '{}'")
+	}
 	return err
 }
 
@@ -178,6 +222,12 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	if err != nil {
 		return Memo{}, false, WithEffect(err, EffectNone)
 	}
+	labels, err := normalizeIssueLabels(in.Labels)
+	if err != nil {
+		return Memo{}, false, err
+	}
+	meta := IssueMeta{Labels: labels}
+	metaRaw, _ := json.Marshal(meta)
 	kind, err := normalizeMemoKind(in.Kind)
 	if err != nil {
 		return Memo{}, false, err
@@ -248,6 +298,9 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 
 	sendKey := ""
 	fp := memoFingerprint(kind, title, body, whenHint, ws, node, cwdClean)
+	if len(labels) > 0 {
+		fp = memoFingerprint(kind, title, body, whenHint, ws, node, cwdClean+string(metaRaw))
+	}
 	if reqID != "" {
 		sendKey = sendKeyActor + "|" + reqID
 		existing, prevFP, ok, err := s.memoBySendKey(ctx, sendKey)
@@ -276,13 +329,13 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO memos(
 		id, send_key, send_fingerprint, kind, status, title, body, when_hint,
 		workspace, node, cwd, author_kind, author_actor, source_worker, updated_by_actor,
-		resolution, redacted, created_at, updated_at, closed_at
-	) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0
+		resolution, redacted, created_at, updated_at, closed_at, issue_meta
+	) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?
  WHERE (SELECT COUNT(*) FROM memos WHERE status IN ('open','triaged')) < ?
  AND (? = 'owner' OR (SELECT COUNT(*) FROM memos WHERE author_kind='agent' AND author_actor=? AND created_at>?) < ?)`,
 		id, sendKey, fp, kind, "open", title, body, whenHint,
 		ws, node, cwdClean, authorKind, authorActor, sourceWorker, authorActor,
-		"", redInt, now, now, MemoHardCap, authorKind, authorActor, now-60_000, MemoActorPerMinuteLimit,
+		"", redInt, now, now, string(metaRaw), MemoHardCap, authorKind, authorActor, now-60_000, MemoActorPerMinuteLimit,
 	)
 	if err != nil {
 		if sendKey != "" {
@@ -349,19 +402,24 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 		Redacted:       redacted,
 		CreatedAt:      now,
 		UpdatedAt:      now,
+		Issue:          meta,
 	}, false, nil
 }
 
 const memoSelectCols = `seq, id, kind, status, title, body, when_hint, workspace, node, cwd,
-	author_kind, author_actor, source_worker, updated_by_actor, resolution, redacted, created_at, updated_at, closed_at`
+	author_kind, author_actor, source_worker, updated_by_actor, resolution, redacted, created_at, updated_at, closed_at, issue_meta`
 
 func scanMemoRow(scanner interface{ Scan(...any) error }) (Memo, error) {
 	var m Memo
 	var red int
+	var meta string
 	err := scanner.Scan(
 		&m.Seq, &m.ID, &m.Kind, &m.Status, &m.Title, &m.Body, &m.WhenHint, &m.Workspace, &m.Node, &m.Cwd,
-		&m.AuthorKind, &m.AuthorActor, &m.SourceWorker, &m.UpdatedByActor, &m.Resolution, &red, &m.CreatedAt, &m.UpdatedAt, &m.ClosedAt,
+		&m.AuthorKind, &m.AuthorActor, &m.SourceWorker, &m.UpdatedByActor, &m.Resolution, &red, &m.CreatedAt, &m.UpdatedAt, &m.ClosedAt, &meta,
 	)
+	if err == nil {
+		err = json.Unmarshal([]byte(meta), &m.Issue)
+	}
 	m.Redacted = red != 0
 	return m, err
 }
@@ -369,10 +427,10 @@ func scanMemoRow(scanner interface{ Scan(...any) error }) (Memo, error) {
 func (s *Store) memoBySendKey(ctx context.Context, sendKey string) (Memo, string, bool, error) {
 	var m Memo
 	var red int
-	var fp string
+	var fp, meta string
 	err := s.DB.QueryRowContext(ctx, `SELECT `+memoSelectCols+`, send_fingerprint FROM memos WHERE send_key = ?`, sendKey).Scan(
 		&m.Seq, &m.ID, &m.Kind, &m.Status, &m.Title, &m.Body, &m.WhenHint, &m.Workspace, &m.Node, &m.Cwd,
-		&m.AuthorKind, &m.AuthorActor, &m.SourceWorker, &m.UpdatedByActor, &m.Resolution, &red, &m.CreatedAt, &m.UpdatedAt, &m.ClosedAt, &fp,
+		&m.AuthorKind, &m.AuthorActor, &m.SourceWorker, &m.UpdatedByActor, &m.Resolution, &red, &m.CreatedAt, &m.UpdatedAt, &m.ClosedAt, &meta, &fp,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Memo{}, "", false, nil
@@ -381,6 +439,9 @@ func (s *Store) memoBySendKey(ctx context.Context, sendKey string) (Memo, string
 		return Memo{}, "", false, err
 	}
 	m.Redacted = red != 0
+	if err = json.Unmarshal([]byte(meta), &m.Issue); err != nil {
+		return Memo{}, "", false, err
+	}
 	return m, fp, true, nil
 }
 
@@ -448,7 +509,7 @@ func (s *Store) ListMemosContext(ctx context.Context, p Principal, f MemoListFil
 
 	stFilter := strings.ToLower(strings.TrimSpace(f.Status))
 	switch stFilter {
-	case "", "all", "*", "active", "open", "triaged", "done", "archived":
+	case "", "all", "*", "active", "open", "triaged", "done", "archived", "closed":
 	default:
 		return MemoListResult{}, WithEffect(fmt.Errorf("未知的备忘状态筛选 %q（支持 active|open|triaged|done|archived|all）", f.Status), EffectNone)
 	}
@@ -488,6 +549,9 @@ func (s *Store) ListMemosContext(ctx context.Context, p Principal, f MemoListFil
 		conds = append(conds, "node = ?")
 		args = append(args, nodeFilter)
 	}
+	if f.IssueBrief && eff.IsOwner() && qSub == "" {
+		return s.listOwnerIssues(ctx, f, stFilter, limit, conds, args)
+	}
 	whereClause := ""
 	if len(conds) > 0 {
 		whereClause = " WHERE " + strings.Join(conds, " AND ")
@@ -511,8 +575,14 @@ func (s *Store) ListMemosContext(ctx context.Context, p Principal, f MemoListFil
 		if !memoCanAccess(eff, m) {
 			continue
 		}
+		if f.Label != "" && !issueHasLabel(m, f.Label) {
+			continue
+		}
+		if f.Assignee != "" && m.Issue.Assignee != f.Assignee {
+			continue
+		}
 		if qSub != "" {
-			hay := strings.ToLower(strings.Join([]string{m.Title, m.Body, m.WhenHint, m.Cwd, m.Resolution}, " "))
+			hay := strings.ToLower(strings.Join([]string{m.Title, m.Body, m.WhenHint, m.Cwd, m.Resolution, fmt.Sprintf("#%d", m.Seq), m.ID, strings.Join(m.Issue.Labels, " "), m.Issue.Assignee}, " "))
 			if !strings.Contains(hay, qSub) {
 				continue
 			}
@@ -525,15 +595,26 @@ func (s *Store) ListMemosContext(ctx context.Context, p Principal, f MemoListFil
 			if m.Status != "open" && m.Status != "triaged" {
 				continue
 			}
+		case "closed":
+			if m.Status != "done" && m.Status != "archived" {
+				continue
+			}
 		case "open", "triaged", "done", "archived":
 			if m.Status != stFilter {
 				continue
 			}
 		}
 		if len(items) < limit {
+			if f.IssueBrief {
+				m.Issue.Events = nil
+				m.Body = ""
+			}
 			items = append(items, m)
 		} else {
 			hasMore = true
+			if f.BeforeSeq > 0 {
+				break
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -556,6 +637,10 @@ func (s *Store) UpdateMemo(p Principal, id string, patch MemoUpdateInput) (Memo,
 }
 
 func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, patch MemoUpdateInput) (Memo, error) {
+	return s.updateMemoContext(ctx, p, id, patch, nil, CollabReadOnlyIdentityInput{})
+}
+
+func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, patch MemoUpdateInput, action *IssuePatch, identity CollabReadOnlyIdentityInput) (Memo, error) {
 	if s == nil || s.DB == nil {
 		return Memo{}, WithEffect(errors.New("store unavailable"), EffectNone)
 	}
@@ -571,6 +656,20 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 		return Memo{}, err
 	}
 
+	if action != nil {
+		if err = s.applyIssuePatch(ctx, eff, &cur, &patch, *action, identity); err != nil {
+			return Memo{}, err
+		}
+	} else {
+		// Old wire operations remain compatible, but cannot bypass a claimed Issue
+		// or release-gated completion.
+		if !eff.IsOwner() && cur.Issue.Assignee != "" {
+			return Memo{}, WithEffect(ErrDenied, EffectNone)
+		}
+		if cur.Issue.FixCommit != "" && patch.Status != nil {
+			return Memo{}, WithEffect(errors.New("use issue.update for release-gated state transitions"), EffectNone)
+		}
+	}
 	redacted := cur.Redacted
 	if patch.Kind != nil {
 		k, err := normalizeMemoKind(*patch.Kind)
@@ -650,6 +749,17 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 		cur.Node = n
 	}
 
+	if cur.Issue.Assignee != "" && cur.Issue.Assignee != "owner" && (patch.Workspace != nil || patch.Node != nil) {
+		var actor string
+		if e := s.DB.QueryRowContext(ctx, "SELECT actor FROM collab_workers WHERE id=? AND dismissed_at=0", cur.Issue.Assignee).Scan(&actor); e != nil {
+			return Memo{}, issueError("先取消现有指派再更改范围")
+		}
+		target, e := s.CurrentPrincipalContext(ctx, Principal{Name: actor})
+		if e != nil || !memoCanAccess(target, cur) {
+			return Memo{}, issueError("变更后的范围与领取人权限不一致；请先取消指派")
+		}
+	}
+
 	previousUpdate := cur.UpdatedAt
 	now := max(time.Now().UnixMilli(), previousUpdate+1)
 	cur.UpdatedAt = now
@@ -671,13 +781,24 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 	if cur.Redacted {
 		redInt = 1
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE memos SET
+	events := cur.Issue.Events
+	cur.Issue.Events = nil
+	metaRaw, err := json.Marshal(cur.Issue)
+	if err != nil {
+		return Memo{}, err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Memo{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE memos SET
 		kind=?, status=?, title=?, body=?, when_hint=?, workspace=?, node=?, cwd=?,
-		updated_by_actor=?, resolution=?, redacted=?, updated_at=?, closed_at=?
+		updated_by_actor=?, resolution=?, redacted=?, updated_at=?, closed_at=?, issue_meta=?
 		WHERE id=? AND updated_at=?
  AND (status IN ('open','triaged') OR ? NOT IN ('open','triaged') OR (SELECT COUNT(*) FROM memos WHERE status IN ('open','triaged')) < ?)`,
 		cur.Kind, cur.Status, cur.Title, cur.Body, cur.WhenHint, cur.Workspace, cur.Node, cur.Cwd,
-		cur.UpdatedByActor, cur.Resolution, redInt, cur.UpdatedAt, cur.ClosedAt, cur.ID, previousUpdate, cur.Status, MemoHardCap,
+		cur.UpdatedByActor, cur.Resolution, redInt, cur.UpdatedAt, cur.ClosedAt, string(metaRaw), cur.ID, previousUpdate, cur.Status, MemoHardCap,
 	)
 	if err != nil {
 		return Memo{}, err
@@ -688,6 +809,14 @@ func (s *Store) UpdateMemoContext(ctx context.Context, p Principal, id string, p
 	}
 	if affected != 1 {
 		return Memo{}, WithEffect(errors.New("备忘已被其他操作修改或未结项数量达上限，请重新读取再更新"), EffectNone)
+	}
+	for _, event := range events {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO issue_events(issue_id,actor,action,body,at) VALUES(?,?,?,?,?)", cur.ID, event.Actor, event.Action, event.Body, event.At); err != nil {
+			return Memo{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return Memo{}, err
 	}
 	_ = s.Audit(p.Name, "memo.update", cur.ID+":"+cur.Status)
 	return cur, nil
