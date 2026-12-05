@@ -10,12 +10,7 @@ import (
 
 type operationSpec struct{ key, title, terms, example string }
 
-var catalogHelp = []operationSpec{
-	{"memo.add", "Capture a memo / 记录随身备忘", "memo backlog idea ops followup bug research 需求 收件箱 待办 备忘 灵感 运维 记录", `exec(capability="memo",operation="add",request_id="unique-id",arguments={"title":"..."}) — optional body, kind (idea|ops|followup|bug|research), node, cwd, when_hint. Capture is not task execution. Keep the same request_id for retry.`},
-	{"memo.list", "Find saved memos / 查询备忘", "memo backlog list search 收件箱 待办 查询 备忘", `exec(capability="memo",operation="list",arguments={"query":"..."}) — optional status, node, workspace, limit and before_seq; get full body using memo/get.`},
-	{"memo.get", "Read a memo / 查看备忘详情", "memo get detail 备忘 详情", `exec(capability="memo",operation="get",arguments={"id":"mm_..."})`},
-	{"memo.update", "Update or archive a memo / 修改归档备忘", "memo update archive reopen triage 修改 归档 备忘", `exec(capability="memo",operation="update",arguments={"id":"mm_...","status":"triaged"}) — status triaged|archived|open; optional title/body; send only changed fields.`},
-	{"memo.done", "Finish a memo / 备忘结项", "memo done complete 完成 结项 待办 备忘", `exec(capability="memo",operation="done",arguments={"id":"mm_...","resolution":"verified result"}) — mark completed only after actual work; no dispatch.`},
+var catalogHelp = append(memoHelpEntries(), []operationSpec{
 
 	{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `exec(node="local",command="magterm update-diagnostics") — authorized local shell; records persist across daemon restarts.`},
 
@@ -63,7 +58,7 @@ var catalogHelp = []operationSpec{
 	{"human.ask", "Ask owner / 向主人提问", "human ask owner question 人工 提问", `exec(capability="human",operation="ask",arguments={"prompt":"..."})`},
 	{"human.confirm", "Request confirmation / 请求确认", "human confirm owner 人工 确认", `exec(capability="human",operation="confirm",arguments={"prompt":"..."})`},
 	{"human.handoff", "Hand off to owner / 人工接管", "human handoff owner 人工 接管", `exec(capability="human",operation="handoff",arguments={"prompt":"..."})`},
-}
+}...)
 
 var helpIndex = sync.OnceValue(func() map[string]int {
 	out := make(map[string]int, len(catalogHelp))
@@ -117,7 +112,11 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 		if !helpVisible(s, p, fresh, key) {
 			return ToolReply{}, true, engine.ErrNotFound
 		}
-		return ToolReply{Text: catalogHelp[i].example}, true, nil
+		h := catalogHelp[i]
+		if op, ok := memoOperationByKey(h.key); ok {
+			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "input_schema": op.schema, "read_only": op.readOnly}}, true, nil
+		}
+		return ToolReply{Text: h.example}, true, nil
 	}
 	var items []catalogItem
 	scope := "help"

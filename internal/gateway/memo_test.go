@@ -57,6 +57,18 @@ func TestMemoDynamicDispatchAndOwnerHTTP(t *testing.T) {
 	if !strings.Contains(v.Text, "full context unique marker") || v.Effect != engine.EffectNone {
 		t.Fatal(v.Text)
 	}
+	// A host that echoes its conversation handle on every call must still
+	// be able to read the actor/workspace-scoped memo. No mailbox claim.
+	withHandle := reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "memo", "operation": "list", "handle": "ch_unused_identity_hint", "arguments": map[string]any{"query": "full context unique marker"}})
+	if !strings.Contains(withHandle.Text, id) {
+		t.Fatal(withHandle.Text)
+	}
+	for _, op := range memoOperations {
+		help := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "id": op.help.key})
+		if help.Structured["read_only"] != op.readOnly || help.Structured["input_schema"] == nil {
+			t.Fatalf("memo operation not projected from registry: %s", op.help.key)
+		}
+	}
 	if reliabilityState(t, s, m.ID).State != "queued" {
 		t.Fatal("memo consumed collaboration mail")
 	}

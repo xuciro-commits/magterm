@@ -422,6 +422,10 @@ func (r *CallToolResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// InputSchemaFor derives a dynamic operation's arguments schema from the
+// same Go type that its handler decodes. It does not register an MCP tool.
+func InputSchemaFor[T any]() map[string]any { return schemaForType(reflect.TypeFor[T]()) }
+
 func schemaForType(t reflect.Type) map[string]any {
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
