@@ -674,6 +674,11 @@ to{opacity: 1;}
 .collab-msg-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line-2); font-size: 12px; color: var(--fg-2); }
 .collab-msg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .collab-msg-route { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; font-weight: 600; color: var(--fg); }
+.collab-msg-party { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.collab-msg-avatar { width: 18px; height: 18px; border-radius: 5px; flex: none; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; background: var(--pill); color: var(--fg-2); overflow: hidden; }
+.collab-msg-avatar.owner { background: var(--accent-soft, var(--pill)); color: var(--accent); }
+.collab-msg-avatar img, .collab-msg-avatar svg { width: 13px; height: 13px; display: block; }
+.collab-msg-arrow { color: var(--muted); font-weight: 400; }
 .collab-msg-time { font-size: 11px; color: var(--muted); font-family: var(--code); font-weight: 400; }
 .collab-msg-ref { font-size: 11px; color: var(--accent); font-family: var(--code); font-weight: 500; }
 .collab-msg-right { display: flex; align-items: center; gap: 6px; flex: none; }

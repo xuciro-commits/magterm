@@ -469,9 +469,37 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       collabSeenMsgs.add(m.id);
       const head = node("div", undefined, "collab-msg-head");
       const route = node("div", undefined, "collab-msg-route");
-      const fromStr = m.from_kind === "owner" ? (m.from_actor?.startsWith("mobile:") ? "手机端" : "主人") : ((m.from_worker || m.from_actor) + (m.from_role ? (" (" + m.from_role + ")") : ""));
-      const toStr = m.to_actor === "owner" ? "主人" : (m.to_worker || (m.to_actor === "*" ? (m.to_cwd ? ("目录广播 " + m.to_cwd) : "全部在岗 AI") : m.to_actor));
-      route.append(node("span",fromStr,fromStr==="主人"?"collab-owner-badge":undefined),node("span","→"),node("span",toStr,toStr==="主人"?"collab-owner-badge":undefined));
+      const makeMiniAvatar = (actor, isOwner, isAll) => {
+        const av = node("span", undefined, "collab-msg-avatar" + (isOwner ? " owner" : ""));
+        if (isOwner) {
+          av.textContent = "主";
+          return av;
+        }
+        if (isAll) {
+          av.textContent = "全";
+          return av;
+        }
+        const preset = collabClientPreset(actor);
+        if (preset) {
+          av.classList.add("has-logo");
+          av.append(brandIcon(preset.icon, { mono: !!preset.mono }));
+          return av;
+        }
+        av.textContent = Array.from(String(actor || "A").trim())[0]?.toUpperCase() || "?";
+        return av;
+      };
+      const fromIsOwner = m.from_kind === "owner";
+      const toIsOwner = m.to_actor === "owner";
+      const toIsAll = m.to_actor === "*";
+      const fromStr = fromIsOwner ? (m.from_actor?.startsWith("mobile:") ? "手机端" : "主人") : ((m.from_worker || m.from_actor) + (m.from_role ? (" (" + m.from_role + ")") : ""));
+      const toStr = toIsOwner ? "主人" : (m.to_worker || (toIsAll ? (m.to_cwd ? ("目录广播 " + m.to_cwd) : "全部在岗 AI") : m.to_actor));
+      const fromActor = fromIsOwner ? "" : (m.from_actor || String(m.from_worker || "").split("#")[0]);
+      const toActor = (toIsOwner || toIsAll) ? "" : (m.to_actor || String(m.to_worker || "").split("#")[0]);
+      const fromWrap = node("span", undefined, "collab-msg-party" + (fromIsOwner ? " collab-owner-badge" : ""));
+      fromWrap.append(makeMiniAvatar(fromActor, fromIsOwner, false), node("span", fromStr));
+      const toWrap = node("span", undefined, "collab-msg-party" + (toIsOwner ? " collab-owner-badge" : ""));
+      toWrap.append(makeMiniAvatar(toActor, toIsOwner, toIsAll), node("span", toStr));
+      route.append(fromWrap, node("span", "→", "collab-msg-arrow"), toWrap);
       if (m.created_at) {
         route.append(node("span", new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }), "collab-msg-time"));
       }
