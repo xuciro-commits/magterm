@@ -27,8 +27,9 @@ type AndonSignal struct {
 }
 
 // AndonDetector evaluates the latest completed call against the bounded
-// per-scope history window. Detectors must be pure, fast, and deterministic.
-type AndonDetector func(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal
+// per-scope history window starting after the last consumed event sequence for
+// this domain (preventing overlapping-window double counting).
+type AndonDetector func(ev RouteFinishEvent, unconsumed []RouteFinishEvent) *AndonSignal
 
 // AutoAndonConfig tunes bounded memory, batching, and surfacing thresholds.
 type AutoAndonConfig struct {
@@ -37,6 +38,7 @@ type AutoAndonConfig struct {
 	MaxBuckets        int
 	MaxPendingFlush   int
 	BatchSize         int
+	MaxFlushRetries   int
 	SurfaceThreshold  int
 	Cooldown          time.Duration
 	Now               func() time.Time
@@ -58,6 +60,9 @@ func defaultAutoAndonConfig(cfg AutoAndonConfig) AutoAndonConfig {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 8
 	}
+	if cfg.MaxFlushRetries <= 0 {
+		cfg.MaxFlushRetries = 2
+	}
 	if cfg.SurfaceThreshold <= 0 {
 		cfg.SurfaceThreshold = 2
 	}
@@ -78,6 +83,8 @@ type AutoAndonStats struct {
 	PendingFlush        int    `json:"pending_flush"`
 	FlushSucceeded      uint64 `json:"flush_succeeded"`
 	FlushFailed         uint64 `json:"flush_failed"`
+	FlushRequeued       uint64 `json:"flush_requeued"`
+	FlushDropped        uint64 `json:"flush_dropped"`
 	DroppedBackpressure uint64 `json:"dropped_backpressure"`
 	DroppedRevoked      uint64 `json:"dropped_revoked"`
 	CoverageGapUnknown  uint64 `json:"coverage_gap_unknown"`
@@ -90,13 +97,20 @@ type andonScopeKey struct {
 	node      string
 }
 
+type andonEventEntry struct {
+	seq uint64
+	ev  RouteFinishEvent
+}
+
 type andonScopeWindow struct {
-	events   []RouteFinishEvent
-	lastSeen int64
+	events          []andonEventEntry
+	lastConsumedSeq map[string]uint64
+	lastSeen        int64
 }
 
 type andonBucket struct {
-	key            string // domain + ":" + signature_hint
+	key            string // actor + "|" + node + "|" + domain + ":" + signature_hint
+	sendKey        string // auto_andon:<actor>:<node>:<domain>:<signature_hint>
 	domain         string
 	signatureHint  string
 	kind           string
@@ -104,19 +118,20 @@ type andonBucket struct {
 	actor          string
 	workerID       string
 	node           string
-	distinctActors map[string]struct{}
-	count          int
-	totalCostBytes int64
-	totalDurUs     int64
+	totalCount     int
+	deltaCount     int
+	deltaCostBytes int64
+	deltaDurUs     int64
+	highImpact     bool
 	firstSeenAt    int64
 	lastSeenAt     int64
 	lastSurfacedAt int64
-	surfacedCount  int
 	traces         []AXTraceEntry
 	queued         bool
 }
 
 type andonFlushItem struct {
+	bucketKey      string
 	sendKey        string
 	domain         string
 	signatureHint  string
@@ -125,13 +140,13 @@ type andonFlushItem struct {
 	actor          string
 	workerID       string
 	node           string
-	distinctActors int
-	count          int
-	totalCostBytes int64
-	totalDurUs     int64
+	deltaCount     int
+	deltaCostBytes int64
+	deltaDurUs     int64
 	firstSeenAt    int64
 	lastSeenAt     int64
 	traces         []AXTraceEntry
+	retries        int
 }
 
 type namedDetector struct {
@@ -141,13 +156,14 @@ type namedDetector struct {
 
 // AutoAndon detects recurring agent-experience friction from normalized
 // RouteFinishEvents using deterministic rules and bounded in-memory state,
-// flushing surfaced aggregates in fixed small batches into ax_observations.
-// Zero idle sampling; zero per-call synchronous DB writes.
+// flushing surfaced per-(actor,node) deltas in fixed small batches into
+// ax_observations. Zero idle sampling; zero per-call synchronous DB writes.
 type AutoAndon struct {
 	store *Store
 	cfg   AutoAndonConfig
 
 	mu        sync.Mutex
+	nextSeq   uint64
 	detectors []namedDetector
 	scopes    map[andonScopeKey]*andonScopeWindow
 	buckets   map[string]*andonBucket
@@ -163,6 +179,8 @@ type AutoAndon struct {
 	signalsDetected     atomic.Uint64
 	flushSucceeded      atomic.Uint64
 	flushFailed         atomic.Uint64
+	flushRequeued       atomic.Uint64
+	flushDropped        atomic.Uint64
 	droppedBackpressure atomic.Uint64
 	droppedRevoked      atomic.Uint64
 	coverageGapUnknown  atomic.Uint64
@@ -257,6 +275,8 @@ func (a *AutoAndon) Stats() AutoAndonStats {
 		PendingFlush:        pendingFlush,
 		FlushSucceeded:      a.flushSucceeded.Load(),
 		FlushFailed:         a.flushFailed.Load(),
+		FlushRequeued:       a.flushRequeued.Load(),
+		FlushDropped:        a.flushDropped.Load(),
 		DroppedBackpressure: a.droppedBackpressure.Load(),
 		DroppedRevoked:      a.droppedRevoked.Load(),
 		CoverageGapUnknown:  a.coverageGapUnknown.Load(),
@@ -337,30 +357,55 @@ func (a *AutoAndon) Observe(ev RouteFinishEvent) {
 		a.mu.Unlock()
 		return
 	}
+	a.nextSeq++
+	seq := a.nextSeq
+
 	win := a.scopes[scopeKey]
 	if win == nil {
 		if len(a.scopes) >= a.cfg.MaxScopes {
 			a.evictOldestScopeLocked()
 		}
 		win = &andonScopeWindow{
-			events: make([]RouteFinishEvent, 0, a.cfg.MaxEventsPerScope),
+			events:          make([]andonEventEntry, 0, a.cfg.MaxEventsPerScope),
+			lastConsumedSeq: make(map[string]uint64, 6),
 		}
 		a.scopes[scopeKey] = win
 	}
+	entry := andonEventEntry{seq: seq, ev: ev}
 	if len(win.events) >= a.cfg.MaxEventsPerScope {
 		copy(win.events, win.events[1:])
-		win.events[len(win.events)-1] = ev
+		win.events[len(win.events)-1] = entry
 	} else {
-		win.events = append(win.events, ev)
+		win.events = append(win.events, entry)
 	}
 	win.lastSeen = nowMs
 
+	// Reusable stack buffer for unconsumed events (zero heap alloc on hot path).
+	var unconsumedBuf [16]RouteFinishEvent
 	needNotify := false
 	for _, d := range a.detectors {
-		sig := d.fn(ev, win.events)
+		cutoff := win.lastConsumedSeq[d.domain]
+		var slice []RouteFinishEvent
+		if len(win.events) <= len(unconsumedBuf) {
+			slice = unconsumedBuf[:0]
+		} else {
+			slice = make([]RouteFinishEvent, 0, len(win.events))
+		}
+		for _, e := range win.events {
+			if e.seq > cutoff {
+				slice = append(slice, e.ev)
+			}
+		}
+		if len(slice) == 0 {
+			continue
+		}
+		sig := d.fn(ev, slice)
 		if sig == nil {
 			continue
 		}
+		// Mark all events up to current seq as consumed for this domain so
+		// overlapping windows never double-count the same underlying failure.
+		win.lastConsumedSeq[d.domain] = seq
 		if sig.Domain == "" {
 			sig.Domain = d.domain
 		}
@@ -397,6 +442,9 @@ func (a *AutoAndon) evictOldestBucketLocked() {
 	var oldestTS int64
 	first := true
 	for k, b := range a.buckets {
+		if b.queued {
+			continue
+		}
 		if first || b.lastSeenAt < oldestTS {
 			oldestKey = k
 			oldestTS = b.lastSeenAt
@@ -408,44 +456,52 @@ func (a *AutoAndon) evictOldestBucketLocked() {
 	}
 }
 
+func autoAndonKeys(actor, node, domain, sigHint string) (bucketKey, sendKey string) {
+	bucketKey = actor + "|" + node + "|" + domain + ":" + sigHint
+	sendKey = "auto_andon:" + actor + ":" + node + ":" + domain + ":" + sigHint
+	return bucketKey, sendKey
+}
+
 func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, nowMs int64) bool {
 	domain := strings.TrimSpace(sig.Domain)
 	sigHint := strings.TrimSpace(sig.SignatureHint)
 	if domain == "" || sigHint == "" {
 		return false
 	}
-	key := domain + ":" + sigHint
+	key, sendKey := autoAndonKeys(ev.Actor, ev.Node, domain, sigHint)
 	b := a.buckets[key]
 	if b == nil {
 		if len(a.buckets) >= a.cfg.MaxBuckets {
 			a.evictOldestBucketLocked()
 		}
 		b = &andonBucket{
-			key:            key,
-			domain:         domain,
-			signatureHint:  sigHint,
-			kind:           normalizeAXKind(sig.Kind),
-			summary:        sig.Summary,
-			actor:          ev.Actor,
-			workerID:       ev.WorkerID,
-			node:           ev.Node,
-			distinctActors: make(map[string]struct{}, 4),
-			firstSeenAt:    nowMs,
+			key:           key,
+			sendKey:       sendKey,
+			domain:        domain,
+			signatureHint: sigHint,
+			kind:          normalizeAXKind(sig.Kind),
+			summary:       sig.Summary,
+			actor:         ev.Actor,
+			workerID:      ev.WorkerID,
+			node:          ev.Node,
+			firstSeenAt:   nowMs,
 		}
 		a.buckets[key] = b
 	}
-	b.count++
-	if sig.HighImpact && b.count < a.cfg.SurfaceThreshold {
-		b.count = a.cfg.SurfaceThreshold
+	// Always count exact occurrences honestly; never fabricate count for HighImpact.
+	b.totalCount++
+	b.deltaCount++
+	b.deltaCostBytes += max(0, sig.CostBytes)
+	b.deltaDurUs += max(0, sig.DurationUs)
+	if sig.HighImpact {
+		b.highImpact = true
 	}
-	b.totalCostBytes += max(0, sig.CostBytes)
-	b.totalDurUs += max(0, sig.DurationUs)
 	b.lastSeenAt = nowMs
+	if ev.WorkerID != "" {
+		b.workerID = ev.WorkerID
+	}
 	if sig.Summary != "" {
 		b.summary = sig.Summary
-	}
-	if len(b.distinctActors) < 32 {
-		b.distinctActors[ev.Actor] = struct{}{}
 	}
 	if len(sig.Traces) > 0 {
 		if len(sig.Traces) > 5 {
@@ -455,25 +511,23 @@ func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, no
 		}
 	}
 
-	if b.count < a.cfg.SurfaceThreshold {
+	if b.totalCount < a.cfg.SurfaceThreshold && !b.highImpact {
 		return false
 	}
 	cooldownMs := a.cfg.Cooldown.Milliseconds()
 	if b.lastSurfacedAt > 0 && nowMs-b.lastSurfacedAt < cooldownMs {
 		return false
 	}
-	if b.queued {
+	if b.queued || b.deltaCount <= 0 {
 		return false
 	}
 	if len(a.pending) >= a.cfg.MaxPendingFlush {
 		a.droppedBackpressure.Add(1)
 		return false
 	}
-	b.lastSurfacedAt = nowMs
-	b.surfacedCount++
-	b.queued = true
-	a.pending = append(a.pending, andonFlushItem{
-		sendKey:        "auto_andon:" + b.key,
+	item := andonFlushItem{
+		bucketKey:      b.key,
+		sendKey:        b.sendKey,
 		domain:         b.domain,
 		signatureHint:  b.signatureHint,
 		kind:           b.kind,
@@ -481,19 +535,44 @@ func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, no
 		actor:          b.actor,
 		workerID:       b.workerID,
 		node:           b.node,
-		distinctActors: len(b.distinctActors),
-		count:          b.count,
-		totalCostBytes: b.totalCostBytes,
-		totalDurUs:     b.totalDurUs,
+		deltaCount:     b.deltaCount,
+		deltaCostBytes: b.deltaCostBytes,
+		deltaDurUs:     b.deltaDurUs,
 		firstSeenAt:    b.firstSeenAt,
 		lastSeenAt:     b.lastSeenAt,
 		traces:         append([]AXTraceEntry(nil), b.traces...),
-	})
+	}
+	// Reset deltas once handed to the flush queue; restored if flush fails.
+	b.deltaCount = 0
+	b.deltaCostBytes = 0
+	b.deltaDurUs = 0
+	b.lastSurfacedAt = nowMs
+	b.queued = true
+	a.pending = append(a.pending, item)
 	return true
 }
 
+func (a *AutoAndon) requeueItemsLocked(items []andonFlushItem) {
+	for _, it := range items {
+		if it.retries > a.cfg.MaxFlushRetries {
+			a.flushDropped.Add(1)
+			continue
+		}
+		if len(a.pending) >= a.cfg.MaxPendingFlush {
+			a.droppedBackpressure.Add(1)
+			continue
+		}
+		a.pending = append(a.pending, it)
+		if b := a.buckets[it.bucketKey]; b != nil {
+			b.queued = true
+		}
+		a.flushRequeued.Add(1)
+	}
+}
+
 // FlushNow drains queued surfaced buckets in fixed small batches into
-// ax_observations. Safe for direct invocation in tests and graceful shutdown.
+// ax_observations. On timeout or write failure, remaining items are boundedly
+// requeued (never silently lost) and FlushNow returns without spinning.
 func (a *AutoAndon) FlushNow(ctx context.Context) int {
 	if a == nil || a.store == nil || a.store.DB == nil {
 		return 0
@@ -516,42 +595,112 @@ func (a *AutoAndon) FlushNow(ctx context.Context) int {
 		copy(batch, a.pending[:n])
 		a.pending = a.pending[n:]
 		for _, item := range batch {
-			if b := a.buckets[item.domain+":"+item.signatureHint]; b != nil {
+			if b := a.buckets[item.bucketKey]; b != nil {
 				b.queued = false
 			}
 		}
 		a.mu.Unlock()
 
-		for _, item := range batch {
+		var retryList []andonFlushItem
+		aborted := false
+		for i, item := range batch {
 			if ctx.Err() != nil {
 				a.flushFailed.Add(1)
-				return flushed
+				for j := i; j < len(batch); j++ {
+					rem := batch[j]
+					rem.retries++
+					retryList = append(retryList, rem)
+				}
+				aborted = true
+				break
 			}
 			persisted, err := a.persistItem(ctx, item)
 			if err != nil {
 				a.flushFailed.Add(1)
+				item.retries++
+				retryList = append(retryList, item)
+				if ctx.Err() != nil {
+					for j := i + 1; j < len(batch); j++ {
+						rem := batch[j]
+						rem.retries++
+						retryList = append(retryList, rem)
+					}
+					aborted = true
+					break
+				}
 			} else if persisted {
 				a.flushSucceeded.Add(1)
 				flushed++
 			}
 		}
+		if len(retryList) > 0 {
+			a.mu.Lock()
+			a.requeueItemsLocked(retryList)
+			a.mu.Unlock()
+			// Stop draining immediately on failure/timeout to avoid spin loops.
+			return flushed
+		}
+		if aborted {
+			return flushed
+		}
 	}
 }
 
-func (a *AutoAndon) isActorActive(ctx context.Context, actor string) bool {
-	if actor == "" || actor == "owner" || actor == "local-admin" {
+// isActorAuthorizedForNode verifies live principal revocation, workspace
+// existence, and current node grant before persisting any observation.
+func (a *AutoAndon) isActorAuthorizedForNode(ctx context.Context, actor, node string) bool {
+	if actor == "" {
+		return false
+	}
+	if actor == "owner" || actor == "local-admin" {
 		return true
 	}
 	if a.store == nil || a.store.DB == nil {
 		return false
 	}
-	var cnt int
-	err := a.store.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM clients WHERE name=? AND revoked=0`, actor).Scan(&cnt)
-	return err == nil && cnt > 0
+	var workspace, rawNodes string
+	var allowPTY, allowRemote, disallowCollab bool
+	err := a.store.DB.QueryRowContext(ctx, `SELECT c.workspace,
+		COALESCE(g.allow_pty, 1),
+		COALESCE(g.allowed_nodes, '["local"]'),
+		COALESCE(g.allow_remote_ingress, 0),
+		COALESCE(g.disallow_collab, 0)
+		FROM clients c
+		JOIN workspaces w ON w.name = c.workspace
+		LEFT JOIN client_grants g ON g.name = c.name
+		WHERE c.name=? AND c.revoked=0`, actor).Scan(
+		&workspace, &allowPTY, &rawNodes, &allowRemote, &disallowCollab,
+	)
+	if err != nil {
+		return false
+	}
+	var allowedNodes []string
+	_ = json.Unmarshal([]byte(rawNodes), &allowedNodes)
+	p := Principal{
+		Name:      actor,
+		Workspace: workspace,
+		Grants: normalizeGrants(ClientGrants{
+			AllowPTY:           allowPTY,
+			AllowedNodes:       allowedNodes,
+			AllowRemoteIngress: allowRemote,
+			DisallowCollab:     disallowCollab,
+		}),
+	}
+	return p.AllowsNode(node)
+}
+
+type andonPersistedStats struct {
+	Domain         string `json:"domain"`
+	Node           string `json:"node"`
+	Count          int    `json:"count"`
+	TotalCostBytes int64  `json:"total_cost_bytes"`
+	TotalDurUs     int64  `json:"total_dur_us"`
+	FirstSeenAt    int64  `json:"first_seen_at"`
+	LastSeenAt     int64  `json:"last_seen_at"`
 }
 
 func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool, error) {
-	if !a.isActorActive(ctx, item.actor) {
+	if !a.isActorAuthorizedForNode(ctx, item.actor, item.node) {
 		a.droppedRevoked.Add(1)
 		return false, nil
 	}
@@ -562,12 +711,6 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 	defer unlock()
 
 	now := a.cfg.Now().UnixMilli()
-	bodyRaw := fmt.Sprintf("[自动安灯/%s] %s（累计触发 %d 次，涉及 %d 个客户端，累计流量 %d B，耗时 %d ms；仅元数据轨迹，未含原始命令/文件/密文）",
-		item.domain, item.summary, item.count, max(1, item.distinctActors), item.totalCostBytes, item.totalDurUs/1000)
-	body, redacted, err := scrubAXUserText(bodyRaw, 1000)
-	if err != nil {
-		return false, err
-	}
 	sigKey := item.domain + ":" + item.signatureHint
 	obsNode, err := a.store.validObservedNodeContext(ctx, item.node)
 	if err != nil {
@@ -607,16 +750,32 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 	if err == nil {
 		triageMap := map[string]any{}
 		_ = json.Unmarshal([]byte(existingTriage), &triageMap)
-		triageMap["andon_stats"] = map[string]any{
-			"domain":           item.domain,
-			"count":            item.count,
-			"distinct_actors":  max(1, item.distinctActors),
-			"total_cost_bytes": item.totalCostBytes,
-			"total_dur_us":     item.totalDurUs,
-			"first_seen_at":    item.firstSeenAt,
-			"last_seen_at":     item.lastSeenAt,
+		var prev struct {
+			AndonStats andonPersistedStats `json:"andon_stats"`
 		}
+		_ = json.Unmarshal([]byte(existingTriage), &prev)
+
+		merged := andonPersistedStats{
+			Domain:         item.domain,
+			Node:           obsNode,
+			Count:          prev.AndonStats.Count + item.deltaCount,
+			TotalCostBytes: prev.AndonStats.TotalCostBytes + item.deltaCostBytes,
+			TotalDurUs:     prev.AndonStats.TotalDurUs + item.deltaDurUs,
+			FirstSeenAt:    prev.AndonStats.FirstSeenAt,
+			LastSeenAt:     max(prev.AndonStats.LastSeenAt, item.lastSeenAt),
+		}
+		if merged.FirstSeenAt <= 0 || (item.firstSeenAt > 0 && item.firstSeenAt < merged.FirstSeenAt) {
+			merged.FirstSeenAt = item.firstSeenAt
+		}
+		triageMap["andon_stats"] = merged
 		triageRaw, _ := json.Marshal(triageMap)
+
+		bodyRaw := fmt.Sprintf("[自动安灯/%s] %s（累计触发 %d 次，节点 %s，累计流量 %d B，耗时 %d ms；仅元数据轨迹，未含原始命令/文件/密文）",
+			item.domain, item.summary, merged.Count, obsNode, merged.TotalCostBytes, merged.TotalDurUs/1000)
+		body, _, sErr := scrubAXUserText(bodyRaw, 1000)
+		if sErr != nil {
+			return false, sErr
+		}
 		nextStatus := existingStatus
 		if existingStatus == "verified" {
 			nextStatus = "captured"
@@ -658,17 +817,22 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 		}
 	}
 
-	triageRaw, _ := json.Marshal(map[string]any{
-		"andon_stats": map[string]any{
-			"domain":           item.domain,
-			"count":            item.count,
-			"distinct_actors":  max(1, item.distinctActors),
-			"total_cost_bytes": item.totalCostBytes,
-			"total_dur_us":     item.totalDurUs,
-			"first_seen_at":    item.firstSeenAt,
-			"last_seen_at":     item.lastSeenAt,
-		},
-	})
+	stats := andonPersistedStats{
+		Domain:         item.domain,
+		Node:           obsNode,
+		Count:          item.deltaCount,
+		TotalCostBytes: item.deltaCostBytes,
+		TotalDurUs:     item.deltaDurUs,
+		FirstSeenAt:    item.firstSeenAt,
+		LastSeenAt:     item.lastSeenAt,
+	}
+	triageRaw, _ := json.Marshal(map[string]any{"andon_stats": stats})
+	bodyRaw := fmt.Sprintf("[自动安灯/%s] %s（累计触发 %d 次，节点 %s，累计流量 %d B，耗时 %d ms；仅元数据轨迹，未含原始命令/文件/密文）",
+		item.domain, item.summary, stats.Count, obsNode, stats.TotalCostBytes, stats.TotalDurUs/1000)
+	body, redacted, err := scrubAXUserText(bodyRaw, 1000)
+	if err != nil {
+		return false, err
+	}
 	redactedInt := 0
 	if redacted {
 		redactedInt = 1
@@ -690,13 +854,14 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 	return true, nil
 }
 
-// reloadOpenBuckets restores bounded auto_andon aggregate counts on restart so
-// recurring friction keeps accumulating instead of duplicating records.
+// reloadOpenBuckets restores bounded auto_andon aggregate metadata (including
+// real node and persisted totals) on restart so recurring friction keeps
+// accumulating incrementally without duplicating or clobbering prior counts.
 func (a *AutoAndon) reloadOpenBuckets() {
 	if a == nil || a.store == nil || a.store.DB == nil {
 		return
 	}
-	rows, err := a.store.DB.Query(`SELECT send_key, actor, worker_id, signature_hint, kind, triage_json, created_at, updated_at
+	rows, err := a.store.DB.Query(`SELECT send_key, actor, worker_id, signature_hint, kind, context_json, triage_json, created_at, updated_at
 		FROM ax_observations
 		WHERE send_key LIKE 'auto_andon:%' AND status IN ('captured', 'clustered', 'accepted', 'deferred')
 		ORDER BY updated_at DESC LIMIT ?`, a.cfg.MaxBuckets)
@@ -708,29 +873,31 @@ func (a *AutoAndon) reloadOpenBuckets() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for rows.Next() {
-		var sendKey, actor, workerID, sigHint, kind, triageJSON string
+		var sendKey, actor, workerID, sigHint, kind, ctxJSON, triageJSON string
 		var createdAt, updatedAt int64
-		if rows.Scan(&sendKey, &actor, &workerID, &sigHint, &kind, &triageJSON, &createdAt, &updatedAt) != nil {
+		if rows.Scan(&sendKey, &actor, &workerID, &sigHint, &kind, &ctxJSON, &triageJSON, &createdAt, &updatedAt) != nil {
 			continue
 		}
-		rest := strings.TrimPrefix(sendKey, "auto_andon:")
-		domain, sig, ok := strings.Cut(rest, ":")
+		domain, sig, ok := strings.Cut(sigHint, ":")
 		if !ok || domain == "" || sig == "" {
 			continue
 		}
+		var gwCtx AXGatewayContext
+		_ = json.Unmarshal([]byte(ctxJSON), &gwCtx)
 		var extra struct {
-			AndonStats struct {
-				Count          int   `json:"count"`
-				TotalCostBytes int64 `json:"total_cost_bytes"`
-				TotalDurUs     int64 `json:"total_dur_us"`
-				FirstSeenAt    int64 `json:"first_seen_at"`
-				LastSeenAt     int64 `json:"last_seen_at"`
-			} `json:"andon_stats"`
+			AndonStats andonPersistedStats `json:"andon_stats"`
 		}
 		_ = json.Unmarshal([]byte(triageJSON), &extra)
+		node := strings.TrimSpace(extra.AndonStats.Node)
+		if node == "" {
+			node = strings.TrimSpace(gwCtx.Node)
+		}
+		if node == "" {
+			node = "local"
+		}
 		cnt := extra.AndonStats.Count
 		if cnt <= 0 {
-			cnt = a.cfg.SurfaceThreshold
+			cnt = 1
 		}
 		firstSeen := extra.AndonStats.FirstSeenAt
 		if firstSeen <= 0 {
@@ -740,23 +907,24 @@ func (a *AutoAndon) reloadOpenBuckets() {
 		if lastSeen <= 0 {
 			lastSeen = updatedAt
 		}
-		b := &andonBucket{
-			key:            rest,
+		bKey, canonicalSendKey := autoAndonKeys(actor, node, domain, sig)
+		if sendKey != "" {
+			canonicalSendKey = sendKey
+		}
+		a.buckets[bKey] = &andonBucket{
+			key:            bKey,
+			sendKey:        canonicalSendKey,
 			domain:         domain,
 			signatureHint:  sig,
 			kind:           normalizeAXKind(kind),
 			actor:          actor,
 			workerID:       workerID,
-			node:           "local",
-			distinctActors: map[string]struct{}{actor: {}},
-			count:          cnt,
-			totalCostBytes: extra.AndonStats.TotalCostBytes,
-			totalDurUs:     extra.AndonStats.TotalDurUs,
+			node:           node,
+			totalCount:     cnt,
 			firstSeenAt:    firstSeen,
 			lastSeenAt:     lastSeen,
 			lastSurfacedAt: updatedAt,
 		}
-		a.buckets[rest] = b
 	}
 }
 
@@ -805,37 +973,53 @@ func toTraceEntries(events []RouteFinishEvent, nowMs int64) []AXTraceEntry {
 
 // --- Built-in Deterministic Domain Detectors (5 Domains) ---
 
-// 1. tool_edit: repeated exec/session failure-and-recovery loops on same scope+node.
-// Positive: >= 3 failed execute calls in 90s, OR >= 2 failed execute calls followed by an ok recovery within 90s.
-// Negative: single expected non-zero exit (grep/test), normal multi-step ok workflow.
+// 1. tool_edit: repeated heavy-payload execute failure/recovery loops or contract errors.
+// Positive:
+//   - >= 2 invalid_arg/conflict execute errors followed by ok recovery (or >= 3 such errors) within 90s; OR
+//   - >= 2 heavy-payload (ArgumentBytes >= 256, typical of inline edit scripts/heredocs) exec_nonzero calls
+//     followed by an ok recovery (or >= 3 heavy-payload exec_nonzero calls) within 45s.
+//
+// Negative: repeated short grep/test/build exec_nonzero commands (ArgumentBytes < 256), single expected
+// non-zero exit, or normal multi-step ok workflow.
 func detectToolEditFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
 	if ev.Kind != "execute" || (ev.Tool != "exec" && ev.Tool != "session") {
 		return nil
 	}
-	const windowMs = 90_000
+	const heavyArgThreshold = 256
+	const heavyWindowMs = 45_000
+	const contractWindowMs = 90_000
+
 	recentCount := 0
-	failCount := 0
-	prevFailed := false
+	heavyFailCount := 0
+	contractFailCount := 0
+	prevMatchedFail := false
 	for i := len(history) - 1; i >= 0; i-- {
 		h := history[i]
-		if ev.Ended-h.Ended > windowMs {
+		age := ev.Ended - h.Ended
+		if age > contractWindowMs {
 			break
 		}
 		if h.Kind != "execute" || (h.Tool != "exec" && h.Tool != "session") {
 			continue
 		}
 		recentCount++
-		if recentCount == 2 && h.ErrClass != "ok" {
-			prevFailed = true
+		isContractErr := h.ErrClass == "invalid_arg" || h.ErrClass == "conflict"
+		isHeavyFail := h.ErrClass == "exec_nonzero" && h.ArgumentBytes >= heavyArgThreshold && age <= heavyWindowMs
+		if recentCount == 2 && (isContractErr || isHeavyFail) {
+			prevMatchedFail = true
 		}
-		if h.ErrClass == "exec_nonzero" || h.ErrClass == "invalid_arg" || h.ErrClass == "conflict" {
-			failCount++
+		if isContractErr {
+			contractFailCount++
+		}
+		if isHeavyFail {
+			heavyFailCount++
 		}
 	}
 	if recentCount < 3 {
 		return nil
 	}
-	isRecoveryTrajectory := ev.ErrClass == "ok" && failCount >= 2 && prevFailed
+	failCount := heavyFailCount + contractFailCount
+	isRecoveryTrajectory := ev.ErrClass == "ok" && failCount >= 2 && prevMatchedFail
 	isRepeatedLoop := ev.ErrClass != "ok" && failCount >= 3
 	if !isRecoveryTrajectory && !isRepeatedLoop {
 		return nil
@@ -845,7 +1029,7 @@ func detectToolEditFriction(ev RouteFinishEvent, history []RouteFinishEvent) *An
 	var costBytes, durUs int64
 	for i := len(history) - 1; i >= 0; i-- {
 		h := history[i]
-		if ev.Ended-h.Ended > windowMs {
+		if ev.Ended-h.Ended > contractWindowMs {
 			break
 		}
 		if h.Kind != "execute" || (h.Tool != "exec" && h.Tool != "session") {
@@ -862,7 +1046,7 @@ func detectToolEditFriction(ev RouteFinishEvent, history []RouteFinishEvent) *An
 		Domain:        "tool_edit",
 		SignatureHint: sig,
 		Kind:          "recovery",
-		Summary:       fmt.Sprintf("同会话在节点 %s 出现连续执行失败与补偿重试轨迹（窗口内失败 %d 次）", ev.Node, failCount),
+		Summary:       fmt.Sprintf("同会话在节点 %s 出现连续重载荷执行失败与补偿重试轨迹（窗口内失败 %d 次）", ev.Node, failCount),
 		CostBytes:     costBytes,
 		DurationUs:    durUs,
 		Traces:        toTraceEntries(recent, ev.Ended),
@@ -870,8 +1054,11 @@ func detectToolEditFriction(ev RouteFinishEvent, history []RouteFinishEvent) *An
 }
 
 // 2. long_poll: hot polling inflation on the same running job handle.
-// Positive: >= 4 rapid io/jobs calls on same Handle within 60s with running/starting state, low wait (<500ms) and small payload (<128B).
-// Negative: normal pagination (large output >=128B), proper blocking wait (>=500ms), or <=3 checks.
+// Real Magterm io/jobs status headers are ~160-280B even with zero new output,
+// whereas real paginated output chunks are >= 512B.
+// Positive: >= 4 rapid io/jobs calls on same Handle within 30s with running/starting state,
+// low wait (<500ms), and header-only/minimal response size (<=320B).
+// Negative: normal pagination (output >=512B), proper blocking wait (>=500ms), or <=3 checks.
 func detectLongPollFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
 	if (ev.Tool != "io" && ev.Tool != "jobs") || ev.Handle == "" {
 		return nil
@@ -879,11 +1066,32 @@ func detectLongPollFriction(ev RouteFinishEvent, history []RouteFinishEvent) *An
 	if ev.State != "running" && ev.State != "starting" {
 		return nil
 	}
-	if ev.WaitedMs >= 500 || ev.TextBytes >= 128 {
+	const maxHeaderOnlyBytes = 320
+	if ev.WaitedMs >= 500 || ev.TextBytes > maxHeaderOnlyBytes {
 		return nil
 	}
-	const windowMs = 60_000
-	var matched []RouteFinishEvent
+	const windowMs = 30_000
+	matchCount := 0
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if (h.Tool != "io" && h.Tool != "jobs") || h.Handle != ev.Handle {
+			continue
+		}
+		if h.State != "running" && h.State != "starting" {
+			continue
+		}
+		if h.WaitedMs >= 500 || h.TextBytes > maxHeaderOnlyBytes {
+			continue
+		}
+		matchCount++
+	}
+	if matchCount < 4 {
+		return nil
+	}
+	matched := make([]RouteFinishEvent, 0, matchCount)
 	var costBytes, durUs int64
 	for i := len(history) - 1; i >= 0; i-- {
 		h := history[i]
@@ -896,22 +1104,19 @@ func detectLongPollFriction(ev RouteFinishEvent, history []RouteFinishEvent) *An
 		if h.State != "running" && h.State != "starting" {
 			continue
 		}
-		if h.WaitedMs >= 500 || h.TextBytes >= 128 {
+		if h.WaitedMs >= 500 || h.TextBytes > maxHeaderOnlyBytes {
 			continue
 		}
 		matched = append(matched, h)
 		costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
 		durUs += max(0, h.DurationUs)
 	}
-	if len(matched) < 4 {
-		return nil
-	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
 	return &AndonSignal{
 		Domain:        "long_poll",
 		SignatureHint: fmt.Sprintf("%s:hot_poll", ev.Tool),
 		Kind:          "noise",
-		Summary:       fmt.Sprintf("同一任务在 60s 内触发 %d 次低等待空转轮询，未使用阻塞等待或 status 流", len(matched)),
+		Summary:       fmt.Sprintf("同一任务在 30s 内触发 %d 次低等待无净输出轮询，未使用阻塞等待或 status 流", len(matched)),
 		CostBytes:     costBytes,
 		DurationUs:    durUs,
 		Traces:        toTraceEntries(matched, ev.Ended),
@@ -929,25 +1134,33 @@ func detectDiscoveryFriction(ev RouteFinishEvent, history []RouteFinishEvent) *A
 		return nil
 	}
 	const windowMs = 120_000
-	var matched []RouteFinishEvent
+	matchCount := 0
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if (h.ErrClass == "invalid_arg" || h.ErrClass == "not_found") &&
+			(h.Kind == "discover" || h.Kind == "inspect" || h.Kind == "control" || h.Tool == "nodes") {
+			matchCount++
+		}
+	}
+	if matchCount < 2 {
+		return nil
+	}
+	matched := make([]RouteFinishEvent, 0, matchCount)
 	var costBytes, durUs int64
 	for i := len(history) - 1; i >= 0; i-- {
 		h := history[i]
 		if ev.Ended-h.Ended > windowMs {
 			break
 		}
-		if h.ErrClass != "invalid_arg" && h.ErrClass != "not_found" {
-			continue
+		if (h.ErrClass == "invalid_arg" || h.ErrClass == "not_found") &&
+			(h.Kind == "discover" || h.Kind == "inspect" || h.Kind == "control" || h.Tool == "nodes") {
+			matched = append(matched, h)
+			costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+			durUs += max(0, h.DurationUs)
 		}
-		if h.Kind != "discover" && h.Kind != "inspect" && h.Kind != "control" && h.Tool != "nodes" {
-			continue
-		}
-		matched = append(matched, h)
-		costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
-		durUs += max(0, h.DurationUs)
-	}
-	if len(matched) < 2 {
-		return nil
 	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
 	capOp := ev.Capability
@@ -974,7 +1187,7 @@ func detectDiscoveryFriction(ev RouteFinishEvent, history []RouteFinishEvent) *A
 
 // 4. collab_flow: repeated collaboration failures or stalled wake/inbox loops.
 // Positive: >= 2 collab errors (invalid_arg/conflict/not_found/timeout) within 120s,
-// OR >= 4 rapid collab/inbox or collab/wake calls within 60s with tiny payload (<128B).
+// OR >= 4 rapid collab/inbox or collab/wake calls within 60s with header-only payload (<=256B).
 // Negative: normal collab/inbox -> reply -> ack (ok), single not_found lookup.
 func detectCollabFlowFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
 	if ev.Capability != "collab" {
@@ -984,23 +1197,30 @@ func detectCollabFlowFriction(ev RouteFinishEvent, history []RouteFinishEvent) *
 	const stallWindowMs = 60_000
 
 	if ev.ErrClass == "invalid_arg" || ev.ErrClass == "conflict" || ev.ErrClass == "not_found" || ev.ErrClass == "timeout" {
-		var matched []RouteFinishEvent
-		var costBytes, durUs int64
+		matchCount := 0
 		for i := len(history) - 1; i >= 0; i-- {
 			h := history[i]
 			if ev.Ended-h.Ended > errWindowMs {
 				break
 			}
-			if h.Capability != "collab" {
-				continue
-			}
-			if h.ErrClass == "invalid_arg" || h.ErrClass == "conflict" || h.ErrClass == "not_found" || h.ErrClass == "timeout" {
-				matched = append(matched, h)
-				costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
-				durUs += max(0, h.DurationUs)
+			if h.Capability == "collab" && (h.ErrClass == "invalid_arg" || h.ErrClass == "conflict" || h.ErrClass == "not_found" || h.ErrClass == "timeout") {
+				matchCount++
 			}
 		}
-		if len(matched) >= 2 {
+		if matchCount >= 2 {
+			matched := make([]RouteFinishEvent, 0, matchCount)
+			var costBytes, durUs int64
+			for i := len(history) - 1; i >= 0; i-- {
+				h := history[i]
+				if ev.Ended-h.Ended > errWindowMs {
+					break
+				}
+				if h.Capability == "collab" && (h.ErrClass == "invalid_arg" || h.ErrClass == "conflict" || h.ErrClass == "not_found" || h.ErrClass == "timeout") {
+					matched = append(matched, h)
+					costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+					durUs += max(0, h.DurationUs)
+				}
+			}
 			sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
 			return &AndonSignal{
 				Domain:        "collab_flow",
@@ -1015,21 +1235,31 @@ func detectCollabFlowFriction(ev RouteFinishEvent, history []RouteFinishEvent) *
 		return nil
 	}
 
-	if (ev.Operation == "inbox" || ev.Operation == "wake") && ev.TextBytes < 128 {
-		var matched []RouteFinishEvent
-		var costBytes, durUs int64
+	if (ev.Operation == "inbox" || ev.Operation == "wake") && ev.TextBytes <= 256 {
+		matchCount := 0
 		for i := len(history) - 1; i >= 0; i-- {
 			h := history[i]
 			if ev.Ended-h.Ended > stallWindowMs {
 				break
 			}
-			if h.Capability == "collab" && h.Operation == ev.Operation && h.TextBytes < 128 {
-				matched = append(matched, h)
-				costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
-				durUs += max(0, h.DurationUs)
+			if h.Capability == "collab" && h.Operation == ev.Operation && h.TextBytes <= 256 {
+				matchCount++
 			}
 		}
-		if len(matched) >= 4 {
+		if matchCount >= 4 {
+			matched := make([]RouteFinishEvent, 0, matchCount)
+			var costBytes, durUs int64
+			for i := len(history) - 1; i >= 0; i-- {
+				h := history[i]
+				if ev.Ended-h.Ended > stallWindowMs {
+					break
+				}
+				if h.Capability == "collab" && h.Operation == ev.Operation && h.TextBytes <= 256 {
+					matched = append(matched, h)
+					costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+					durUs += max(0, h.DurationUs)
+				}
+			}
 			sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
 			return &AndonSignal{
 				Domain:        "collab_flow",
@@ -1046,7 +1276,8 @@ func detectCollabFlowFriction(ev RouteFinishEvent, history []RouteFinishEvent) *
 }
 
 // 5. exec_chain: timeout, remote disconnect (lost), or capacity failures.
-// Positive: State=="lost" (high-impact disconnect) OR >= 2 timeout/capacity/timed_out events within 5 minutes.
+// Positive: State=="lost" (high-impact disconnect, surfaces honestly with count=1)
+// OR >= 2 timeout/capacity/timed_out events within 5 minutes.
 // Negative: normal ok command, user-cancelled job, single normal exec_nonzero.
 func detectExecChainFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
 	if ev.State == "cancelled" {
@@ -1070,7 +1301,20 @@ func detectExecChainFriction(ev RouteFinishEvent, history []RouteFinishEvent) *A
 		}
 	}
 	const windowMs = 5 * 60 * 1000
-	var matched []RouteFinishEvent
+	matchCount := 0
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if h.ErrClass == "timeout" || h.ErrClass == "capacity" || h.State == "timed_out" {
+			matchCount++
+		}
+	}
+	if matchCount < 2 {
+		return nil
+	}
+	matched := make([]RouteFinishEvent, 0, matchCount)
 	var costBytes, durUs int64
 	for i := len(history) - 1; i >= 0; i-- {
 		h := history[i]
@@ -1082,9 +1326,6 @@ func detectExecChainFriction(ev RouteFinishEvent, history []RouteFinishEvent) *A
 			costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
 			durUs += max(0, h.DurationUs)
 		}
-	}
-	if len(matched) < 2 {
-		return nil
 	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
 	reason := ev.ErrClass

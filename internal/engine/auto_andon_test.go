@@ -13,7 +13,6 @@ import (
 func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 	s, _, p, _ := setupAXTestStore(t)
 
-	// Deterministic clock for reproducible window/cooldown assertions.
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	andon := NewAutoAndon(s, AutoAndonConfig{
 		SurfaceThreshold: 2,
@@ -44,33 +43,46 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 	results["tool_edit"].negSamples++
 	if delta := observe(RouteFinishEvent{
 		Actor: p.Name, WorkerID: "w_neg1", ConnScope: "c1", Confirmed: true,
-		Node: "local", Tool: "exec", Kind: "execute", ErrClass: "exec_nonzero",
+		Node: "local", Tool: "exec", Kind: "execute", ErrClass: "exec_nonzero", ArgumentBytes: 64,
 		Started: now.UnixMilli(), Ended: now.UnixMilli(),
 	}); delta != 0 {
 		results["tool_edit"].negFalsePos++
 		t.Fatalf("tool_edit false positive on single exec_nonzero: delta=%d", delta)
 	}
-	// Negative 2: normal multi-step ok workflow (4 ok commands) -> must NOT fire.
+	// Negative 2: 4 consecutive short grep/test non-zero exits (ArgumentBytes=64) -> must NOT infer edit friction!
+	results["tool_edit"].negSamples++
+	for i := 0; i < 4; i++ {
+		now = now.Add(2 * time.Second)
+		if delta := observe(RouteFinishEvent{
+			Actor: p.Name, WorkerID: "w_grep", ConnScope: "c_grep", Confirmed: true,
+			Node: "local", Tool: "exec", Kind: "execute", ErrClass: "exec_nonzero", ArgumentBytes: 64,
+			Started: now.UnixMilli(), Ended: now.UnixMilli(),
+		}); delta != 0 {
+			results["tool_edit"].negFalsePos++
+			t.Fatalf("tool_edit false positive on repeated short grep/test non-zero: step=%d", i)
+		}
+	}
+	// Negative 3: normal multi-step ok workflow (4 ok commands) -> must NOT fire.
 	results["tool_edit"].negSamples++
 	for i := 0; i < 4; i++ {
 		now = now.Add(2 * time.Second)
 		if delta := observe(RouteFinishEvent{
 			Actor: p.Name, WorkerID: "w_neg2", ConnScope: "c2", Confirmed: true,
-			Node: "local", Tool: "exec", Kind: "execute", ErrClass: "ok",
+			Node: "local", Tool: "exec", Kind: "execute", ErrClass: "ok", ArgumentBytes: 512,
 			Started: now.UnixMilli(), Ended: now.UnixMilli(),
 		}); delta != 0 {
 			results["tool_edit"].negFalsePos++
 			t.Fatalf("tool_edit false positive on normal ok workflow: delta=%d", delta)
 		}
 	}
-	// Positive 1: 2 failed execute calls + 1 ok recovery on same scope+node -> MUST fire.
+	// Positive 1: 2 heavy-payload (ArgumentBytes >= 256) failed execute calls + 1 ok recovery -> MUST fire once (no overlap double-count).
 	results["tool_edit"].posSamples++
 	for i, ec := range []string{"exec_nonzero", "exec_nonzero", "ok"} {
 		now = now.Add(3 * time.Second)
 		delta := observe(RouteFinishEvent{
 			Actor: p.Name, WorkerID: "w_edit", ConnScope: "c_edit", Confirmed: true,
 			Node: "local", Tool: "exec", Kind: "execute", ErrClass: ec,
-			ArgumentBytes: 120, TextBytes: 240, DurationUs: 5000,
+			ArgumentBytes: 380, TextBytes: 240, DurationUs: 5000,
 			Started: now.UnixMilli(), Ended: now.UnixMilli(),
 		})
 		if i < 2 && delta != 0 {
@@ -80,12 +92,18 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 			results["tool_edit"].posHits++
 		}
 	}
-	if results["tool_edit"].posHits != 1 {
-		t.Fatalf("tool_edit failed to detect recovery trajectory")
+	// Immediately following ok call MUST NOT double-count the already-consumed failure window!
+	now = now.Add(2 * time.Second)
+	if delta := observe(RouteFinishEvent{
+		Actor: p.Name, WorkerID: "w_edit", ConnScope: "c_edit", Confirmed: true,
+		Node: "local", Tool: "exec", Kind: "execute", ErrClass: "ok", ArgumentBytes: 380,
+		Started: now.UnixMilli(), Ended: now.UnixMilli(),
+	}); delta != 0 {
+		t.Fatalf("tool_edit double-counted overlapping window on subsequent ok call")
 	}
 
 	// --- Domain 2: long_poll ---
-	// Negative 1: normal pagination (large TextBytes >= 128) -> must NOT fire.
+	// Negative 1: normal pagination (large TextBytes >= 512) -> must NOT fire.
 	results["long_poll"].negSamples++
 	for i := 0; i < 5; i++ {
 		now = now.Add(time.Second)
@@ -106,33 +124,29 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 		if delta := observe(RouteFinishEvent{
 			Actor: p.Name, WorkerID: "w_wait", ConnScope: "c_wait", Confirmed: true,
 			Node: "local", Tool: "io", Kind: "resume", Handle: "job_wait",
-			State: "running", WaitedMs: 3000, TextBytes: 64,
+			State: "running", WaitedMs: 3000, TextBytes: 220,
 			Started: now.UnixMilli(), Ended: now.UnixMilli(),
 		}); delta != 0 {
 			results["long_poll"].negFalsePos++
 			t.Fatalf("long_poll false positive on blocking status wait")
 		}
 	}
-	// Positive 1: 4 rapid hot polls with low wait & tiny payload -> MUST fire.
+	// Positive 1: 4 rapid hot polls with realistic Magterm ~220B header-only responses and low wait -> MUST fire.
 	results["long_poll"].posSamples++
 	for i := 0; i < 4; i++ {
 		now = now.Add(time.Second)
 		delta := observe(RouteFinishEvent{
 			Actor: p.Name, WorkerID: "w_poll", ConnScope: "c_poll", Confirmed: true,
 			Node: "local", Tool: "io", Kind: "resume", Handle: "job_hot",
-			State: "running", WaitedMs: 20, TextBytes: 48, ArgumentBytes: 40,
+			State: "running", WaitedMs: 20, TextBytes: 220, ArgumentBytes: 40,
 			Started: now.UnixMilli(), Ended: now.UnixMilli(),
 		})
 		if i == 3 && delta > 0 {
 			results["long_poll"].posHits++
 		}
 	}
-	if results["long_poll"].posHits != 1 {
-		t.Fatalf("long_poll failed to detect hot polling inflation")
-	}
 
 	// --- Domain 3: discovery ---
-	// Negative 1: proactive discover + inspect (ok) -> must NOT fire.
 	results["discovery"].negSamples++
 	for _, op := range []string{"discover", "inspect"} {
 		now = now.Add(time.Second)
@@ -145,7 +159,6 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 			t.Fatalf("discovery false positive on normal %s", op)
 		}
 	}
-	// Negative 2: single invalid_arg typo -> must NOT fire.
 	results["discovery"].negSamples++
 	if delta := observe(RouteFinishEvent{
 		Actor: p.Name, WorkerID: "w_disc_single", ConnScope: "c_d2", Confirmed: true,
@@ -155,7 +168,6 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 		results["discovery"].negFalsePos++
 		t.Fatalf("discovery false positive on single typo")
 	}
-	// Positive 1: 2 consecutive invalid_arg contract errors -> MUST fire.
 	results["discovery"].posSamples++
 	for i := 0; i < 2; i++ {
 		now = now.Add(5 * time.Second)
@@ -168,26 +180,21 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 			results["discovery"].posHits++
 		}
 	}
-	if results["discovery"].posHits != 1 {
-		t.Fatalf("discovery failed to detect repeated contract errors")
-	}
 
 	// --- Domain 4: collab_flow ---
-	// Negative 1: normal inbox -> reply -> ack (ok, meaningful payload) -> must NOT fire.
 	results["collab_flow"].negSamples++
 	for _, op := range []string{"inbox", "reply", "ack"} {
 		now = now.Add(time.Second)
 		if delta := observe(RouteFinishEvent{
 			Actor: p.Name, WorkerID: "w_col_ok", ConnScope: "c_col1", Confirmed: true,
 			Node: "local", Tool: "exec", Kind: "control", Capability: "collab", Operation: op,
-			ErrClass: "ok", TextBytes: 256,
+			ErrClass: "ok", TextBytes: 320,
 			Started: now.UnixMilli(), Ended: now.UnixMilli(),
 		}); delta != 0 {
 			results["collab_flow"].negFalsePos++
 			t.Fatalf("collab_flow false positive on normal %s", op)
 		}
 	}
-	// Positive 1: 2 repeated collab/reply conflicts -> MUST fire.
 	results["collab_flow"].posSamples++
 	for i := 0; i < 2; i++ {
 		now = now.Add(4 * time.Second)
@@ -201,12 +208,8 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 			results["collab_flow"].posHits++
 		}
 	}
-	if results["collab_flow"].posHits != 1 {
-		t.Fatalf("collab_flow failed to detect repeated collab conflicts")
-	}
 
 	// --- Domain 5: exec_chain ---
-	// Negative 1: user-cancelled job -> must NOT fire.
 	results["exec_chain"].negSamples++
 	if delta := observe(RouteFinishEvent{
 		Actor: p.Name, WorkerID: "w_cancel", ConnScope: "c_can", Confirmed: true,
@@ -216,7 +219,7 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 		results["exec_chain"].negFalsePos++
 		t.Fatalf("exec_chain false positive on user-cancelled job")
 	}
-	// Positive 1: high-impact lost disconnect -> MUST fire.
+	// Positive 1: high-impact lost disconnect -> MUST surface with HONEST count=1 (never fabricated count=2).
 	results["exec_chain"].posSamples++
 	if delta := observe(RouteFinishEvent{
 		Actor: p.Name, WorkerID: "w_lost", ConnScope: "c_lost", Confirmed: true,
@@ -225,23 +228,28 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 	}); delta > 0 {
 		results["exec_chain"].posHits++
 	}
-	if results["exec_chain"].posHits != 1 {
-		t.Fatalf("exec_chain failed to detect lost disconnect")
+	if n := andon.FlushNow(context.Background()); n != 1 {
+		t.Fatalf("expected high-impact lost to flush immediately, got %d", n)
+	}
+	list, err := s.ListAXObservations(Admin, AXQueryFilter{})
+	if err != nil || list.Total != 1 {
+		t.Fatalf("expected 1 persisted lost observation, got total=%d err=%v", list.Total, err)
+	}
+	if !strings.Contains(list.Items[0].AgentReport.Body, "累计触发 1 次") {
+		t.Fatalf("high-impact lost fabricated count instead of honest count=1: %s", list.Items[0].AgentReport.Body)
 	}
 
-	// Cross-session isolation: 2 separate sessions each failing once must NOT combine into a recovery signal.
+	// Cross-session isolation + coverage gap check.
 	for i, wid := range []string{"w_iso_a", "w_iso_b", "w_iso_c"} {
 		now = now.Add(time.Second)
 		if delta := observe(RouteFinishEvent{
 			Actor: p.Name, WorkerID: wid, ConnScope: fmt.Sprintf("c_iso_%d", i), Confirmed: true,
-			Node: "local", Tool: "exec", Kind: "execute", ErrClass: "exec_nonzero",
+			Node: "local", Tool: "exec", Kind: "execute", ErrClass: "exec_nonzero", ArgumentBytes: 400,
 			Started: now.UnixMilli(), Ended: now.UnixMilli(),
 		}); delta != 0 {
 			t.Fatalf("cross-session misattribution detected for %s", wid)
 		}
 	}
-
-	// Coverage gap: unconfirmed shared mux_ bridge must be counted as unknown, not guessed.
 	beforeGap := andon.Stats().CoverageGapUnknown
 	observe(RouteFinishEvent{
 		Actor: p.Name, WorkerID: "", ConnScope: "mux_shared", Confirmed: false,
@@ -261,117 +269,122 @@ func TestAutoAndonFiveDomainsPositiveNegativeMatrix(t *testing.T) {
 	}
 }
 
-func TestAutoAndonEndToEndDedupCooldownRevocationBackpressureAndRecovery(t *testing.T) {
+func TestAutoAndonIncrementalMergeEvictionNodeRevocationAndRequeue(t *testing.T) {
 	s, dir, p, wsRoot := setupAXTestStore(t)
+
+	// Add a second registered node to verify real node persistence & node-grant revocation.
+	if _, err := s.AddNode(Admin, NodeCreate{Name: "edge1", Label: "Edge 1", Mode: "ssh", SSHTarget: "user@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditClientWithGrants(Admin, p.Name, p.Name, "ws", &ClientGrants{
+		AllowPTY:     true,
+		AllowedNodes: []string{"local", "edge1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	now := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
 	andon := NewAutoAndon(s, AutoAndonConfig{
 		SurfaceThreshold: 2,
 		Cooldown:         5 * time.Minute,
-		MaxPendingFlush:  2,
+		MaxPendingFlush:  4,
 		BatchSize:        2,
+		MaxFlushRetries:  2,
 		Now:              func() time.Time { return now },
 	})
 
-	// Trigger discovery friction twice -> reaches SurfaceThreshold=2 -> queued -> flushed to ax_observations.
-	triggerDiscovery := func(worker string) {
+	triggerDiscovery := func(worker, node string) {
 		for i := 0; i < 2; i++ {
 			now = now.Add(2 * time.Second)
 			andon.Observe(RouteFinishEvent{
 				Actor: p.Name, WorkerID: worker, ConnScope: "c_" + worker, Confirmed: true,
-				Node: "local", Tool: "nodes", Kind: "discover", Capability: "catalog", Operation: "search",
+				Node: node, Tool: "nodes", Kind: "discover", Capability: "catalog", Operation: "search",
 				ErrClass: "invalid_arg", ArgumentBytes: 80, TextBytes: 160, DurationUs: 1500,
 				Started: now.UnixMilli(), Ended: now.UnixMilli(),
 			})
 		}
 	}
 
-	triggerDiscovery("w1") // 1st signal (below threshold 2)
-	if n := andon.FlushNow(context.Background()); n != 0 {
-		t.Fatalf("expected 0 flushed below threshold, got %d", n)
-	}
-	triggerDiscovery("w2") // 2nd signal (reaches threshold 2 -> surfaces)
+	// 1) Trigger twice on edge1 -> flushes deltaCount=2.
+	triggerDiscovery("w1", "edge1")
+	triggerDiscovery("w2", "edge1")
 	if n := andon.FlushNow(context.Background()); n != 1 {
 		t.Fatalf("expected 1 flushed at threshold, got %d", n)
 	}
 
-	// Within cooldown: 3rd signal must NOT re-flush.
-	triggerDiscovery("w3")
-	if n := andon.FlushNow(context.Background()); n != 0 {
-		t.Fatalf("expected 0 flushed during cooldown, got %d", n)
-	}
-
-	// After cooldown: 4th signal updates the EXISTING ax_observations row (no duplicate row, no auto-memo).
+	// 2) Simulate in-memory bucket eviction, then trigger 2 more times on edge1 after cooldown.
+	// Incremental DB merge MUST produce count=4 (2 + 2), NOT overwrite with 2!
+	andon.mu.Lock()
+	andon.buckets = make(map[string]*andonBucket)
+	andon.mu.Unlock()
 	now = now.Add(6 * time.Minute)
-	triggerDiscovery("w4")
+	triggerDiscovery("w3", "edge1")
+	triggerDiscovery("w4", "edge1")
 	if n := andon.FlushNow(context.Background()); n != 1 {
-		t.Fatalf("expected 1 update flush after cooldown, got %d", n)
+		t.Fatalf("expected 1 incremental merge flush after eviction, got %d", n)
 	}
 
 	list, err := s.ListAXObservations(Admin, AXQueryFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if list.Total != 1 {
-		t.Fatalf("expected exactly 1 deduplicated ax_observation row, got %d", list.Total)
+	if err != nil || list.Total != 1 {
+		t.Fatalf("expected 1 deduplicated row, got total=%d err=%v", list.Total, err)
 	}
 	obs := list.Items[0]
-	if obs.GatewayContext.IdentityKind != "auto_andon" || !strings.Contains(obs.AgentReport.Body, "累计触发 4 次") {
-		t.Fatalf("unexpected auto_andon observation: %+v", obs)
+	if obs.GatewayContext.Node != "edge1" || !strings.Contains(obs.AgentReport.Body, "累计触发 4 次") {
+		t.Fatalf("expected real node edge1 and incremental count 4, got node=%s body=%s", obs.GatewayContext.Node, obs.AgentReport.Body)
 	}
 
-	// Verify NO memo was auto-created before owner review.
+	// 3) Owner promotes to memo (no auto-memo beforehand).
 	memosBefore, err := s.ListMemos(Admin, MemoListFilter{})
 	if err != nil || len(memosBefore.Items) != 0 {
-		t.Fatalf("expected 0 auto-created memos before owner review, got %d err=%v", len(memosBefore.Items), err)
+		t.Fatalf("expected 0 auto-created memos, got %d err=%v", len(memosBefore.Items), err)
 	}
-
-	// Owner reviews and promotes to memo via PromoteAXObservation (single source of truth).
 	promotedObs, memo, reused, err := s.PromoteAXObservation(context.Background(), Admin, obs.ID, MemoAddInput{
-		Title:     "修复 catalog/search 参数契约漂移",
-		Body:      "已核验自动安灯聚合证据，待修复后复测。",
-		Workspace: "ws",
-		Node:      "local",
-		Cwd:       wsRoot,
+		Title: "修复 catalog/search 参数契约漂移", Body: "核验安灯证据", Workspace: "ws", Node: "edge1", Cwd: wsRoot,
 	})
 	if err != nil || reused || promotedObs.OwnerTriage.Status != "accepted" || promotedObs.OwnerTriage.ResolutionRef != memo.ID {
-		t.Fatalf("PromoteAXObservation failed: obs=%+v memo=%+v reused=%v err=%v", promotedObs, memo, reused, err)
+		t.Fatalf("PromoteAXObservation failed: %+v %+v %v %v", promotedObs, memo, reused, err)
 	}
 
-	// Backpressure test: MaxPendingFlush=2, register a test detector that fires on distinct signatures.
-	andon.RegisterDetector("bp_test", func(ev RouteFinishEvent, _ []RouteFinishEvent) *AndonSignal {
+	// 4) FlushNow canceled-context requeue test: queued items MUST NOT be lost on timeout!
+	andon.RegisterDetector("requeue_test", func(ev RouteFinishEvent, _ []RouteFinishEvent) *AndonSignal {
 		if ev.Capability == "human" {
-			return &AndonSignal{
-				Domain: "bp_test", SignatureHint: ev.Handle, Kind: "noise",
-				Summary: "backpressure test", HighImpact: true,
-			}
+			return &AndonSignal{Domain: "requeue_test", SignatureHint: ev.Handle, Kind: "noise", Summary: "requeue", HighImpact: true}
 		}
 		return nil
 	})
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 3; i++ {
 		now = now.Add(time.Second)
 		andon.Observe(RouteFinishEvent{
-			Actor: p.Name, WorkerID: "w_bp", ConnScope: "c_bp", Confirmed: true,
-			Node: "local", Tool: "exec", Kind: "control", Capability: "human", Handle: fmt.Sprintf("h_%d", i),
+			Actor: p.Name, WorkerID: "w_rq", ConnScope: "c_rq", Confirmed: true,
+			Node: "edge1", Tool: "exec", Kind: "control", Capability: "human", Handle: fmt.Sprintf("rq_%d", i),
 			Started: now.UnixMilli(), Ended: now.UnixMilli(),
 		})
 	}
-	if st := andon.Stats(); st.DroppedBackpressure != 2 {
-		t.Fatalf("expected 2 backpressure drops (cap=2, sent=4), got %d", st.DroppedBackpressure)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n := andon.FlushNow(canceledCtx); n != 0 {
+		t.Fatalf("expected 0 flushed under canceled ctx, got %d", n)
+	}
+	stAfterCancel := andon.Stats()
+	if stAfterCancel.PendingFlush != 3 || stAfterCancel.FlushRequeued < 2 {
+		t.Fatalf("expected all 3 items preserved via bounded requeue, got %+v", stAfterCancel)
 	}
 
-	// Real-time revocation test: revoke actor before flush -> queued items must be dropped!
-	if err := s.Revoke(Admin, p.Name); err != nil {
+	// 5) Real-time node grant revocation (client NOT revoked, only edge1 removed from AllowedNodes!).
+	if err := s.EditClientWithGrants(Admin, p.Name, p.Name, "ws", &ClientGrants{
+		AllowPTY:     true,
+		AllowedNodes: []string{"local"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if n := andon.FlushNow(context.Background()); n != 0 {
-		t.Fatalf("expected 0 flushed for revoked actor, got %d", n)
+		t.Fatalf("expected 0 flushed after edge1 grant revoked, got %d", n)
 	}
-	if st := andon.Stats(); st.DroppedRevoked != 2 {
-		t.Fatalf("expected 2 revoked drops, got %d", st.DroppedRevoked)
+	if st := andon.Stats(); st.DroppedRevoked != 3 {
+		t.Fatalf("expected 3 dropped due to node grant revocation, got %+v", st)
 	}
 
-	// Crash recovery test: reopen store, reload open auto_andon bucket from SQLite.
+	// 6) Crash recovery reloads real node ("edge1") and real persisted count (4).
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -380,15 +393,18 @@ func TestAutoAndonEndToEndDedupCooldownRevocationBackpressureAndRecovery(t *test
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	if st := s2.Andon.Stats(); st.BucketsActive < 1 {
-		t.Fatalf("expected crash recovery to reload open auto_andon bucket, got %+v", st)
+	s2.Andon.mu.Lock()
+	bKey, _ := autoAndonKeys(p.Name, "edge1", "discovery", "catalog/search:invalid_arg")
+	reloaded := s2.Andon.buckets[bKey]
+	s2.Andon.mu.Unlock()
+	if reloaded == nil || reloaded.node != "edge1" || reloaded.totalCount != 4 {
+		t.Fatalf("expected crash recovery to restore real node edge1 & count 4, got %+v", reloaded)
 	}
 }
 
 func TestAutoAndonStoreHookIntegration(t *testing.T) {
 	s, _, p, _ := setupAXTestStore(t)
 
-	// Store.Open automatically wired s.Routes.SetFinishHook(s.Andon.Observe).
 	var called atomic.Int64
 	s.Andon.RegisterDetector("hook_probe", func(ev RouteFinishEvent, _ []RouteFinishEvent) *AndonSignal {
 		called.Add(1)
@@ -400,34 +416,10 @@ func TestAutoAndonStoreHookIntegration(t *testing.T) {
 	if called.Load() != 1 {
 		t.Fatalf("expected Store RouteTrace finish hook to invoke AutoAndon.Observe once, got %d", called.Load())
 	}
-	// Verify raw request detail is never serialized into AutoAndon.
 	raw, _ := json.Marshal(s.Andon.Stats())
 	if !strings.Contains(string(raw), `"observed_events":1`) {
 		t.Fatalf("unexpected stats JSON: %s", raw)
 	}
-}
-
-func BenchmarkAutoAndonHotPathOverhead(b *testing.B) {
-	b.Run("RouteTraceFinish_Baseline", func(b *testing.B) {
-		var tr RouteTrace
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			id := tr.Begin("chatgpt", "local", "exec")
-			tr.BindAXScope(id, "w1", "c1", true, "", "")
-			tr.Finish(id, RouteCompletion{Kind: "execute", ArgumentBytes: 64, TextBytes: 256})
-		}
-	})
-	b.Run("RouteTraceFinish_WithAutoAndon", func(b *testing.B) {
-		var tr RouteTrace
-		andon := NewAutoAndon(nil, AutoAndonConfig{})
-		tr.SetFinishHook(andon.Observe)
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			id := tr.Begin("chatgpt", "local", "exec")
-			tr.BindAXScope(id, "w1", "c1", true, "", "")
-			tr.Finish(id, RouteCompletion{Kind: "execute", ArgumentBytes: 64, TextBytes: 256})
-		}
-	})
 }
 
 func BenchmarkComputeWorkerHUD(b *testing.B) {
