@@ -33,7 +33,7 @@ func TestIssueMigrationExistingMemoAndAX(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Drop only the additive feature schema, yielding the previous production layout.
-	if _, err = s.DB.Exec("DROP TABLE issue_events; ALTER TABLE memos DROP COLUMN issue_meta"); err != nil {
+	if _, err = s.DB.Exec("DROP TABLE issue_events; DROP INDEX memos_assigned_open_seq; ALTER TABLE memos DROP COLUMN issue_meta"); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Close(); err != nil {

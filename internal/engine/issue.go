@@ -136,7 +136,7 @@ func (s *Store) UpdateIssue(ctx context.Context, p Principal, id string, patch I
 		_, _, _ = s.SendCollabMessage(p, "owner", CollabSendSpec{
 			To:   m.Issue.Assignee,
 			Kind: "note",
-			Body: fmt.Sprintf("已指派 Issue #%d（%s）给你，可调用 issue/get(id=\"#%d\") 查看详情并推进。", m.Seq, m.Title, m.Seq),
+			Body: fmt.Sprintf("已指派 Issue #%d 给你，可调用 issue/get(id=\"#%d\") 查看详情并推进。", m.Seq, m.Seq),
 		})
 	}
 	return m, nil

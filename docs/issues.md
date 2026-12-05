@@ -21,7 +21,7 @@ Magterm 自带的本地 Issue 管理界面。不是 GitHub 集成，不依赖第
 | --- | --- |
 | issue.create | title, body, labels, kind, workspace, node；request_id 放外层用于幂等重试 |
 | issue.list | status=open/closed/all, query, label, assignee, limit, before_seq |
-| issue.get | id（mm_… 或 #编号）, before_seq（评论分页） |
+| issue.get | id（mm_…、#编号或纯数字）, before_seq（评论分页） |
 | issue.update | id, action=claim/unclaim/assign/edit/comment/ready/close/reopen；其他参数取决于 action |
 | issue.report | body, kind, intent, workaround, expectation；进入待审反馈 |
 
@@ -32,6 +32,14 @@ exec(capability="issue", operation="list", arguments={"status":"open","label":"b
 exec(capability="issue", operation="update", arguments={"id":"#42","action":"claim"})
 exec(capability="issue", operation="update", arguments={"id":"#42","action":"comment","comment":"已复现，正在修复"})
 ```
+
+也可直接使用 issue/claim、issue/comment、issue/ready 等薄别名。交班并追加事项评论：
+
+```text
+exec(capability="collab",operation="done",arguments={"summary":"已验收","issue":"#42"})
+```
+
+主人指派后通过顺风消息和 HUD 提示；ready 后不再提示待处理。保持五原语公共 Schema 不变。
 
 ## 发布与本地数据
 

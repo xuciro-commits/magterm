@@ -159,6 +159,10 @@ func (s *Store) ensureMemoTable() error {
 	if !found {
 		_, err = s.DB.Exec("ALTER TABLE memos ADD COLUMN issue_meta TEXT NOT NULL DEFAULT '{}'")
 	}
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`CREATE INDEX IF NOT EXISTS memos_assigned_open_seq ON memos(json_extract(issue_meta,'$.assignee'),seq) WHERE status IN ('open','triaged') AND COALESCE(json_extract(issue_meta,'$.fix_commit'),'')=''`)
 	return err
 }
 

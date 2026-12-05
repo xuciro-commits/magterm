@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -192,19 +193,26 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		jRows.Close()
 	}
 
-	iRows, err := s.DB.Query(`SELECT seq FROM memos
-		WHERE status IN ('open', 'triaged')
-		AND json_extract(issue_meta, '$.assignee') = ?
-		AND COALESCE(json_extract(issue_meta, '$.fix_commit'), '') = ''
-		ORDER BY seq ASC LIMIT 4`, worker.ID)
-	if err == nil {
-		for iRows.Next() {
-			var seq int64
-			if iRows.Scan(&seq) == nil && seq > 0 {
-				hud.AssignedIssues = append(hud.AssignedIssues, seq)
+	// Only expose assigned issue numbers within the current grants. Use the
+	// partial index so a normal tool call does not scan all historical Issues.
+	if fresh, e := s.CurrentPrincipalContext(context.Background(), p); e == nil {
+		iRows, err := s.DB.Query(`SELECT seq,workspace,node,author_actor FROM memos
+    WHERE status IN ('open','triaged')
+    AND json_extract(issue_meta,'$.assignee')=?
+    AND COALESCE(json_extract(issue_meta,'$.fix_commit'),'')=''
+    ORDER BY seq ASC`, worker.ID)
+		if err == nil {
+			for iRows.Next() {
+				var m Memo
+				if iRows.Scan(&m.Seq, &m.Workspace, &m.Node, &m.AuthorActor) == nil && m.Seq > 0 && memoCanAccess(fresh, m) {
+					hud.AssignedIssues = append(hud.AssignedIssues, m.Seq)
+					if len(hud.AssignedIssues) == 4 {
+						break
+					}
+				}
 			}
+			iRows.Close()
 		}
-		iRows.Close()
 	}
 
 	return hud

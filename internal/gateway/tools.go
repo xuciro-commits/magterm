@@ -36,7 +36,6 @@ type ExecArgs struct {
 	Handle      string            `json:"handle,omitempty" jsonschema:"conversation handle (ch_...) echoed by prior call in this chat to preserve worker identity; omit on first call of a new conversation"`
 	Task        string            `json:"task,omitempty" jsonschema:"一句话登记本会话正在干什么（首条命令顺手带上即可自动完成入职挂牌，例如 '修复登录页样式'）"`
 	Done        string            `json:"done,omitempty" jsonschema:"本会话任务完工交班小结（最后一条命令顺手带上，或单独调 exec(done='...') 自动释放文件占用并标记已完工）"`
-	Issue       string            `json:"issue,omitempty" jsonschema:"可选关联 Issue 编号（如 #9）；配合 done 交班时顺手向该 Issue 追加交班进展评论"`
 	ReplyTo     string            `json:"reply_to,omitempty" jsonschema:"optional message id (cm_...) to quote-reply inline alongside this call"`
 	ReplyBody   string            `json:"reply_body,omitempty" jsonschema:"inline reply text paired with reply_to"`
 	Capability  string            `json:"capability,omitempty" jsonschema:"capability ID; use catalog/search or nodes search to discover; mutually exclusive with command/argv"`
@@ -655,16 +654,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, dErr
 				}
 				collabWorker = wDone
-				txt := fmt.Sprintf("state=ok lifecycle=done summary=%q", wDone.DoneSummary)
-				if issueRef := strings.TrimSpace(v.Issue); issueRef != "" {
-					if m, iErr := s.UpdateIssue(ctx, p, issueRef, engine.IssuePatch{Action: "comment", Comment: "交班小结：" + strings.TrimSpace(v.Done)}, engine.CollabReadOnlyIdentityInput{ConvHandle: wDone.SelfHandle()}); iErr == nil {
-						txt += fmt.Sprintf(" issue_commented=#%d", m.Seq)
-					} else {
-						txt += fmt.Sprintf(" issue_note_err=%q", iErr.Error())
-					}
-				}
+
 				return ToolReply{
-					Text:       txt,
+					Text:       fmt.Sprintf("state=ok lifecycle=done summary=%q", wDone.DoneSummary),
 					Structured: map[string]any{"worker": wDone},
 				}, nil
 			}

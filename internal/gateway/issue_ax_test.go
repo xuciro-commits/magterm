@@ -59,6 +59,21 @@ func TestIssueAXEndToEndErgonomics(t *testing.T) {
 		t.Fatalf("expected [ax.hud] issues=#%d, got:\n%s", seq, nextRep.Text)
 	}
 
+	// A stale principal must not keep seeing the assignment after a workspace
+	// change. Restore the fixture grant before continuing the lifecycle.
+	if _, err = st.AddWorkspace(engine.Admin, engine.Workspace{Name: "other", Root: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.DB.Exec("UPDATE clients SET workspace=? WHERE name=?", "other", a.Name); err != nil {
+		t.Fatal(err)
+	}
+	w := st.TouchWorker(a, engine.CollabTouchInput{CallMeta: map[string]any{"openai/session": "v2-a"}})
+	if hud := st.ComputeWorkerHUD(a, w, nil, ""); len(hud.AssignedIssues) != 0 {
+		t.Fatal("stale grant leaked issue number", hud)
+	}
+	if _, err = st.DB.Exec("UPDATE clients SET workspace=? WHERE name=?", a.Workspace, a.Name); err != nil {
+		t.Fatal(err)
+	}
 	// 3. Intuitive thin aliases: issue/comment accepting body field + #N short ID.
 	cmtRaw, _ := json.Marshal(map[string]any{
 		"capability": "issue",
@@ -69,15 +84,13 @@ func TestIssueAXEndToEndErgonomics(t *testing.T) {
 		t.Fatalf("issue/comment with body alias failed: %v", err)
 	}
 
-	// 4. Inline exec(done="...", issue="#N") appends handoff comment automatically.
+	// 4. Existing collab/done arguments appends handoff comment automatically.
 	doneRaw, _ := json.Marshal(map[string]any{
-		"command": "true",
-		"done":    "AX ergonomics verified",
-		"issue":   fmt.Sprintf("#%d", seq),
+		"capability": "collab", "operation": "done", "arguments": map[string]any{"summary": "AX ergonomics verified", "issue": fmt.Sprintf("#%d", seq)},
 	})
 	doneRep, err := d(ctx, "exec", doneRaw)
 	if err != nil {
-		t.Fatalf("exec with done+issue failed: %v", err)
+		t.Fatalf("collab/done with issue failed: %v", err)
 	}
 	if !strings.Contains(doneRep.Text, fmt.Sprintf("issue_commented=#%d", seq)) {
 		t.Fatalf("expected issue_commented=#%d in control tail, got:\n%s", seq, doneRep.Text)
@@ -116,7 +129,7 @@ func TestIssueAXEndToEndErgonomics(t *testing.T) {
 	}
 
 	// Confirm HUD cleared assigned issue once fix_commit is set.
-	w := st.TouchWorker(a, engine.CollabTouchInput{CallMeta: map[string]any{"openai/session": "v2-a"}})
+	w = st.TouchWorker(a, engine.CollabTouchInput{CallMeta: map[string]any{"openai/session": "v2-a"}})
 	hud := st.ComputeWorkerHUD(a, w, nil, "")
 	if len(hud.AssignedIssues) != 0 {
 		t.Fatalf("expected HUD AssignedIssues cleared after ready, got %+v", hud.AssignedIssues)
