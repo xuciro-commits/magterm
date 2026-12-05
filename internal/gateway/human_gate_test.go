@@ -187,6 +187,12 @@ func TestPhysicalDisplayCourtesyYieldAndVirtualDisplayExemption(t *testing.T) {
 	agent := engine.Principal{Name: "agent", Workspace: "ws", Grants: engine.ClientGrants{AllowedNodes: []string{"local"}}}
 	ctx := context.Background()
 
+	// Pre-warm the mock python3 cua-driver sidecar before timing the courtesy-yield
+	// gate so cold OS page-cache / interpreter startup does not masquerade as a wait.
+	if _, err := Local(s, agent)(ctx, "exec", json.RawMessage(`{"capability":"cua-driver","operation":"get_window_state","arguments":{"pid":1,"window_id":1}}`)); err != nil {
+		t.Fatalf("warmup get_window_state failed: %v", err)
+	}
+
 	RecordHumanInputAt(s, time.Now())
 
 	t0 := time.Now()
