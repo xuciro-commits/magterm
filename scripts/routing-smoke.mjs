@@ -353,7 +353,14 @@ try {
   await contChip2.waitFor();
   await contChip2.getByRole("button", { name: "详情", exact: true }).click();
   await contChip2.getByRole("button", { name: "接续前任", exact: true }).click();
-  await contChip2.locator(".collab-inline-continuity select").selectOption("remote-mcp#1");
+  const picker = contChip2.locator(".collab-inline-continuity select");
+  assert.ok(await picker.evaluate(e => { const b=e.getBoundingClientRect(), d=e.closest(".collab-detail-body").getBoundingClientRect(); return b.top>=d.top && b.bottom<=d.bottom && document.activeElement===e; }), "picker must scroll into the visible detail viewport and focus");
+  await picker.selectOption("remote-mcp#1");
+  const boardRefresh = page.waitForResponse(r => r.url().includes("/api/v1/collab/board?") && r.ok());
+  await agentTool("smoke_tab_1", "exec", { command: "printf CONTINUITY_REFRESH" });
+  await boardRefresh;
+  await page.waitForTimeout(200);
+  assert.equal(await picker.inputValue(), "remote-mcp#1", "background refresh must preserve selected predecessor");
   await contChip2.getByRole("button", { name: "确认接续", exact: true }).click();
   await contChip2.locator(".collab-inline-continuity").getByText("已接续前任：remote-mcp#1").waitFor();
   const continuity=await agentTool("smoke_tab_2","exec",{capability:"collab",operation:"continuity"});

@@ -21,6 +21,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabDetailOpen = new Set();
   const collabContinuityOpen = new Set();
   let collabContinuityRevealId = "";
+  const continuityDrafts = new Map();
+  let archivedWorkersOpen = false;
   const detailScrollTop = new Map();
   const rowScrollTop = new Map();
   let msgListScrollTop = 0;
@@ -236,7 +238,9 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const preserveComposer = typingInCard && (!collabFocusKey || collabFocusKey === focused.dataset.composerKey);
     // Defer only the subtree containing the active composer. A focused worker
     // input must not freeze incoming messages or the receipt for its own send.
-    const preserveWorkers = preserveComposer && wBox.contains(focused);
+    const pickerFocus = focused?.closest?.("[data-continuity-picker]");
+    const preservePicker = Boolean(pickerFocus && wBox.contains(pickerFocus) && collabContinuityOpen.has(pickerFocus.dataset.continuityPicker));
+    const preserveWorkers = (preserveComposer && wBox.contains(focused)) || preservePicker;
     const preserveMessages = preserveComposer && mBox.contains(focused);
     if (preserveComposer) collabFocusKey = "";
     pendingBoardRender = preserveWorkers || preserveMessages;
@@ -342,6 +346,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
           contBtn.onclick = () => {
             if (collabContinuityOpen.has(w.id)) {
               collabContinuityOpen.delete(w.id);
+              continuityDrafts.delete(w.id);
               if (collabContinuityRevealId === w.id) collabContinuityRevealId = "";
             } else {
               collabContinuityOpen.add(w.id);
@@ -360,29 +365,36 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         box.append(acts);
         if (collabContinuityOpen.has(w.id) && others.length) {
           const picker = node("div", undefined, "collab-inline-continuity");
+          picker.dataset.continuityPicker = w.id;
           const sel = document.createElement("select");
           sel.className = "std-select";
           sel.append(new Option("选择要接续的前任会话…", ""));
           for (const ow of others) {
-            const label = ow.display_title && ow.display_title !== ow.id ? (ow.display_title + " · " + ow.id) : ow.id;
+            const label = (ow.display_title && ow.display_title !== ow.id ? ow.display_title : ow.id) + (ow.state === "offline" || ow.lifecycle === "disconnected" ? " · 离线" : "") + (ow.archived ? " · 已归档" : "");
             sel.append(new Option(label, ow.id));
           }
-          if (curLink) sel.value = curLink.predecessor;
+          sel.value = continuityDrafts.get(w.id) ?? curLink?.predecessor ?? "";
+          sel.onchange = () => continuityDrafts.set(w.id, sel.value);
           const okBtn = node("button", "确认接续", "primary");
           okBtn.type = "button";
+          okBtn.disabled = sending.has("continuity:" + w.id);
           okBtn.onclick = async () => {
             if (!sel.value) { toast("请先选择前任会话"); return; }
+            const key = "continuity:" + w.id;
+            if (sending.has(key)) return;
+            sending.add(key);
             okBtn.disabled = true;
             try {
               await api("/collab/continuity/" + encodeURIComponent(w.id), "PUT", { predecessor: sel.value });
               collabContinuityOpen.delete(w.id);
+              continuityDrafts.delete(w.id);
               toast("已记录工作接续");
               await refreshCollabBoard();
-            } catch (e) { showError(e); } finally { okBtn.disabled = false; }
+            } catch (e) { showError(e); } finally { sending.delete(key); okBtn.disabled = false; }
           };
           const cancelBtn = node("button", "取消", "quiet");
           cancelBtn.type = "button";
-          cancelBtn.onclick = () => { collabContinuityOpen.delete(w.id); renderCollabBoard(); };
+          cancelBtn.onclick = () => { collabContinuityOpen.delete(w.id); continuityDrafts.delete(w.id); renderCollabBoard(); };
           picker.append(sel, okBtn, cancelBtn);
           box.append(picker);
         }
@@ -486,7 +498,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         chip.dataset.workerId = w.id;
         chip.draggable = true;
         chip.addEventListener("dragstart", e => {
-          if (e.target?.closest?.("input,textarea,button,summary,a")) { e.preventDefault(); return; }
+          if (e.target?.closest?.("input,textarea,select,button,summary,a")) { e.preventDefault(); return; }
           draggingWorkerId = w.id;
           chip.classList.add("dragging");
           e.dataTransfer?.setData("text/plain", w.id);
@@ -526,6 +538,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       if (archivedWorkers.length) {
         const fold = document.createElement("details");
         fold.className = "collab-archive-fold";
+        fold.open = archivedWorkersOpen;
+        fold.ontoggle = () => { if (fold.isConnected) archivedWorkersOpen = fold.open; };
         const foldSum = document.createElement("summary");
         foldSum.className = "collab-w-meta";
         foldSum.style.cursor = "pointer";
@@ -911,7 +925,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   function reset() {
     ownerInboxPanel.reset();
     pendingBoardRender=false;collabSeenMsgs.clear();collabSeenReady=false;collabReceiptsOpen=false;
-    collabDrafts.clear();collabReplyOpen.clear();collabRowsOpen.clear();collabDetailOpen.clear();collabContinuityOpen.clear();collabContinuityRevealId="";detailScrollTop.clear();rowScrollTop.clear();msgListScrollTop=0;collabMsgTab="all";sending.clear();collabMentions.length=0;collabFocusKey="";
+    collabDrafts.clear();collabReplyOpen.clear();collabRowsOpen.clear();collabDetailOpen.clear();collabContinuityOpen.clear();collabContinuityRevealId="";continuityDrafts.clear();archivedWorkersOpen=false;detailScrollTop.clear();rowScrollTop.clear();msgListScrollTop=0;collabMsgTab="all";sending.clear();collabMentions.length=0;collabFocusKey="";
     if($("collab-send-body"))$("collab-send-body").value="";
     renderCollabMentionChips();closeCollabMention();
     lastCollabSeq = null;
