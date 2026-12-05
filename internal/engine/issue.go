@@ -100,8 +100,16 @@ func issueHasLabel(m Memo, label string) bool {
 }
 func (s *Store) resolveIssueID(ctx context.Context, id string) (string, error) {
 	id = strings.TrimSpace(id)
-	if strings.HasPrefix(id, "#") {
-		n, err := strconv.ParseInt(strings.TrimPrefix(id, "#"), 10, 64)
+	rawNum := strings.TrimPrefix(id, "#")
+	isNumeric := len(rawNum) > 0
+	for i := 0; i < len(rawNum); i++ {
+		if rawNum[i] < '0' || rawNum[i] > '9' {
+			isNumeric = false
+			break
+		}
+	}
+	if strings.HasPrefix(id, "#") || isNumeric {
+		n, err := strconv.ParseInt(rawNum, 10, 64)
 		if err != nil || n <= 0 {
 			return "", WithEffect(ErrNotFound, EffectNone)
 		}
@@ -116,7 +124,22 @@ func (s *Store) UpdateIssue(ctx context.Context, p Principal, id string, patch I
 	if err != nil {
 		return Memo{}, err
 	}
-	return s.updateMemoContext(ctx, p, id, MemoUpdateInput{}, &patch, identity)
+	var prevAssignee string
+	if p.IsOwner() && patch.Action == "assign" {
+		_ = s.DB.QueryRowContext(ctx, "SELECT COALESCE(json_extract(issue_meta,'$.assignee'),'') FROM memos WHERE id=?", id).Scan(&prevAssignee)
+	}
+	m, err := s.updateMemoContext(ctx, p, id, MemoUpdateInput{}, &patch, identity)
+	if err != nil {
+		return Memo{}, err
+	}
+	if p.IsOwner() && patch.Action == "assign" && m.Issue.Assignee != "" && m.Issue.Assignee != "owner" && m.Issue.Assignee != prevAssignee && strings.Contains(m.Issue.Assignee, "#") {
+		_, _, _ = s.SendCollabMessage(p, "owner", CollabSendSpec{
+			To:   m.Issue.Assignee,
+			Kind: "note",
+			Body: fmt.Sprintf("已指派 Issue #%d（%s）给你，可调用 issue/get(id=\"#%d\") 查看详情并推进。", m.Seq, m.Title, m.Seq),
+		})
+	}
+	return m, nil
 }
 
 type IssueDetail struct {

@@ -43,6 +43,18 @@ func (v issueListRequest) issueFilter() engine.MemoListFilter {
 func issueIdentity(c memoCall) engine.CollabReadOnlyIdentityInput {
 	return engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(c.ctx), CallMeta: engine.CollabCallMetaFromContext(c.ctx), ConvHandle: c.handle}
 }
+func normalizeIssueCreateKind(kind string, labels []string) (string, []string) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	switch k {
+	case "enhancement", "feature":
+		return "idea", append(labels, k)
+	case "task":
+		return "followup", append(labels, k)
+	default:
+		return kind, labels
+	}
+}
+
 func createIssue(c memoCall, a issueCreateRequest) (any, error) {
 	if c.requestID != "" && a.RequestID != "" && c.requestID != a.RequestID {
 		return nil, engine.WithEffect(errors.New("conflicting request_id"), engine.EffectNone)
@@ -50,6 +62,7 @@ func createIssue(c memoCall, a issueCreateRequest) (any, error) {
 	if c.requestID != "" {
 		a.RequestID = c.requestID
 	}
+	a.Kind, a.Labels = normalizeIssueCreateKind(a.Kind, a.Labels)
 	in := a.input()
 	in.Labels = a.Labels
 	in.Identity = issueIdentity(c)
@@ -69,10 +82,10 @@ func buildIssueOperations() []memoOperation {
 			a.Limit = min(a.Limit, 50)
 			return c.store.ListMemosContext(c.ctx, c.principal, a.issueFilter())
 		}),
-		defineMemoOperation(operationSpec{"issue.get", "Read an Issue / 查看 Issue", "issue get detail timeline comment 详情 时间线", `exec(capability="issue",operation="get",arguments={"id":"mm_..."}) — detail and history, use the ID returned by list.`}, true, func(c memoCall, a issueGetRequest) (any, error) {
+		defineMemoOperation(operationSpec{"issue.get", "Read an Issue / 查看 Issue", "issue get detail timeline comment 详情 时间线", `exec(capability="issue",operation="get",arguments={"id":"#9"}) — accepts #N, N, or mm_...; returns detail and timeline.`}, true, func(c memoCall, a issueGetRequest) (any, error) {
 			return c.store.GetIssue(c.ctx, c.principal, a.ID, a.BeforeSeq)
 		}),
-		defineMemoOperation(operationSpec{"issue.update", "Claim, comment or update an Issue / 领取或处理 Issue", "issue claim assign edit comment ready release close reopen label 领取 评论 发版 关闭 重开", `exec(capability="issue",operation="update",arguments={"id":"mm_...","action":"claim"}) — actions claim|unclaim|assign(owner)|edit(title/body/kind/labels)|comment(comment)|ready(fix_commit,evidence)|close(reason,evidence)|reopen|released(owner only, verified release). Identity resolved from gateway, not caller input.`}, false, func(c memoCall, a issueUpdateRequest) (any, error) {
+		defineMemoOperation(operationSpec{"issue.update", "Claim, comment or update an Issue / 领取或处理 Issue", "issue claim assign edit comment ready release close reopen label 领取 评论 发版 关闭 重开", `exec(capability="issue",operation="claim|comment|ready|close|update",arguments={"id":"#9",...}) — id accepts #N, N, or mm_...; actions claim|unclaim|assign(owner)|edit|comment(comment/body)|ready(fix_commit,evidence)|close(reason,evidence)|reopen|released.`}, false, func(c memoCall, a issueUpdateRequest) (any, error) {
 			return c.store.UpdateIssue(c.ctx, c.principal, a.ID, a.IssuePatch, issueIdentity(c))
 		}),
 		defineMemoOperation(operationSpec{"issue.report", "Report observed friction / 提交 Issue 反馈", "issue report friction feedback andon 自动安灯 反馈", `exec(capability="issue",operation="report",request_id="unique-id",arguments={"body":"实际遇到的问题"}) — report evidence into Issues review; omit secrets and private business data.`}, false, func(c memoCall, a feedbackArguments) (any, error) {
@@ -123,7 +136,14 @@ func issueDispatch(ctx context.Context, s *engine.Store, p engine.Principal, too
 	if e := decodeBytes(raw, &v); e != nil {
 		return bad(e)
 	}
-	op, ok := issueOperationByKey("issue." + v.Operation)
+	effectiveOp := strings.ToLower(strings.TrimSpace(v.Operation))
+	var injectedAction string
+	switch effectiveOp {
+	case "claim", "unclaim", "assign", "comment", "edit", "ready", "close", "reopen", "released":
+		injectedAction = effectiveOp
+		effectiveOp = "update"
+	}
+	op, ok := issueOperationByKey("issue." + effectiveOp)
 	if !ok {
 		return bad(errors.New("unknown issue operation"))
 	}
@@ -132,6 +152,28 @@ func issueDispatch(ctx context.Context, s *engine.Store, p engine.Principal, too
 	}
 	if strings.TrimSpace(string(v.Arguments)) == "null" {
 		return bad(errors.New("arguments must be an object"))
+	}
+	if effectiveOp == "update" {
+		var argMap map[string]any
+		if err := json.Unmarshal(v.Arguments, &argMap); err == nil && argMap != nil {
+			if injectedAction != "" {
+				if existing, ok := argMap["action"].(string); ok && strings.TrimSpace(existing) != "" && existing != injectedAction {
+					return bad(errors.New("conflicting action argument"))
+				}
+				argMap["action"] = injectedAction
+			}
+			if act, _ := argMap["action"].(string); act == "comment" {
+				if cur, _ := argMap["comment"].(string); strings.TrimSpace(cur) == "" {
+					if bStr, ok := argMap["body"].(string); ok && strings.TrimSpace(bStr) != "" {
+						argMap["comment"] = bStr
+						delete(argMap, "body")
+					}
+				}
+			}
+			if rewritten, err := json.Marshal(argMap); err == nil {
+				v.Arguments = rewritten
+			}
+		}
 	}
 	if v.RequestID != "" && v.Operation != "create" && v.Operation != "report" {
 		return bad(errors.New("request_id supported by create/report only"))

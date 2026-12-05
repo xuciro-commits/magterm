@@ -18,10 +18,11 @@ type CollabWorkerHUD struct {
 	FirstReplyID        string   `json:"first_reply_id,omitempty"`
 	BgJobs              int      `json:"bg_jobs,omitempty"`
 	FirstBgJobID        string   `json:"first_bg_job_id,omitempty"`
+	AssignedIssues      []int64  `json:"assigned_issues,omitempty"`
 }
 
 func (h CollabWorkerHUD) Empty() bool {
-	return h.Unread == 0 && h.OwnerUnacked == 0 && h.AwaitingReply == 0 && h.BgJobs == 0
+	return h.Unread == 0 && h.OwnerUnacked == 0 && h.AwaitingReply == 0 && h.BgJobs == 0 && len(h.AssignedIssues) == 0
 }
 
 func (h CollabWorkerHUD) Format() string {
@@ -65,6 +66,20 @@ func (h CollabWorkerHUD) Format() string {
 		} else {
 			parts = append(parts, fmt.Sprintf("bg_jobs=%d", h.BgJobs))
 		}
+	}
+	if len(h.AssignedIssues) > 0 {
+		refs := make([]string, 0, min(len(h.AssignedIssues), 3))
+		for i, seq := range h.AssignedIssues {
+			if i >= 3 {
+				break
+			}
+			refs = append(refs, fmt.Sprintf("#%d", seq))
+		}
+		suffix := ""
+		if len(h.AssignedIssues) > 3 {
+			suffix = "+"
+		}
+		parts = append(parts, "issues="+strings.Join(refs, ",")+suffix)
 	}
 	return "[ax.hud] " + strings.Join(parts, " ")
 }
@@ -175,6 +190,21 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 			}
 		}
 		jRows.Close()
+	}
+
+	iRows, err := s.DB.Query(`SELECT seq FROM memos
+		WHERE status IN ('open', 'triaged')
+		AND json_extract(issue_meta, '$.assignee') = ?
+		AND COALESCE(json_extract(issue_meta, '$.fix_commit'), '') = ''
+		ORDER BY seq ASC LIMIT 4`, worker.ID)
+	if err == nil {
+		for iRows.Next() {
+			var seq int64
+			if iRows.Scan(&seq) == nil && seq > 0 {
+				hud.AssignedIssues = append(hud.AssignedIssues, seq)
+			}
+		}
+		iRows.Close()
 	}
 
 	return hud

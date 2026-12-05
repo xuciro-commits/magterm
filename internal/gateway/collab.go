@@ -22,8 +22,9 @@ const (
 
 const collabSessionInstructions = `会话身份与多智能体协作（极简规则）：
 1. 身份锚定：返回首行出现 handle=ch_... 时，本对话后续 exec/session/io 必传 handle="ch_..."；新对话首条不传。
-2. 顺风入职与交班：有原生会话身份或已绑定 handle 时，首条 exec 可顺手带 task="一句话说明你在干什么"，收工带 done="交班小结"；临时本地 MCP 连接不是会话，无原生身份时普通命令照常执行（不建工牌、忽略 task），需要协作消息或交班时先显式调 capability="collab", operation="checkin" 一次并沿用返回的 handle。
-3. 收发消息：收到 [magterm.mail id=cm_...] 时，可调 exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."})（或顺风带 reply_to+reply_body）；发错未读消息可调 operation="withdraw" 撤回。`
+2. 顺风入职与交班：有原生会话身份或已绑定 handle 时，首条 exec 可顺手带 task="一句话说明你在干什么"，收工带 done="交班小结"（可顺带 issue="#N" 回写进展）；临时本地 MCP 连接不是会话，无原生身份时普通命令照常执行（不建工牌、忽略 task），需要协作消息或交班时先显式调 capability="collab", operation="checkin" 一次并沿用返回的 handle。
+3. 收发消息：收到 [magterm.mail id=cm_...] 时，可调 exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."})（或顺风带 reply_to+reply_body）；发错未读消息可调 operation="withdraw" 撤回。
+4. 研发事项（Issues）：发现问题直接 exec(capability="issue",operation="create",...)；开工 issue/claim(id="#N")；提完代码 issue/ready(id="#N",fix_commit="<40位SHA>",evidence="测试证据")，发版门禁自动关单。`
 
 const localIdentityHint = `[magterm.control] identity=unbound; optional enrollment: exec(capability="collab",operation="checkin"); reuse returned handle`
 
@@ -1536,6 +1537,7 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 		Command    string   `json:"command"`
 		Argv       []string `json:"argv"`
 		Done       string   `json:"done"`
+		Issue      string   `json:"issue"`
 	}
 	if json.Unmarshal(raw, &a) != nil || a.Capability != "" || strings.TrimSpace(a.Done) == "" {
 		return
@@ -1557,7 +1559,15 @@ func completeCollabDoneIfRequested(s *engine.Store, p engine.Principal, w *engin
 	}
 	if wDone, err := completeWorkerTask(s, p, w.ID, a.Done); err == nil {
 		*w = wDone
-		rep.Text = appendHeaderControlTail(rep.Text, "[magterm.lifecycle] state=done claims_released=true")
+		tail := "[magterm.lifecycle] state=done claims_released=true"
+		if issueRef := strings.TrimSpace(a.Issue); issueRef != "" {
+			if m, iErr := s.UpdateIssue(context.Background(), p, issueRef, engine.IssuePatch{Action: "comment", Comment: "交班小结：" + strings.TrimSpace(a.Done)}, engine.CollabReadOnlyIdentityInput{ConvHandle: wDone.SelfHandle()}); iErr == nil {
+				tail += fmt.Sprintf(" issue_commented=#%d", m.Seq)
+			} else {
+				tail += fmt.Sprintf(" issue_note_err=%q", iErr.Error())
+			}
+		}
+		rep.Text = appendHeaderControlTail(rep.Text, tail)
 	} else {
 		rep.Text = appendHeaderControlTail(rep.Text, fmt.Sprintf("[magterm.control] done=deferred reason=%q", err.Error()))
 	}
