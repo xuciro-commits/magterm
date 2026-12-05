@@ -1093,14 +1093,25 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 }
 
 func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string) {
+	s.bindTaskWorker(taskID, workerID, running, cwd, true)
+}
+
+// RefreshTaskWorker updates a known binding without adopting historical work.
+func (s *Store) RefreshTaskWorker(taskID, workerID string, running bool, cwd string) {
+	s.bindTaskWorker(taskID, workerID, running, cwd, false)
+}
+
+func (s *Store) bindTaskWorker(taskID, workerID string, running bool, cwd string, create bool) {
 	taskID = strings.TrimSpace(taskID)
 	if s == nil || s.DB == nil || workerID == "" || taskID == "" {
 		return
 	}
 	s.Collab.taskMu.Lock()
 	defer s.Collab.taskMu.Unlock()
-	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO collab_task_bindings(task_id,worker_id,created_at) VALUES(?,?,?)`, taskID, workerID, time.Now().UnixMilli()); err != nil {
-		return
+	if create {
+		if _, err := s.DB.Exec(`INSERT OR IGNORE INTO collab_task_bindings(task_id,worker_id,created_at) VALUES(?,?,?)`, taskID, workerID, time.Now().UnixMilli()); err != nil {
+			return
+		}
 	}
 	var bound string
 	if err := s.DB.QueryRow(`SELECT worker_id FROM collab_task_bindings WHERE task_id=?`, taskID).Scan(&bound); err != nil || bound != workerID {
@@ -1180,8 +1191,8 @@ func (s *Store) ClearTrackedBgJob(workerID, taskID string) {
 }
 
 func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[string]any, spec CollabCheckinSpec) (CollabWorker, error) {
-	if !p.AllowsCollab() {
-		return CollabWorker{}, WithEffect(errors.New("当前 AI 客户端已被关闭跨智能体协作权限"), EffectNone)
+	if p.Delegated {
+		return CollabWorker{}, WithEffect(ErrDenied, EffectNone)
 	}
 	w := s.TouchWorker(p, CollabTouchInput{
 		StatelessHTTP:  spec.StatelessHTTP,

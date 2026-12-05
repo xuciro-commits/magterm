@@ -54,6 +54,8 @@ var helpIndex = sync.OnceValue(func() map[string]int {
 
 func helpVisible(s *engine.Store, p, fresh engine.Principal, key string) bool {
 	switch {
+	case key == "collab.checkin":
+		return p.AllowsNode("local") && fresh.AllowsNode("local")
 	case strings.HasPrefix(key, "collab."):
 		return p.AllowsNode("local") && fresh.AllowsNode("local") &&
 			(fresh.Admin || (fresh.AllowsCollab() && capabilityShell(s, fresh)))

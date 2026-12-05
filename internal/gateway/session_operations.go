@@ -104,7 +104,11 @@ func runSessionOpen(c executionCall, v SessionArgs) (ToolReply, error) {
 		return ToolReply{}, err
 	}
 	s.Routes.Bind(traceID, j.ID)
-	s.BindTaskWorker(j.ID, collabWorker.ID, false, j.Cwd)
+	if reused {
+		s.RefreshTaskWorker(j.ID, collabWorker.ID, false, j.Cwd)
+	} else {
+		s.BindTaskWorker(j.ID, collabWorker.ID, false, j.Cwd)
+	}
 	*c.effect = engine.EffectUnknown
 	if v.Command != "" && !reused && j.Active() {
 		waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)

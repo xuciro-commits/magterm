@@ -295,14 +295,17 @@ func TestNamedLocalTransportDoesNotCreateConversationPerCommand(t *testing.T) {
 		return engine.WithCollabSession(context.Background(), fmt.Sprintf("stdio_%016x", i))
 	}
 	for i := 0; i < 40; i++ {
-		rep := reliabilityCall(t, d, ctx(i), "exec", map[string]any{"command": "printf OK", "task": "temporary command"})
-		if !strings.Contains(rep.Text, "identity=unbound") || strings.Contains(rep.Text, " worker=") || !strings.Contains(rep.Text, "OK") {
-			t.Fatal(rep.Text)
+		_, err := d(ctx(i), "exec", json.RawMessage(`{"command":"printf NEVER","task":"temporary command"}`))
+		if err == nil || !strings.Contains(err.Error(), "identity=unbound") || engine.ErrorEffect(err) != engine.EffectNone {
+			t.Fatal(err)
 		}
 	}
 	var count int
 	if e := st.DB.QueryRow("SELECT count(*) FROM collab_workers WHERE actor=?", p.Name).Scan(&count); e != nil || count != 0 {
 		t.Fatalf("temporary connections created %d durable workers: %v", count, e)
+	}
+	if e := st.DB.QueryRow("SELECT count(*) FROM jobs WHERE actor=?", p.Name).Scan(&count); e != nil || count != 0 {
+		t.Fatalf("anonymous execution created %d jobs: %v", count, e)
 	}
 	enroll := func(i int) (string, string) {
 		r := reliabilityCall(t, d, ctx(i), "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "fixture"}})
@@ -321,11 +324,10 @@ func TestNamedLocalTransportDoesNotCreateConversationPerCommand(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	r := reliabilityCall(t, d, ctx(41), "exec", map[string]any{"command": "true"})
-	if strings.Contains(r.Text, m.Body) {
-		t.Fatal("anonymous call received private mail")
+	if _, err := d(ctx(41), "exec", json.RawMessage(`{"command":"true"}`)); err == nil || engine.ErrorEffect(err) != engine.EffectNone {
+		t.Fatal("anonymous call admitted", err)
 	}
-	r = reliabilityCall(t, d, ctx(42), "exec", map[string]any{"command": "true", "handle": hb})
+	r := reliabilityCall(t, d, ctx(42), "exec", map[string]any{"command": "true", "handle": hb})
 	if strings.Contains(r.Text, m.Body) {
 		t.Fatal("sibling received private mail")
 	}
@@ -355,7 +357,7 @@ func TestNamedLocalTransportDoesNotCreateConversationPerCommand(t *testing.T) {
 	if e := st.DB.QueryRow("SELECT count(*) FROM collab_workers WHERE actor=?", p.Name).Scan(&count); e != nil || count != 3 {
 		t.Fatalf("expected exactly two enrolled and one native conversation, got %d: %v", count, e)
 	}
-	t.Log("40 transient commands created zero badges; two conversations on one transport remained isolated, handle survived reconnect, native identity auto-bound")
+	t.Log("40 transient commands rejected before creating jobs or badges; two conversations on one transport remained isolated, handle survived reconnect, native identity auto-bound")
 }
 
 func TestUnboundNamedLocalHeartbeatDoesNotBroadcastOrCreateLease(t *testing.T) {

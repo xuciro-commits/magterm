@@ -22,14 +22,14 @@ const (
 
 const collabSessionInstructions = `会话身份与多智能体协作（极简规则）：
 1. 身份锚定：返回首行出现 handle=ch_... 时，本对话后续 exec/session/io 必传 handle="ch_..."；新对话首条不传。
-2. 顺风入职与交班：有原生会话身份或已绑定 handle 时，首条 exec 可顺手带 task="一句话说明你在干什么"，收工带 done="交班小结"（需关联事项时用 collab/done arguments={summary:"...",issue:"#N"}）；临时本地 MCP 连接不是会话，无原生身份时普通命令照常执行（不建工牌、忽略 task），需要协作消息或交班时先显式调 capability="collab", operation="checkin" 一次并沿用返回的 handle。
+2. 顺风入职与交班：有原生会话身份或已绑定 handle 时，首条 exec 可顺手带 task="一句话说明你在干什么"，收工带 done="交班小结"（需关联事项时用 collab/done arguments={summary:"...",issue:"#N"}）；临时本地 MCP 连接不是会话；无状态 HTTP 或临时本地连接无有效身份时，先显式调 capability="collab", operation="checkin" 登记，再执行工作命令并沿用返回的 handle；只读发现及遗留任务续读/取消不自动建牌。
 3. 收发消息：收到 [magterm.mail id=cm_...] 时，可调 exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."})（或顺风带 reply_to+reply_body）；发错未读消息可调 operation="withdraw" 撤回。
 4. 研发事项（Issues）：发现问题直接 exec(capability="issue",operation="create",...)；开工 issue/claim(id="#N")；提完代码 issue/ready(id="#N",fix_commit="<40位SHA>",evidence="测试证据")，发版门禁自动关单。
 5. 长任务与终端模式：编译/测试等只关心终态的长任务优先用 io(id="...",stream="status",yield_ms=15000)，后台完工会在下次调用的 [ax.hud] completed=... 顺风提示；多行脚本或写文件请用非 PTY 的 exec，session 仅留给交互式终端。`
 
-const localIdentityHint = `[magterm.control] identity=unbound; optional enrollment: exec(capability="collab",operation="checkin"); reuse returned handle`
+const localIdentityHint = `[magterm.control] identity=unbound; registration required before work: exec(capability="collab",operation="checkin"); reuse returned handle`
 
-const collabGuide = `Conversation-scoped collaboration (no extra MCP tools). Native conversation identity auto-enrolls; a named local process alone is not a conversation. Check in once if needed, reuse returned handle, and never pass from. Inline task/done can register or finish work. Inspect a specific operation for exact arguments. Message storage, transport, receipt and business acceptance are distinct.`
+const collabGuide = `Conversation-scoped collaboration (no extra MCP tools). Native conversation identity auto-enrolls; a named local process alone is not a conversation. Check in before executing work if identity is unbound, reuse returned handle, and never pass from. Inline task/done can register or finish work. Inspect a specific operation for exact arguments. Message storage, transport, receipt and business acceptance are distinct.`
 
 func extractRequestCallMeta(req *mcp.CallToolRequest) map[string]any {
 	if req == nil {
@@ -165,6 +165,16 @@ func attachWorkerIdentityHeader(text string, w engine.CollabWorker) string {
 	return first
 }
 
+// Preserve the ability to stop old work without inventing a conversation.
+func isRecoverySignal(v string) bool {
+	switch strings.ToUpper(strings.TrimSpace(v)) {
+	case "", "CANCEL", "TERM", "KILL", "SIGTERM", "SIGKILL", "INT", "SIGINT":
+		return true
+	default:
+		return false
+	}
+}
+
 func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Principal, node, tool string, raw json.RawMessage) (worker engine.CollabWorker, allowPiggyback bool, includeRadar bool, replyBanner string, replyErr error) {
 	if s == nil || p.Admin || p.Delegated {
 		return engine.CollabWorker{}, false, false, "", nil
@@ -246,12 +256,19 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 	isRealWork := (tool == "exec" && capName == "" && (strings.TrimSpace(meta.Command) != "" || len(meta.Argv) > 0)) ||
 		(tool == "session" && (meta.Action == "exec" || (meta.Action == "open" && strings.TrimSpace(meta.Command) != "")))
 
+	transportOnly := engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(sessKey)
+	taskID := meta.ID
+	if transportOnly {
+		// Knowing a task ID is not proof of conversation identity. Old
+		// tasks remain accessible under their existing principal grants.
+		taskID = ""
+	}
 	w := s.TouchWorker(p, engine.CollabTouchInput{
 		StatelessHTTP:   engine.CollabStatelessHTTP(ctx),
 		SessionKey:      sessKey,
 		CallMeta:        callMeta,
 		ConvHandle:      convHandle,
-		TaskID:          meta.ID,
+		TaskID:          taskID,
 		Node:            node,
 		Cwd:             cwd,
 		ExplicitCwd:     explicitCwd,
@@ -261,16 +278,28 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		Tool:            toolLabel,
 		Command:         cmdSummary,
 	})
-	if w.ID == "" && (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(sessKey)) {
+	if w.ID == "" && transportOnly {
 		if len(meta.AckIDs) > 0 || meta.ReplyTo != "" || meta.ReplyBody != "" || meta.Done != "" || convHandle != "" {
 			return w, false, false, "", engine.WithEffect(errors.New("会话身份未绑定；请携带有效 handle，或新会话先 collab/checkin"), engine.EffectNone)
 		}
-		// Ordinary stateless tool calls do not need a badge or a repeated
-		// enrollment reminder. Only an actual enrollment/task intent needs it.
-		if engine.CollabStatelessHTTP(ctx) && taskSummary == "" {
+		// Bootstrap queries and recovery of existing tasks are not new work.
+		// No inferred conversation identity, no successful-work banner spam.
+		// Legacy task access retains its existing authorization, but never
+		// implicitly attributes an unbound historical job to a new worker.
+		switch tool {
+		case "nodes", "jobs":
 			return w, false, false, "", nil
+		case "io":
+			var v IOArgs
+			if json.Unmarshal(raw, &v) == nil && v.ID != "" && v.Stdin == "" && v.StdinBase64 == "" && !v.EOF && isRecoverySignal(v.Signal) {
+				return w, false, false, "", nil
+			}
+		case "session":
+			if meta.Action == "list" || (meta.ID != "" && (meta.Action == "status" || meta.Action == "close")) {
+				return w, false, false, "", nil
+			}
 		}
-		return w, false, false, localIdentityHint, nil
+		return w, false, false, "", engine.WithEffect(errors.New(localIdentityHint), engine.EffectNone)
 	}
 	s.AutoAckPriorDelivered(w, callStartSeq)
 
@@ -319,12 +348,6 @@ func finalizeClaimedDelivery(ctx context.Context, s *engine.Store, workerID stri
 }
 
 func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, allowPiggyback, includeRadar bool, replyBanner string, rep *ToolReply, executionReply ...bool) {
-	if worker.ID == "" && replyBanner == localIdentityHint && rep != nil && !rep.IsError {
-		if rep.Native == nil && len(rep.Contents) == 0 {
-			rep.Text = appendHeaderControlTail(rep.Text, replyBanner)
-		}
-		return
-	}
 	if s == nil || !allowPiggyback || worker.ID == "" || rep == nil || rep.IsError {
 		return
 	}
@@ -641,6 +664,9 @@ func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
 	summary := a.Summary
 	if role == "" && argTask != "" {
 		role = argTask
+	}
+	if !p.AllowsCollab() && (a.HostKind != "" || a.HostLocator != "" || a.Listen != nil || len(a.Claims) != 0) {
+		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}
 	claims := cleanCollabStrings(a.Claims)
 	w, err := s.CheckinWorker(p, sessKey, callMeta, engine.CollabCheckinSpec{

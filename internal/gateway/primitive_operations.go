@@ -126,7 +126,11 @@ func runProcess(c executionCall, v ExecArgs) (ToolReply, error) {
 		return ToolReply{}, err
 	}
 	s.Routes.Bind(traceID, j.ID)
-	s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
+	if reused {
+		s.RefreshTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
+	} else {
+		s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
+	}
 	*c.effect = engine.EffectUnknown
 	waitMs := 0
 	if !v.Background {
@@ -155,7 +159,7 @@ func runProcess(c executionCall, v ExecArgs) (ToolReply, error) {
 	if err != nil {
 		return ToolReply{Text: fmt.Sprintf("job=%s output unavailable: %v", jobID, err), Structured: map[string]any{"job": jobID}, IsError: true, Effect: engine.EffectUnknown}, nil
 	}
-	s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
+	s.RefreshTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
 	elapsed := time.Since(t0).Milliseconds()
 	if !j.Active() && j.Updated >= j.Created {
 		elapsed = j.Updated - j.Created
@@ -321,7 +325,7 @@ func runJobStream(c executionCall, v IOArgs) (ToolReply, error) {
 	if err != nil {
 		return ToolReply{}, err
 	}
-	s.BindTaskWorker(j.ID, collabWorker.ID, j.Active() && !j.Persistent, j.Cwd)
+	s.RefreshTaskWorker(j.ID, collabWorker.ID, j.Active() && !j.Persistent, j.Cwd)
 	parts := []string{fmt.Sprintf("state=%s", j.State)}
 	if j.Active() {
 		if j.PID > 0 {

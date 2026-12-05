@@ -87,6 +87,17 @@ func TestModernStatelessIdentityExplicitEnrollment(t *testing.T) {
 		}
 	}
 	count(0)
+	for _, transport := range []string{"mcs_transport_a", "mcs_transport_b"} {
+		text, bad := call("exec", map[string]any{"command": "printf NEVER"}, transport, "")
+		if !bad || !strings.Contains(text, "identity=unbound") || !strings.Contains(text, "effect=none") {
+			t.Fatal(text)
+		}
+	}
+	var jobs int
+	if e := s.DB.QueryRow("SELECT count(*) FROM jobs WHERE actor=?", p.Name).Scan(&jobs); e != nil || jobs != 0 {
+		t.Fatal("anonymous jobs", jobs, e)
+	}
+	count(0)
 	checkin := func() (string, string) {
 		text, bad := call("exec", map[string]any{"capability": "collab", "operation": "checkin"}, "mcs_transport_a", "")
 		w, handle := extractHeaderToken(text, "worker="), extractHeaderToken(text, "handle=")
@@ -121,6 +132,16 @@ func TestModernStatelessIdentityExplicitEnrollment(t *testing.T) {
 		t.Fatal("new explicit checkin reused previous identity")
 	}
 	count(2)
+	for _, pair := range [][2]string{{first, handle}, {second, secondHandle}} {
+		text, bad = call("exec", map[string]any{"command": "printf IDENTITY_OK", "handle": pair[1]}, "mcs_transport_b", "")
+		if bad || !strings.Contains(text, "IDENTITY_OK") || extractHeaderToken(text, "worker=") != pair[0] || strings.Contains(text, "identity=unbound") {
+			t.Fatal(text)
+		}
+		var bound int
+		if e := s.DB.QueryRow("SELECT count(*) FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE b.worker_id=? AND j.actor=?", pair[0], p.Name).Scan(&bound); e != nil || bound != 1 {
+			t.Fatal("binding", bound, e)
+		}
+	}
 	text, bad = call("jobs", map[string]any{}, "", "host-native-session")
 	native := extractHeaderToken(text, "worker=")
 	if bad || native == "" {

@@ -24,7 +24,7 @@ import (
 )
 
 const catalogEntryHint = `nodes(action="search",query="...") or exec(capability="catalog",operation="search",arguments={"query":"..."})`
-const catalogInstructions = "exec executes commands; session manages PTY; io resumes jobs; jobs lists tasks; nodes lists nodes. Discover tools, skills and help with " + catalogEntryHint + ". Use returned conversation handle only in this chat when supported. Known operations can be called directly."
+const catalogInstructions = "exec executes commands; session manages PTY; io resumes jobs; jobs lists tasks; nodes lists nodes. Discover tools, skills and help with " + catalogEntryHint + ". Before work, if identity is unbound, exec(capability=\"collab\",operation=\"checkin\",arguments={\"role\":\"current task\"}); reuse the returned handle on every call in this chat. Never reuse another conversation handle. Known operations can be called directly."
 const catalogPageBudget = 4096
 
 type catalogRequest struct {
