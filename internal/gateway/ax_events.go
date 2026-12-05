@@ -19,9 +19,11 @@ func formatMailEdgeControl(claimed []engine.CollabMessage) string {
 	}
 	var taskInviteID, replyTargetID string
 	var actionableCount int
-	ids := make([]string, 0, len(claimed))
+	ackIDs := make([]string, 0, len(claimed))
 	for _, m := range claimed {
-		ids = append(ids, m.ID)
+		if m.AckRequired || m.FromKind == "owner" {
+			ackIDs = append(ackIDs, m.ID)
+		}
 		if m.Kind == "task" {
 			taskInviteID = m.ID
 			actionableCount++
@@ -30,16 +32,27 @@ func formatMailEdgeControl(claimed []engine.CollabMessage) string {
 			actionableCount++
 		}
 	}
-	rawIDs, _ := json.Marshal(ids)
-	ack := " next_call_ack_ids=" + string(rawIDs)
+	ack := ""
+	receipt := "receipt=transport_only"
+	if len(ackIDs) > 0 {
+		rawIDs, _ := json.Marshal(ackIDs)
+		ack = " next_call_ack_ids=" + string(rawIDs)
+		receipt = "receipt=ack_required"
+	}
 	if taskInviteID != "" {
-		return fmt.Sprintf(`[magterm.control] receipt=ack_required task_invite=%s action=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"接受/拒绝/阻塞说明..."}); ack_alone_does_not_accept_task`, taskInviteID, taskInviteID) + ack
+		return fmt.Sprintf(`[magterm.control] %s business_reply=required task_invite=%s action=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"接受/拒绝/阻塞说明..."}); ack_alone_does_not_accept_task`, receipt, taskInviteID, taskInviteID) + ack
 	}
 	if actionableCount > 0 && replyTargetID != "" {
-		return fmt.Sprintf(`[magterm.control] receipt=ack_required reply_example=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"..."}); action=collab/ack args.message_ids=received_message_ids`, replyTargetID) + ack
+		if len(ackIDs) > 0 {
+			return fmt.Sprintf(`[magterm.control] %s reply_example=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"..."}); action=collab/ack args.message_ids=received_message_ids`, receipt, replyTargetID) + ack
+		}
+		return fmt.Sprintf(`[magterm.control] %s reply_example=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"..."})`, receipt, replyTargetID)
 	}
 	lastID := claimed[len(claimed)-1].ID
-	return fmt.Sprintf(`[magterm.control] receipt=ack_required note_only=true no_reply_required=true optional_reply=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"..."}); action=collab/ack args.message_ids=received_message_ids`, lastID) + ack
+	if len(ackIDs) > 0 {
+		return fmt.Sprintf(`[magterm.control] %s note_only=true no_reply_required=true optional_reply=exec(capability="collab",operation="reply",arguments={"reply_to":%q,"body":"..."}); action=collab/ack args.message_ids=received_message_ids`, receipt, lastID) + ack
+	}
+	return fmt.Sprintf(`[magterm.control] %s note_only=true no_reply_required=true`, receipt)
 }
 
 func parseStatusHeaderAX(rep ToolReply) (state, jobID string, nextCursor int64, hasCursor bool, exitCode *int) {

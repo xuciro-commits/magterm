@@ -297,9 +297,6 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 
 	isTextEncoding := (enc == "" || enc == "utf8") && !typedEncoding(enc)
 	attachIdentity := isTextEncoding && !(tool == "nodes" && strings.HasPrefix(meta.Action, "skills/"))
-	if p.AllowsCollab() && (tool == "exec" || (tool == "session" && (meta.Action == "exec" || meta.Action == "open")) || tool == "io") {
-		s.SetCollabListenIntent(w.ID, true)
-	}
 	includeRadar = isTextEncoding && (tool == "exec" || tool == "session") && capName == ""
 	return w, attachIdentity, includeRadar, replyBanner, nil
 }
@@ -374,7 +371,7 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 		rep.Structured["mail"] = claimed
 	}
 	hud := s.ComputeWorkerHUD(p, worker, claimedIDs, currentJobID)
-	hudStr := hud.Format()
+	hudStr := s.FilterWorkerHUDText(worker.ID, hud)
 
 	var prefixes []string
 	if replyBanner != "" {
@@ -939,6 +936,52 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if e := ackReceipt(self); e != nil {
 			return ToolReply{}, e
 		}
+		rawMsgID, _ := args["message_id"].(string)
+		reqMsgID := strings.TrimSpace(rawMsgID)
+		if reqMsgID != "" {
+			msg, found, recovered, banner, err := s.ClaimOrInspectCollabMessageByID(p, self, reqMsgID)
+			if err != nil {
+				return ToolReply{}, err
+			}
+			if !found {
+				hud := s.ComputeWorkerHUD(p, self, nil, "")
+				hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=not_found op=inbox message_id=%s", reqMsgID), self)
+				if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
+					hdr = appendHeaderControlTail(hdr, hudStr)
+				}
+				st := map[string]any{"worker": self.ID, "found": false, "message_id": reqMsgID, "messages": []engine.CollabMessage{}}
+				if self.IdentityKind != "native" && self.SelfHandle() != "" {
+					st["handle"] = self.SelfHandle()
+				}
+				return ToolReply{Text: hdr, Structured: st}, nil
+			}
+			claimed := []engine.CollabMessage{msg}
+			if !recovered {
+				finalizeClaimedDelivery(ctx, s, self.ID, claimed)
+			}
+			hud := s.ComputeWorkerHUD(p, self, []string{msg.ID}, "")
+			hdrText := fmt.Sprintf("state=ok op=inbox messages=1 message_id=%s", msg.ID)
+			if recovered {
+				hdrText += " recovered=true"
+			}
+			hdr := attachWorkerIdentityHeader(hdrText, self)
+			if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
+				hdr = appendHeaderControlTail(hdr, hudStr)
+			}
+			if banner != "" {
+				hdr += "\n" + banner
+				if !recovered || (msg.State == "delivered" && msg.AckRequired) {
+					if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
+						hdr += "\n" + mailCtrl
+					}
+				}
+			}
+			st := map[string]any{"worker": self.ID, "found": true, "recovered": recovered, "message_id": msg.ID, "messages": claimed}
+			if self.IdentityKind != "native" && self.SelfHandle() != "" {
+				st["handle"] = self.SelfHandle()
+			}
+			return ToolReply{Text: hdr, Structured: st}, nil
+		}
 		claimed, banner := s.ClaimInboxEnvelope(p, self)
 		finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 		if claimed == nil {
@@ -950,7 +993,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 		hud := s.ComputeWorkerHUD(p, self, claimedIDs, "")
 		hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=ok messages=%d", len(claimed)), self)
-		if hudStr := hud.Format(); hudStr != "" {
+		if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
 			hdr = appendHeaderControlTail(hdr, hudStr)
 		}
 		if banner != "" {
@@ -998,7 +1041,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			}
 			hud := s.ComputeWorkerHUD(p, self, claimedIDs, "")
 			hdr := attachWorkerIdentityHeader(fmt.Sprintf("state=%s count=%d", stateName, len(claimed)), self)
-			if hudStr := hud.Format(); hudStr != "" {
+			if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
 				hdr = appendHeaderControlTail(hdr, hudStr)
 			}
 			if banner != "" {

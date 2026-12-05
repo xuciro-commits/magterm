@@ -215,3 +215,41 @@ func (s *Store) MarkAXJobEdgeOnce(workerID, jobID, kind string) bool {
 	s.Collab.axEdgeSent[key] = now
 	return true
 }
+
+// FilterWorkerHUDText suppresses duplicate unchanged HUD text while preserving
+// explicit recovery pointers whenever unacked owner mail or unread mail exists.
+func (s *Store) FilterWorkerHUDText(workerID string, hud CollabWorkerHUD) string {
+	full := hud.Format()
+	if s == nil || workerID == "" {
+		return full
+	}
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	s.Collab.initLocked()
+	if full == "" {
+		delete(s.Collab.lastHUD, workerID)
+		return ""
+	}
+	prev := s.Collab.lastHUD[workerID]
+	if len(s.Collab.lastHUD) >= 1024 {
+		for k := range s.Collab.lastHUD {
+			delete(s.Collab.lastHUD, k)
+			break
+		}
+	}
+	s.Collab.lastHUD[workerID] = full
+	if full != prev {
+		return full
+	}
+	if hud.OwnerUnacked > 0 || hud.Unread > 0 {
+		recovery := CollabWorkerHUD{
+			Unread:              hud.Unread,
+			FirstUnreadID:       hud.FirstUnreadID,
+			OwnerUnacked:        hud.OwnerUnacked,
+			FirstOwnerUnackedID: hud.FirstOwnerUnackedID,
+			OwnerAckIDs:         hud.OwnerAckIDs,
+		}
+		return recovery.Format()
+	}
+	return ""
+}

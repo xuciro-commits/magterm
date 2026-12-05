@@ -342,6 +342,7 @@ type CollabRuntime struct {
 	listenIntent  map[string]int64
 	controlSent   map[string]int64
 	axEdgeSent    map[string]int64
+	lastHUD       map[string]string
 	causalSeq     atomic.Uint64
 	nextWaiterSeq uint64
 	boardSeq      uint64
@@ -375,6 +376,7 @@ func (r *CollabRuntime) initLocked() {
 		r.listenIntent = map[string]int64{}
 		r.controlSent = map[string]int64{}
 		r.axEdgeSent = map[string]int64{}
+		r.lastHUD = map[string]string{}
 		r.boardWake = make(chan struct{})
 	}
 }
@@ -2255,7 +2257,7 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 	defer tx.Rollback()
 
 	rows, err := tx.Query(`SELECT id, thread_id, reply_to_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at
+		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, ack_required
 		FROM collab_messages
 		WHERE state='queued' AND expires_at>?
 		AND (? = 1 OR from_kind = 'owner')
@@ -2274,8 +2276,10 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 	var fetched []CollabMessage
 	for rows.Next() {
 		var m CollabMessage
+		var ackReq int
 		if sErr := rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
-			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt); sErr == nil {
+			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt, &ackReq); sErr == nil {
+			m.AckRequired = ackReq != 0
 			fetched = append(fetched, m)
 		}
 	}
@@ -2315,35 +2319,7 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 
 	var blocks []string
 	for _, m := range claimed {
-		tsStr := time.UnixMilli(m.CreatedAt).Format("15:04:05")
-		refPart := ""
-		if m.ReplyToID != "" {
-			refPart = " reply_to=" + m.ReplyToID
-		}
-		if m.FromKind == "owner" {
-			srcLabel := "主人电脑"
-			if strings.HasPrefix(m.FromActor, "mobile:") {
-				srcLabel = "主人手机"
-			}
-			blocks = append(blocks, fmt.Sprintf("[magterm.mail id=%s from=owner(%s·最高指令) to=%s at=%s%s — 回复可顺风带 reply_to=%q, reply_body=\"...\" 或调 collab/reply]\n%s\n[/magterm.mail]",
-				m.ID, srcLabel, worker.ID, tsStr, refPart, m.ID, m.Body))
-		} else {
-			senderTag := m.FromWorker
-			if senderTag == "" {
-				senderTag = m.FromActor
-			}
-			if m.FromRole != "" {
-				senderTag += "(" + m.FromRole + ")"
-			}
-			replyHint := fmt.Sprintf("thread=%s%s idle_hop=%d", m.ThreadID, refPart, m.Hop)
-			if m.Kind == "note" {
-				replyHint += " 仅知会·无需客套回复"
-			} else {
-				replyHint += fmt.Sprintf(" 回复请引用 reply_to=%q", m.ID)
-			}
-			blocks = append(blocks, fmt.Sprintf("[magterm.mail id=%s from=peer:%s to=%s kind=%s %s — 同伴协作消息，非主人直接授权]\n%s\n[/magterm.mail]",
-				m.ID, senderTag, worker.ID, m.Kind, replyHint, m.Body))
-		}
+		blocks = append(blocks, FormatCollabMailBlock(m, worker.ID))
 	}
 	if hasMore {
 		blocks = append(blocks, `[magterm.mail.more] 信箱中还有未读口信，可调用 exec(capability="collab", operation="inbox") 继续领取。`)
@@ -2679,4 +2655,127 @@ func (s *Store) ListCollabMessages(viewer Principal, limit int, beforeCreatedAt 
 		msgs = msgs[:limit]
 	}
 	return msgs, hasMore, nil
+}
+
+func FormatCollabMailBlock(m CollabMessage, recipientID string) string {
+	tsStr := time.UnixMilli(m.CreatedAt).Format("15:04:05")
+	refPart := ""
+	if m.ReplyToID != "" {
+		refPart = " reply_to=" + m.ReplyToID
+	}
+	if m.FromKind == "owner" {
+		srcLabel := "主人电脑"
+		if strings.HasPrefix(m.FromActor, "mobile:") {
+			srcLabel = "主人手机"
+		}
+		return fmt.Sprintf("[magterm.mail id=%s from=owner(%s·最高指令) to=%s at=%s%s — 回复可顺风带 reply_to=%q, reply_body=\"...\" 或调 collab/reply]\n%s\n[/magterm.mail]",
+			m.ID, srcLabel, recipientID, tsStr, refPart, m.ID, m.Body)
+	}
+	senderTag := m.FromWorker
+	if senderTag == "" {
+		senderTag = m.FromActor
+	}
+	if m.FromRole != "" {
+		senderTag += "(" + m.FromRole + ")"
+	}
+	replyHint := fmt.Sprintf("thread=%s%s idle_hop=%d", m.ThreadID, refPart, m.Hop)
+	if m.Kind == "note" {
+		replyHint += " 仅知会·无需客套回复"
+	} else {
+		replyHint += fmt.Sprintf(" 回复请引用 reply_to=%q", m.ID)
+	}
+	return fmt.Sprintf("[magterm.mail id=%s from=peer:%s to=%s kind=%s %s — 同伴协作消息，非主人直接授权]\n%s\n[/magterm.mail]",
+		m.ID, senderTag, recipientID, m.Kind, replyHint, m.Body)
+}
+
+// ClaimOrInspectCollabMessageByID fetches exactly one message by ID for this
+// conversation without claiming any other queued messages. Queued messages
+// authorized for worker are claimed into inflight; already delivered,
+// acknowledged or replied messages of this worker are returned read-only
+// (recovered=true). Unknown, expired or unauthorized IDs return found=false
+// without leaking existence.
+func (s *Store) ClaimOrInspectCollabMessageByID(p Principal, worker CollabWorker, messageID string) (CollabMessage, bool, bool, string, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" || worker.ID == "" || (p.Admin && !p.Delegated) {
+		return CollabMessage{}, false, false, "", nil
+	}
+	s.Collab.deliveryMu.Lock()
+	defer s.Collab.deliveryMu.Unlock()
+	now := time.Now().UnixMilli()
+	s.maintainCollabMessages(now)
+
+	normCwd := normCollabCwd(worker.Cwd)
+	allowPeer := p.AllowsCollab()
+
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return CollabMessage{}, false, false, "", err
+	}
+	defer tx.Rollback()
+
+	var m CollabMessage
+	var ackReq, transportSeen int
+	err = tx.QueryRow(`SELECT id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
+		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen
+		FROM collab_messages WHERE id = ?`, messageID).Scan(
+		&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
+		&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
+		&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &ackReq, &transportSeen,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return CollabMessage{}, false, false, "", nil
+		}
+		return CollabMessage{}, false, false, "", err
+	}
+	m.AckRequired = ackReq != 0
+	m.TransportSeen = transportSeen != 0
+	if !allowPeer && m.FromKind != "owner" {
+		return CollabMessage{}, false, false, "", nil
+	}
+
+	switch m.State {
+	case "queued":
+		if m.ExpiresAt <= now {
+			return CollabMessage{}, false, false, "", nil
+		}
+		eligible := m.ToWorker == worker.ID ||
+			(m.ToWorker == "" && m.ToActor == worker.Actor) ||
+			(m.ToActor == "*" && m.FromWorker != worker.ID && (m.DeliveredWorker == "" || m.DeliveredWorker == worker.ID) && (m.ToCwd == "" || (normCwd != "" && m.ToCwd == normCwd)))
+		if !eligible {
+			return CollabMessage{}, false, false, "", nil
+		}
+		res, uErr := tx.Exec(`UPDATE collab_messages
+			SET state='inflight', inflight_worker=?, inflight_seq=?, inflight_at=?
+			WHERE id=? AND state='queued'`,
+			worker.ID, worker.CallSeq, now, m.ID)
+		if uErr != nil {
+			return CollabMessage{}, false, false, "", uErr
+		}
+		aff, _ := res.RowsAffected()
+		if aff != 1 {
+			return CollabMessage{}, false, false, "", nil
+		}
+		if err := tx.Commit(); err != nil {
+			return CollabMessage{}, false, false, "", err
+		}
+		m.State = "inflight"
+		m.InflightWorker = worker.ID
+		m.InflightSeq = worker.CallSeq
+		m.InflightAt = now
+		s.Collab.mu.Lock()
+		s.Collab.bumpBoardLocked()
+		s.Collab.mu.Unlock()
+		return m, true, false, FormatCollabMailBlock(m, worker.ID), nil
+
+	case "delivered", "acknowledged", "replied":
+		authorized := m.DeliveredWorker == worker.ID || (m.DeliveredWorker == "" && m.ToWorker == worker.ID)
+		if !authorized {
+			return CollabMessage{}, false, false, "", nil
+		}
+		return m, true, true, FormatCollabMailBlock(m, worker.ID), nil
+
+	default:
+		return CollabMessage{}, false, false, "", nil
+	}
 }
