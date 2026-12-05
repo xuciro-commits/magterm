@@ -20,6 +20,7 @@ type RouteTrace struct {
 	revision   uint64
 	changed    chan struct{}
 	finishHook func(RouteFinishEvent)
+	checkpoint *routeCheckpoint
 }
 
 func (t *RouteTrace) Watch() (uint64, <-chan struct{}) {
@@ -223,6 +224,9 @@ func (t *RouteTrace) Finish(id uint64, c RouteCompletion) {
 	delete(t.active, id)
 	t.finished++
 	t.totals.add(*r)
+	if t.checkpoint != nil && r.Handle != "" {
+		t.checkpoint.add(*r)
+	}
 	if len(t.completed) < routeHistoryLimit {
 		t.completed = append(t.completed, *r)
 	} else {
@@ -243,7 +247,8 @@ func (t *RouteTrace) Finish(id uint64, c RouteCompletion) {
 func (t *RouteTrace) End(id uint64, failed bool) { t.Finish(id, RouteCompletion{Failed: failed}) }
 
 // Metrics describe completed gateway invocations, not model reasoning or
-// business-task success. Task metrics use the retained invocation window.
+// business-task success. A Store uses the bounded task checkpoint; a standalone
+// trace exposes only its retained invocation window.
 type RouteMetrics struct {
 	Calls           uint64 `json:"calls"`
 	Failed          uint64 `json:"failed"`
@@ -263,6 +268,27 @@ type RouteMetrics struct {
 	DurationUs      uint64 `json:"duration_us"`
 	WaitedMs        uint64 `json:"waited_ms"`
 	Incomplete      uint64 `json:"incomplete"`
+}
+
+func (m *RouteMetrics) merge(v RouteMetrics) {
+	m.Calls += v.Calls
+	m.Failed += v.Failed
+	m.Discover += v.Discover
+	m.Inspect += v.Inspect
+	m.Execute += v.Execute
+	m.Resume += v.Resume
+	m.Query += v.Query
+	m.Control += v.Control
+	m.Other += v.Other
+	m.ArgumentBytes += v.ArgumentBytes
+	m.TextBytes += v.TextBytes
+	m.StructuredBytes += v.StructuredBytes
+	m.BinaryBytes += v.BinaryBytes
+	m.LinkBytes += v.LinkBytes
+	m.RPCErrorBytes += v.RPCErrorBytes
+	m.DurationUs += v.DurationUs
+	m.WaitedMs += v.WaitedMs
+	m.Incomplete += v.Incomplete
 }
 
 func (m *RouteMetrics) add(r RouteCall) {
@@ -304,7 +330,12 @@ func (m *RouteMetrics) add(r RouteCall) {
 type RouteMetricsView struct {
 	Scope string `json:"scope"`
 	RouteCoverage
-	Metrics RouteMetrics `json:"metrics"`
+	Metrics    RouteMetrics             `json:"metrics"`
+	Checkpoint *RouteCheckpointCoverage `json:"checkpoint,omitempty"`
+	// Host usage and business outcomes are not inferred from gateway bytes.
+	ModelTokens *uint64 `json:"model_tokens"`
+	ModelTurns  *uint64 `json:"model_turns"`
+	GoalSuccess *bool   `json:"goal_success"`
 }
 
 func (t *RouteTrace) Metrics() RouteMetricsView {
@@ -314,14 +345,24 @@ func (t *RouteTrace) Metrics() RouteMetricsView {
 }
 func (t *RouteTrace) TaskMetrics(actor, node, handle string) RouteMetricsView {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	v := RouteMetricsView{Scope: "retained_task_calls", RouteCoverage: t.coverageLocked()}
 	if actor == "" || node == "" || handle == "" {
+		t.mu.Unlock()
 		return v
 	}
+	j := t.checkpoint
 	for _, r := range t.completed {
 		if r.Actor == actor && r.Node == node && r.Handle == handle {
 			v.Metrics.add(r)
+		}
+	}
+	t.mu.Unlock()
+	if j != nil {
+		m, cov, e := j.query(routeTaskKey{actor, node, handle})
+		v.Checkpoint = &cov
+		if e == nil {
+			v.Scope = "task_checkpointed_calls"
+			v.Metrics = m
 		}
 	}
 	return v

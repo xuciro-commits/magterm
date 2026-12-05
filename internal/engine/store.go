@@ -455,6 +455,10 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = s.Routes.attachTaskCheckpoint(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -496,6 +500,7 @@ func (s *Store) Close() error {
 	if s.Mux != nil && s.ownsMux {
 		s.Mux.CloseAll()
 	}
+	s.Routes.closeTaskCheckpoint()
 	return s.DB.Close()
 }
 
