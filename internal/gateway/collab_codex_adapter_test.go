@@ -238,7 +238,17 @@ func TestCodexCLIAdapterHumanGateStopKillsBackgroundTurn(t *testing.T) {
 	if _, err := st.SetCollabLocator(engine.Admin, bid, "codex-cli", wantUUID, true); err != nil {
 		t.Fatal(err)
 	}
-	holdAdapter := newFakeCodexAdapter(t, st, wantUUID, "idle", "", true, "")
+	board, err := st.CollabBoard(engine.Admin, true, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cwd string
+	for _, w := range board.Workers {
+		if w.ID == bid {
+			cwd = w.Cwd
+		}
+	}
+	holdAdapter := newFakeCodexAdapter(t, st, wantUUID, "idle", cwd, true, "")
 	defer holdAdapter.Close()
 	st.RegisterCollabResumeAdapter("codex-cli", holdAdapter)
 

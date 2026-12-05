@@ -221,21 +221,25 @@ func (s *Store) RegisterCollabResumeAdapter(kind string, adapter CollabResumeAda
 func (s *Store) CollabHostCapabilities() []CollabHostCapability {
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
-	has := func(kind string) bool { return s.Collab.adapters[kind] != nil }
+	has := func(kind string) CollabResumeAdapter { return s.Collab.adapters[kind] }
 	codex := has("codex-cli")
 	claude := has("claude-cli")
 	gemini := has("gemini-cli")
 	chatgptWeb := has("chatgpt-web")
 	geminiMac := has("gemini-macos")
 	s.Collab.mu.Unlock()
-	entry := func(kind string, ok bool, readyNote, fallbackNote string) CollabHostCapability {
-		if ok {
+	entry := func(kind string, adapter CollabResumeAdapter, readyNote, fallbackNote string) CollabHostCapability {
+		if adapter != nil {
+			// A registered adapter is not evidence that its host is online.
+			if probe, ok := adapter.(interface{ Available() bool }); ok && !probe.Available() {
+				return CollabHostCapability{HostKind: kind, AdapterRegistered: true, Mode: "manual_notified", Notes: "适配器已注册，但本机宿主控制入口不可用；保持持久排队与手动通知"}
+			}
 			return CollabHostCapability{HostKind: kind, AdapterRegistered: true, Mode: "deterministic_resume", Notes: readyNote}
 		}
 		return CollabHostCapability{HostKind: kind, AdapterRegistered: false, Mode: "manual_notified", Notes: fallbackNote}
 	}
 	return []CollabHostCapability{
-		entry("codex-cli", codex, "Codex CLI app-server JSON-RPC 确定性原会话续接（严格 idle+cwd 校验）", "未检测到本机 codex 命令，自动降级为持久排队与手动通知"),
+		entry("codex-cli", codex, "Codex CLI 共享 app-server 本地控制 socket 原会话续接（需现有宿主加载会话、严格 idle+cwd 校验；未加载则手动通知）", "未检测到本机 codex 命令，自动降级为持久排队与手动通知"),
 		entry("claude-cli", claude, "Claude CLI 确定性原会话续接", "尚未注册生产续接适配器，保持持久排队与手动通知"),
 		entry("gemini-cli", gemini, "Gemini CLI 确定性原会话续接", "尚未注册生产续接适配器，保持持久排队与手动通知"),
 		entry("chatgpt-web", chatgptWeb, "ChatGPT Web 受控续接实验适配器", "商业网页宿主不支持无头确定性唤醒，保持持久排队与手动通知"),
