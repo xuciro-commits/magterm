@@ -73,14 +73,17 @@ type AXTraceWindow struct {
 }
 
 type AXOwnerTriage struct {
-	Status        string         `json:"status"`
-	SignatureHint string         `json:"signature_hint,omitempty"`
-	ClusterKey    string         `json:"cluster_key,omitempty"`
-	LoopLevel     string         `json:"loop_level,omitempty"`
-	Scores        map[string]int `json:"scores,omitempty"`
-	Notes         string         `json:"notes,omitempty"`
-	ResolutionRef string         `json:"resolution_ref,omitempty"`
-	UpdatedAt     int64          `json:"updated_at"`
+	Status           string         `json:"status"`
+	SignatureHint    string         `json:"signature_hint,omitempty"`
+	ClusterKey       string         `json:"cluster_key,omitempty"`
+	LoopLevel        string         `json:"loop_level,omitempty"`
+	Scores           map[string]int `json:"scores,omitempty"`
+	Notes            string         `json:"notes,omitempty"`
+	ResolutionRef    string         `json:"resolution_ref,omitempty"`
+	VerifiedRelease  string         `json:"verified_release,omitempty"`
+	RegressedFromRef string         `json:"regressed_from_ref,omitempty"`
+	RegressionCount  int            `json:"regression_count,omitempty"`
+	UpdatedAt        int64          `json:"updated_at"`
 }
 
 type AXObservation struct {
@@ -495,14 +498,20 @@ func scanAXObservation(row interface{ Scan(...any) error }) (AXObservation, erro
 	}
 
 	var triageExtra struct {
-		Scores        map[string]int `json:"scores,omitempty"`
-		Notes         string         `json:"notes,omitempty"`
-		ResolutionRef string         `json:"resolution_ref,omitempty"`
+		Scores           map[string]int `json:"scores,omitempty"`
+		Notes            string         `json:"notes,omitempty"`
+		ResolutionRef    string         `json:"resolution_ref,omitempty"`
+		VerifiedRelease  string         `json:"verified_release,omitempty"`
+		RegressedFromRef string         `json:"regressed_from_ref,omitempty"`
+		RegressionCount  int            `json:"regression_count,omitempty"`
 	}
 	_ = json.Unmarshal([]byte(triageJSON), &triageExtra)
 	o.OwnerTriage.Scores = triageExtra.Scores
 	o.OwnerTriage.Notes = triageExtra.Notes
 	o.OwnerTriage.ResolutionRef = triageExtra.ResolutionRef
+	o.OwnerTriage.VerifiedRelease = triageExtra.VerifiedRelease
+	o.OwnerTriage.RegressedFromRef = triageExtra.RegressedFromRef
+	o.OwnerTriage.RegressionCount = triageExtra.RegressionCount
 	return o, nil
 }
 
@@ -1074,6 +1083,81 @@ func (s *Store) PromoteAXObservation(ctx context.Context, viewer Principal, id s
 		return cur, m, reused, WithEffect(err, EffectUnknown)
 	}
 	return updated, m, reused, nil
+}
+
+// SyncIssueAXObservations keeps linked ax_observations aligned with Issue
+// lifecycle WITHOUT fabricating verification: closing/releasing an Issue marks
+// linked observations as awaiting_verification (staying "accepted" until real
+// re-test evidence explicitly sets status="verified"); only not_planned marks
+// them "dismissed", and reopening restores dismissed observations to "accepted".
+func (s *Store) SyncIssueAXObservations(ctx context.Context, issue Memo) {
+	if s == nil || s.DB == nil || strings.TrimSpace(issue.ID) == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	unlock, err := s.lockAX(ctx)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	rows, err := s.DB.QueryContext(ctx, `SELECT seq, status, triage_json FROM ax_observations WHERE json_extract(triage_json,'$.resolution_ref')=?`, issue.ID)
+	if err != nil {
+		return
+	}
+	type rowItem struct {
+		seq        int64
+		status     string
+		triageJSON string
+	}
+	var targets []rowItem
+	for rows.Next() {
+		var it rowItem
+		if rows.Scan(&it.seq, &it.status, &it.triageJSON) == nil {
+			targets = append(targets, it)
+		}
+	}
+	rows.Close()
+	if len(targets) == 0 {
+		return
+	}
+
+	now := time.Now().UnixMilli()
+	isClosed := issue.Status == "done" || issue.Status == "archived"
+	for _, it := range targets {
+		nextStatus := it.status
+		triageMap := map[string]any{}
+		_ = json.Unmarshal([]byte(it.triageJSON), &triageMap)
+		if isClosed {
+			if it.status == "verified" || it.status == "dismissed" {
+				continue
+			}
+			if issue.Issue.CloseReason == "not_planned" {
+				nextStatus = "dismissed"
+				delete(triageMap, "awaiting_verification")
+			} else {
+				// Do NOT auto-verify on Issue close/release: Plan requires real
+				// re-test evidence before marking an observation verified.
+				triageMap["awaiting_verification"] = true
+				triageMap["issue_closed_at"] = now
+				if issue.Issue.ReleaseTag != "" {
+					triageMap["issue_release_tag"] = issue.Issue.ReleaseTag
+				} else if issue.Issue.CloseReason != "" {
+					triageMap["issue_release_tag"] = issue.Issue.CloseReason
+				}
+			}
+		} else {
+			delete(triageMap, "awaiting_verification")
+			if it.status == "dismissed" {
+				nextStatus = "accepted"
+			}
+		}
+		triageRaw, _ := json.Marshal(triageMap)
+		_, _ = s.DB.ExecContext(ctx, `UPDATE ax_observations SET status=?, triage_json=?, updated_at=? WHERE seq=?`,
+			nextStatus, string(triageRaw), now, it.seq)
+	}
 }
 
 func (s *Store) ExportAXObservationsMarkdown(viewer Principal, f AXQueryFilter) (string, error) {

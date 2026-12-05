@@ -139,6 +139,9 @@ func (s *Store) UpdateIssue(ctx context.Context, p Principal, id string, patch I
 			Body: fmt.Sprintf("已指派 Issue #%d 给你，可调用 issue/get(id=\"#%d\") 查看详情并推进。", m.Seq, m.Seq),
 		})
 	}
+	if patch.Action == "close" || patch.Action == "released" || patch.Action == "reopen" {
+		s.SyncIssueAXObservations(ctx, m)
+	}
 	return m, nil
 }
 
@@ -238,13 +241,15 @@ func (s *Store) applyIssuePatch(ctx context.Context, p Principal, m *Memo, base 
 		setStatus("triaged")
 		appendEvent("claimed", actor)
 	case "assign":
+		who := strings.TrimSpace(a.Assignee)
 		if !p.IsOwner() {
-			return WithEffect(ErrDenied, EffectNone)
+			if who != "owner" || closed || (meta.Assignee != "" && meta.Assignee != actor) {
+				return WithEffect(ErrDenied, EffectNone)
+			}
 		}
 		if closed {
 			return issueError("已关闭的 Issue 不能指派")
 		}
-		who := strings.TrimSpace(a.Assignee)
 		if who != "" && who != "owner" {
 			var client string
 			if err := s.DB.QueryRowContext(ctx, "SELECT actor FROM collab_workers WHERE id=? AND dismissed_at=0", who).Scan(&client); err != nil {
@@ -348,7 +353,11 @@ func (s *Store) applyIssuePatch(ctx context.Context, p Principal, m *Memo, base 
 			return err
 		}
 		if evidence == "" {
-			return issueError("需要关闭依据；重复问题请写关联 Issue 编号")
+			if p.IsOwner() && reason == "completed" {
+				evidence = "主人已处理完成"
+			} else {
+				return issueError("需要关闭依据；重复问题请写关联 Issue 编号")
+			}
 		}
 		meta.CloseReason = reason
 		meta.Evidence = evidence

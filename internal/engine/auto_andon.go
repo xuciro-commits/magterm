@@ -819,17 +819,33 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 			merged.FirstSeenAt = item.firstSeenAt
 		}
 		triageMap["andon_stats"] = merged
+		nextStatus := existingStatus
+		regressed := false
+		if existingStatus == "verified" {
+			nextStatus = "captured"
+			regressed = true
+			if prevRef, _ := triageMap["resolution_ref"].(string); strings.TrimSpace(prevRef) != "" {
+				triageMap["regressed_from_ref"] = prevRef
+			}
+			triageMap["resolution_ref"] = ""
+			prevReg := 0
+			if v, ok := triageMap["regression_count"].(float64); ok {
+				prevReg = int(v)
+			}
+			triageMap["regression_count"] = prevReg + 1
+			triageMap["regressed_at"] = now
+		}
 		triageRaw, _ := json.Marshal(triageMap)
 
-		bodyRaw := fmt.Sprintf("[自动安灯/%s] %s（累计触发 %d 次，节点 %s，累计流量 %d B，耗时 %d ms；仅元数据轨迹，未含原始命令/文件/密文）",
-			item.domain, item.summary, merged.Count, obsNode, merged.TotalCostBytes, merged.TotalDurUs/1000)
+		prefix := "[自动安灯/" + item.domain + "]"
+		if regressed {
+			prefix = "[自动安灯/复发/" + item.domain + "]"
+		}
+		bodyRaw := fmt.Sprintf("%s %s（累计触发 %d 次，节点 %s，累计流量 %d B，耗时 %d ms；仅元数据轨迹，未含原始命令/文件/密文）",
+			prefix, item.summary, merged.Count, obsNode, merged.TotalCostBytes, merged.TotalDurUs/1000)
 		body, _, sErr := scrubAXUserText(bodyRaw, 1000)
 		if sErr != nil {
 			return false, sErr
-		}
-		nextStatus := existingStatus
-		if existingStatus == "verified" {
-			nextStatus = "captured"
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE ax_observations
 			SET body=?, context_json=?, traces_json=?, triage_json=?, status=?, updated_at=?
