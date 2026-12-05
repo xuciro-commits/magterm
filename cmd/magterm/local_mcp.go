@@ -30,6 +30,7 @@ const (
 )
 
 type asyncObserveItem struct {
+	ctx    context.Context
 	method string
 	failed bool
 }
@@ -39,47 +40,79 @@ type asyncMCPObserver struct {
 	errOut  io.Writer
 	ch      chan asyncObserveItem
 	done    chan struct{}
+	mu      sync.Mutex
+	closed  bool
 	dropped atomic.Uint64
+	failed  atomic.Uint64
 }
 
-func newAsyncMCPObserver(life context.Context, errOut io.Writer, fn gateway.MCPObserver) *asyncMCPObserver {
-	o := &asyncMCPObserver{
-		life:   life,
-		errOut: errOut,
-		ch:     make(chan asyncObserveItem, asyncObserveQueueCap),
-		done:   make(chan struct{}),
-	}
+func newAsyncMCPObserver(life context.Context, errOut io.Writer, fn func(context.Context, string, bool) error) *asyncMCPObserver {
+	o := &asyncMCPObserver{life: life, errOut: errOut, ch: make(chan asyncObserveItem, asyncObserveQueueCap), done: make(chan struct{})}
 	go func() {
 		defer close(o.done)
+		// Report only outside the tool reply path. If stderr itself is blocked,
+		// Wait still has a bounded deadline.
+		var lastDrop, lastFailed uint64
+		report := func() {
+			d, f := o.dropped.Load(), o.failed.Load()
+			if o.errOut != nil && (d != lastDrop || f != lastFailed) {
+				_, _ = fmt.Fprintf(o.errOut, "[magterm.bridge.observe] dropped=%d failed=%d\n", d, f)
+				lastDrop, lastFailed = d, f
+			}
+		}
+		defer func() {
+			o.mu.Lock()
+			o.closed = true
+			o.dropped.Add(uint64(len(o.ch)))
+			for len(o.ch) > 0 {
+				<-o.ch
+			}
+			o.mu.Unlock()
+			report()
+		}()
 		for {
+			if life.Err() != nil {
+				return
+			}
 			select {
 			case <-life.Done():
 				return
 			case it := <-o.ch:
-				if fn != nil {
-					obsCtx, cancel := context.WithTimeout(life, asyncObserveTimeout)
-					fn(obsCtx, it.method, it.failed)
-					cancel()
+				if life.Err() != nil {
+					o.dropped.Add(1)
+					return
 				}
+				if fn != nil {
+					ctx, cancel := context.WithTimeout(it.ctx, asyncObserveTimeout)
+					err := fn(ctx, it.method, it.failed)
+					cancel()
+					if err != nil {
+						o.failed.Add(1)
+					}
+				}
+				report()
 			}
 		}
 	}()
 	return o
 }
 
-// Enqueue never blocks the MCP tool-call reply hot path.
-// Dropped observations are counted and surfaced explicitly on stderr.
-func (o *asyncMCPObserver) Enqueue(_ context.Context, method string, failed bool) {
+// Enqueue does no IO. Retain only the fingerprint on the process lifetime
+// context, not the original request. Bound pending items and expose losses.
+func (o *asyncMCPObserver) Enqueue(ctx context.Context, method string, failed bool) {
 	if o == nil {
 		return
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed || o.life.Err() != nil {
+		o.dropped.Add(1)
+		return
+	}
 	select {
-	case o.ch <- asyncObserveItem{method: method, failed: failed}:
+	case o.ch <- asyncObserveItem{ctx: gateway.MCPObservationContext(o.life, ctx), method: method, failed: failed}:
 	default:
-		n := o.dropped.Add(1)
-		if o.errOut != nil && (n == 1 || n%16 == 0) {
-			_, _ = fmt.Fprintf(o.errOut, "[magterm.bridge.observe] dropped=%d\n", n)
-		}
+		o.dropped.Add(1)
 	}
 }
 
@@ -95,9 +128,6 @@ func (o *asyncMCPObserver) Wait(timeout time.Duration) {
 	select {
 	case <-o.done:
 	case <-timer.C:
-	}
-	if n := o.dropped.Load(); n > 0 && o.errOut != nil {
-		_, _ = fmt.Fprintf(o.errOut, "[magterm.bridge.observe] shutdown dropped=%d\n", n)
 	}
 }
 
@@ -240,7 +270,7 @@ func namedMCP(args []string) error {
 			}
 		}
 	}()
-	obsQueue := newAsyncMCPObserver(life, os.Stderr, remote.ObserveMCP)
+	obsQueue := newAsyncMCPObserver(life, os.Stderr, remote.ReportMCPObservation)
 	defer func() {
 		stop()
 		obsQueue.Wait(asyncObserveDrainWait)
@@ -252,31 +282,7 @@ func namedMCP(args []string) error {
 		}
 	}()
 	srv := gateway.NewMCPWithWall(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
-		callCtx := ctx
-		var callCancel context.CancelFunc
-		if loopback {
-			// Enforce one whole-call deadline covering dispatch + heal + retry
-			// so total bridge wall-time stays strictly under 25s host CLIENT_TIMEOUT.
-			callCtx, callCancel = context.WithTimeout(ctx, localBridgeCallTimeout)
-			defer callCancel()
-		}
-		tStart := time.Now()
-		v, e := remote.Dispatch(callCtx, name, raw)
-		dispatchDur := time.Since(tStart)
-		var healDur, retryDur time.Duration
-		if shouldAutoHealRetry(u, e) && callCtx.Err() == nil {
-			tHeal := time.Now()
-			hctx, hcancel := context.WithTimeout(callCtx, 5*time.Second)
-			healErr := ensureLocalDaemon(hctx, u)
-			hcancel()
-			healDur = time.Since(tHeal)
-			if healErr == nil && callCtx.Err() == nil {
-				tRetry := time.Now()
-				v, e = remote.Dispatch(callCtx, name, raw)
-				retryDur = time.Since(tRetry)
-			}
-		}
-		logSlowBridgeCall(os.Stderr, name, time.Since(tStart), dispatchDur, healDur, retryDur, e)
+		v, e := dispatchLocalBridge(ctx, remote, name, raw, ensureLocalDaemon, os.Stderr)
 		if e == nil {
 			activate()
 		}
@@ -296,4 +302,35 @@ func isLocalUnavailable(base string, err error) bool {
 	return strings.Contains(msg, "connection refused") ||
 		strings.Contains(msg, "服务不可用") ||
 		strings.Contains(msg, "eof")
+}
+
+func dispatchLocalBridge(ctx context.Context, remote gateway.Remote, name string, raw json.RawMessage, heal func(context.Context, string) error, errOut io.Writer) (gateway.ToolReply, error) {
+	u := remote.Base
+	loopback := isLoopbackBase(u)
+	callCtx := ctx
+	var callCancel context.CancelFunc
+	if loopback {
+		// Enforce one whole-call deadline covering dispatch + heal + retry
+		// so total bridge wall-time stays strictly under 25s host CLIENT_TIMEOUT.
+		callCtx, callCancel = context.WithTimeout(ctx, localBridgeCallTimeout)
+		defer callCancel()
+	}
+	tStart := time.Now()
+	v, e := remote.Dispatch(callCtx, name, raw)
+	dispatchDur := time.Since(tStart)
+	var healDur, retryDur time.Duration
+	if shouldAutoHealRetry(u, e) && callCtx.Err() == nil {
+		tHeal := time.Now()
+		hctx, hcancel := context.WithTimeout(callCtx, 5*time.Second)
+		healErr := heal(hctx, u)
+		hcancel()
+		healDur = time.Since(tHeal)
+		if healErr == nil && callCtx.Err() == nil {
+			tRetry := time.Now()
+			v, e = remote.Dispatch(callCtx, name, raw)
+			retryDur = time.Since(tRetry)
+		}
+	}
+	logSlowBridgeCall(errOut, name, time.Since(tStart), dispatchDur, healDur, retryDur, e)
+	return v, e
 }

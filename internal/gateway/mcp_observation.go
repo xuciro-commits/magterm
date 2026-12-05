@@ -21,6 +21,15 @@ func observedCatalogHash(ctx context.Context) string {
 
 type MCPObserver func(context.Context, string, bool)
 
+// MCPObservationContext copies only the bounded catalog fingerprint, not
+// request identity, credentials, cancellation state or the request itself.
+func MCPObservationContext(parent, source context.Context) context.Context {
+	if hash := observedCatalogHash(source); hash != "" {
+		return context.WithValue(parent, catalogHashKey{}, hash)
+	}
+	return parent
+}
+
 func ObserveMCP(s *mcp.Server, observe MCPObserver) *mcp.Server {
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -69,11 +78,19 @@ func StoreMCP(s *engine.Store, p engine.Principal, d Dispatch) *mcp.Server {
 	return ObserveMCP(NewMCPWithWall(d, ObservedMCPOptions(nil, observe), BuildWallSignboard(s, p)), observe)
 }
 func (r Remote) ObserveMCP(ctx context.Context, method string, failed bool) {
-	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_ = r.ReportMCPObservation(ctx, method, failed)
+}
+
+// ReportMCPObservation allows asynchronous callers to account for rejected,
+// canceled or failed telemetry instead of treating it as delivered.
+func (r Remote) ReportMCPObservation(ctx context.Context, method string, failed bool) error {
+	c, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	b, _ := json.Marshal(map[string]any{"method": method, "failed": failed, "catalog_hash": observedCatalogHash(ctx)})
-	_, _ = r.Request(c, http.MethodPost, "/api/v1/mcp-observation", strings.NewReader(string(b)))
+	_, err := r.Request(c, http.MethodPost, "/api/v1/mcp-observation", strings.NewReader(string(b)))
+	return err
 }
+
 func (s Server) registerMCPObservation(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/mcp-observation", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if p.Admin {

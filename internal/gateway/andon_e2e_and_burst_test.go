@@ -12,12 +12,12 @@ import (
 	"magterm/internal/engine"
 )
 
-// TestAutoAndonGatewayHTTPClosedLoop verifies the full production HTTP closed
-// loop required by docs/plan.md Track 1:
+// TestAutoAndonGatewayHTTPReviewLifecycle verifies the HTTP review
+// lifecycle (not evidence of a production fix or a before/after cost reduction):
 // real MCP gateway friction calls -> AutoAndon bounded aggregation & flush ->
 // Owner GET /api/v1/ax/observations -> POST /api/v1/ax/observations/{id}/memo ->
 // PATCH /api/v1/ax/observations/{id} (status=verified).
-func TestAutoAndonGatewayHTTPClosedLoop(t *testing.T) {
+func TestAutoAndonGatewayHTTPReviewLifecycle(t *testing.T) {
 	s, _ := openCollabTestEnv(t)
 	tok, err := s.NewClientWithGrants(engine.Admin, "andonagent", "main", engine.DefaultClientGrants())
 	if err != nil {
@@ -101,8 +101,9 @@ func TestAutoAndonGatewayHTTPClosedLoop(t *testing.T) {
 		t.Fatalf("unexpected promote result: %+v", promo)
 	}
 
-	// 3. Owner marks observation verified after fix & re-check.
-	w3 := reqHTTP(http.MethodPatch, "/api/v1/ax/observations/"+target.ID, `{"status":"verified","notes":"修复后同场景复测通过"}`)
+	// 3. Verify that the owner can transition the test fixture to verified.
+	// This does not simulate or certify a fix to a real friction incident.
+	w3 := reqHTTP(http.MethodPatch, "/api/v1/ax/observations/"+target.ID, `{"status":"verified","notes":"测试夹具：验证状态转换，不代表生产摩擦已修复"}`)
 	if w3.Code != http.StatusOK {
 		t.Fatalf("PATCH verified failed: %d %s", w3.Code, w3.Body.String())
 	}
@@ -115,10 +116,10 @@ func TestAutoAndonGatewayHTTPClosedLoop(t *testing.T) {
 	}
 }
 
-// TestCollabBurstOver60CrossPagePaginationZeroLoss verifies that a burst of
-// 85 (>60 default board page) collab messages paginates across /collab/board
+// TestCollabHistoryBurstOver60CrossPagePaginationZeroLoss verifies that a burst of
+// 85 (>60 default board page) persisted history messages (not model ACKs) paginates across /collab/board
 // and /collab/messages with zero dropped messages and zero duplicates.
-func TestCollabBurstOver60CrossPagePaginationZeroLoss(t *testing.T) {
+func TestCollabHistoryBurstOver60CrossPagePaginationZeroLoss(t *testing.T) {
 	s, _ := openCollabTestEnv(t)
 	const totalMsgs = 85
 	expected := make(map[string]bool, totalMsgs)

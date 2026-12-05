@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +15,8 @@ import (
 	"time"
 
 	"magterm/internal/engine"
+	"magterm/internal/gateway"
+	"magterm/internal/mcp"
 )
 
 type lockedBuffer struct {
@@ -36,10 +42,11 @@ func TestAsyncMCPObserverNonBlockingBoundedAndVisibleDrops(t *testing.T) {
 	var enteredOnce sync.Once
 	var errOut lockedBuffer
 	var calls atomic.Int32
-	obs := newAsyncMCPObserver(ctx, &errOut, func(obsCtx context.Context, _ string, _ bool) {
+	obs := newAsyncMCPObserver(ctx, &errOut, func(obsCtx context.Context, _ string, _ bool) error {
 		calls.Add(1)
 		enteredOnce.Do(func() { close(entered) })
 		<-obsCtx.Done()
+		return obsCtx.Err()
 	})
 
 	// Enqueue first item and deterministically wait until worker enters callback.
@@ -67,8 +74,11 @@ func TestAsyncMCPObserverNonBlockingBoundedAndVisibleDrops(t *testing.T) {
 	if time.Since(waitStart) > 400*time.Millisecond {
 		t.Fatalf("shutdown Wait hung despite canceled life context")
 	}
-	if !strings.Contains(errOut.String(), "[magterm.bridge.observe]") || !strings.Contains(errOut.String(), "dropped=5") {
+	if !strings.Contains(errOut.String(), "[magterm.bridge.observe]") || !strings.Contains(errOut.String(), "dropped=21") {
 		t.Fatalf("expected explicit dropped visibility on stderr, got: %q", errOut.String())
+	}
+	if obs.dropped.Load() != 21 || obs.failed.Load() != 1 {
+		t.Fatal("shutdown loss accounting", obs.dropped.Load(), obs.failed.Load())
 	}
 	if calls.Load() == 0 {
 		t.Fatalf("expected background worker to process at least one observation")
@@ -111,5 +121,96 @@ func TestLogSlowBridgeCallSanitizedAndQuietWhenFast(t *testing.T) {
 	}
 	if strings.Contains(out, "mt_cli_secret_token") {
 		t.Fatalf("secret leaked into slow bridge log: %q", out)
+	}
+}
+
+func TestLocalBridgeLostReceiptDoesNotReplay(t *testing.T) {
+	var sideEffects, heals atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		sideEffects.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	remote := gateway.NewRemote(srv.URL, "fixture")
+	_, err := dispatchLocalBridge(context.Background(), remote, "exec", json.RawMessage(`{"command":"fixture"}`), func(context.Context, string) error { heals.Add(1); return nil }, io.Discard)
+	if err == nil || engine.ErrorEffect(err) != engine.EffectUnknown || sideEffects.Load() != 1 || heals.Load() != 0 {
+		t.Fatal(err, sideEffects.Load(), heals.Load())
+	}
+}
+
+func TestAsyncMCPObserverStockCatalogAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hashes := make(chan string, 1)
+	entered, exited := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			Method string
+			Hash   string `json:"catalog_hash"`
+		}
+		if e := json.NewDecoder(r.Body).Decode(&p); e != nil {
+			t.Error(e)
+			return
+		}
+		if p.Method == "tools/list" {
+			hashes <- p.Hash
+			w.Write([]byte("{}"))
+			return
+		}
+		close(entered)
+		<-r.Context().Done()
+		close(exited)
+	}))
+	defer srv.Close()
+	remote := gateway.NewRemote(srv.URL, "fixture")
+	o := newAsyncMCPObserver(ctx, io.Discard, remote.ReportMCPObservation)
+	// Actual MCP middleware supplies the catalog fingerprint. A synthetic
+	// metadata setter would fail to test that complete projection.
+	ms := gateway.ObserveMCP(gateway.NewMCP(func(context.Context, string, json.RawMessage) (gateway.ToolReply, error) {
+		return gateway.ToolReply{Text: "ok"}, nil
+	}), o.Enqueue)
+	a, b := mcp.NewInMemoryTransports()
+	ss, e := ms.Connect(ctx, a, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer ss.Close()
+	cs, e := mcp.NewClient(nil, nil).Connect(ctx, b, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer cs.Close()
+	if _, e = cs.ListTools(ctx, nil); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case hash := <-hashes:
+		if hash != gateway.ProtocolCatalogHash() {
+			t.Fatal(hash)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("catalog observation missing")
+	}
+	o.Enqueue(context.Background(), "tools/call", false)
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("HTTP observer did not enter")
+	}
+	cancel()
+	select {
+	case <-exited:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("actual HTTP observation ignored life cancellation")
+	}
+	o.Wait(time.Second)
+	if o.failed.Load() != 1 {
+		t.Fatal(o.failed.Load())
 	}
 }
