@@ -353,3 +353,34 @@ func TestNamedLocalTransportDoesNotCreateConversationPerCommand(t *testing.T) {
 	}
 	t.Log("40 transient commands created zero badges; two conversations on one transport remained isolated, handle survived reconnect, native identity auto-bound")
 }
+
+func TestUnboundNamedLocalHeartbeatDoesNotBroadcastOrCreateLease(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "desktop-hb-probe")
+	if _, e := st.CreateLocalClient(engine.Admin, p.Name, "probe", ""); e != nil {
+		// Register local_clients row if not already present; ignore if already created via helper.
+		_ = e
+	}
+	seqBefore, _ := st.CollabBoardWatch()
+	sessID := "abcdef0123456789abcdef0123456789"
+	connID := "stdio_" + sessID[:16]
+	st.CollabConnHeartbeat(p.Name, connID)
+	st.CollabConnDisconnect(p.Name, connID)
+	seqAfter, _ := st.CollabBoardWatch()
+	if seqAfter != seqBefore {
+		t.Fatalf("unbound stdio heartbeat/disconnect bumped collab board seq from %d to %d", seqBefore, seqAfter)
+	}
+	d := Local(st, p)
+	ctx := engine.WithCollabSession(context.Background(), connID)
+	r := reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "hb-worker"}})
+	if extractHeaderToken(r.Text, "worker=") == "" {
+		t.Fatalf("expected enrolled worker, got %s", r.Text)
+	}
+	seqEnrolled, _ := st.CollabBoardWatch()
+	st.CollabConnHeartbeat(p.Name, connID)
+	st.CollabConnDisconnect(p.Name, connID)
+	seqDisc, _ := st.CollabBoardWatch()
+	if seqDisc <= seqEnrolled {
+		t.Fatalf("enrolled stdio disconnect should bump board seq: enrolled=%d after=%d", seqEnrolled, seqDisc)
+	}
+}

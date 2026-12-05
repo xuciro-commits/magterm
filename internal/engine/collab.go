@@ -620,6 +620,15 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 	)
 }
 
+func (r *CollabRuntime) hasActiveWorkerOnConnLocked(actor, connID string) bool {
+	for _, w := range r.workers {
+		if w.Actor == actor && w.BoundConnID == connID && w.DismissedAt == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) CollabConnHeartbeat(actor, connID string) {
 	actor = strings.TrimSpace(actor)
 	connID = sanitizeSessionKey(connID)
@@ -629,6 +638,10 @@ func (s *Store) CollabConnHeartbeat(actor, connID string) {
 	now := time.Now().UnixMilli()
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
+	if NamedLocalTransport(connID) && !s.Collab.hasActiveWorkerOnConnLocked(actor, connID) {
+		s.Collab.mu.Unlock()
+		return
+	}
 	key := actor + "\x00" + connID
 	lease := s.Collab.conns[key]
 	wasOffline := lease == nil || lease.closedAt > 0
@@ -656,23 +669,24 @@ func (s *Store) CollabConnDisconnect(actor, connID string) {
 	s.Collab.initLocked()
 	key := actor + "\x00" + connID
 	lease := s.Collab.conns[key]
+	if NamedLocalTransport(connID) && !s.Collab.hasActiveWorkerOnConnLocked(actor, connID) {
+		changed := lease != nil
+		delete(s.Collab.conns, key)
+		if _, ok := s.Collab.byConn[key]; ok {
+			delete(s.Collab.byConn, key)
+			changed = true
+		}
+		if changed {
+			s.Collab.bumpBoardLocked()
+		}
+		s.Collab.mu.Unlock()
+		return
+	}
 	if lease == nil {
 		lease = &collabConnLease{actor: actor, connID: connID}
 		s.Collab.conns[key] = lease
 	}
 	lease.closedAt = now
-	if NamedLocalTransport(connID) {
-		referenced := false
-		for _, w := range s.Collab.workers {
-			if w.Actor == actor && w.BoundConnID == connID && w.DismissedAt == 0 {
-				referenced = true
-				break
-			}
-		}
-		if !referenced {
-			delete(s.Collab.conns, key)
-		}
-	}
 	delete(s.Collab.byConn, key)
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
