@@ -1,6 +1,6 @@
 import {collabPartitionWorkers,collabOrderWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice,collabBodyValid} from "./collab-state.js";
 import {createOwnerInboxPanel} from "./owner-inbox.js";
-import {node,brandIcon} from "./dom.js";
+import {node,brandIcon,confirmDialog} from "./dom.js";
 import {agentPresets} from "./agents.js";
 
 function collabClientPreset(actor) {
@@ -134,7 +134,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       if(!pred.value||!succ.value||pred.value===succ.value){toast("请选择两个不同的会话");return;}
       const predecessor=pred.value,successor=succ.value;
       const prior=links.find(l=>l.successor===successor);
-      if(prior&&prior.predecessor!==predecessor&&!confirm("更换 "+successor+" 的前任为 "+predecessor+"？"))return;
+      if(prior&&prior.predecessor!==predecessor&&!(await confirmDialog("更换 "+successor+" 的前任为 "+predecessor+"？")))return;
       const button=form.querySelector("button[type=submit]");button.disabled=true;
       try{await api("/collab/continuity/"+encodeURIComponent(successor),"PUT",{predecessor});toast("已记录工作接续");await refreshCollabBoard();}catch(e){showError(e);}finally{button.disabled=false;}
     };
@@ -153,7 +153,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabLifecycleText = w => ({ onboarding: "待入职", working: "工作中", done: "已完工", disconnected: "已断开" })[w.lifecycle] || "待命";
   const collabReceptionText = w => w.active_waiter ? "监听接收" : (w.reception_state === "inflight_opportunity" || w.inflight > 0) ? "随工具结果投递" : "未监听 · 信箱暂存";
   const collabConnText = w => ({ online: "连接在线", offline: "连接离线" })[w.connection_state] || "连接未知";
-  const collabWakeLabel = w => w.wake_pending ? (({ verifying: "核验中", dispatching: "唤醒中", wake_dispatched: "等待确认", uncertain: "结果不确定", manual_notified: "待人工唤醒" })[w.wake_state] || "待唤醒") : "暂无请求";
+  const collabWakeLabel = w => w.wake_pending ? (({ verifying: "核验中", dispatching: "唤醒中", wake_dispatched: "等待确认", uncertain: "结果不确定", manual_notified: "待人工唤醒", circuit_open: "已熔断" })[w.wake_state] || "待唤醒") : "暂无请求";
+  const wakeToastText = state => ({ manual_notified: "仅登记待人工激活，宿主尚未唤醒", wake_dispatched: "已发起续接，等待对方显式 ACK", uncertain: "续接结果不确定，请勿重复启动", budget_exhausted: "协作额度已耗尽，请续签", circuit_open: "全局自动唤醒轮次已达熔断上限，请先重置", awaiting_ack: "会话已续调，等待明确确认，无需重复唤醒", not_pending: "消息已结束，无需激活", woke_waiter: "已通知等待通道", confirmed: "对方已显式 ACK 确认" })[state] || "消息仍在接收流程中";
   const collabShortDir = cwd => String(cwd || "").split("/").filter(Boolean).pop() || String(cwd || "");
 
   function collabPopSections(w) {
@@ -419,7 +420,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       disBtn.type = "button";
       disBtn.title = "移除此工牌（会话已结束或上下文已满不再使用时点此清理）";
       disBtn.onclick = async () => {
-        if (w.state === "running" && !confirm("工位「" + w.id + "」当前正在执行命令，确定移除它的工牌吗？")) return;
+        if (w.state === "running" && !(await confirmDialog("工位「" + w.id + "」当前正在执行命令，确定移除它的工牌吗？"))) return;
         try {
           await api("/collab/workers/" + encodeURIComponent(w.id), "DELETE");
           toast("已移除工牌：" + w.id);
@@ -467,12 +468,50 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       };
       if (collabDetailOpen.has(w.id)) chip.append(popBody());
       const foot = node("div", undefined, "collab-w-foot");
+      const wakeKey = "wake:" + w.id;
+      const testWakeBtn = node("button", sending.has(wakeKey) ? "唤醒中…" : "测试唤醒", "quiet");
+      testWakeBtn.type = "button";
+      testWakeBtn.disabled = sending.has(wakeKey);
+      testWakeBtn.title = w.locator_verified
+        ? "复用 /collab/wake 触发真实宿主续接，等待对方模型显式 ACK（不替 AI 伪造确认）"
+        : "请先绑定会话定位符后再测试唤醒";
+      testWakeBtn.onclick = async () => {
+        if (sending.has(wakeKey)) return;
+        if (!w.locator_verified) {
+          await bindAction();
+          return;
+        }
+        sending.add(wakeKey);
+        testWakeBtn.disabled = true;
+        testWakeBtn.textContent = "唤醒中…";
+        try {
+          let pendingMsg = messages.find(m => m.to_worker === w.id && (m.state === "queued" || m.state === "inflight" || (m.state === "delivered" && m.ack_required && !m.transport_seen)));
+          let msgId = pendingMsg?.id || "";
+          if (!msgId) {
+            const sent = await api("/collab/send", "POST", { to: w.id, kind: "steer", body: "唤醒连通性测试：请调用 collab/inbox 查收并显式 ACK。" });
+            msgId = sent?.message?.id || "";
+          }
+          if (!msgId) {
+            toast("未能生成待唤醒消息");
+            return;
+          }
+          const r = await api("/collab/wake", "POST", { worker: w.id, message_id: msgId });
+          toast(wakeToastText(r.wake?.state));
+          await refreshCollabBoard();
+        } catch (e) { showError(e); } finally {
+          sending.delete(wakeKey);
+          testWakeBtn.disabled = false;
+          testWakeBtn.textContent = "测试唤醒";
+        }
+      };
       foot.append(collabComposer({
         key: "w:" + w.id,
         label: "捎句话",
         placeholder: "对 " + name + " 说一句话…",
         submit: { to: w.id, kind: "steer" },
-      }), detailBtn);
+      }));
+      if (!w.archived) foot.append(testWakeBtn);
+      foot.append(detailBtn);
       chip.append(foot);
       return chip;
     };
@@ -626,7 +665,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         const target=workers.find(w=>w.id===m.to_worker);
         const wakeBtn=node("button",target?.wake_supported||target?.active_waiter||target?.inflight>0?"请求激活":"登记待激活","chip-btn");wakeBtn.type="button";
         wakeBtn.title=target?.wake_supported?"请求已核验的宿主续接":"没有已核验的宿主唤醒能力时，仅登记待人工续接，不会假装激活";
-        wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(({manual_notified:"仅登记待人工激活，宿主尚未唤醒",wake_dispatched:"已发起续接，等待确认",uncertain:"续接结果不确定，请勿重复启动",budget_exhausted:"协作额度已耗尽，请续签",awaiting_ack:"会话已续调，等待明确确认，无需重复唤醒",not_pending:"消息已结束，无需激活",woke_waiter:"已通知等待通道",confirmed:"已确认"})[r.wake?.state]||"消息仍在接收流程中");await refreshCollabBoard();}catch(e){showError(e);}};
+        wakeBtn.onclick=async()=>{try{const r=await api("/collab/wake","POST",{worker:m.to_worker,message_id:m.id});toast(wakeToastText(r.wake?.state));await refreshCollabBoard();}catch(e){showError(e);}};
         right.append(wakeBtn);
         const copyWake=node("button","复制续接语","quiet");copyWake.type="button";
         copyWake.onclick=()=>navigator.clipboard.writeText("请调用 collab/inbox 查收 "+m.id).then(()=>toast("已复制续接语")).catch(showError);
