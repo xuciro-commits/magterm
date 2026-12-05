@@ -19,10 +19,26 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const strictUTF8 = new TextDecoder("utf-8", { fatal: true });
+const strictUTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
+}
+
+function hasLoneSurrogate(str) {
+  if (typeof str.isWellFormed === "function") return !str.isWellFormed();
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 >= str.length) return true;
+      const n = str.charCodeAt(i + 1);
+      if (n < 0xdc00 || n > 0xdfff) return true;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function applySafePatch({
@@ -39,6 +55,16 @@ export function applySafePatch({
   }
   if (typeof newText !== "string") {
     throw new Error("newText must be a string");
+  }
+  if (hasLoneSurrogate(oldText) || hasLoneSurrogate(newText)) {
+    const err = new Error("lone_surrogate_refused: replacement text contains unpaired UTF-16 surrogate");
+    err.code = "EINVALID_UTF8";
+    throw err;
+  }
+  if (newText.includes("\u0000")) {
+    const err = new Error("binary_nul_refused: replacement text contains NUL byte");
+    err.code = "EBINARY";
+    throw err;
   }
   const expectedNorm = String(expectSha256 || "").trim().toLowerCase();
   if (expectedNorm && !/^[0-9a-f]{64}$/.test(expectedNorm)) {
@@ -70,6 +96,11 @@ export function applySafePatch({
   if (expectedNorm && hashBefore !== expectedNorm) {
     const err = new Error(`precondition_sha256_mismatch: expected=${expectedNorm} got=${hashBefore}`);
     err.code = "ECONFLICT";
+    throw err;
+  }
+  if (rawBefore.includes(0)) {
+    const err = new Error("binary_nul_refused: file contains NUL byte");
+    err.code = "EBINARY";
     throw err;
   }
 

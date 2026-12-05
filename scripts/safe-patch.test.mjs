@@ -35,6 +35,29 @@ test("A15 Sample S3: safe-patch unique match, fatal UTF-8 guard, symlink guard, 
     );
     assert.deepEqual(readFileSync(badUtf8), rawBad);
 
+    // 3b. Peer-reproduced regression: UTF-8 BOM (ef bb bf) MUST be preserved intact!
+    const bomFile = join(dir, "bom.txt");
+    const rawBom = Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x62, 0x63]);
+    writeFileSync(bomFile, rawBom);
+    const bomRes = applySafePatch({ file: bomFile, oldText: "abc", newText: "xyz" });
+    assert.equal(bomRes.status, "patched");
+    assert.deepEqual(readFileSync(bomFile), Buffer.from([0xef, 0xbb, 0xbf, 0x78, 0x79, 0x7a]));
+
+    // 3c. Peer-reproduced regression: NUL binary file and lone surrogate replacement MUST be refused!
+    const nulFile = join(dir, "nul.bin");
+    const rawNul = Buffer.from([0x61, 0x62, 0x63, 0x00, 0x64]);
+    writeFileSync(nulFile, rawNul);
+    assert.throws(
+      () => applySafePatch({ file: nulFile, oldText: "abc", newText: "xyz" }),
+      (err) => err.code === "EBINARY"
+    );
+    assert.deepEqual(readFileSync(nulFile), rawNul);
+    assert.throws(
+      () => applySafePatch({ file, oldText: "return 1", newText: "bad-\ud800-surrogate" }),
+      (err) => err.code === "EINVALID_UTF8"
+    );
+    assert.equal(readFileSync(file, "utf8"), original);
+
     // 4. Peer-reproduced regression: symlink MUST be refused and remain untouched!
     const realTarget = join(dir, "real.txt");
     const symLink = join(dir, "link.txt");
