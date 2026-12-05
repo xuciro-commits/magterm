@@ -897,6 +897,18 @@ func runCollabSend(c *collabCall, a collabSendArgs) (ToolReply, error) {
 
 }
 
+// Both the peer MCP and owner HTTP paths must respect the same emergency
+// stop. Register before checking the persisted gate so a concurrent stop
+// either rejects the wake or cancels its in-flight context.
+func wakeCollabWithHumanGate(ctx context.Context, s *engine.Store, p engine.Principal, self, worker, message string) (engine.CollabWakeRequest, error) {
+	ctx, finish := RegisterInFlightDispatch(ctx, s)
+	defer finish()
+	if IsHumanGateStopped(s) || ctx.Err() != nil {
+		return engine.CollabWakeRequest{}, engine.WithEffect(errors.New("智能体已被主人紧急熔断停止"), engine.EffectNone)
+	}
+	return s.WakeCollabConversation(ctx, p, self, worker, message)
+}
+
 func runCollabWake(c *collabCall, a collabWakeArgs) (ToolReply, error) {
 	ctx := c.ctx
 	s := c.s
@@ -910,7 +922,7 @@ func runCollabWake(c *collabCall, a collabWakeArgs) (ToolReply, error) {
 	}
 	target := a.Worker
 	message := a.MessageID
-	result, e := s.WakeCollabConversation(ctx, p, self.ID, strings.TrimSpace(target), strings.TrimSpace(message))
+	result, e := wakeCollabWithHumanGate(ctx, s, p, self.ID, strings.TrimSpace(target), strings.TrimSpace(message))
 	if e != nil {
 		return ToolReply{}, e
 	}
@@ -1392,7 +1404,7 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		result, err := s.Store.WakeCollabConversation(r.Context(), p, "", req.Worker, req.Message)
+		result, err := wakeCollabWithHumanGate(r.Context(), s.Store, p, "", req.Worker, req.Message)
 		if err == nil && result.New && result.State != "wake_dispatched" && result.State != "confirmed" {
 			RecordMobileNotice(s.Store.Dir, "collab_wake", "会话待激活", result.Worker+" 有待领取消息 "+result.MessageID, "")
 		}
