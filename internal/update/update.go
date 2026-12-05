@@ -157,6 +157,16 @@ func NormalizeVersion(v string) string {
 }
 
 func CheckLatest(ctx context.Context, cfg Config, etag string) (*Release, string, bool, error) {
+	return checkLatest(ctx, cfg, etag, false)
+}
+
+// A manual check is not allowed to reuse the previous conditional response.
+// Ask both the API and its fallback to revalidate upstream.
+func CheckLatestFresh(ctx context.Context, cfg Config) (*Release, string, bool, error) {
+	return checkLatest(ctx, cfg, "", true)
+}
+
+func checkLatest(ctx context.Context, cfg Config, etag string, fresh bool) (*Release, string, bool, error) {
 	cfg = cfg.normalized()
 	apiURL := fmt.Sprintf("%s/repos/%s/releases/latest", cfg.APIBase, cfg.Repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
@@ -165,20 +175,27 @@ func CheckLatest(ctx context.Context, cfg Config, etag string) (*Release, string
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "magterm/"+NormalizeVersion(cfg.CurrentVersion))
+	if fresh {
+		req.Header.Set("Cache-Control", "no-cache, max-age=0")
+		req.Header.Set("Pragma", "no-cache")
+	}
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
 	resp, err := cfg.Client.Do(req)
 	if err != nil {
-		return checkLatestFallback(ctx, cfg, err)
+		return checkLatestFallback(ctx, cfg, err, fresh)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotModified {
+		if fresh || etag == "" {
+			return nil, etag, false, errors.New("上游未返回可验证的新版本信息，请重试")
+		}
 		return nil, etag, true, nil
 	}
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return checkLatestFallback(ctx, cfg, fmt.Errorf("GitHub API 限流 (HTTP %d)", resp.StatusCode))
+		return checkLatestFallback(ctx, cfg, fmt.Errorf("GitHub API 限流 (HTTP %d)", resp.StatusCode), fresh)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, etag, false, fmt.Errorf("检查更新失败: HTTP %d", resp.StatusCode)
@@ -225,7 +242,7 @@ func CheckLatest(ctx context.Context, cfg Config, etag string) (*Release, string
 	return rel, newETag, false, nil
 }
 
-func checkLatestFallback(ctx context.Context, cfg Config, origErr error) (*Release, string, bool, error) {
+func checkLatestFallback(ctx context.Context, cfg Config, origErr error, fresh bool) (*Release, string, bool, error) {
 	noRedirect := *cfg.Client
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -236,6 +253,10 @@ func checkLatestFallback(ctx context.Context, cfg Config, origErr error) (*Relea
 		return nil, "", false, origErr
 	}
 	req.Header.Set("User-Agent", "magterm/"+NormalizeVersion(cfg.CurrentVersion))
+	if fresh {
+		req.Header.Set("Cache-Control", "no-cache, max-age=0")
+		req.Header.Set("Pragma", "no-cache")
+	}
 	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return nil, "", false, origErr

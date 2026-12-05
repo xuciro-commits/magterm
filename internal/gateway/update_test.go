@@ -302,3 +302,63 @@ func TestUpdateRollbackReceiptSurvivesManagerRestart(t *testing.T) {
 		t.Fatal(v, e)
 	}
 }
+
+func TestUpdateManualRefreshDoesNotJoinStaleConditionalResult(t *testing.T) {
+	var requests atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		switch n {
+		case 1:
+			w.Header().Set("ETag", "old")
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.2.22"})
+		case 2:
+			if r.Header.Get("If-None-Match") != "old" {
+				t.Error("background check lost ETag")
+			}
+			close(entered)
+			<-release
+			w.WriteHeader(http.StatusNotModified)
+		default:
+			if r.Header.Get("If-None-Match") != "" || r.Header.Get("Cache-Control") != "no-cache, max-age=0" {
+				t.Error("manual check did not revalidate")
+			}
+			w.Header().Set("ETag", "new")
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.2.23"})
+		}
+	}))
+	defer srv.Close()
+	mgr := NewUpdateManager(nil, update.Config{APIBase: srv.URL, WebBase: srv.URL, CurrentVersion: "1.2.22", WorkDir: t.TempDir()}, "", false, false, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if v, e := mgr.Check(ctx); e != nil || v.Latest != "1.2.22" {
+		t.Fatal(v, e)
+	}
+	bg := make(chan error, 1)
+	go func() { _, e := mgr.Check(ctx); bg <- e }()
+	<-entered
+	done := make(chan UpdateSnapshot, 1)
+	go func() {
+		v, e := mgr.CheckFresh(ctx)
+		if e != nil {
+			t.Error(e)
+		}
+		done <- v
+	}()
+	close(release)
+	if e := <-bg; e != nil {
+		t.Fatal(e)
+	}
+	if v := <-done; v.Latest != "1.2.23" || v.State != "found" || v.CheckError != "" {
+		t.Fatal(v)
+	}
+	if requests.Load() != 3 {
+		t.Fatal(requests.Load())
+	}
+	mgr.mu.Lock()
+	mgr.state = "waiting"
+	mgr.mu.Unlock()
+	if v, e := mgr.CheckFresh(ctx); e != nil || v.State != "waiting" || requests.Load() != 3 {
+		t.Fatal(v, e)
+	}
+}

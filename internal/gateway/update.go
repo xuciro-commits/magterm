@@ -63,6 +63,7 @@ type UpdateManager struct {
 	waitCancel  context.CancelFunc
 	checkedAt   int64
 	checkFlight chan struct{}
+	checkFresh  bool
 	checkErr    string
 	errMsg      string
 }
@@ -184,13 +185,23 @@ func (m *UpdateManager) snapshotLocked(busyJobs, busySessions int) UpdateSnapsho
 }
 
 func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
+	return m.check(ctx, false)
+}
+func (m *UpdateManager) CheckFresh(ctx context.Context) (UpdateSnapshot, error) {
+	return m.check(ctx, true)
+}
+func (m *UpdateManager) check(ctx context.Context, fresh bool) (UpdateSnapshot, error) {
 	m.mu.Lock()
 	if flight := m.checkFlight; flight != nil {
+		alreadyFresh := m.checkFresh
 		m.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return m.Snapshot(), ctx.Err()
 		case <-flight:
+		}
+		if fresh && !alreadyFresh {
+			return m.check(ctx, true)
 		}
 		snap := m.Snapshot()
 		if snap.CheckError != "" {
@@ -204,13 +215,22 @@ func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 	}
 	flight := make(chan struct{})
 	m.checkFlight = flight
+	m.checkFresh = fresh
 	etag := m.etag
 	m.checkErr = ""
 	m.mu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	rel, newETag, notMod, err := update.CheckLatest(cctx, m.cfg, etag)
+	var rel *update.Release
+	var newETag string
+	var notMod bool
+	var err error
+	if fresh {
+		rel, newETag, notMod, err = update.CheckLatestFresh(cctx, m.cfg)
+	} else {
+		rel, newETag, notMod, err = update.CheckLatest(cctx, m.cfg, etag)
+	}
 	m.mu.Lock()
 	m.checkedAt = time.Now().UnixMilli()
 	if err != nil {
@@ -244,6 +264,7 @@ func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 		}
 	}
 	m.checkFlight = nil
+	m.checkFresh = false
 	close(flight)
 	m.mu.Unlock()
 	return m.Snapshot(), err
@@ -564,6 +585,7 @@ func (s Server) registerUpdateRoutes(mux *http.ServeMux) {
 			write(w, 200, UpdateSnapshot{Current: update.NormalizeVersion(engine.Version), State: "idle"})
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		write(w, 200, s.Updater.Snapshot())
 	}))
 	mux.HandleFunc("POST /api/v1/update/check", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -575,7 +597,22 @@ func (s Server) registerUpdateRoutes(mux *http.ServeMux) {
 			write(w, 200, UpdateSnapshot{Current: update.NormalizeVersion(engine.Version), State: "idle"})
 			return
 		}
-		snap, _ := s.Updater.Check(r.Context())
+		var req struct {
+			Fresh *bool `json:"fresh,omitempty"`
+		}
+		if r.ContentLength != 0 {
+			if err := decode(w, r, &req); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+		var snap UpdateSnapshot
+		if req.Fresh == nil || *req.Fresh {
+			snap, _ = s.Updater.CheckFresh(r.Context())
+		} else {
+			snap, _ = s.Updater.Check(r.Context())
+		}
+		w.Header().Set("Cache-Control", "no-store")
 		write(w, 200, snap)
 	}))
 	mux.HandleFunc("POST /api/v1/update/apply", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {

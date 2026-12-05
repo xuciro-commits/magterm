@@ -1,4 +1,4 @@
-import {node} from "./dom.js";
+import {node,confirmDialog} from "./dom.js";
 
 export function createUpgrade({api, toast, showError, getMe, getToken}) {
   const $ = id => document.getElementById(id);
@@ -7,6 +7,7 @@ export function createUpgrade({api, toast, showError, getMe, getToken}) {
   let updateWaitingReload = false;
   let updateReloadIssued = false;
   let updateCheckPromise = null;
+  let updateCheckFresh = false;
   let updateSnapshotEpoch=0;
 
   function formatBytesSpeed(bps) {
@@ -142,36 +143,51 @@ export function createUpgrade({api, toast, showError, getMe, getToken}) {
     }
   }
 
+  function checkStatusText(u){
+   if(!u)return "尚未检查软件更新";
+   const version="当前 v"+(u.current||"—");
+   const latest=u.latest&&u.latest!==u.current?" · 最新 v"+u.latest:"";
+   if(u.state==="waiting")return version+latest+" · 安装包已校验，等待 "+Math.max(0,(u.busy_jobs||0)-(u.busy_sessions||0))+" 项任务 / "+(u.busy_sessions||0)+" 个终端会话空闲后升级";
+   if(u.state==="ready")return version+latest+" · 安装包已就绪"+(u.error?" · "+u.error:"，可点击升级");
+   if(["downloading","verifying","restarting"].includes(u.state))return version+latest+" · "+(u.state==="restarting"?"正在切换":updateStepText(u));
+   if(u.check_error)return version+latest+" · 检查失败："+u.check_error;
+   if(u.state==="error")return version+latest+" · "+(u.error||"升级失败");
+   if(updateCheckPromise||u.checking)return version+latest+" · 正在检查最新发布…";
+   return version+latest+(u.latest===u.current?" · 已是最新版本":u.latest?" · 发现新版本":" · 尚未确认最新版本")+(u.checked_at?" · "+new Date(u.checked_at).toLocaleString():"");
+  }
   function renderCheckUpdate(u) {
-   const btn=$("check-update-btn");
-   if(!btn)return;
-   btn.hidden=!getMe()?.admin;
    const checking=!!updateCheckPromise||!!u?.checking;
-   const upgrading=["downloading","verifying","waiting","restarting"].includes(u?.state);
-   btn.disabled=checking||upgrading;
-   btn.textContent=checking?"检查中…":"检查更新";
-   btn.title=u?.check_error?"检查失败："+u.check_error:u?.checked_at?"上次检查："+new Date(u.checked_at).toLocaleString():"检查 GitHub Release";
+   for(const id of ["check-update-btn","system-check-update-btn"]){
+    const btn=$(id);if(!btn)continue;
+    if(id==="check-update-btn")btn.hidden=!getMe()?.admin;
+    // A manual click while a background check is running may request a fresh
+    // revalidation; multiple manual requests still coalesce.
+    btn.disabled=checking&&updateCheckFresh;
+    btn.textContent=checking?"检查中…":id==="system-check-update-btn"?"检查软件更新":"检查更新";
+    btn.title=checkStatusText(u);
+   }
+   const status=$("system-update-status");if(status)status.textContent=checkStatusText(u);
   }
   function checkForUpdates(notify=false) {
    if(!getMe()?.admin)return Promise.resolve(null);
-   if(updateCheckPromise)return updateCheckPromise.then(u=>{if(notify)reportCheck(u);return u});
-   const requestToken=getToken();
-   const epoch=++updateSnapshotEpoch;
-   updateCheckPromise=api("/update/check","POST",{}).then(u=>{
+   if(updateCheckPromise){
+    const flight=updateCheckPromise;
+    if(notify&&!updateCheckFresh)return flight.catch(()=>null).then(()=>checkForUpdates(true));
+    return flight.then(u=>{if(notify)reportCheck(u);return u});
+   }
+   const requestToken=getToken(),epoch=++updateSnapshotEpoch;
+   updateCheckFresh=notify;
+   updateCheckPromise=api("/update/check","POST",{fresh:notify}).then(u=>{
     if(getToken()!==requestToken||!getMe()?.admin||epoch!==updateSnapshotEpoch)return null;
-    acceptUpdateSnapshot(u);
-    return u;
-   }).finally(()=>{updateCheckPromise=null;renderCheckUpdate(updateState)});
+    acceptUpdateSnapshot(u);return u;
+   }).finally(()=>{updateCheckPromise=null;updateCheckFresh=false;renderCheckUpdate(updateState)});
    renderCheckUpdate(updateState);
    return updateCheckPromise.then(u=>{if(notify)reportCheck(u);return u});
   }
   function reportCheck(u){
    if(!u)return;
-   if(u.check_error){showError(new Error("检查更新失败："+u.check_error));return}
-   if(u.state==="error"){showError(new Error(u.error||"上次升级失败，请查看诊断"));return}
-   if(["downloading","verifying","waiting","restarting"].includes(u.state)){toast("更新正在进行");return}
-   if(u.latest&&u.latest!==u.current&&u.state!=="idle"){toast("发现新版本 v"+u.latest);return}
-   toast("已是最新版本 v"+u.current);
+   if(u.check_error||u.state==="error"){showError(new Error(checkStatusText(u)));return}
+   toast(checkStatusText(u));
   }
   $("check-update-btn").onclick=()=>checkForUpdates(true).catch(showError);
   document.addEventListener("magterm:console-open",()=>checkForUpdates(false).catch(()=>{}));
@@ -204,10 +220,9 @@ export function createUpgrade({api, toast, showError, getMe, getToken}) {
     }
     if (u.state === "waiting") {
       btn.classList.add("waiting");
-      const busyCount = (u.busy_jobs || 0) + (u.busy_sessions || 0);
       label.textContent = "等待空闲升级";
-      btn.title = "当前有 " + busyCount + " 个活跃任务/会话，结束后自动升级到 v" + u.latest + "；点击立即强制切换";
-      btn.onclick = () => triggerUpdateApply("now");
+      btn.title = checkStatusText(u) + "；点击可选择立即切换";
+      btn.onclick = async () => {if(await confirmDialog(checkStatusText(u)+"。立即切换可能中断现有任务，是否继续？",{confirmText:"立即切换",danger:true}))triggerUpdateApply("now");};
       return;
     }
     if (u.state === "error") {

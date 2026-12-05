@@ -223,3 +223,24 @@ func TestSelectAssetWindows(t *testing.T) {
 		t.Fatalf("expected magterm-windows-arm64.zip, got %+v ok=%v", a2, ok2)
 	}
 }
+
+func TestCheckLatestFreshRevalidatesAPIAndFallback(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" || r.Header.Get("Cache-Control") != "no-cache, max-age=0" || r.Header.Get("Pragma") != "no-cache" {
+			t.Error("fresh request reused a conditional cache")
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer api.Close()
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cache-Control") != "no-cache, max-age=0" {
+			t.Error("fallback failed to revalidate")
+		}
+		http.Redirect(w, r, "/xuciro-commits/magterm/releases/tag/v1.2.23", http.StatusFound)
+	}))
+	defer web.Close()
+	rel, etag, notMod, err := CheckLatestFresh(context.Background(), Config{APIBase: api.URL, WebBase: web.URL, CurrentVersion: "1.2.22"})
+	if err != nil || rel == nil || rel.Version != "1.2.23" || etag != "" || notMod {
+		t.Fatal(rel, etag, notMod, err)
+	}
+}
