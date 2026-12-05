@@ -472,3 +472,39 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 	}
 	return r, nil
 }
+
+// ExplainCollabWakeManualReason returns a concise human/AI-readable reason
+// explaining why a wake request remained in manual_notified state.
+func (s *Store) ExplainCollabWakeManualReason(worker, messageID string, ownerWake bool) string {
+	worker = strings.TrimSpace(worker)
+	messageID = strings.TrimSpace(messageID)
+	if s == nil || s.DB == nil || worker == "" {
+		return "目标会话缺少有效唤醒上下文"
+	}
+	if !ownerWake && messageID != "" {
+		var from, fromKind string
+		if err := s.DB.QueryRow("SELECT from_worker,from_kind FROM collab_messages WHERE id=?", messageID).Scan(&from, &fromKind); err == nil {
+			if from != "" && from != worker {
+				a, b := collabPair(from, worker)
+				var cnt int
+				if err := s.DB.QueryRow("SELECT COUNT(*) FROM collab_budgets WHERE a=? AND b=?", a, b).Scan(&cnt); err == nil && cnt == 0 {
+					return "未配置双方自动协作额度（collab/budget）"
+				}
+			}
+		}
+	}
+	var l CollabHostLocator
+	if err := s.DB.QueryRow("SELECT host_kind,host_locator,verified FROM collab_locators WHERE worker_id=?", worker).Scan(&l.Kind, &l.Locator, &l.Verified); err != nil || !l.Verified {
+		return "目标会话未绑定已核验宿主定位符（网页/桌面宿主不支持无头确定性唤醒）"
+	}
+	s.Collab.mu.Lock()
+	adapter := s.Collab.adapters[l.Kind]
+	s.Collab.mu.Unlock()
+	if adapter == nil {
+		return fmt.Sprintf("宿主 %q 未注册无头自动续接适配器", l.Kind)
+	}
+	if probe, ok := adapter.(interface{ Available() bool }); ok && !probe.Available() {
+		return fmt.Sprintf("宿主 %q 本机控制入口当前不可用", l.Kind)
+	}
+	return fmt.Sprintf("宿主 %q 实时校验未通过（目标会话未处于可续接空闲态）", l.Kind)
+}

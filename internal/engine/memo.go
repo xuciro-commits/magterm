@@ -201,6 +201,26 @@ func memoCanAccess(p Principal, m Memo) bool {
 	return m.Workspace == ""
 }
 
+func memoDenyError(p Principal, m Memo) error {
+	if p.Delegated {
+		return fmt.Errorf("%w: 委托会话无权访问备忘/事项", ErrDenied)
+	}
+	if m.Node != "" && !p.AllowsNode(m.Node) {
+		return fmt.Errorf("%w: 缺少节点 %q 访问权限", ErrDenied, m.Node)
+	}
+	if p.Workspace != "" {
+		if m.Workspace != "" && m.Workspace != p.Workspace {
+			return fmt.Errorf("%w: 缺少工作区 %q 访问权限（当前令牌仅授权工作区 %q）", ErrDenied, m.Workspace, p.Workspace)
+		}
+		if m.Workspace == "" && m.AuthorActor != p.Name {
+			return fmt.Errorf("%w: 当前令牌限定在工作区 %q，无权访问其他主体的全局事项", ErrDenied, p.Workspace)
+		}
+	} else if m.Workspace != "" {
+		return fmt.Errorf("%w: 缺少工作区 %q 访问权限（当前令牌未绑定该工作区）", ErrDenied, m.Workspace)
+	}
+	return ErrDenied
+}
+
 func memoFingerprint(kind, title, body, whenHint, ws, node, cwd string) string {
 	b, _ := json.Marshal([]string{kind, title, body, whenHint, ws, node, cwd})
 	sum := sha256.Sum256(b)
@@ -277,14 +297,14 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 		effective = fresh
 		if fresh.Workspace != "" {
 			if ws != "" && ws != fresh.Workspace {
-				return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+				return Memo{}, false, WithEffect(fmt.Errorf("%w: 缺少工作区 %q 写入权限（当前令牌仅授权工作区 %q）", ErrDenied, ws, fresh.Workspace), EffectNone)
 			}
 			ws = fresh.Workspace
 		} else if ws != "" {
-			return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+			return Memo{}, false, WithEffect(fmt.Errorf("%w: 缺少工作区 %q 写入权限（当前令牌未绑定该工作区）", ErrDenied, ws), EffectNone)
 		}
 		if node != "" && !fresh.AllowsNode(node) {
-			return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+			return Memo{}, false, WithEffect(fmt.Errorf("%w: 缺少节点 %q 访问权限", ErrDenied, node), EffectNone)
 		}
 		if res, rErr := s.ResolveCollabIdentityReadOnlyContext(ctx, fresh, in.Identity); rErr == nil && res.State == "resolved" {
 			sourceWorker = res.Worker.ID
@@ -490,7 +510,7 @@ func (s *Store) GetMemoContext(ctx context.Context, p Principal, id string) (Mem
 		return Memo{}, err
 	}
 	if !memoCanAccess(eff, m) {
-		return Memo{}, WithEffect(ErrDenied, EffectNone)
+		return Memo{}, WithEffect(memoDenyError(eff, m), EffectNone)
 	}
 	return m, nil
 }
@@ -737,10 +757,10 @@ func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, p
 		if !eff.IsOwner() {
 			if eff.Workspace != "" {
 				if ws != eff.Workspace {
-					return Memo{}, WithEffect(ErrDenied, EffectNone)
+					return Memo{}, WithEffect(fmt.Errorf("%w: 缺少工作区 %q 写入权限（当前令牌仅授权工作区 %q）", ErrDenied, ws, eff.Workspace), EffectNone)
 				}
 			} else if ws != "" {
-				return Memo{}, WithEffect(ErrDenied, EffectNone)
+				return Memo{}, WithEffect(fmt.Errorf("%w: 缺少工作区 %q 写入权限（当前令牌未绑定该工作区）", ErrDenied, ws), EffectNone)
 			}
 		}
 		cur.Workspace = ws
@@ -748,7 +768,7 @@ func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, p
 	if patch.Node != nil {
 		n := strings.TrimSpace(*patch.Node)
 		if !eff.IsOwner() && n != "" && !eff.AllowsNode(n) {
-			return Memo{}, WithEffect(ErrDenied, EffectNone)
+			return Memo{}, WithEffect(fmt.Errorf("%w: 缺少节点 %q 访问权限", ErrDenied, n), EffectNone)
 		}
 		cur.Node = n
 	}

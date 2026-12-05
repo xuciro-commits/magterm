@@ -27,7 +27,7 @@ const (
 	CollabOfflineWindow      = 30 * time.Minute
 	CollabConnLeaseTTL       = 22 * time.Second
 	CollabRadarActiveWindow  = 5 * time.Minute
-	CollabRadarCooldown      = 15 * time.Minute
+	CollabRadarCooldown      = 60 * time.Minute
 	CollabInflightTimeout    = 30 * time.Second
 	CollabDefaultTTL         = 30 * time.Minute
 	CollabMaxPeerHops        = 16
@@ -2279,7 +2279,7 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 		} else if h.cmd != "" {
 			extra = " 最近动作=" + fmt.Sprintf("%q", truncateCollabLine(h.cmd, 48))
 		}
-		lines = append(lines, fmt.Sprintf("[magterm.radar] 同目录在岗同伴 %s 正在 %s 活跃%s；如需协调可调用 exec(capability=\"collab\", operation=\"send\", arguments={\"to\":%q, \"body\":\"...\"})。", desc, self.Cwd, extra, h.id))
+		lines = append(lines, fmt.Sprintf("[magterm.radar] 同目录同伴 %s 活跃于 %s%s；如需协调可 collab/send to=%q", desc, self.Cwd, extra, h.id))
 	}
 	return strings.Join(lines, "\n")
 }

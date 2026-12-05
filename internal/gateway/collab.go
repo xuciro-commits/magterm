@@ -25,7 +25,7 @@ const collabSessionInstructions = `会话身份与多智能体协作（极简规
 2. 顺风入职与交班：有原生会话身份或已绑定 handle 时，首条 exec 可顺手带 task="一句话说明你在干什么"，收工带 done="交班小结"（需关联事项时用 collab/done arguments={summary:"...",issue:"#N"}）；临时本地 MCP 连接不是会话，无原生身份时普通命令照常执行（不建工牌、忽略 task），需要协作消息或交班时先显式调 capability="collab", operation="checkin" 一次并沿用返回的 handle。
 3. 收发消息：收到 [magterm.mail id=cm_...] 时，可调 exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."})（或顺风带 reply_to+reply_body）；发错未读消息可调 operation="withdraw" 撤回。
 4. 研发事项（Issues）：发现问题直接 exec(capability="issue",operation="create",...)；开工 issue/claim(id="#N")；提完代码 issue/ready(id="#N",fix_commit="<40位SHA>",evidence="测试证据")，发版门禁自动关单。
-5. 长任务等待：编译/测试等只关心终态的长任务优先用 io(id="...",stream="status",yield_ms=15000)，后台完工会在下次调用的 [ax.hud] completed=... 顺风提示。`
+5. 长任务与终端模式：编译/测试等只关心终态的长任务优先用 io(id="...",stream="status",yield_ms=15000)，后台完工会在下次调用的 [ax.hud] completed=... 顺风提示；多行脚本或写文件请用非 PTY 的 exec，session 仅留给交互式终端。`
 
 const localIdentityHint = `[magterm.control] identity=unbound; optional enrollment: exec(capability="collab",operation="checkin"); reuse returned handle`
 
@@ -962,7 +962,9 @@ func runCollabWake(c *collabCall, a collabWakeArgs) (ToolReply, error) {
 	}
 	rep := ToolReply{Text: fmt.Sprintf("state=%s worker=%s message_id=%s new_request=%t", result.State, result.Worker, result.MessageID, result.New), Structured: map[string]any{"wake": result}}
 	if result.State == "manual_notified" {
-		rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主。请主人打开已绑定的原会话并续接。"
+		reason := s.ExplainCollabWakeManualReason(result.Worker, result.MessageID, p.IsOwner())
+		rep.Structured["reason"] = reason
+		rep.Text += "\n唤醒请求已记录到管理面板；尚未激活宿主（原因：" + reason + "）。请主人打开已绑定的原会话并续接。"
 	}
 	applyPiggybackReply(ctx, s, p, self, self.ID != "", false, "", &rep)
 	return rep, nil
