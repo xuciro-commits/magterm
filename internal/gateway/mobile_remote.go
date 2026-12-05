@@ -950,28 +950,35 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			}
 		}
 		nSeq, latestNotice := currentMobileNotice(store.Dir)
-		mobileMu.Lock()
-		boot := mintBootTicketLocked(store.Dir, dev.ID)
-		mobileMu.Unlock()
+		lite := r.URL.Query().Get("lite") == "1"
+		skipNodes := r.URL.Query().Get("nodes") == "0"
+		var boot string
+		if !lite {
+			mobileMu.Lock()
+			boot = mintBootTicketLocked(store.Dir, dev.ID)
+			mobileMu.Unlock()
+		}
 
-		obsCtx, obsCancel := context.WithTimeout(r.Context(), 4500*time.Millisecond)
 		var nodes []engine.NodeView
 		var telMap map[string]engine.NodeTelemetry
-		var obsWG sync.WaitGroup
-		obsWG.Add(1)
-		go func() {
-			defer obsWG.Done()
-			nodes, _ = store.FleetViews(obsCtx, engine.Admin, srv.BaseURL)
-		}()
-		if r.URL.Query().Get("lite") != "1" {
+		if !skipNodes {
+			obsCtx, obsCancel := context.WithTimeout(r.Context(), 4500*time.Millisecond)
+			var obsWG sync.WaitGroup
 			obsWG.Add(1)
 			go func() {
 				defer obsWG.Done()
-				telMap = store.SampleAllTelemetry(obsCtx, engine.Admin)
+				nodes, _ = store.FleetViews(obsCtx, engine.Admin, srv.BaseURL)
 			}()
+			if !lite {
+				obsWG.Add(1)
+				go func() {
+					defer obsWG.Done()
+					telMap = store.SampleAllTelemetry(obsCtx, engine.Admin)
+				}()
+			}
+			obsWG.Wait()
+			obsCancel()
 		}
-		obsWG.Wait()
-		obsCancel()
 
 		nodeCards := make([]map[string]any, 0, len(nodes))
 		for _, n := range nodes {
@@ -1020,14 +1027,17 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			collabBoard.Workers = []engine.CollabWorker{}
 		}
 
-		write(w, 200, map[string]any{
-			"device": map[string]any{
-				"id":              dev.ID,
-				"label":           dev.Label,
-				"push_subscribed": pushActive,
-				"push_channel":    pushChannel,
-				"boot_ticket":     boot,
-			},
+		devPayload := map[string]any{
+			"id":              dev.ID,
+			"label":           dev.Label,
+			"push_subscribed": pushActive,
+			"push_channel":    pushChannel,
+		}
+		if boot != "" {
+			devPayload["boot_ticket"] = boot
+		}
+		payload := map[string]any{
+			"device":             devPayload,
 			"notice_seq":         nSeq,
 			"latest_notice":      latestNotice,
 			"gate":               InspectHumanGate(store),
@@ -1035,11 +1045,14 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			"workers":            collabBoard.Workers,
 			"collab_messages":    collabBoard.Messages,
 			"owner_inbox_counts": ownerCountsView,
-			"nodes":              nodeCards,
 			"active_tasks":       activeTasks,
 			"push_public_key":    pubKey,
 			"version":            engine.Version,
-		})
+		}
+		if !skipNodes {
+			payload["nodes"] = nodeCards
+		}
+		write(w, 200, payload)
 	}))
 
 	mux.HandleFunc("POST /m/api/collab/send", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
