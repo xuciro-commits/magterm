@@ -195,13 +195,29 @@ magterm.plugin("routing", ctx => {
   const groupMembership=new Map();
   const openKeys=new Set(), detailsCache=new Map(), outputCache=new Map(), outputFlights=new Map(), liveReaders=new Map();
   const remoteJobCache=new Map(), remoteJobFlights=new Map(), remoteJobAt=new Map(), remoteJobErr=new Map();
+  const REMOTE_CACHE_MAX=200;
+  function evictRemoteKey(key){remoteJobCache.delete(key);remoteJobAt.delete(key);remoteJobErr.delete(key);}
+  function touchRemoteAt(key, now){
+    remoteJobAt.delete(key);
+    remoteJobAt.set(key, now);
+    while(remoteJobAt.size>REMOTE_CACHE_MAX)evictRemoteKey(remoteJobAt.keys().next().value);
+  }
   function putRemoteCache(key, norm){
-    if(!remoteJobCache.has(key)&&remoteJobCache.size>=200){
-      const oldest=remoteJobCache.keys().next().value;
-      remoteJobCache.delete(oldest);remoteJobAt.delete(oldest);remoteJobErr.delete(oldest);
-    }
-    remoteJobCache.set(key,norm);
+    const hadErr=remoteJobErr.has(key);
+    touchRemoteAt(key, Date.now());
+    remoteJobCache.delete(key);
+    remoteJobCache.set(key, norm);
     remoteJobErr.delete(key);
+    while(remoteJobCache.size>REMOTE_CACHE_MAX)evictRemoteKey(remoteJobCache.keys().next().value);
+    return hadErr;
+  }
+  function putRemoteErr(key, msg){
+    touchRemoteAt(key, Date.now());
+    const changed=remoteJobErr.get(key)!==msg;
+    remoteJobErr.delete(key);
+    remoteJobErr.set(key, msg);
+    while(remoteJobErr.size>REMOTE_CACHE_MAX)evictRemoteKey(remoteJobErr.keys().next().value);
+    return changed;
   }
   function normalizeRemoteJob(j, node){
     if(!j||!j.id)return null;
@@ -224,19 +240,16 @@ magterm.plugin("routing", ctx => {
     if(remoteJobFlights.has(c.key))return;
     const last=remoteJobAt.get(c.key)||0;
     if(Date.now()-last<5000)return;
-    remoteJobAt.set(c.key,Date.now());
+    touchRemoteAt(c.key, Date.now());
     const p=ctx.api("/jobs/"+encodeURIComponent(c.handle)+"?node="+encodeURIComponent(c.node)).then(res=>{
       const norm=normalizeRemoteJob(res,c.node);
       if(!norm)return;
       const prev=remoteJobCache.get(c.key);
-      putRemoteCache(c.key,norm);
-      if(rtLast&&(!prev||prev.state!==norm.state||prev.exit!==norm.exit||prev.updated!==norm.updated))renderActivity(rtLast);
+      const hadErr=putRemoteCache(c.key,norm);
+      if(rtLast&&(hadErr||!prev||prev.state!==norm.state||prev.exit!==norm.exit||prev.updated!==norm.updated))renderActivity(rtLast);
     }).catch(err=>{
       const msg=String(err?.message||"远端不可达");
-      if(remoteJobErr.get(c.key)!==msg){
-        remoteJobErr.set(c.key,msg);
-        if(rtLast)renderActivity(rtLast);
-      }
+      if(putRemoteErr(c.key,msg)&&rtLast)renderActivity(rtLast);
     }).finally(()=>remoteJobFlights.delete(c.key));
     remoteJobFlights.set(c.key,p);
   }
@@ -349,9 +362,9 @@ magterm.plugin("routing", ctx => {
         const norm=normalizeRemoteJob(res?.job,c.node);
         if(norm){
           const prev=remoteJobCache.get(c.key);
-          putRemoteCache(c.key,norm);
+          const hadErr=putRemoteCache(c.key,norm);
           c.job=norm;
-          if(rtLast&&(!prev||prev.state!==norm.state||prev.exit!==norm.exit))renderActivity(rtLast);
+          if(rtLast&&(hadErr||!prev||prev.state!==norm.state||prev.exit!==norm.exit))renderActivity(rtLast);
         }
       }else{
         const query=new URLSearchParams({cursor:String(v.cursor),actor:c.actor,node:c.node});
