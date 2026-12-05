@@ -252,6 +252,9 @@ func TestRoutingJobCallsLightweightProjection(t *testing.T) {
 	if len(res.Calls) != 1 || res.Calls[0].Handle != targetID || !strings.Contains(res.Calls[0].Command, "item-07") {
 		t.Fatalf("unexpected job-calls payload: %+v", res.Calls)
 	}
+	if !strings.Contains(bodyFull, `"metrics":`) || !strings.Contains(bodyOne, `"task_metrics":`) || !strings.Contains(bodyOne, `"coverage":`) {
+		t.Fatalf("missing metrics/coverage projection: full=%v one=%v", strings.Contains(bodyFull, `"metrics":`), strings.Contains(bodyOne, `"task_metrics":`))
+	}
 	if len(bodyOne)*10 > len(bodyFull) {
 		t.Fatalf("expected >=90%% byte reduction: single=%d full=%d", len(bodyOne), len(bodyFull))
 	}

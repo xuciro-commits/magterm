@@ -2574,7 +2574,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 
 	var msgs []CollabMessage
 	if msgLimit > 0 {
-		limit := min(msgLimit, 50)
+		limit := min(msgLimit, 200)
 		const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
 			to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
 		var mRows *sql.Rows
