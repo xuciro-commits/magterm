@@ -835,6 +835,7 @@ func runCollabBoard(c *collabCall, a collabBoardArgs) (ToolReply, error) {
 			"self":     self.ID,
 			"workers":  board.Workers,
 			"messages": board.Messages,
+			"has_more": board.HasMore,
 		},
 	}
 	if transportOnly && self.ID == "" {
@@ -1640,6 +1641,9 @@ func collabMultiReply(res engine.CollabSendResult) ToolReply {
 		lines = append(lines, fmt.Sprintf("to=%s id=%s delivery=%s", v.To, v.MessageID, v.DeliveryState))
 	}
 	lines = append(lines, "已保存各接收会话的独立消息；投递机会不等于已读取或完成。")
+	if len(res.Message.Body) > engine.CollabPiggybackBytes {
+		lines = append(lines, "正文已完整保存，回执不重复回显；双方可用 collab/inbox(message_id) 原文读取。")
+	}
 	return ToolReply{Text: strings.Join(lines, "\n"), Structured: collabMultiHTTP(res)}
 }
 func collabSendReceiptMessage(msg engine.CollabMessage) engine.CollabMessage {

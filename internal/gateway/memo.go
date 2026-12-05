@@ -188,6 +188,11 @@ func memoDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool
 	}
 	// Handle is optional conversation evidence, not authorization. Memo access
 	// remains principal/workspace scoped in the store, even for read calls.
+	if !op.readOnly && !p.Admin && !p.Delegated && (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(engine.CollabSessionFromContext(ctx))) {
+		if _, _, _, _, err := prepareDispatchCollab(ctx, s, p, "local", tool, raw); err != nil {
+			return bad(err)
+		}
+	}
 	value, e := op.run(memoCall{ctx, s, p, v.Handle, v.RequestID}, v.Arguments)
 	if e != nil {
 		return true, ToolReply{}, e

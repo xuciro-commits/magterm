@@ -59,6 +59,10 @@ func TestCollabLongMailLossless(t *testing.T) {
 			t.Fatal("multicast changed", err)
 		}
 	}
+	board, e := st.CollabBoard(engine.Admin, true, 60)
+	if e != nil || !board.HasMore || len(board.Messages) == 0 {
+		t.Fatal("missing board continuation", e)
+	}
 	seen := map[string]bool{}
 	var stamp int64
 	var before string

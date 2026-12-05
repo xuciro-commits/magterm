@@ -84,7 +84,7 @@
     #collab-multi[aria-pressed="true"] { border-color: var(--fg); color: var(--fg); }
     .collab-form { display: flex; flex-direction: column; gap: 8px; }
     .collab-input-row { display: flex; gap: 8px; }
-    .collab-input-row input { flex: 1; padding: 10px 12px; font-size: 15px; }
+    .collab-input-row input, .collab-input-row textarea { flex: 1; padding: 10px 12px; font-size: 15px; }
     #collab-recent { max-height: 50vh; overflow-y: auto; }
     .collab-recent-item { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--fg2); padding-top: 8px; margin-top: 6px; border-top: 1px dashed var(--line); }
     .collab-recent-route { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
@@ -166,7 +166,7 @@
             <button type="button" class="quiet" id="collab-multi" aria-pressed="false" title="选择多个具体会话">多人</button>
           </div>
           <div class="collab-input-row">
-            <input id="collab-input" type="text" placeholder="写一句要捎给 AI 的话…" autocomplete="off" required>
+            <textarea id="collab-input" rows="2" placeholder="写一句要捎给 AI 的话…" autocomplete="off" required></textarea>
             <button type="submit" class="primary quiet" id="collab-submit">捎句话</button>
           </div>
         </form>

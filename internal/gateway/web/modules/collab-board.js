@@ -55,8 +55,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
 
   function collabComposer({key, placeholder, submit, onClose, label = "发送"}) {
     const form = node("form", undefined, "collab-composer");
-    const inp = document.createElement("input");
-    inp.type = "text"; inp.autocomplete = "off"; inp.required = true;
+    const inp = document.createElement("textarea");
+    inp.rows = 2; inp.autocomplete = "off"; inp.required = true;
     inp.placeholder = placeholder;
     inp.dataset.composerKey = key;
     inp.value = collabDrafts.get(key) || "";
@@ -83,15 +83,16 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       cancel.onclick = onClose;
       form.append(cancel);
     }
+    inp.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit();}});
     form.onsubmit = async e => {
       e.preventDefault();
-      const body = inp.value.trim();
-      if (!body) return;
+      const body = inp.value;
+      if (!body.trim()) return;
       if(sending.has(key))return;
       sending.add(key);btn.disabled = true;
       try {
         const r = await api("/collab/send", "POST", { ...submit, body });
-        if((collabDrafts.get(key)||"").trim()===body){collabDrafts.delete(key);inp.value="";}
+        if((collabDrafts.get(key)||"")===body){collabDrafts.delete(key);inp.value="";}
         toast(collabSendResultNotice(r));
         onClose?.();
         await refreshCollabBoard();
@@ -746,7 +747,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         mBox.append(node("div", "当前分类下暂无消息", "collab-w-meta"));
       }
       for (const m of filtered) mBox.append(buildMsgRow(m));
-      if (olderHasMore && messages.length >= collabMsgLimit) {
+      if (olderHasMore && messages.length > 0 && (collabBoard.has_more || messages.length >= collabMsgLimit)) {
         const moreBtn = node("button", loadingOlderMsgs ? "正在加载更早历史…" : ("加载更早历史（已显示 " + messages.length + " 条）"), "quiet collab-load-more");
         moreBtn.type = "button";
         moreBtn.disabled = loadingOlderMsgs;
@@ -931,6 +932,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       }
       if(e.key==="Enter"&&st.open&&!st.items.length){e.preventDefault();toast("请先选择有效的 @ 会话");return;}
       if (e.key === "Escape" && st.open) { e.preventDefault(); closeCollabMention(); return; }
+      if (e.key === "Enter" && !e.shiftKey && !st.open) { e.preventDefault(); $("collab-send-form").requestSubmit(); return; }
       if (e.key === "Backspace" && !collabBodyInput.value && collabMentions.length) { collabMentions.pop(); renderCollabMentionChips(); }
     });
   }
@@ -940,8 +942,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     $("collab-send-form").onsubmit = async e => {
       e.preventDefault();
       const inp = $("collab-send-body"), btn = $("collab-send-submit");
-      const body = inp.value.trim();
-      if (!body || btn.disabled) return;
+      const body = inp.value;
+      if (!body.trim() || btn.disabled) return;
       if (collabMentionQuery(inp)) {toast("请先选择有效的 @ 会话");return;}
       const live = new Set((collabBoard.workers || []).map(w => w.id));
       if (collabMentions.some(id => !live.has(id))) { toast("所 @ 的会话已不在岗，请重新选择"); return; }

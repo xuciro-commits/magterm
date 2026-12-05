@@ -77,3 +77,28 @@ func TestIdentityAdmissionWithoutPeerPermission(t *testing.T) {
 		t.Fatal("registration enabled peer permission")
 	}
 }
+
+func TestIdentityAdmissionIssueMemoWrites(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "write-identity")
+	ctx := engine.WithCollabStatelessHTTP(context.Background())
+	d := Local(st, p)
+	for _, pair := range [][2]string{{"issue", "create"}, {"memo", "add"}} {
+		b, _ := json.Marshal(map[string]any{"capability": pair[0], "operation": pair[1], "arguments": map[string]any{"title": "fixture", "body": "must enroll"}})
+		if _, e := d(ctx, "exec", b); e == nil || !strings.Contains(e.Error(), "identity=unbound") || engine.ErrorEffect(e) != engine.EffectNone {
+			t.Fatal(e)
+		}
+	}
+	var n int
+	if e := st.DB.QueryRow("SELECT count(*) FROM memos").Scan(&n); e != nil || n != 0 {
+		t.Fatal(n, e)
+	}
+	r := reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "fixture"}})
+	h := extractHeaderToken(r.Text, "handle=")
+	for _, pair := range [][2]string{{"issue", "create"}, {"memo", "add"}} {
+		reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": pair[0], "operation": pair[1], "handle": h, "arguments": map[string]any{"title": pair[0], "body": "registered"}})
+	}
+	if e := st.DB.QueryRow("SELECT count(*) FROM memos").Scan(&n); e != nil || n != 2 {
+		t.Fatal(n, e)
+	}
+}

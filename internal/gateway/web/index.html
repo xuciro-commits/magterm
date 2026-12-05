@@ -234,7 +234,7 @@
         <form id="collab-send-form" class="collab-send-bar collab-broadcast">
           <div class="collab-to">
             <span id="collab-to-chips" class="collab-to-chips"></span>
-            <input id="collab-send-body" type="text" placeholder="输入 @ 选择会话；不选就发给所有在岗 AI（回车发送）…" autocomplete="off" required>
+            <textarea id="collab-send-body" rows="2" placeholder="输入 @ 选择会话；不选就发给所有在岗 AI（回车发送，Shift+回车换行）…" autocomplete="off" required></textarea>
             <div id="collab-mention" class="collab-mention-list" hidden></div>
           </div>
           <button type="submit" class="primary" id="collab-send-submit">发送</button>

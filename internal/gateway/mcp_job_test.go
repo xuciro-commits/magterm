@@ -139,6 +139,21 @@ func TestLibraryMCPJobs(t *testing.T) {
 		t.Fatal(e)
 	}
 	id = r.Structured["job"].(string)
+	for i := 0; i < 2; i++ {
+		board, err := s.CollabBoard(engine.Admin, true, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, w := range board.Workers {
+			if w.ID == bound && w.ActiveJob == id && w.State == "running" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("running RPC disappeared from board", id)
+		}
+	}
 	select {
 	case <-started:
 	case <-ctx.Done():

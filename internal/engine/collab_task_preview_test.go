@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -60,5 +61,27 @@ func TestSelfTaskDetailsOptInBoundedAndScoped(t *testing.T) {
 	view, e = s.InspectSelfContextDetails(p, in, true)
 	if e != nil || len(view.TaskDetails) != 0 {
 		t.Fatal(view.TaskDetails, e)
+	}
+}
+
+func TestSelfTaskPreviewLegacyUTF8Boundary(t *testing.T) {
+	s, _, p, ws := setupAXTestStore(t)
+	j, e := s.Start(p, Spec{Workspace: "ws", Command: "printf LEGACY"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Wait(context.Background(), p, j.ID, 3000); e != nil {
+		t.Fatal(e)
+	}
+	_ = os.Remove(s.FrameLogPath(j.ID))
+	tail := "\n甲\n乙\n丙\n"
+	// 2048-byte suffix starts in the middle of a Chinese rune.
+	body := strings.Repeat("中", 1000) + strings.Repeat("x", (2048-len(tail)-1)%3) + tail
+	if e = os.WriteFile(s.LegacyLogPath(j.ID), []byte(body), 0600); e != nil {
+		t.Fatal(e)
+	}
+	lines, state := s.selfTaskTail(p, j.ID)
+	if state != "partial" || strings.Join(lines, ",") != "甲,乙,丙" {
+		t.Fatal(ws, lines, state)
 	}
 }

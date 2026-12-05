@@ -2412,6 +2412,7 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 }
 
 type CollabBoardSnapshot struct {
+	HasMore      bool                          `json:"has_more"`
 	Workers      []CollabWorker                `json:"workers"`
 	Messages     []CollabMessage               `json:"messages,omitempty"`
 	ObservedMeta []CollabClientMetaObservation `json:"observed_meta,omitempty"`
@@ -2496,7 +2497,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	s.Collab.mu.Unlock()
 
 	liveJobs := map[string]string{}
-	liveRows, liveErr := s.DB.Query(`SELECT b.worker_id, j.id FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE j.state IN ('starting','running') AND j.persistent=0 ORDER BY j.created DESC`)
+	liveRows, liveErr := s.DB.Query(`SELECT b.worker_id, j.id FROM collab_task_bindings b JOIN (SELECT id,state,created FROM jobs WHERE persistent=0 UNION ALL SELECT id,state,created FROM mcp_jobs) j ON j.id=b.task_id WHERE j.state IN ('starting','running') ORDER BY j.created DESC`)
 	if liveErr != nil {
 		return CollabBoardSnapshot{}, liveErr
 	}
@@ -2514,7 +2515,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	deadJobs := map[string]string{}
 	for _, pair := range checkJobIDs {
 		var jState string
-		if s.DB.QueryRow(`SELECT state FROM jobs WHERE id=?`, pair[1]).Scan(&jState) != nil || (jState != "starting" && jState != "running") {
+		if s.DB.QueryRow(`SELECT state FROM jobs WHERE id=? UNION ALL SELECT state FROM mcp_jobs WHERE id=?`, pair[1], pair[1]).Scan(&jState) != nil || (jState != "starting" && jState != "running") {
 			deadJobs[pair[0]] = pair[1]
 		}
 	}
@@ -2628,17 +2629,18 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	})
 
 	var msgs []CollabMessage
+	hasMore := false
 	if msgLimit > 0 {
 		limit := min(msgLimit, 200)
 		const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
 			to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
 		var mRows *sql.Rows
 		if viewer.Admin {
-			mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
+			mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, id DESC LIMIT ?`, limit+1)
 		} else {
 			if len(viewerWorker) > 0 && viewerWorker[0] != "" {
 				wid := viewerWorker[0]
-				mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE (from_actor=? AND from_worker=?) OR (to_actor=? AND to_worker=? AND state IN ('delivered','acknowledged','replied')) OR (to_actor='*' AND delivered_worker=? AND state IN ('delivered','acknowledged','replied')) ORDER BY created_at DESC, id DESC LIMIT ?`, viewer.Name, wid, viewer.Name, wid, wid, limit)
+				mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE (from_actor=? AND from_worker=?) OR (to_actor=? AND to_worker=? AND state IN ('delivered','acknowledged','replied')) OR (to_actor='*' AND delivered_worker=? AND state IN ('delivered','acknowledged','replied')) ORDER BY created_at DESC, id DESC LIMIT ?`, viewer.Name, wid, viewer.Name, wid, wid, limit+1)
 			} else {
 				return CollabBoardSnapshot{Workers: workers, Messages: []CollabMessage{}}, nil
 			}
@@ -2650,7 +2652,8 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 				if mRows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
 					&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
 					&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired, &m.TransportSeen) == nil {
-					if len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes {
+					if len(msgs) >= limit || (len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes) {
+						hasMore = true
 						break
 					}
 					msgs = append(msgs, m)
@@ -2673,7 +2676,7 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 			return CollabBoardSnapshot{}, err
 		}
 	}
-	return CollabBoardSnapshot{Workers: workers, Messages: msgs, ObservedMeta: obsList, Budgets: budgets}, nil
+	return CollabBoardSnapshot{Workers: workers, Messages: msgs, HasMore: hasMore, ObservedMeta: obsList, Budgets: budgets}, nil
 }
 
 func (s *Store) BackdateWorkerSeenForTest(workerID string, age time.Duration) {

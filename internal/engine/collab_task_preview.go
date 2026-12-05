@@ -67,7 +67,7 @@ func (s *Store) selfTaskDetails(p Principal, worker string, ids []string, now in
 		// Do not render argument previews for obvious credential-bearing commands.
 		lower := strings.ToLower(cmd)
 		sensitive := false
-		for _, marker := range []string{"bearer", "token", "password", "secret", "private key", "api_key", "api-key", "apikey"} {
+		for _, marker := range []string{"bearer", "token", "password", "secret", "private key", "api_key", "api-key", "apikey", "authorization", "cookie", "mt_", "ghp_", "github_pat_", "sk-"} {
 			if strings.Contains(lower, marker) {
 				sensitive = true
 				break
@@ -129,6 +129,15 @@ func (s *Store) selfTaskTail(p Principal, id string) ([]string, string) {
 	if len(sl.Merged) == 0 {
 		return nil, "empty"
 	}
+	// Discard a clipped first line before UTF-8 validation (legacy byte offsets
+	// can land inside a multibyte code point).
+	if sl.Cursor > 0 {
+		if i := bytes.IndexByte(sl.Merged, '\n'); i >= 0 {
+			sl.Merged = sl.Merged[i+1:]
+		} else {
+			return nil, "partial"
+		}
+	}
 	if bytes.IndexByte(sl.Merged, 0) >= 0 || !utf8.Valid(sl.Merged) {
 		return nil, "binary_use_io"
 	}
@@ -139,9 +148,6 @@ func (s *Store) selfTaskTail(p Principal, id string) ([]string, string) {
 		return nil, "sensitive_use_io"
 	}
 	lines := strings.Split(text, "\n")
-	if sl.Cursor > 0 && len(lines) > 1 {
-		lines = lines[1:]
-	}
 	result := make([]string, 0, 3)
 	for i := len(lines) - 1; i >= 0 && len(result) < 3; i-- {
 		l := strings.TrimSpace(lines[i])

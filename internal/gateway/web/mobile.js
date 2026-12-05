@@ -603,8 +603,8 @@ if ($("collab-form")) {
   $("collab-form").onsubmit = async e => {
     e.preventDefault();
     const inp = $("collab-input"), btn = $("collab-submit");
-    const body = inp.value.trim();
-    if (!body) return;
+    const body = inp.value;
+    if (!body.trim()) return;
     btn.disabled = true;
     try {
       const r = await mapi("/collab/send", "POST", { ...collabRecipientPayload($("collab-target")), kind: "steer", body });

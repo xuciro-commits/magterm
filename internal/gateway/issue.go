@@ -178,6 +178,11 @@ func issueDispatch(ctx context.Context, s *engine.Store, p engine.Principal, too
 	if v.RequestID != "" && v.Operation != "create" && v.Operation != "report" {
 		return bad(errors.New("request_id supported by create/report only"))
 	}
+	if !op.readOnly && !p.Admin && !p.Delegated && (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(engine.CollabSessionFromContext(ctx))) {
+		if _, _, _, _, err := prepareDispatchCollab(ctx, s, p, "local", tool, raw); err != nil {
+			return bad(err)
+		}
+	}
 	value, e := op.run(memoCall{ctx, s, p, v.Handle, v.RequestID}, v.Arguments)
 	if e != nil {
 		return true, ToolReply{}, e
