@@ -195,3 +195,26 @@ func TestDeleteNodeTriggersRemoteSelfUninstallAndProtectsIndependentController(t
 		t.Fatalf("expected joined_relay.json cleaned upon wake-up revoke, err=%v", err)
 	}
 }
+
+// A separate fixture PID must never match the installed service. Nested PID
+// fields or a partial string match cannot grant ownership.
+func TestSelfUninstallServiceOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		out  string
+		pid  int
+		want bool
+	}{
+		{"gui/501/dev.magterm = {\n\tpid = 88113\n}", 88113, true},
+		{"gui/501/dev.magterm = {\n\tpid = 88113\n}", 881, false},
+		{"gui/501/dev.magterm = {\n\tpid = 88113\n}", 88406, false},
+		{"gui/501/dev.magterm = {\n\tchild = {\n\t\tpid = 88406\n\t}\n}", 88406, false},
+		{"\tpid = 0", 0, false},
+	} {
+		if got := launchdOwnsPID(tc.out, tc.pid); got != tc.want {
+			t.Fatalf("launchd ownership pid=%d: %t", tc.pid, got)
+		}
+	}
+	if !systemdOwnsPID("88113\n", 88113) || systemdOwnsPID("88113\n", 88406) || systemdOwnsPID("0", 0) || systemdOwnsPID("not running", 88113) {
+		t.Fatal("systemd ownership mismatch")
+	}
+}

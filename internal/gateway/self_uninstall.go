@@ -22,6 +22,7 @@ import (
 var (
 	productionSelfUninstallEnabled atomic.Bool
 	selfUninstallOnce              sync.Once
+	selfUninstallOwned             bool
 )
 
 func EnableProductionSelfUninstall() {
@@ -63,50 +64,81 @@ func safeStorePurgeDir(dir string) string {
 	return clean
 }
 
-func unregisterEndpointAutostart() {
+// A fixed service name is not an instance identity. A temporary daemon can
+// share the same UID with an installed service; HOME and store isolation are
+// insufficient. Require the service manager's actual main PID to match us.
+func launchdOwnsPID(output string, pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if strings.HasPrefix(line, "\tpid = ") {
+			n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "\tpid = ")))
+			return err == nil && n == pid
+		}
+	}
+	return false
+}
+func systemdOwnsPID(output string, pid int) bool {
+	n, err := strconv.Atoi(strings.TrimSpace(output))
+	return err == nil && pid > 0 && n == pid
+}
+
+func unregisterEndpointAutostart() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	switch runtime.GOOS {
-	case "windows":
-		c := exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/F", "/TN", "Magterm")
-		setDetachedGatewayCmd(c)
-		_ = c.Run()
-		r := exec.CommandContext(ctx, "reg.exe", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Magterm", "/f")
-		setDetachedGatewayCmd(r)
-		_ = r.Run()
 	case "linux":
-		home, _ := os.UserHomeDir()
+		probe := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=MainPID", "--value", "magterm.service")
+		out, err := probe.Output()
+		if err != nil || !systemdOwnsPID(string(out), os.Getpid()) {
+			return false
+		}
 		c := exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", "magterm.service")
 		setDetachedGatewayCmd(c)
-		_ = c.Run()
-		if home != "" {
-			_ = os.Remove(filepath.Join(home, ".config", "systemd", "user", "magterm.service"))
+		if c.Run() != nil {
+			return false
 		}
-		r := exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload")
-		setDetachedGatewayCmd(r)
-		_ = r.Run()
+		if config, err := os.UserConfigDir(); err == nil {
+			_ = os.Remove(filepath.Join(config, "systemd", "user", "magterm.service"))
+		}
+		_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
+		return true
 	case "darwin":
 		exe, _ := os.Executable()
 		if strings.Contains(exe, ".app/Contents/MacOS/") {
-			return
+			return false
 		}
-		home, _ := os.UserHomeDir()
-		uid := strconv.Itoa(os.Getuid())
-		b := exec.CommandContext(ctx, "launchctl", "bootout", "gui/"+uid+"/dev.magterm")
+		target := "gui/" + strconv.Itoa(os.Getuid()) + "/dev.magterm"
+		out, err := exec.CommandContext(ctx, "/bin/launchctl", "print", target).Output()
+		if err != nil || !launchdOwnsPID(string(out), os.Getpid()) {
+			return false
+		}
+		b := exec.CommandContext(ctx, "/bin/launchctl", "bootout", target)
 		setDetachedGatewayCmd(b)
-		_ = b.Run()
-		if home != "" {
+		if b.Run() != nil {
+			return false
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			_ = os.Remove(filepath.Join(home, "Library", "LaunchAgents", "dev.magterm.plist"))
 		}
+		return true
+	default:
+		// Windows task/Run entry may launch a different daemon through a wrapper.
+		// Without an authoritative ownership proof, leave global registration alone.
+		return false
 	}
 }
 
-func spawnDetachedSelfCleaner(selfPID int, storeDir string) {
+func spawnDetachedSelfCleaner(selfPID int, storeDir string, ownsService bool) {
 	exe, _ := os.Executable()
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
 		exe = resolved
 	}
 	purgeStore := safeStorePurgeDir(storeDir)
+	if !ownsService {
+		exe = ""
+	}
 
 	if runtime.GOOS == "windows" {
 		var exeInstallRoot, singleExe string
@@ -187,10 +219,15 @@ func TriggerEndpointSelfUninstall(store *engine.Store, allowExit bool) string {
 		return "unbind_only"
 	}
 	if productionSelfUninstallEnabled.Load() {
+		// Never tear down a service on a no-exit request; Windows requires a
+		// local explicit uninstall until registration ownership can be proved.
+		if !allowExit || runtime.GOOS == "windows" {
+			return "unbind_only"
+		}
 		selfUninstallOnce.Do(func() {
-			unregisterEndpointAutostart()
-			if allowExit {
-				spawnDetachedSelfCleaner(os.Getpid(), store.Dir)
+			selfUninstallOwned = unregisterEndpointAutostart()
+			if selfUninstallOwned {
+				spawnDetachedSelfCleaner(os.Getpid(), store.Dir, true)
 				go func() {
 					time.Sleep(220 * time.Millisecond)
 					_ = store.Close()
@@ -198,6 +235,11 @@ func TriggerEndpointSelfUninstall(store *engine.Store, allowExit bool) string {
 				}()
 			}
 		})
+		// Unproved ownership means only the pairing was removed. Do not exit
+		// or purge a store that may belong to an independently running service.
+		if !selfUninstallOwned {
+			return "unbind_only"
+		}
 	}
 	return "full_uninstall"
 }
@@ -231,58 +273,12 @@ func (s Server) remoteUninstallBeforeDelete(ctx context.Context, existing engine
 		return "started"
 	}
 
-	if !existing.IsGateway() && strings.Contains(err.Error(), "404") {
-		if s.legacyRemoteUninstallOverExec(uctx, rem) {
-			return "started"
-		}
+	// Legacy endpoints without the scoped uninstall API cannot prove ownership.
+	// Revocation still unbinds them; never fall back to global pkill/taskkill.
+	if strings.Contains(err.Error(), "404") {
+		return "unbind_only"
 	}
 	return "queued_on_relay"
-}
-
-func (s Server) legacyRemoteUninstallOverExec(ctx context.Context, rem Remote) bool {
-	rtRaw, err := rem.Request(ctx, http.MethodGet, "/api/v1/runtime", nil)
-	if err != nil {
-		return false
-	}
-	var rt engine.RuntimeSummary
-	if json.Unmarshal(rtRaw, &rt) != nil {
-		return false
-	}
-	wsRaw, err := rem.Request(ctx, http.MethodGet, "/api/v1/workspaces", nil)
-	if err == nil {
-		var wss []engine.Workspace
-		if json.Unmarshal(wsRaw, &wss) == nil {
-			for _, w := range wss {
-				if w.Name != "remote" {
-					return false
-				}
-			}
-		}
-	}
-
-	var cmdStr string
-	if rt.OS == "windows" {
-		cmdStr = `$ErrorActionPreference = 'SilentlyContinue'
-schtasks.exe /Delete /F /TN Magterm >$null 2>&1
-reg.exe delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v Magterm /f >$null 2>&1
-$cmdline = 'cmd.exe /d /c ping 127.0.0.1 -n 2 >nul & schtasks /Delete /F /TN Magterm >nul 2>&1 & reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v Magterm /f >nul 2>&1 & taskkill /F /IM magterm.exe >nul 2>&1 & ping 127.0.0.1 -n 2 >nul & rmdir /s /q "%LOCALAPPDATA%\Magterm" >nul 2>&1 & rmdir /s /q "%APPDATA%\Magterm" >nul 2>&1'
-$wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdline }
-if (-not $wmi -or $wmi.ReturnValue -ne 0) {
-  Start-Process -FilePath 'cmd.exe' -WindowStyle Hidden -WorkingDirectory $env:TEMP -ArgumentList '/d','/c','ping 127.0.0.1 -n 2 >nul & taskkill /F /IM magterm.exe >nul 2>&1 & ping 127.0.0.1 -n 2 >nul & rmdir /s /q "%LOCALAPPDATA%\Magterm" >nul 2>&1 & rmdir /s /q "%APPDATA%\Magterm" >nul 2>&1'
-}
-Write-Output 'LEGACY_WIN_UNINSTALL_OK'`
-	} else {
-		cmdStr = `nohup /bin/sh -c 'sleep 1; systemctl --user disable --now magterm.service >/dev/null 2>&1 || true; rm -f "$HOME/.config/systemd/user/magterm.service" "$HOME/.local/bin/magterm" >/dev/null 2>&1 || true; pkill -f "magterm (serve|agent)" >/dev/null 2>&1 || true; sleep 1; rm -rf "$HOME/.magterm" >/dev/null 2>&1 || true' >/dev/null 2>&1 & echo LEGACY_UNIX_UNINSTALL_OK`
-	}
-
-	waitMs := 3500
-	payload, _ := json.Marshal(ExecArgs{
-		Workspace: "remote",
-		Command:   cmdStr,
-		WaitMs:    &waitMs,
-	})
-	rep, dErr := rem.Dispatch(ctx, "exec", payload)
-	return dErr == nil && !rep.IsError && strings.Contains(rep.Text, "_UNINSTALL_OK")
 }
 
 func (s Server) registerSelfUninstallRoute(mux *http.ServeMux) {
