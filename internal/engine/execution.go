@@ -213,7 +213,7 @@ func resolve(p Principal, w Workspace, s Spec) (Spec, error) {
 	}
 	rel, err := filepath.Rel(w.Root, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return s, errors.New("初始工作目录超出授权工作区范围")
+		return s, fmt.Errorf("初始工作目录超出授权工作区范围；workspace=%q allowed_root=%q default_cwd=%q", w.Name, w.Root, w.Root)
 	}
 	info, err := os.Stat(real)
 	if err != nil || !info.IsDir() {

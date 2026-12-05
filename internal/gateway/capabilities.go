@@ -737,8 +737,13 @@ func runNodeDiscover(ctx context.Context, s *engine.Store, p engine.Principal, v
 	if e != nil {
 		return ToolReply{}, e
 	}
+	scope, e := ownExecutionScope(ctx, s, p, v.Node)
+	if e != nil {
+		return ToolReply{}, e
+	}
 	b, _ := json.Marshal(filtered)
-	return ToolReply{Text: capabilityInstructions + "\n" + string(b), Structured: map[string]any{"capabilities": filtered}}, nil
+	sb, _ := json.Marshal(scope)
+	return ToolReply{Text: capabilityInstructions + "\nexecution_scope=" + string(sb) + "\n" + string(b), Structured: map[string]any{"capabilities": filtered, "execution_scope": scope}}, nil
 }
 func runNodeDescribe(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
 	filtered, e := filteredCapabilityViews(s, p, v)
