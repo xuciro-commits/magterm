@@ -1,0 +1,95 @@
+UID 501
+FAULT {
+  "shell": {
+    "stale_second": {
+      "rejected_zero_write": 20
+    },
+    "unrelated": {
+      "success_peer_preserved": 20
+    },
+    "write_denied": {
+      "rejected_partial": 20
+    }
+  },
+  "replace": {
+    "stale_second": {
+      "rejected_partial_peer_preserved": 20
+    },
+    "unrelated": {
+      "success_peer_preserved": 20
+    },
+    "write_denied": {
+      "rejected_partial": 20
+    }
+  },
+  "patch": {
+    "stale_second": {
+      "rejected_zero_write": 20
+    },
+    "unrelated": {
+      "success_peer_preserved": 20
+    },
+    "write_denied": {
+      "rejected_partial": 20
+    }
+  },
+  "hashline": {
+    "stale_second": {
+      "rejected_zero_write": 20
+    },
+    "unrelated": {
+      "rejected_zero_write": 20
+    },
+    "write_denied": {
+      "rejected_partial": 20
+    }
+  },
+  "snapshot": {
+    "stale_second": {
+      "rejected_zero_write": 20
+    },
+    "unrelated": {
+      "rejected_zero_write": 20
+    },
+    "write_denied": {
+      "rejected_partial": 20
+    }
+  }
+}
+REUSE {
+  "shell": {
+    "calls": 11,
+    "total": 2623,
+    "req": 1585,
+    "res": 1038,
+    "apply_req": 1345
+  },
+  "replace": {
+    "calls": 11,
+    "total": 1818,
+    "req": 945,
+    "res": 873,
+    "apply_req": 705
+  },
+  "patch": {
+    "calls": 11,
+    "total": 2308,
+    "req": 1270,
+    "res": 1038,
+    "apply_req": 1030
+  },
+  "hashline": {
+    "calls": 11,
+    "total": 2895,
+    "req": 1315,
+    "res": 1580,
+    "apply_req": 1075
+  },
+  "snapshot": {
+    "calls": 11,
+    "total": 1914,
+    "req": 845,
+    "res": 1069,
+    "apply_req": 605
+  }
+}

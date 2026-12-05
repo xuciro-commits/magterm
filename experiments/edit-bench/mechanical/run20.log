@@ -1,0 +1,79 @@
+round 1/20 passed
+round 5/20 passed
+round 10/20 passed
+round 15/20 passed
+round 20/20 passed
+SUMMARY {
+  "shell": {
+    "calls": 42.0,
+    "req": 7402.0,
+    "res": 6831.0,
+    "total": 14233.0,
+    "apply_req": 5846.0,
+    "read_res": 4046.0,
+    "ok": 200,
+    "median_ms": 31.794208500000032,
+    "p95_ms": 154.71920800000007,
+    "median_apply_ms": 31.24504149999985
+  },
+  "replace": {
+    "calls": 49.0,
+    "req": 5171.0,
+    "res": 6576.0,
+    "total": 11747.0,
+    "apply_req": 3615.0,
+    "read_res": 4046.0,
+    "ok": 200,
+    "median_ms": 0.8071874999997508,
+    "p95_ms": 2.20954200000012,
+    "median_apply_ms": 0.4167294999999349
+  },
+  "patch": {
+    "calls": 42.0,
+    "req": 6105.0,
+    "res": 6831.0,
+    "total": 12936.0,
+    "apply_req": 4549.0,
+    "read_res": 4046.0,
+    "ok": 200,
+    "median_ms": 8.664729499999524,
+    "p95_ms": 36.17416699999998,
+    "median_apply_ms": 8.17681250000013
+  },
+  "hashline": {
+    "calls": 42.0,
+    "req": 5462.0,
+    "res": 9792.0,
+    "total": 15254.0,
+    "apply_req": 3906.0,
+    "read_res": 5947.0,
+    "ok": 200,
+    "median_ms": 0.7844169999997597,
+    "p95_ms": 2.2777919999992235,
+    "median_apply_ms": 0.3761459999993555
+  },
+  "snapshot": {
+    "calls": 42.0,
+    "req": 3786.0,
+    "res": 7308.0,
+    "total": 11094.0,
+    "apply_req": 2230.0,
+    "read_res": 4403.0,
+    "ok": 200,
+    "median_ms": 0.8003125000000111,
+    "p95_ms": 2.448959000000528,
+    "median_apply_ms": 0.36672899999978803
+  }
+}
+SCENARIO average bytes total / apply request / calls
+01_small shell=694/256/3 replace=533/128/3 patch=631/193/3 hashline=795/202/3 snapshot=569/108/3
+02_escaping shell=792/305/3 replace=621/167/3 patch=736/249/3 hashline=884/229/3 snapshot=645/134/3
+03_large_1500 shell=727/236/3 replace=566/108/3 patch=711/220/3 hashline=865/206/3 snapshot=626/111/3
+04_three_hunks shell=1342/630/3 replace=1175/426/5 patch=1204/492/3 hashline=1303/383/3 snapshot=992/256/3
+05_four_files shell=2067/754/3 replace=1918/569/6 patch=1936/623/3 hashline=2780/802/3 snapshot=1903/417/3
+06_duplicate shell=743/289/3 replace=576/155/3 patch=658/204/3 hashline=838/216/3 snapshot=599/121/3
+07_head_tail shell=1126/544/3 replace=920/336/4 patch=942/360/3 hashline=1130/368/3 snapshot=863/257/3
+08_delete_40 shell=2399/1050/3 replace=2162/846/3 patch=2336/987/3 hashline=1856/183/3 snapshot=1461/88/3
+09_five_turns shell=3535/1345/15 replace=2730/705/15 patch=3220/1030/15 hashline=4040/1075/15 snapshot=2910/605/15
+10_CRLF_EOF shell=808/437/3 replace=546/175/4 patch=562/191/3 hashline=763/242/3 snapshot=526/133/3
+FAULT [["hashline", "stale interior before apply", "rejected, zero writes"], ["hashline", "second commit failure", "partial explicitly reported; no cross-file atomicity"], ["hashline", "external change between commits", "rejected second; first committed; peer bytes retained"], ["hashline", "external writer after last recheck", "residual TOCTOU; overwritten; not safe against uncooperative writer"], ["hashline", "two cooperative edits same version", "one success, one stale"], ["hashline", "unrelated file-content change", "strict full-file version refuses; may require reread"], ["hashline", "path traversal", "rejected"], ["hashline", "symlink", "rejected"], ["snapshot", "stale interior before apply", "rejected, zero writes"], ["snapshot", "second commit failure", "partial explicitly reported; no cross-file atomicity"], ["snapshot", "external change between commits", "rejected second; first committed; peer bytes retained"], ["snapshot", "external writer after last recheck", "residual TOCTOU; overwritten; not safe against uncooperative writer"], ["snapshot", "two cooperative edits same version", "one success, one stale"], ["snapshot", "unrelated file-content change", "strict full-file version refuses; may require reread"], ["snapshot", "path traversal", "rejected"], ["snapshot", "symlink", "rejected"]]
