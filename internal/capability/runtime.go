@@ -38,78 +38,164 @@ type lease struct {
 	cancel  context.CancelFunc
 }
 type Runtime struct {
-	mu      sync.Mutex
-	leases  map[Identity]*lease
-	closed  bool
-	cleanup sync.WaitGroup
-	catalog map[Identity]catalogEntry
+	mu            sync.Mutex
+	leases        map[Identity]*lease
+	closed        bool
+	cleanup       sync.WaitGroup
+	catalog       map[Identity]catalogEntry
+	catalogTicket uint64
+	catalogProbes int
 }
 
-type ToolSummary struct {
-	Name, Description string
-	Schema            []byte
-}
 type catalogEntry struct {
-	tools    []ToolSummary
-	complete bool
-	expires  time.Time
-	bytes    int
+	index                *CatalogIndex
+	complete             bool
+	expires, lastAttempt time.Time
+	bytes                int
+	ticket               uint64
 }
 
-func (r *Runtime) Catalog(key Identity) ([]ToolSummary, bool, bool) {
+const catalogBudget = 16 << 20
+const catalogEntryLimit = 128
+const catalogProbeLimit = 4
+
+func (r *Runtime) Catalog(key Identity) (*CatalogIndex, bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry, ok := r.catalog[key]
-	if !ok || time.Now().After(entry.expires) {
-		delete(r.catalog, key)
+	e, ok := r.catalog[key]
+	if !ok || e.index == nil {
 		return nil, false, false
 	}
-	return entry.tools, entry.complete, true
+	if !time.Now().Before(e.expires) {
+		e.index = nil
+		e.bytes = 0
+		r.catalog[key] = e
+		return nil, false, false
+	}
+	return e.index, e.complete, true
 }
-func (r *Runtime) RememberCatalog(key Identity, tools []ToolSummary, complete bool) {
+func (r *Runtime) CatalogLastAttempt(key Identity) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	return r.catalog[key].lastAttempt
+}
+func (r *Runtime) evictCatalogLocked(protect Identity) bool {
+	var victim Identity
+	var oldest time.Time
+	found := false
+	for k, e := range r.catalog {
+		if k == protect || e.ticket != 0 {
+			continue
+		}
+		if !found || e.lastAttempt.Before(oldest) {
+			victim = k
+			oldest = e.lastAttempt
+			found = true
+		}
+	}
+	if found {
+		delete(r.catalog, victim)
+	}
+	return found
+}
+func (r *Runtime) storeCatalogLocked(key Identity, index *CatalogIndex, complete bool, attempt time.Time) {
+	if r.closed || index == nil || index.Bytes() > catalogBudget {
 		return
 	}
 	if r.catalog == nil {
 		r.catalog = make(map[Identity]catalogEntry)
 	}
-	size := 0
-	for _, t := range tools {
-		size += len(t.Name) + len(t.Description) + len(t.Schema) + 64
-	}
-	const budget = 8 << 20
-	if size > budget {
-		return
-	}
-	delete(r.catalog, key)
+	now := time.Now()
 	total := 0
-	for k, v := range r.catalog {
-		if time.Now().After(v.expires) {
-			delete(r.catalog, k)
+	for k, e := range r.catalog {
+		if k == key {
 			continue
 		}
-		total += v.bytes
+		if e.index != nil && !now.Before(e.expires) {
+			e.index = nil
+			e.bytes = 0
+			r.catalog[k] = e
+		}
+		total += e.bytes
 	}
-	for len(r.catalog) >= 128 || total+size > budget {
-		var oldest Identity
-		var deadline time.Time
-		for k, v := range r.catalog {
-			if deadline.IsZero() || v.expires.Before(deadline) {
-				oldest = k
-				deadline = v.expires
+	for {
+		_, exists := r.catalog[key]
+		if (exists || len(r.catalog) < catalogEntryLimit) && total+index.Bytes() <= catalogBudget {
+			break
+		}
+		if !r.evictCatalogLocked(key) {
+			return
+		}
+		total = 0
+		for k, e := range r.catalog {
+			if k != key {
+				total += e.bytes
 			}
 		}
-		total -= r.catalog[oldest].bytes
-		delete(r.catalog, oldest)
 	}
-
 	ttl := time.Minute
 	if !complete {
 		ttl = 5 * time.Second
 	}
-	r.catalog[key] = catalogEntry{tools: tools, complete: complete, expires: time.Now().Add(ttl), bytes: size}
+	r.catalog[key] = catalogEntry{index: index, complete: complete, expires: now.Add(ttl), lastAttempt: attempt, bytes: index.Bytes()}
+}
+func (r *Runtime) RememberCatalog(key Identity, items []CatalogItem, complete bool) {
+	index := NewCatalogIndex(items)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.catalog[key].ticket != 0 {
+		return
+	}
+	r.storeCatalogLocked(key, index, complete, time.Now())
+}
+
+// ReserveCatalogProbe bounds cold fan-out across concurrent discovery calls,
+// suppresses duplicate probes, and remembers the last attempt even after TTL
+// expiry. The returned completion must be invoked exactly once (nil items
+// discard); a revoked/replaced entry cannot be resurrected by old work.
+func (r *Runtime) ReserveCatalogProbe(key Identity) (func([]CatalogItem, bool), bool) {
+	r.mu.Lock()
+	if r.closed || r.catalogProbes >= catalogProbeLimit {
+		r.mu.Unlock()
+		return nil, false
+	}
+	e := r.catalog[key]
+	if e.ticket != 0 || (e.index != nil && time.Now().Before(e.expires)) {
+		r.mu.Unlock()
+		return nil, false
+	}
+	if r.catalog == nil {
+		r.catalog = make(map[Identity]catalogEntry)
+	}
+	if _, exists := r.catalog[key]; !exists && len(r.catalog) >= catalogEntryLimit {
+		if !r.evictCatalogLocked(key) {
+			r.mu.Unlock()
+			return nil, false
+		}
+	}
+	r.catalogTicket++
+	ticket := r.catalogTicket
+	attempt := time.Now()
+	r.catalog[key] = catalogEntry{ticket: ticket, lastAttempt: attempt}
+	r.catalogProbes++
+	r.mu.Unlock()
+	var once sync.Once
+	return func(items []CatalogItem, complete bool) {
+		once.Do(func() {
+			var index *CatalogIndex
+			if items != nil {
+				index = NewCatalogIndex(items)
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.catalogProbes--
+			if r.closed || r.catalog[key].ticket != ticket {
+				return
+			}
+			r.catalog[key] = catalogEntry{lastAttempt: attempt}
+			r.storeCatalogLocked(key, index, complete, attempt)
+		})
+	}, true
 }
 
 const idleTTL = 90 * time.Second

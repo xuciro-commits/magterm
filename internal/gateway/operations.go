@@ -87,7 +87,7 @@ func helpVisible(s *engine.Store, p, fresh engine.Principal, key string) bool {
 func helpItem(i int) catalogItem {
 	h := catalogHelp[i]
 	call, _, _ := strings.Cut(h.example, " — ")
-	return catalogItem{Kind: "help", ID: h.key, Title: h.title, Call: call, terms: h.terms}
+	return catalogItem{Kind: "help", ID: h.key, Title: h.title, Call: call, Terms: h.terms}
 }
 
 func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolReply, bool, error) {

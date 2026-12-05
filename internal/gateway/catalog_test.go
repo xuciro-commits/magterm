@@ -35,9 +35,9 @@ func decodeCatalogPage(t *testing.T, reply ToolReply) catalogPage {
 
 func TestCatalogRankingPagingAndBudget(t *testing.T) {
 	items := []catalogItem{
-		{Kind: "help", ID: "collab.reply", Title: "Reply to a message", terms: "回复 回信 消息"},
-		{Kind: "builtin", ID: "browser", Title: "Browser", terms: "浏览器 网页 表单"},
-		{Kind: "skill", ID: "xlsx", Title: "Excel", terms: "读取和修改 Excel 表格"},
+		{Kind: "help", ID: "collab.reply", Title: "Reply to a message", Terms: "回复 回信 消息"},
+		{Kind: "builtin", ID: "browser", Title: "Browser", Terms: "浏览器 网页 表单"},
+		{Kind: "skill", ID: "xlsx", Title: "Excel", Terms: "读取和修改 Excel 表格"},
 	}
 	if got := catalogRank(items, "如何回复消息"); len(got) == 0 || got[0].ID != "collab.reply" {
 		t.Fatal(got)
@@ -601,5 +601,106 @@ func TestCatalogCursorDetectsSchemaAndMetadataChange(t *testing.T) {
 	ranked[0].Summary = "new description"
 	if _, e = catalogPaginate(r, ranked, counts, "complete", 0); e == nil {
 		t.Fatal("changed metadata accepted old cursor")
+	}
+}
+
+func TestCatalogSlowServersDoNotStarveRareTool(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	for i := 0; i < 2; i++ {
+		v, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: fmt.Sprintf("rare-target-slow-%d", i), Command: "/bin/sh", Args: []string{"-c", "exec sleep 30"}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = s.SetCapabilityBinding(engine.Admin, v.ID, "local", true); e != nil {
+			t.Fatal(e)
+		}
+	}
+	bin, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	v, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "other-fixture", Command: bin, Args: []string{"-test.run=^TestCatalogRareFixture$", "--", "rare-fixture", "rare-target"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SetCapabilityBinding(engine.Admin, v.ID, "local", true); e != nil {
+		t.Fatal(e)
+	}
+	start := time.Now()
+	r, e := catalogDispatch(context.Background(), s, engine.Admin, catalogRequest{Action: "search", Kind: "tool", Query: "rare-target"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	page := decodeCatalogPage(t, r)
+	if len(page.Items) != 1 || page.Items[0].ID != catalogID("tool", v.ID, "rare-target") || page.Coverage != "partial" || page.Unexpanded != 2 {
+		t.Fatal(page)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("cold budget exceeded")
+	}
+}
+
+func TestCatalogIndexedTopPageAndCursor(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	srv, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: "fixture", Command: "true"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SetCapabilityBinding(engine.Admin, srv.ID, "local", true); e != nil {
+		t.Fatal(e)
+	}
+	live, e := mcpServerAccess(s, engine.Admin, srv.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	server := catalogItem{ID: catalogID("mcp", srv.ID), Title: srv.Name, Node: "local", Revision: live.Revision}
+	var items []catalogItem
+	for i := 0; i < 33; i++ {
+		items = append(items, catalogToolItem(server, srv.ID, fmt.Sprintf("tool_%03d", i), "fixture common 中文", json.RawMessage(`{"type":"object"}`)))
+	}
+	s.CapabilityRuntime.RememberCatalog(catalogCacheKey(engine.Admin, server), items, true)
+	r := catalogRequest{Action: "search", Kind: "tool", Query: "common", Limit: 5}
+	var got []string
+	for {
+		rep, e := catalogDispatch(context.Background(), s, engine.Admin, r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		page := decodeCatalogPage(t, rep)
+		for _, item := range page.Items {
+			got = append(got, item.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		r.Cursor = page.NextCursor
+	}
+	want := catalogRank(items, "common")
+	if len(got) != len(want) {
+		t.Fatal(got)
+	}
+	for i := range got {
+		if got[i] != want[i].ID {
+			t.Fatal(i, got[i], want[i].ID)
+		}
+	}
+	r.Cursor = ""
+	rep, e := catalogDispatch(context.Background(), s, engine.Admin, r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.Cursor = decodeCatalogPage(t, rep).NextCursor
+	items[32].Schema = json.RawMessage(`{"type":"object","properties":{"new":{"type":"string"}}}`)
+	s.CapabilityRuntime.RememberCatalog(catalogCacheKey(engine.Admin, server), items, true)
+	if _, e = catalogDispatch(context.Background(), s, engine.Admin, r); e == nil {
+		t.Fatal("stale cursor after metadata change")
 	}
 }
