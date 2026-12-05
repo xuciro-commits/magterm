@@ -134,7 +134,9 @@ func runProcess(c executionCall, v ExecArgs) (ToolReply, error) {
 	}
 	if waitMs > 0 && j.Active() {
 		waitStarted := time.Now()
-		waitCtx, stopWake, wokeByMail := collabWakeContext(ctx, s, p, collabWorker, 120*time.Millisecond)
+		// Allow fast commands (~150-400ms, e.g. git/status) to complete in one
+		// round-trip before yielding for queued collab mail.
+		waitCtx, stopWake, wokeByMail := collabWakeContext(ctx, s, p, collabWorker, 450*time.Millisecond)
 		waited, e := s.WaitTask(waitCtx, p, j.ID, j.Node, waitMs)
 		stopWake()
 		s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
@@ -190,6 +192,9 @@ func runProcess(c executionCall, v ExecArgs) (ToolReply, error) {
 	previewOmitted := streamPreviewOmitted(sl, j, v.Encoding)
 	if j.Active() {
 		hdr += fmt.Sprintf(" more=%t", sl.More)
+		if clamped := yieldClampedMs(v.YieldMs, v.WaitMs); !v.Background && clamped > 0 {
+			hdr += fmt.Sprintf(" yield_clamped=%d", clamped)
+		}
 	} else if sl.More || previewOmitted {
 		hdr += fmt.Sprintf(" cursor=%d next_cursor=%d more=%t", sl.Cursor, sl.NextCursor, sl.More)
 	}
@@ -344,6 +349,11 @@ func runJobStream(c executionCall, v IOArgs) (ToolReply, error) {
 		"cwd="+j.Cwd,
 		"id="+j.ID,
 	)
+	if j.Active() {
+		if clamped := yieldClampedMs(v.YieldMs, v.WaitMs); clamped > 0 {
+			parts = append(parts, fmt.Sprintf("yield_clamped=%d", clamped))
+		}
+	}
 	if streamPreviewOmitted(sl, j, v.Encoding) {
 		parts = append(parts, "preview=truncated")
 	}

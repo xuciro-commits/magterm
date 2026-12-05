@@ -133,5 +133,11 @@ func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node st
 	} else {
 		state = t.RPC.State
 	}
-	return ToolReply{Text: attachNodeHeader(fmt.Sprintf("state=%s%s id=%s output=not_read", state, exit, t.ID()), t.Node()), Effect: engine.EffectNone}, nil
+	clampedPart := ""
+	if t.Active() {
+		if clamped := yieldClampedMs(v.YieldMs, v.WaitMs); clamped > 0 {
+			clampedPart = fmt.Sprintf(" yield_clamped=%d", clamped)
+		}
+	}
+	return ToolReply{Text: attachNodeHeader(fmt.Sprintf("state=%s%s id=%s output=not_read%s", state, exit, t.ID(), clampedPart), t.Node()), Effect: engine.EffectNone}, nil
 }

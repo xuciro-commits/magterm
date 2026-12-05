@@ -127,6 +127,21 @@ func resolveYieldMs(yieldMs, waitMs *int, defaultMs int, startedAt time.Time) in
 	return ms - elapsed
 }
 
+// yieldClampedMs reports MaxMCPYieldMs when the caller explicitly requested a
+// yield_ms/wait_ms exceeding the MCP safety ceiling, and 0 otherwise.
+func yieldClampedMs(yieldMs, waitMs *int) int {
+	req := 0
+	if yieldMs != nil {
+		req = *yieldMs
+	} else if waitMs != nil {
+		req = *waitMs
+	}
+	if req > MaxMCPYieldMs {
+		return MaxMCPYieldMs
+	}
+	return 0
+}
+
 type JobsArgs struct {
 	AckIDs []string `json:"ack_ids,omitempty" jsonschema:"explicitly acknowledge received collab message IDs in this conversation"`
 	Handle string   `json:"handle,omitempty" jsonschema:"conversation handle from this chat"`
