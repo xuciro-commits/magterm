@@ -1,0 +1,482 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"magterm/internal/engine"
+)
+
+const defaultCodexWakeTurnTimeout = 10 * time.Minute
+
+var codexLocatorUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// CodexCLIAdapter implements engine.CollabResumeAdapter for local authorized
+// Codex CLI sessions via `codex app-server --listen stdio://`.
+//
+// Safety invariants:
+//   - Never creates a new thread (never calls thread/start).
+//   - Never widens sandbox or approval permissions (thread/resume passes threadId only).
+//   - Rejects unknown UUIDs, non-idle threads, and mismatched working directories.
+//   - Single-flight per threadId prevents concurrent double-resume.
+//   - Links live background turns to HumanGate (RegisterInFlightDispatch) so owner
+//     emergency stop immediately cancels and terminates the CLI subprocess.
+type CodexCLIAdapter struct {
+	Store       *engine.Store
+	Binary      string
+	Args        []string // optional override for tests; defaults to ["app-server", "--listen", "stdio://"]
+	Env         []string // optional override for tests; defaults to os.Environ()
+	TurnTimeout time.Duration
+
+	mu     sync.Mutex
+	closed bool
+	active map[string]context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func NewCodexCLIAdapter(store *engine.Store, binary string) *CodexCLIAdapter {
+	return &CodexCLIAdapter{
+		Store:       store,
+		Binary:      strings.TrimSpace(binary),
+		TurnTimeout: defaultCodexWakeTurnTimeout,
+		active:      map[string]context.CancelFunc{},
+	}
+}
+
+// RegisterDefaultCollabWakeAdapters probes for supported local CLI hosts and
+// registers production resume adapters without failing if a CLI is absent.
+func RegisterDefaultCollabWakeAdapters(store *engine.Store) func() {
+	if store == nil {
+		return func() {}
+	}
+	bin, err := exec.LookPath("codex")
+	if err != nil || strings.TrimSpace(bin) == "" {
+		return func() {}
+	}
+	adapter := NewCodexCLIAdapter(store, bin)
+	store.RegisterCollabResumeAdapter("codex-cli", adapter)
+	return func() {
+		store.RegisterCollabResumeAdapter("codex-cli", nil)
+		adapter.Close()
+	}
+}
+
+// Close cancels all active woken turns and waits for their subprocesses to exit.
+func (a *CodexCLIAdapter) Close() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.closed = true
+	cancels := make([]context.CancelFunc, 0, len(a.active))
+	for _, fn := range a.active {
+		cancels = append(cancels, fn)
+	}
+	a.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	a.wg.Wait()
+}
+
+func (a *CodexCLIAdapter) hasActiveTurn(threadID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.active[threadID]
+	return ok
+}
+
+func (a *CodexCLIAdapter) binaryArgs() []string {
+	if len(a.Args) > 0 {
+		return a.Args
+	}
+	return []string{"app-server", "--listen", "stdio://"}
+}
+
+func (a *CodexCLIAdapter) turnTimeout() time.Duration {
+	if a.TurnTimeout > 0 {
+		return a.TurnTimeout
+	}
+	return defaultCodexWakeTurnTimeout
+}
+
+func canonicalCodexCwd(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
+}
+
+func validateCodexTarget(target engine.CollabResumeTarget) error {
+	if strings.TrimSpace(target.Kind) != "" && target.Kind != "codex-cli" {
+		return fmt.Errorf("unsupported host kind %q for codex-cli adapter", target.Kind)
+	}
+	if !codexLocatorUUID.MatchString(strings.TrimSpace(target.Locator)) {
+		return errors.New("invalid codex-cli thread locator")
+	}
+	return nil
+}
+
+type codexRPCMsg struct {
+	ID     *int64          `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *codexRPCError  `json:"error,omitempty"`
+}
+
+type codexRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type codexRPCSession struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	msgs   chan codexRPCMsg
+	done   chan struct{}
+	seq    int64
+	stopMu sync.Mutex
+	closed bool
+}
+
+func (a *CodexCLIAdapter) startSession(procCtx context.Context, cwd string) (*codexRPCSession, error) {
+	if strings.TrimSpace(a.Binary) == "" {
+		return nil, errors.New("codex CLI binary not configured")
+	}
+	cmd := exec.CommandContext(procCtx, a.Binary, a.binaryArgs()...)
+	if strings.TrimSpace(cwd) != "" {
+		if st, err := os.Stat(cwd); err == nil && st.IsDir() {
+			cmd.Dir = cwd
+		}
+	}
+	if len(a.Env) > 0 {
+		cmd.Env = a.Env
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, err
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return nil, err
+	}
+	sess := &codexRPCSession{
+		cmd:   cmd,
+		stdin: stdin,
+		msgs:  make(chan codexRPCMsg, 32),
+		done:  make(chan struct{}),
+	}
+	go func() {
+		defer close(sess.done)
+		defer close(sess.msgs)
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var msg codexRPCMsg
+			if json.Unmarshal([]byte(line), &msg) != nil {
+				continue
+			}
+			select {
+			case sess.msgs <- msg:
+			case <-procCtx.Done():
+				return
+			}
+		}
+	}()
+	return sess, nil
+}
+
+func (s *codexRPCSession) send(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	_, err = s.stdin.Write(b)
+	return err
+}
+
+func (s *codexRPCSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	s.seq++
+	rid := s.seq
+	req := map[string]any{
+		"id":     rid,
+		"method": method,
+		"params": params,
+	}
+	if err := s.send(req); err != nil {
+		return nil, fmt.Errorf("codex %s write: %w", method, err)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case msg, ok := <-s.msgs:
+			if !ok {
+				return nil, fmt.Errorf("codex %s: app-server closed stream", method)
+			}
+			if msg.ID == nil || *msg.ID != rid {
+				continue
+			}
+			if msg.Error != nil {
+				return nil, fmt.Errorf("codex %s error %d: %s", method, msg.Error.Code, msg.Error.Message)
+			}
+			return msg.Result, nil
+		}
+	}
+}
+
+func (s *codexRPCSession) terminate() {
+	s.stopMu.Lock()
+	if s.closed {
+		s.stopMu.Unlock()
+		return
+	}
+	s.closed = true
+	s.stopMu.Unlock()
+	_ = s.stdin.Close()
+	waitDone := make(chan struct{})
+	go func() {
+		_ = s.cmd.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(1500 * time.Millisecond):
+		if s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
+		}
+		<-waitDone
+	}
+	<-s.done
+}
+
+func (s *codexRPCSession) initializeAndReadThread(ctx context.Context, target engine.CollabResumeTarget) error {
+	if _, err := s.call(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{
+			"name":    "magterm",
+			"version": engine.Version,
+			"title":   "Magterm Collab Wake Adapter",
+		},
+	}); err != nil {
+		return err
+	}
+	if err := s.send(map[string]any{"method": "initialized"}); err != nil {
+		return err
+	}
+	raw, err := s.call(ctx, "thread/read", map[string]any{
+		"threadId":     target.Locator,
+		"includeTurns": false,
+	})
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Thread struct {
+			ID     string `json:"id"`
+			Cwd    string `json:"cwd"`
+			Status struct {
+				Type string `json:"type"`
+			} `json:"status"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return fmt.Errorf("codex thread/read decode: %w", err)
+	}
+	if resp.Thread.ID != target.Locator {
+		return fmt.Errorf("codex thread/read identity mismatch: got %q want %q", resp.Thread.ID, target.Locator)
+	}
+	if resp.Thread.Status.Type != "idle" {
+		return fmt.Errorf("codex thread %s is not idle (status=%q)", target.Locator, resp.Thread.Status.Type)
+	}
+	wantCwd := canonicalCodexCwd(target.Cwd)
+	gotCwd := canonicalCodexCwd(resp.Thread.Cwd)
+	if wantCwd != "" && gotCwd != "" && wantCwd != gotCwd {
+		return fmt.Errorf("codex thread cwd mismatch: got %q want %q", gotCwd, wantCwd)
+	}
+	return nil
+}
+
+func (a *CodexCLIAdapter) Verify(ctx context.Context, target engine.CollabResumeTarget) error {
+	if err := validateCodexTarget(target); err != nil {
+		return err
+	}
+	if a.hasActiveTurn(target.Locator) {
+		return errors.New("codex thread already has an active wake turn")
+	}
+	sess, err := a.startSession(ctx, target.Cwd)
+	if err != nil {
+		return err
+	}
+	defer sess.terminate()
+	return sess.initializeAndReadThread(ctx, target)
+}
+
+func (a *CodexCLIAdapter) Resume(ctx context.Context, target engine.CollabResumeTarget, prompt string) error {
+	if err := validateCodexTarget(target); err != nil {
+		return err
+	}
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return errors.New("wake prompt cannot be empty")
+	}
+	if IsHumanGateStopped(a.Store) {
+		return errors.New("智能体已被主人紧急熔断停止")
+	}
+
+	turnBase, turnCancel := context.WithTimeout(context.Background(), a.turnTimeout())
+	turnCtx, unregisterGate := RegisterInFlightDispatch(turnBase, a.Store)
+	stopTurn := func() {
+		turnCancel()
+		unregisterGate()
+	}
+
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		stopTurn()
+		return errors.New("codex wake adapter is closed")
+	}
+	if _, exists := a.active[target.Locator]; exists {
+		a.mu.Unlock()
+		stopTurn()
+		return errors.New("codex thread already has an active wake turn")
+	}
+	a.active[target.Locator] = stopTurn
+	a.mu.Unlock()
+
+	release := func() {
+		a.mu.Lock()
+		delete(a.active, target.Locator)
+		a.mu.Unlock()
+		stopTurn()
+	}
+
+	sess, err := a.startSession(turnCtx, target.Cwd)
+	if err != nil {
+		release()
+		return err
+	}
+
+	handshakeCtx, handshakeCancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-turnCtx.Done():
+			handshakeCancel()
+		case <-handshakeCtx.Done():
+		}
+	}()
+	defer handshakeCancel()
+
+	if err := sess.initializeAndReadThread(handshakeCtx, target); err != nil {
+		sess.terminate()
+		release()
+		return err
+	}
+	// Strictly pass threadId only; never widen sandbox or approval policy.
+	if _, err := sess.call(handshakeCtx, "thread/resume", map[string]any{
+		"threadId": target.Locator,
+	}); err != nil {
+		sess.terminate()
+		release()
+		return err
+	}
+	startRaw, err := sess.call(handshakeCtx, "turn/start", map[string]any{
+		"threadId": target.Locator,
+		"input": []map[string]any{
+			{"type": "text", "text": prompt},
+		},
+	})
+	if err != nil {
+		sess.terminate()
+		release()
+		return err
+	}
+	var startResp struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	if err := json.Unmarshal(startRaw, &startResp); err != nil || strings.TrimSpace(startResp.Turn.ID) == "" {
+		sess.terminate()
+		release()
+		return errors.New("codex turn/start returned empty turn id")
+	}
+	turnID := startResp.Turn.ID
+
+	// Keep the app-server process alive in the background until turn/completed,
+	// process exit, timeout, adapter Close(), or HumanGate emergency stop.
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		defer release()
+		defer sess.terminate()
+		for {
+			select {
+			case <-turnCtx.Done():
+				return
+			case msg, ok := <-sess.msgs:
+				if !ok {
+					return
+				}
+				if msg.Method == "turn/completed" {
+					if matchesCodexTurnCompleted(msg.Params, target.Locator, turnID) {
+						return
+					}
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+func matchesCodexTurnCompleted(raw json.RawMessage, threadID, turnID string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var p struct {
+		ThreadID string `json:"threadId"`
+		Turn     struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+		TurnID string `json:"turnId"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return true
+	}
+	if p.ThreadID != "" && p.ThreadID != threadID {
+		return false
+	}
+	gotTurn := p.Turn.ID
+	if gotTurn == "" {
+		gotTurn = p.TurnID
+	}
+	return gotTurn == "" || gotTurn == turnID
+}

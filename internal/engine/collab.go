@@ -489,7 +489,9 @@ func (s *Store) ensureCollabTable() error {
 	if _, err := s.DB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS collab_send_key ON collab_messages(send_key) WHERE send_key<>''`); err != nil {
 		return err
 	}
-	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS collab_budgets(a TEXT NOT NULL,b TEXT NOT NULL,rounds INTEGER NOT NULL,messages_used INTEGER NOT NULL DEFAULT 0,wakes_used INTEGER NOT NULL DEFAULT 0,expires_at INTEGER NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(a,b));`); err != nil {
+	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS collab_budgets(a TEXT NOT NULL,b TEXT NOT NULL,rounds INTEGER NOT NULL,messages_used INTEGER NOT NULL DEFAULT 0,wakes_used INTEGER NOT NULL DEFAULT 0,expires_at INTEGER NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(a,b));
+	CREATE TABLE IF NOT EXISTS collab_wake_breaker(id INTEGER PRIMARY KEY CHECK(id=1),max_auto_turns INTEGER NOT NULL DEFAULT 20,used_auto_turns INTEGER NOT NULL DEFAULT 0,tripped INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0);
+	INSERT OR IGNORE INTO collab_wake_breaker(id,max_auto_turns,used_auto_turns,tripped,updated_at) VALUES(1,20,0,0,0);`); err != nil {
 		return err
 	}
 	ensureColumn(s.DB, "collab_wake_requests", "lifecycle TEXT NOT NULL DEFAULT 'manual_notified'")
@@ -1320,7 +1322,7 @@ func (s *Store) ResetCollabState() error {
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
 
-	if _, err := s.DB.Exec(`DELETE FROM collab_budgets; DELETE FROM collab_wake_requests; DELETE FROM collab_locators; DELETE FROM collab_progress; DELETE FROM collab_progress_epochs; DELETE FROM collab_task_bindings; DELETE FROM collab_workers; DELETE FROM collab_messages;`); err != nil {
+	if _, err := s.DB.Exec(`DELETE FROM collab_budgets; DELETE FROM collab_wake_requests; DELETE FROM collab_locators; DELETE FROM collab_progress; DELETE FROM collab_progress_epochs; DELETE FROM collab_task_bindings; DELETE FROM collab_workers; DELETE FROM collab_messages; UPDATE collab_wake_breaker SET used_auto_turns=0, tripped=0, updated_at=0 WHERE id=1;`); err != nil {
 		return err
 	}
 	_ = s.Audit("owner", "collab.reset", "all")

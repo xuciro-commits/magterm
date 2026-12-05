@@ -1432,6 +1432,31 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 		respond(w, map[string]any{"wake": result}, err)
 	}))
 
+	mux.HandleFunc("GET /api/v1/collab/wake-capabilities", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		breaker, err := s.Store.CollabWakeBreakerStatus(p)
+		respond(w, map[string]any{
+			"capabilities": s.Store.CollabHostCapabilities(),
+			"breaker":      breaker,
+		}, err)
+	}))
+
+	mux.HandleFunc("PUT /api/v1/collab/wake-breaker", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var req struct {
+			MaxAutoTurns int `json:"max_auto_turns"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		breaker, err := s.Store.SetCollabWakeBreaker(p, req.MaxAutoTurns)
+		respond(w, map[string]any{"breaker": breaker}, err)
+	}))
+
+	mux.HandleFunc("POST /api/v1/collab/wake-breaker/reset", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		breaker, err := s.Store.ResetCollabWakeBreaker(p)
+		respond(w, map[string]any{"breaker": breaker}, err)
+	}))
+
 	mux.HandleFunc("DELETE /api/v1/collab/workers/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		err := s.Store.DismissWorker(r.PathValue("id"))
 		respond(w, map[string]bool{"ok": err == nil}, err)

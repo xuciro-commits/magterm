@@ -841,6 +841,8 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	defer pairing.Close()
 	previews := gateway.NewPortPreviews(store)
 	defer previews.Close()
+	closeWakeAdapters := gateway.RegisterDefaultCollabWakeAdapters(store)
+	defer closeWakeAdapters()
 	handler := gateway.Server{
 		Previews:      previews,
 		Pairing:       pairing,

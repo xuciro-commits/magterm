@@ -190,6 +190,22 @@ type CollabResumeAdapter interface {
 	Resume(context.Context, CollabResumeTarget, string) error
 }
 
+const DefaultCollabMaxAutoTurns = 20
+
+type CollabWakeBreaker struct {
+	MaxAutoTurns  int   `json:"max_auto_turns"`
+	UsedAutoTurns int   `json:"used_auto_turns"`
+	Tripped       bool  `json:"tripped"`
+	UpdatedAt     int64 `json:"updated_at"`
+}
+
+type CollabHostCapability struct {
+	HostKind          string `json:"host_kind"`
+	AdapterRegistered bool   `json:"adapter_registered"`
+	Mode              string `json:"mode"`
+	Notes             string `json:"notes"`
+}
+
 func (s *Store) RegisterCollabResumeAdapter(kind string, adapter CollabResumeAdapter) {
 	s.Collab.mu.Lock()
 	defer s.Collab.mu.Unlock()
@@ -200,6 +216,79 @@ func (s *Store) RegisterCollabResumeAdapter(kind string, adapter CollabResumeAda
 		s.Collab.adapters[kind] = adapter
 	}
 	s.Collab.bumpBoardLocked()
+}
+
+func (s *Store) CollabHostCapabilities() []CollabHostCapability {
+	s.Collab.mu.Lock()
+	s.Collab.initLocked()
+	has := func(kind string) bool { return s.Collab.adapters[kind] != nil }
+	codex := has("codex-cli")
+	claude := has("claude-cli")
+	gemini := has("gemini-cli")
+	chatgptWeb := has("chatgpt-web")
+	geminiMac := has("gemini-macos")
+	s.Collab.mu.Unlock()
+	entry := func(kind string, ok bool, readyNote, fallbackNote string) CollabHostCapability {
+		if ok {
+			return CollabHostCapability{HostKind: kind, AdapterRegistered: true, Mode: "deterministic_resume", Notes: readyNote}
+		}
+		return CollabHostCapability{HostKind: kind, AdapterRegistered: false, Mode: "manual_notified", Notes: fallbackNote}
+	}
+	return []CollabHostCapability{
+		entry("codex-cli", codex, "Codex CLI app-server JSON-RPC 确定性原会话续接（严格 idle+cwd 校验）", "未检测到本机 codex 命令，自动降级为持久排队与手动通知"),
+		entry("claude-cli", claude, "Claude CLI 确定性原会话续接", "尚未注册生产续接适配器，保持持久排队与手动通知"),
+		entry("gemini-cli", gemini, "Gemini CLI 确定性原会话续接", "尚未注册生产续接适配器，保持持久排队与手动通知"),
+		entry("chatgpt-web", chatgptWeb, "ChatGPT Web 受控续接实验适配器", "商业网页宿主不支持无头确定性唤醒，保持持久排队与手动通知"),
+		entry("gemini-macos", geminiMac, "Gemini macOS 受控续接实验适配器", "商业桌面宿主不支持无头确定性唤醒，保持持久排队与手动通知"),
+	}
+}
+
+func scanCollabWakeBreaker(row interface{ Scan(...any) error }) (CollabWakeBreaker, error) {
+	var b CollabWakeBreaker
+	var tripped int
+	e := row.Scan(&b.MaxAutoTurns, &b.UsedAutoTurns, &tripped, &b.UpdatedAt)
+	b.Tripped = tripped != 0
+	return b, e
+}
+
+func (s *Store) CollabWakeBreakerStatus(p Principal) (CollabWakeBreaker, error) {
+	if !p.Admin || p.Delegated {
+		return CollabWakeBreaker{}, ErrDenied
+	}
+	return scanCollabWakeBreaker(s.DB.QueryRow("SELECT max_auto_turns,used_auto_turns,tripped,updated_at FROM collab_wake_breaker WHERE id=1"))
+}
+
+func (s *Store) SetCollabWakeBreaker(p Principal, maxAutoTurns int) (CollabWakeBreaker, error) {
+	if !p.Admin || p.Delegated {
+		return CollabWakeBreaker{}, ErrDenied
+	}
+	if maxAutoTurns < 0 || maxAutoTurns > 500 {
+		return CollabWakeBreaker{}, WithEffect(errors.New("max_auto_turns 需在 0–500 之间"), EffectNone)
+	}
+	now := time.Now().UnixMilli()
+	s.Collab.sendMu.Lock()
+	defer s.Collab.sendMu.Unlock()
+	if _, e := s.DB.Exec("UPDATE collab_wake_breaker SET max_auto_turns=?,used_auto_turns=0,tripped=0,updated_at=? WHERE id=1", maxAutoTurns, now); e != nil {
+		return CollabWakeBreaker{}, e
+	}
+	s.collabLifecycleChanged()
+	_ = s.Audit(p.Name, "collab.wake_breaker.set", fmt.Sprintf("max_auto_turns=%d", maxAutoTurns))
+	return scanCollabWakeBreaker(s.DB.QueryRow("SELECT max_auto_turns,used_auto_turns,tripped,updated_at FROM collab_wake_breaker WHERE id=1"))
+}
+
+func (s *Store) ResetCollabWakeBreaker(p Principal) (CollabWakeBreaker, error) {
+	if !p.Admin || p.Delegated {
+		return CollabWakeBreaker{}, ErrDenied
+	}
+	now := time.Now().UnixMilli()
+	s.Collab.sendMu.Lock()
+	defer s.Collab.sendMu.Unlock()
+	if _, e := s.DB.Exec("UPDATE collab_wake_breaker SET used_auto_turns=0,tripped=0,updated_at=? WHERE id=1", now); e != nil {
+		return CollabWakeBreaker{}, e
+	}
+	s.collabLifecycleChanged()
+	_ = s.Audit(p.Name, "collab.wake_breaker.reset", "ok")
+	return scanCollabWakeBreaker(s.DB.QueryRow("SELECT max_auto_turns,used_auto_turns,tripped,updated_at FROM collab_wake_breaker WHERE id=1"))
 }
 
 const collabWakeTimeout = 30 * time.Second
@@ -244,6 +333,14 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 	var budget CollabBudget
 	a, b := collabPair(from, worker)
 	if !ownerWake {
+		breaker, bErr := scanCollabWakeBreaker(s.DB.QueryRow("SELECT max_auto_turns,used_auto_turns,tripped,updated_at FROM collab_wake_breaker WHERE id=1"))
+		if bErr != nil {
+			return r, bErr
+		}
+		if breaker.Tripped || breaker.MaxAutoTurns <= 0 || breaker.UsedAutoTurns >= breaker.MaxAutoTurns {
+			r.State = "circuit_open"
+			return r, nil
+		}
 		budget, e = scanCollabBudget(s.DB.QueryRow("SELECT "+collabBudgetColumns+" FROM collab_budgets WHERE a=? AND b=?", a, b))
 		if errors.Is(e, sql.ErrNoRows) {
 			return r, nil
@@ -320,16 +417,29 @@ func (s *Store) WakeCollabConversation(ctx context.Context, p Principal, self, w
 	if e == nil {
 		n, e = res.RowsAffected()
 	}
+	circuitOpen := false
 	if e == nil && n == 1 && !ownerWake {
-		res, e = tx.Exec("UPDATE collab_budgets SET wakes_used=wakes_used+1 WHERE a=? AND b=? AND generation=? AND expires_at>? AND wakes_used<rounds AND messages_used<=rounds*2", a, b, budget.Generation, now)
+		res, e = tx.Exec("UPDATE collab_wake_breaker SET used_auto_turns=used_auto_turns+1, tripped=CASE WHEN used_auto_turns+1>=max_auto_turns THEN 1 ELSE tripped END, updated_at=? WHERE id=1 AND tripped=0 AND max_auto_turns>0 AND used_auto_turns<max_auto_turns", now)
 		if e == nil {
 			n, e = res.RowsAffected()
+			if e == nil && n != 1 {
+				circuitOpen = true
+			}
+		}
+		if e == nil && n == 1 {
+			res, e = tx.Exec("UPDATE collab_budgets SET wakes_used=wakes_used+1 WHERE a=? AND b=? AND generation=? AND expires_at>? AND wakes_used<rounds AND messages_used<=rounds*2", a, b, budget.Generation, now)
+			if e == nil {
+				n, e = res.RowsAffected()
+			}
 		}
 	}
 	if e != nil || n != 1 || callCtx.Err() != nil {
 		_ = tx.Rollback()
 		s.Collab.sendMu.Unlock()
 		s.setWakeLifecycle(message, attempt, "verifying", "manual_notified")
+		if circuitOpen {
+			r.State = "circuit_open"
+		}
 		return r, e
 	}
 	e = tx.Commit()
