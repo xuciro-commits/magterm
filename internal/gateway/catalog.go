@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -173,15 +174,12 @@ func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogIt
 		}
 		out = append(out, catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: v.State, Call: call, terms: v.ID + " " + terms})
 	}
-	all, e := s.MCPServers(engine.Admin)
+	all, e := s.MCPServerCatalog(fresh, node)
 	if e != nil {
 		return nil, e
 	}
 	for _, v := range all {
 		if !allowed(v.Node) {
-			continue
-		}
-		if _, e = mcpServerAccess(s, fresh, v.ID); e != nil {
 			continue
 		}
 		out = append(out, catalogItem{Kind: "mcp", ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", Call: fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("mcp", v.ID)), terms: v.ID + " " + v.Name, revision: v.Revision})
@@ -451,14 +449,16 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 			}
 		}
 	}
-	for _, v := range items {
-		if v.Kind == "tool" {
-			a, e := catalogParts(v.ID, "tool", 2)
-			if e != nil {
-				continue
-			}
-			if server, ok := allowed[catalogID("mcp", a[0])]; ok && server.revision == v.revision && server.Node == v.Node {
-				current = append(current, v)
+	if probed {
+		for _, v := range items {
+			if v.Kind == "tool" {
+				a, e := catalogParts(v.ID, "tool", 2)
+				if e != nil {
+					continue
+				}
+				if server, ok := allowed[catalogID("mcp", a[0])]; ok && server.revision == v.revision && server.Node == v.Node {
+					current = append(current, v)
+				}
 			}
 		}
 	}
@@ -502,11 +502,47 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 	return ToolReply{Text: string(b) + "\nCall directly using call; inspect for schema/details. Partial coverage: repeat search or inspect unsearched servers."}, nil
 }
 
+func catalogCursorDigest(r catalogRequest, ranked []catalogItem, counts map[string]int, coverage string, unexpanded int) string {
+	h := sha256.New()
+	var num [8]byte
+	writeInt := func(n int64) { binary.LittleEndian.PutUint64(num[:], uint64(n)); h.Write(num[:]) }
+	var scratch [4096]byte
+	writeString := func(v string) {
+		writeInt(int64(len(v)))
+		for len(v) > 0 {
+			n := copy(scratch[:], v)
+			h.Write(scratch[:n])
+			v = v[n:]
+		}
+	}
+	writeString(r.Query)
+	writeString(r.Kind)
+	writeString(r.Node)
+	writeString(coverage)
+	writeInt(int64(unexpanded))
+	// Fixed kind ordering. Unknown kinds are not emitted by the catalog.
+	for _, k := range []string{"builtin", "mcp", "tool", "skill", "help"} {
+		writeInt(int64(counts[k]))
+	}
+	writeInt(int64(len(ranked)))
+	for _, v := range ranked {
+		writeString(v.Kind)
+		writeString(v.ID)
+		writeString(v.Title)
+		writeString(v.Summary)
+		writeString(v.Node)
+		writeString(v.State)
+		writeString(v.Call)
+		writeInt(v.revision)
+		writeInt(int64(len(v.Schema)))
+		h.Write(v.Schema)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
 func catalogPaginate(r catalogRequest, ranked []catalogItem, counts map[string]int, coverage string, unexpanded int) (catalogPage, error) {
 	p := catalogPage{Items: []catalogItem{}, Counts: counts, Coverage: coverage, Unexpanded: unexpanded}
-	raw, _ := json.Marshal([]any{r.Query, r.Kind, r.Node, ranked, counts, coverage, unexpanded})
-	sum := sha256.Sum256(raw)
-	prefix := hex.EncodeToString(sum[:12])
+	prefix := catalogCursorDigest(r, ranked, counts, coverage, unexpanded)
 	offset := 0
 	if r.Cursor != "" {
 		a, b, ok := strings.Cut(r.Cursor, ".")
@@ -523,23 +559,39 @@ func catalogPaginate(r catalogRequest, ranked []catalogItem, counts map[string]i
 			limit = 15
 		}
 	}
+	base, e := json.Marshal(p)
+	if e != nil {
+		return p, e
+	}
+	used := len(base)
+	p.Items = make([]catalogItem, 0, min(limit, len(ranked)-offset))
 	for i := offset; i < len(ranked) && len(p.Items) < limit; i++ {
 		v := ranked[i]
-		p.Items = append(p.Items, v)
-		p.NextCursor = ""
-		if i+1 < len(ranked) {
-			p.NextCursor = prefix + "." + strconv.Itoa(i+1)
+		b, e := json.Marshal(v)
+		if e != nil {
+			return p, e
 		}
-		b, _ := json.Marshal(p)
-		if len(b) > catalogPageBudget-220 {
-			p.Items = p.Items[:len(p.Items)-1]
+		next := ""
+		cursorBytes := 0
+		if i+1 < len(ranked) {
+			next = prefix + "." + strconv.Itoa(i+1)
+			cursorBytes = len(`,"next_cursor":""`) + len(next)
+		}
+		add := len(b)
+		if len(p.Items) > 0 {
+			add++
+		}
+		if used+add+cursorBytes > catalogPageBudget-220 {
 			if len(p.Items) == 0 {
 				return p, errors.New("catalog item exceeds page budget; inspect exact capability")
 			}
-			p.NextCursor = prefix + "." + strconv.Itoa(i)
 			break
 		}
+		p.Items = append(p.Items, v)
+		p.NextCursor = next
+		used += add
 	}
+
 	return p, nil
 }
 

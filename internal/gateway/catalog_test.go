@@ -510,3 +510,96 @@ func TestCatalogOwnerPendingHintWithoutClaim(t *testing.T) {
 		t.Fatal(r.Text)
 	}
 }
+
+func TestCatalogProjectionRespectsLiveBindingAndGrant(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	_, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir()})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.NewClient(engine.Admin, "fixture", "test"); e != nil {
+		t.Fatal(e)
+	}
+	p := engine.Principal{Name: "fixture", Workspace: "test"}
+	for i := 0; i < 12; i++ {
+		v, e := s.AddMCPServer(engine.Admin, engine.MCPServer{Name: fmt.Sprintf("projection-%02d", i), Command: "echo", Args: []string{"PRIVATE_SENTINEL"}, Env: map[string]string{"PRIVATE": "PRIVATE_SENTINEL"}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if i%3 != 0 {
+			if e = s.SetCapabilityBinding(engine.Admin, v.ID, "local", true); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if i%3 == 2 {
+			if e = s.SetCapabilityGrant(engine.Admin, p.Name, v.ID, "local", true); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	rows, e := s.MCPServerCatalog(p, "")
+	if e != nil || len(rows) != 4 {
+		t.Fatalf("projection %v %v", rows, e)
+	}
+	admin, e := s.MCPServers(engine.Admin)
+	if e != nil {
+		t.Fatal(e)
+	}
+	allowed := map[string]bool{}
+	for _, v := range admin {
+		if _, e = mcpServerAccess(s, p, v.ID); e == nil {
+			allowed[v.ID] = true
+		}
+	}
+	for _, v := range rows {
+		if !allowed[v.ID] {
+			t.Fatal("discovery exceeded live access", v.ID)
+		}
+		delete(allowed, v.ID)
+	}
+	if len(allowed) != 0 {
+		t.Fatal("discovery lost authorized services", allowed)
+	}
+	encoded, _ := json.Marshal(rows)
+	if strings.Contains(string(encoded), "PRIVATE_SENTINEL") {
+		t.Fatal("configuration leaked")
+	}
+	if e = s.SetCapabilityBinding(engine.Admin, rows[0].ID, "local", false); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SetCapabilityGrant(engine.Admin, p.Name, rows[1].ID, "local", false); e != nil {
+		t.Fatal(e)
+	}
+	rows, e = s.MCPServerCatalog(p, "")
+	if e != nil || len(rows) != 2 {
+		t.Fatalf("stale authorization %v %v", rows, e)
+	}
+	rows, e = s.MCPServerCatalog(p, "missing-node")
+	if e != nil || len(rows) != 0 {
+		t.Fatalf("node scope %v %v", rows, e)
+	}
+}
+
+func TestCatalogCursorDetectsSchemaAndMetadataChange(t *testing.T) {
+	r := catalogRequest{Query: "fixture", Limit: 1}
+	ranked := []catalogItem{{Kind: "tool", ID: "tool:a:one", Title: "one", Schema: json.RawMessage(`{"type":"object"}`)}, {Kind: "tool", ID: "tool:a:two", Title: "two", Schema: json.RawMessage(`{"type":"object"}`)}}
+	counts := map[string]int{"tool": 2}
+	first, e := catalogPaginate(r, ranked, counts, "complete", 0)
+	if e != nil || first.NextCursor == "" {
+		t.Fatalf("first %v %v", first, e)
+	}
+	r.Cursor = first.NextCursor
+	ranked[1].Schema = json.RawMessage(`{"type":"array"}`)
+	if _, e = catalogPaginate(r, ranked, counts, "complete", 0); e == nil {
+		t.Fatal("changed schema accepted old cursor")
+	}
+	ranked[1].Schema = json.RawMessage(`{"type":"object"}`)
+	ranked[0].Summary = "new description"
+	if _, e = catalogPaginate(r, ranked, counts, "complete", 0); e == nil {
+		t.Fatal("changed metadata accepted old cursor")
+	}
+}

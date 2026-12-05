@@ -156,6 +156,58 @@ func (s *Store) addMCPServer(p Principal, v MCPServer) (MCPServer, error) {
 	}
 	return publicMCPConfig(v), tx.Commit()
 }
+
+// MCPServerCatalogEntry is a discovery-only projection. It never loads
+// command arguments, bearer tokens, OAuth state or environment values.
+type MCPServerCatalogEntry struct {
+	ID, Name, Node string
+	Revision       int64
+}
+
+func (s *Store) MCPServerCatalog(p Principal, node string) ([]MCPServerCatalogEntry, error) {
+	if p.Delegated {
+		return nil, ErrDenied
+	}
+	fresh, e := s.CurrentPrincipal(p)
+	if e != nil {
+		return nil, e
+	}
+	if !fresh.Admin {
+		if _, e = s.Workspace(fresh, fresh.Workspace); e != nil {
+			return []MCPServerCatalogEntry{}, nil
+		}
+	}
+	q := `SELECT m.id,m.name,m.node,m.revision FROM mcp_servers m
+	JOIN capability_bindings b ON b.capability=m.id AND b.node=m.node
+	WHERE b.enabled=1
+	AND (m.transport<>'ssh' OR EXISTS(SELECT 1 FROM nodes n WHERE n.name=m.node AND n.mode IN ('ssh','reliable_ssh')))`
+	args := []any{}
+	if !fresh.Admin {
+		q += " AND EXISTS(SELECT 1 FROM capability_grants g WHERE g.actor=? AND g.capability=m.id AND g.node=m.node AND g.enabled=1)"
+		args = append(args, fresh.Name)
+	}
+	if node != "" {
+		q += " AND m.node=?"
+		args = append(args, node)
+	}
+	rows, e := s.DB.Query(q+" ORDER BY m.name,m.id", args...)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []MCPServerCatalogEntry{}
+	for rows.Next() {
+		var v MCPServerCatalogEntry
+		if e = rows.Scan(&v.ID, &v.Name, &v.Node, &v.Revision); e != nil {
+			return nil, e
+		}
+		if p.AllowsNode(v.Node) && fresh.AllowsNode(v.Node) {
+			out = append(out, v)
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) MCPServers(p Principal) ([]MCPServer, error) {
 	if !p.Admin {
 		return nil, ErrDenied
