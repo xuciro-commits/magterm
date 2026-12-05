@@ -13,8 +13,9 @@ import (
 )
 
 func TestPolyLargeOutputCursorAndZeroYield(t *testing.T) {
-	// This fixture owns its store, listeners and child processes.
-	t.Parallel()
+	// The 300ms first-byte deadline is a latency contract, not a throughput
+	// benchmark. Keep it outside the parallel fixture load; do not relax
+	// the first-byte, zero-yield or byte-preservation assertions.
 	for _, kind := range []string{"python_cmd", "node_cmd"} {
 		t.Run(kind, func(t *testing.T) {
 			s, node, cleanup := startMutualPolyAgent(t, kind)
