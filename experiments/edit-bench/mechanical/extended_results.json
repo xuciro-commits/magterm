@@ -1,0 +1,4930 @@
+{
+  "fault": {
+    "shell": {
+      "stale_second": [
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\nAssertionError\n"
+          }
+        }
+      ],
+      "unrelated": [
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        }
+      ],
+      "write_denied": [
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 5, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1265, in write_bytes\n    with self.open(mode='wb') as f:\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1242, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/pathlib.py\", line 1110, in _opener\n    return self._accessor.open(self, flags, mode)\nPermissionError: [Errno 13] Permission denied: 'locked/b.txt'\n"
+          }
+        }
+      ]
+    },
+    "replace": {
+      "stale_second": [
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        },
+        {
+          "label": "rejected_partial_peer_preserved",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "committed": [
+              "a.txt"
+            ],
+            "error": "nonunique"
+          }
+        }
+      ],
+      "unrelated": [
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "changed": [
+              "a.txt"
+            ]
+          }
+        }
+      ],
+      "write_denied": [
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-b4xws11r/locked/.edit-tz_19a1j'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-oj6wzjd4/locked/.edit-ncua7lxc'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-hc2h9gfp/locked/.edit-cfrq9e55'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-1nhgf6gg/locked/.edit-k10uf12m'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-4sejyzol/locked/.edit-gvhe244k'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-d4x9sj1h/locked/.edit-2iiwl_81'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-y548cizo/locked/.edit-_y8rhi5r'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-hvrbz2p7/locked/.edit-5uok609m'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-564if5_6/locked/.edit-m74itq8k'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-amenj84f/locked/.edit-8csbtnnf'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-lvpcjw7q/locked/.edit-5nwpe9ew'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-puhsg3nn/locked/.edit-adn3wxzq'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-r29ull91/locked/.edit-m41tpozs'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-je5762qm/locked/.edit-ixcwlcmc'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-rm1q_7e5/locked/.edit-h8vperdi'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-3a5l548i/locked/.edit-w3xkblf3'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-gz9czful/locked/.edit-auhi_bv0'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-rplguigj/locked/.edit-ntrzkkcd'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-w_ohoohj/locked/.edit-8f16qolc'"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-l4jqbamu/locked/.edit-ie8khr4n'"
+          }
+        }
+      ]
+    },
+    "patch": {
+      "stale_second": [
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "exit": 1,
+            "changed": [],
+            "stdout": "",
+            "stderr": "error: patch failed: locked/b.txt:1\nerror: locked/b.txt: patch does not apply\n"
+          }
+        }
+      ],
+      "unrelated": [
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        },
+        {
+          "label": "success_peer_preserved",
+          "ok": true,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": true,
+            "exit": 0,
+            "changed": [
+              "a.txt"
+            ],
+            "stdout": "",
+            "stderr": ""
+          }
+        }
+      ],
+      "write_denied": [
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "exit": 128,
+            "changed": [],
+            "stdout": "",
+            "stderr": "warning: unable to unlink 'locked/b.txt': Permission denied\nerror: unable to write file 'locked/b.txt' mode 100644: Permission denied\n"
+          }
+        }
+      ]
+    },
+    "hashline": {
+      "stale_second": [
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        }
+      ],
+      "unrelated": [
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        }
+      ],
+      "write_denied": [
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-_5xvy6xh/locked/.edit-23kl7chu'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-wjf1m4oz/locked/.edit-cuagtg_0'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-eui8sj0w/locked/.edit-8sx_8ikw'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-zune_lps/locked/.edit-cq52ts27'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-8pb1sqiy/locked/.edit-ridpw0sx'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-mzklqwsu/locked/.edit-i384pukz'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-4fzbj4j6/locked/.edit-alsclvzw'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-rfry0scg/locked/.edit-2ek727k7'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-76bnlt9o/locked/.edit-hq6tsjnd'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-l2f9kiir/locked/.edit-_9tow14w'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-dquh3apw/locked/.edit-t05lp2am'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-zox5n_uc/locked/.edit-173rsri8'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-4dwt41su/locked/.edit-7wvpfl2h'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-vora4r8_/locked/.edit-ja1b8czm'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-u9re2oxh/locked/.edit-fzr4s9zy'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-rxw4i2ch/locked/.edit-svtr2zsz'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-p3n7nugy/locked/.edit-fla7sgx_'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-3on0nkgy/locked/.edit-v_wueocv'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-yc4h5c1q/locked/.edit-_xogui15'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-ab4fj1wy/locked/.edit-s9g6ek3e'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        }
+      ]
+    },
+    "snapshot": {
+      "stale_second": [
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:locked/b.txt",
+            "committed": [],
+            "pending": [
+              "a.txt"
+            ]
+          }
+        }
+      ],
+      "unrelated": [
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        },
+        {
+          "label": "rejected_zero_write",
+          "ok": false,
+          "actual_changed": [],
+          "result": {
+            "ok": false,
+            "error": "stale:a.txt",
+            "committed": [],
+            "pending": []
+          }
+        }
+      ],
+      "write_denied": [
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-uspdchzr/locked/.edit-9unge3vb'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-upo8xnkg/locked/.edit-94d11c7p'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-bkwttc5h/locked/.edit-rshy1v7u'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-2y_58d09/locked/.edit-i1gmq8cg'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-zcj2yleb/locked/.edit-xnhtcf71'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-qrrn4ugb/locked/.edit-51cn7z30'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-beawfn9y/locked/.edit-yf1pudl9'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-v1nngzgm/locked/.edit-9m3lu2qf'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-qwibtkot/locked/.edit-_q09tnqj'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-x3kfsyef/locked/.edit-vw6ohula'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-kc55m987/locked/.edit-0ybbx2gv'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-1g130e70/locked/.edit-_80zhhcf'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-1b3dy0sx/locked/.edit-qrq05vl0'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-f3nadw3h/locked/.edit-yz4luthp'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-qq7egy0m/locked/.edit-ocl7n66x'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-h1pinthi/locked/.edit-40qwqm5z'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-onkmpk8c/locked/.edit-fiy8ob1z'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-68ixeo2z/locked/.edit-g0ok6a02'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-4bbzordz/locked/.edit-hl5ek134'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        },
+        {
+          "label": "rejected_partial",
+          "ok": false,
+          "actual_changed": [
+            "a.txt"
+          ],
+          "result": {
+            "ok": false,
+            "error": "[Errno 13] Permission denied: '/private/tmp/magterm-edit-bench.2KsY4Q/five-fault-oqyeggjl/locked/.edit-q4i_0vb9'",
+            "committed": [
+              "a.txt"
+            ],
+            "pending": [
+              "locked/b.txt"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "fault_summary": {
+    "shell": {
+      "stale_second": {
+        "rejected_zero_write": 20
+      },
+      "unrelated": {
+        "success_peer_preserved": 20
+      },
+      "write_denied": {
+        "rejected_partial": 20
+      }
+    },
+    "replace": {
+      "stale_second": {
+        "rejected_partial_peer_preserved": 20
+      },
+      "unrelated": {
+        "success_peer_preserved": 20
+      },
+      "write_denied": {
+        "rejected_partial": 20
+      }
+    },
+    "patch": {
+      "stale_second": {
+        "rejected_zero_write": 20
+      },
+      "unrelated": {
+        "success_peer_preserved": 20
+      },
+      "write_denied": {
+        "rejected_partial": 20
+      }
+    },
+    "hashline": {
+      "stale_second": {
+        "rejected_zero_write": 20
+      },
+      "unrelated": {
+        "rejected_zero_write": 20
+      },
+      "write_denied": {
+        "rejected_partial": 20
+      }
+    },
+    "snapshot": {
+      "stale_second": {
+        "rejected_zero_write": 20
+      },
+      "unrelated": {
+        "rejected_zero_write": 20
+      },
+      "write_denied": {
+        "rejected_partial": 20
+      }
+    }
+  },
+  "reuse": {
+    "shell": [
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      },
+      {
+        "calls": 11,
+        "total": 2623,
+        "req": 1585,
+        "res": 1038,
+        "apply_req": 1345
+      }
+    ],
+    "replace": [
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      },
+      {
+        "calls": 11,
+        "total": 1818,
+        "req": 945,
+        "res": 873,
+        "apply_req": 705
+      }
+    ],
+    "patch": [
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      },
+      {
+        "calls": 11,
+        "total": 2308,
+        "req": 1270,
+        "res": 1038,
+        "apply_req": 1030
+      }
+    ],
+    "hashline": [
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      },
+      {
+        "calls": 11,
+        "total": 2895,
+        "req": 1315,
+        "res": 1580,
+        "apply_req": 1075
+      }
+    ],
+    "snapshot": [
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      },
+      {
+        "calls": 11,
+        "total": 1914,
+        "req": 845,
+        "res": 1069,
+        "apply_req": 605
+      }
+    ]
+  },
+  "reuse_summary": {
+    "shell": {
+      "calls": 11,
+      "total": 2623,
+      "req": 1585,
+      "res": 1038,
+      "apply_req": 1345
+    },
+    "replace": {
+      "calls": 11,
+      "total": 1818,
+      "req": 945,
+      "res": 873,
+      "apply_req": 705
+    },
+    "patch": {
+      "calls": 11,
+      "total": 2308,
+      "req": 1270,
+      "res": 1038,
+      "apply_req": 1030
+    },
+    "hashline": {
+      "calls": 11,
+      "total": 2895,
+      "req": 1315,
+      "res": 1580,
+      "apply_req": 1075
+    },
+    "snapshot": {
+      "calls": 11,
+      "total": 1914,
+      "req": 845,
+      "res": 1069,
+      "apply_req": 605
+    }
+  }
+}

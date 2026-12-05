@@ -272,6 +272,8 @@ def extract_json(raw: str) -> dict:
 
 def apply_expression(expr: str, root: Path, payload: dict, snap: SnapshotStore) -> tuple[bool, str]:
     if expr == "shell":
+        if os.environ.get("MAGTERM_BENCH_ALLOW_UNSAFE_HOST_SHELL") != "1":
+            return False, "host_shell_disabled_by_default_requires_real_sandbox"
         script = payload.get("script")
         if not isinstance(script, str) or not script.strip():
             return False, "missing script string"
