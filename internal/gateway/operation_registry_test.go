@@ -102,3 +102,32 @@ func TestOwnerRegisteredOperationsProjection(t *testing.T) {
 		t.Fatal("invalid args created ask", asks, e)
 	}
 }
+
+func TestCatalogRegisteredOperationsProjection(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "registry-catalog")
+	d, ctx := Local(s, p), v2Context("registry-catalog")
+	if len(catalogOperations) != 2 {
+		t.Fatal(len(catalogOperations))
+	}
+	for _, op := range catalogOperations {
+		help := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "id": op.help.key})
+		if help.Structured["canonical_id"] != op.help.key || !reflect.DeepEqual(help.Structured["input_schema"], op.schema) || help.Structured["read_only"] != true {
+			t.Fatal(help.Structured)
+		}
+	}
+	for _, arg := range []string{
+		`{"operation":"search","arguments":{"query":"wake","undeclared":"x"}}`,
+		`{"operation":"search","arguments":{"query":"wake","action":"inspect"}}`,
+		`{"operation":"unknown","arguments":{}}`,
+	} {
+		raw := json.RawMessage(`{"capability":"catalog",` + arg[1:])
+		if _, e := d(ctx, "exec", raw); e == nil || engine.ErrorEffect(e) != engine.EffectNone {
+			t.Fatal(string(raw), e)
+		}
+	}
+	var count int
+	if e := s.DB.QueryRow("SELECT count(*) FROM collab_workers WHERE actor=?", p.Name).Scan(&count); e != nil || count != 0 {
+		t.Fatal(count, e)
+	}
+}

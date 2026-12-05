@@ -23,7 +23,8 @@ var catalogHelp []operationSpec
 
 func init() {
 	ownerOperations = buildOwnerOperations()
-	catalogHelp = append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), []operationSpec{
+	catalogOperations = buildCatalogOperations()
+	catalogHelp = append(append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), catalogHelpEntries()...), []operationSpec{
 
 		{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `exec(node="local",command="magterm update-diagnostics") — authorized local shell; records persist across daemon restarts.`},
 
@@ -45,8 +46,6 @@ func init() {
 		{"job.eof", "Close input / 结束输入", "stdin eof close input 结束 输入", `io(id="JOB_ID",eof=true)`},
 		{"node.list", "List execution nodes / 查询设备", "node device fleet endpoint 设备 节点", `nodes()`},
 		{"node.protocol", "Inspect protocol / 查询协议", "protocol schema hash 版本 协议", `nodes(action="protocol")`},
-		{"catalog.search", "Find tools / 搜索能力", "search find tools capability discover 搜索 能力", `nodes(action="search",query="...")`},
-		{"catalog.inspect", "Inspect a result / 查看精确能力", "inspect schema detail 工具 参数 详情", `nodes(action="inspect",id="RESULT_ID")`},
 		{"skills.list", "List skills / 查询技能", "skill workflow list 技能 工作流", `nodes(action="skills/list")`},
 		{"skills.get", "Get skill metadata / 技能详情", "skill metadata get 技能 详情", `nodes(action="skills/get",uri="SKILL_URI")`},
 		{"skills.read", "Read a skill / 读取技能", "skill read resource 技能 读取", `nodes(action="skills/read",uri="SKILL_URI")`},
@@ -122,6 +121,9 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
 		}
 		if op, ok := ownerContractByHelp(h.key); ok {
+			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
+		}
+		if op, ok := catalogContractByHelp(h.key); ok {
 			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
 		}
 		return ToolReply{Text: h.example}, true, nil

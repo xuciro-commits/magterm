@@ -28,7 +28,9 @@ const catalogInstructions = "exec executes commands; session manages PTY; io res
 const catalogPageBudget = 4096
 
 type catalogRequest struct {
-	Action    string `json:"action"`
+	Action    string `json:"action,omitempty"`
+	Handle    string `json:"handle,omitempty"`
+	Task      string `json:"task,omitempty"`
 	Query     string `json:"query,omitempty"`
 	Kind      string `json:"kind,omitempty"`
 	Node      string `json:"node,omitempty"`
@@ -96,7 +98,10 @@ func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, han
 	switch tool {
 	case "nodes":
 		var v NodesArgs
-		if json.Unmarshal(raw, &v) != nil || (v.Action != "search" && v.Action != "inspect") {
+		if json.Unmarshal(raw, &v) != nil {
+			return r, false, false, nil
+		}
+		if _, ok := catalogOperationByName(v.Action); !ok {
 			return r, false, false, nil
 		}
 		return catalogRequest{Action: v.Action, Query: v.Query, Kind: v.Kind, Node: v.Node, ID: v.ID, Operation: v.Operation, Limit: v.Limit, Cursor: v.Cursor}, true, len(v.AckIDs) != 0 || v.Handle != "", nil
@@ -112,8 +117,14 @@ func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, han
 		if err != nil {
 			return r, true, false, err
 		}
-		if err = json.Unmarshal(args, &r); err != nil {
+		if err = decodeBytes(args, &r); err != nil {
 			return r, true, false, err
+		}
+		if _, ok := catalogOperationByName(v.Operation); !ok {
+			return r, true, false, errors.New("catalog supports search and inspect")
+		}
+		if r.Action != "" && r.Action != v.Operation {
+			return r, true, false, errors.New("conflicting catalog operation and arguments.action")
 		}
 		r.Action = v.Operation
 		if v.Node != "" {
@@ -853,16 +864,11 @@ func catalogInspectServer(ctx context.Context, s *engine.Store, p engine.Princip
 }
 
 func catalogDispatch(ctx context.Context, s *engine.Store, p engine.Principal, r catalogRequest) (ToolReply, error) {
-	var rep ToolReply
-	var err error
-	switch r.Action {
-	case "search":
-		rep, err = catalogSearch(ctx, s, p, r)
-	case "inspect":
-		rep, err = catalogInspect(ctx, s, p, r)
-	default:
-		return ToolReply{}, errors.New("catalog supports search and inspect")
+	op, ok := catalogOperationByName(r.Action)
+	if !ok {
+		return ToolReply{}, engine.WithEffect(errors.New("catalog supports search and inspect"), engine.EffectNone)
 	}
+	rep, err := op.run(ctx, s, p, r)
 	if err != nil {
 		if r.Action == "inspect" && errors.Is(err, engine.ErrNotFound) {
 			err = fmt.Errorf("%w\n[ax.help] Search again and use the exact returned result ID: %s", err, catalogEntryHint)
