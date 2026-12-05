@@ -1,4 +1,5 @@
 import {collabMsgStateInfo,collabBodyValid} from "./collab-state.js";
+import {confirmDialog} from "./dom.js";
 export function createOwnerInboxPanel({root,count,request,notify=()=>{},onChanged=()=>{}}){
  if(!root)return{reset(){},refreshIfOpen(){},setCounts(){}};
  const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
@@ -38,7 +39,7 @@ export function createOwnerInboxPanel({root,count,request,notify=()=>{},onChange
   const owner=m.to_actor==="owner",pending=owner&&["delivered","acknowledged"].includes(m.state)&&!m.replied_by_id&&["question","task","review"].includes(m.kind);
   const actions=el("div",undefined,"memo-actions");
   if(owner&&m.state==="delivered")actions.append(button("✓ 确认收到",()=>change(m,"ack")));
-  if(pending)actions.append(button("已线下处理",async()=>{if(confirm("标记为已处理？不会发送文字回复。"))await change(m,"resolve");}));
+  if(pending)actions.append(button("已线下处理",async()=>{if(await confirmDialog("标记为已处理？不会发送文字回复。"))await change(m,"resolve");}));
   if(actions.children.length)item.append(actions);
   if(pending){
     const detail=el("details",undefined,"memo-context");detail.append(el("summary","回复"));

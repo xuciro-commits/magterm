@@ -41,3 +41,41 @@ export function formatDuration(ms) {
   if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
   return Math.floor(ms / 60000) + "m" + Math.round((ms % 60000) / 1000) + "s";
 }
+
+// Native HTML <dialog> confirmation helper that works reliably inside macOS
+// WKWebView (where window.confirm silently returns false without WKUIDelegate).
+export function confirmDialog(message, { confirmText = "确定", cancelText = "取消", danger = false } = {}) {
+  return new Promise(resolve => {
+    const dlg = document.createElement("dialog");
+    dlg.style.cssText = "padding:18px 20px;border-radius:12px;border:1px solid var(--line,#333);background:var(--card,#1c1c1e);color:var(--fg,#f2f2f7);max-width:420px;width:calc(100vw - 32px);box-shadow:0 16px 40px rgba(0,0,0,.45);";
+    const body = node("p", String(message || ""), undefined);
+    body.style.cssText = "margin:0 0 16px;white-space:pre-wrap;line-height:1.5;font-size:13.5px;color:var(--fg,#f2f2f7);";
+    const acts = node("div", undefined, undefined);
+    acts.style.cssText = "display:flex;justify-content:flex-end;gap:8px;";
+    const cancelBtn = node("button", cancelText, "quiet");
+    cancelBtn.type = "button";
+    const okBtn = node("button", confirmText, danger ? "danger" : "primary");
+    okBtn.type = "button";
+    let settled = false;
+    const finish = val => {
+      if (settled) return;
+      settled = true;
+      try { if (dlg.open) dlg.close(); } catch {}
+      dlg.remove();
+      resolve(val);
+    };
+    cancelBtn.onclick = () => finish(false);
+    okBtn.onclick = () => finish(true);
+    dlg.addEventListener("cancel", e => { e.preventDefault(); finish(false); });
+    dlg.addEventListener("click", e => { if (e.target === dlg) finish(false); });
+    acts.append(cancelBtn, okBtn);
+    dlg.append(body, acts);
+    document.body.append(dlg);
+    if (typeof dlg.showModal === "function") {
+      dlg.showModal();
+    } else {
+      dlg.setAttribute("open", "");
+    }
+    okBtn.focus();
+  });
+}

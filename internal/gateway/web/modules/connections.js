@@ -1,5 +1,5 @@
 import {agentPresets, isLocal, localGuides} from "./agents.js";
-import {active, brandIcon, makeSwitch, node} from "./dom.js";
+import {active, brandIcon, confirmDialog, makeSwitch, node} from "./dom.js";
 import {eventFrames} from "./events.js";
 import {skillDisplayInfo} from "./library.js";
 
@@ -95,7 +95,7 @@ export function createConnections({api, applyConsoleSections, clearError, collab
    const result=await api(path,"DELETE");
    if(result.deleted===false&&result.revoked){
     reportWiring(result);
-    if(confirm("令牌已撤销，但宿主配置无法安全恢复。保留宿主配置并移除客户端记录？（取消可保留记录重试）")){
+    if(await confirmDialog("令牌已撤销，但宿主配置无法安全恢复。保留宿主配置并移除客户端记录？（取消可保留记录重试）")){
      const archived=await api(path+"?retain_config=true","DELETE");
      reportWiring(archived);return archived.deleted!==false;
     }
@@ -136,7 +136,7 @@ export function createConnections({api, applyConsoleSections, clearError, collab
       const msg = local.restart_kind === "daemon"
         ? ("重启 " + target + "？\n\n仅刷新后台 app-server 以加载新配置，桌面窗口保持打开；正在生成的回复会中断。")
         : ("重启 " + target + "？\n\nMagterm 将优雅退出并重新打开 " + target + " 以加载最新接入配置，正在进行的对话会中断。");
-      if (!confirm(msg)) return;
+      if (!await confirmDialog(msg, { confirmText: "确认重启", danger: true })) return;
       btn.disabled = true;
       btn.classList.add("busy");
       txt.textContent = "重启中…";
@@ -387,7 +387,7 @@ export function createConnections({api, applyConsoleSections, clearError, collab
         const rotTokBtn = node("button", savedTok ? "更换连接口令" : "生成新连接口令", "secondary");
         rotTokBtn.type = "button";
         rotTokBtn.onclick = async () => {
-          if (savedTok && !confirm("轮换后旧的远程 MCP URL 将立即失效，确定轮换吗？")) return;
+          if (savedTok && !await confirmDialog("轮换后旧的远程 MCP URL 将立即失效，确定轮换吗？", { confirmText: "确认轮换", danger: true })) return;
           try {
             await api("/clients/" + encodeURIComponent(c.name) + "/rotate-token", "POST");
             toast("已生成新的远程 MCP 入口令牌");
@@ -451,7 +451,7 @@ export function createConnections({api, applyConsoleSections, clearError, collab
         const revBtn = node("button", "撤销令牌", "danger");
         revBtn.type = "button";
         revBtn.onclick = async () => {
-          if (!confirm("确定撤销「" + c.name + "」并终止其活跃任务吗？")) return;
+          if (!await confirmDialog("确定撤销「" + c.name + "」并终止其活跃任务吗？", { confirmText: "确认撤销", danger: true })) return;
           try { const result=await api("/clients/" + encodeURIComponent(c.name) + "/revoke", "POST"); await refreshClients(); reportWiring(result); } catch (e) { showError(e); }
         };
         line.append(revBtn);
@@ -460,7 +460,7 @@ export function createConnections({api, applyConsoleSections, clearError, collab
       const delBtn = node("button", "移除", "danger");
       delBtn.type = "button";
       delBtn.onclick = async () => {
-        if (!confirm("确定删除客户端「" + c.name + "」吗？")) return;
+        if (!await confirmDialog("确定删除客户端「" + c.name + "」吗？", { confirmText: "确认删除", danger: true })) return;
         try {
           if(!await removeLocalOrClient(c)){await refreshClients();return;}
           expandedAgents.delete(c.name);
@@ -612,7 +612,7 @@ export function createConnections({api, applyConsoleSections, clearError, collab
             await refreshClients();
           } catch (e) { showError(e); }
         } else if (!c.revoked) {
-          if (!confirm("关闭开关将撤销「" + c.name + "」的当前接入，确定继续吗？")) return;
+          if (!await confirmDialog("关闭开关将撤销「" + c.name + "」的当前接入，确定继续吗？", { confirmText: "确认关闭", danger: true })) return;
           try {
             if(!await removeLocalOrClient(c)){await refreshClients();return;}
             expandedAgents.delete(c.name);
