@@ -370,6 +370,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			setTraceNode("local")
 			return rep, err
 		}
+		statusOnly := false
+		if name == "io" {
+			var v IOArgs
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+			}
+			if err := validateStatusIO(v); err != nil {
+				return ToolReply{}, err
+			}
+			statusOnly = v.Stream == "status"
+		}
 		if name == "jobs" {
 			var v JobsArgs
 			if len(raw) > 0 {
@@ -570,7 +581,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 
 		if strings.Contains(node, "/") {
-			return dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
+			rep, err := dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
+			if statusOnly && err == nil {
+				return checkRemoteStatusReply(rep)
+			}
+			return rep, err
 		}
 
 		if !p.AllowsNode(targetNode) {
@@ -647,6 +662,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return rep, nil
 				}
 				rep.Text = attachNodeHeader(rep.Text, targetNode)
+				if statusOnly {
+					return checkRemoteStatusReply(rep)
+				}
 				return rep, nil
 			}
 			execNode = targetNode

@@ -71,9 +71,30 @@ func formatRemoteJobs(remote string, local []string, v JobsArgs, node string) st
 // jobStatus observes the same authorized task as io. It never consumes a log
 // cursor, writes stdin, signals a process, or decodes an external RPC result.
 // An explicit bounded wait follows completion, not the next stdout byte.
+func validateStatusIO(v IOArgs) error {
+	if v.Stream == "status" && (v.Stdin != "" || v.StdinBase64 != "" || v.EOF || v.Signal != "" || v.Encoding != "" || v.Cursor != nil) {
+		return engine.WithEffect(errors.New("io stream=status is read-only; omit cursor, encoding, stdin and signal"), engine.EffectNone)
+	}
+	return nil
+}
+
+// Older endpoints may ignore stream=status. Do not mislabel their output as
+// a status-only receipt; no mutating arguments may have been forwarded.
+func checkRemoteStatusReply(rep ToolReply) (ToolReply, error) {
+	if rep.IsError {
+		return rep, nil
+	}
+	for _, f := range strings.Fields(statusHeaderLine(rep.Text)) {
+		if f == "output=not_read" {
+			return rep, nil
+		}
+	}
+	return ToolReply{}, engine.WithEffect(errors.New("remote endpoint does not provide a status-only receipt; upgrade the endpoint or use ordinary io"), engine.EffectNone)
+}
+
 func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node string, v IOArgs, worker engine.CollabWorker, started time.Time, traceID uint64) (ToolReply, error) {
-	if v.Stdin != "" || v.StdinBase64 != "" || v.EOF || v.Signal != "" || v.Encoding != "" || v.Cursor != nil {
-		return ToolReply{}, engine.WithEffect(errors.New("io stream=status is read-only; omit cursor, encoding, stdin and signal"), engine.EffectNone)
+	if err := validateStatusIO(v); err != nil {
+		return ToolReply{}, err
 	}
 	t, err := s.Task(p, v.ID, node)
 	if err != nil {

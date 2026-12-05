@@ -37,7 +37,7 @@ const collabGuide = `Multi-Agent Collaboration & Out-of-Band Mailbox (no extra M
 - exec(capability="collab", operation="reply", arguments={"reply_to":"cm_...","body":"..."}) -> quote-reply to original sender & auto-link thread
 - exec(capability="collab", operation="withdraw", arguments={"message_id":"cm_..."}) -> withdraw an undelivered (queued) message sent by this conversation
 - exec(capability="collab", operation="ack", arguments={"message_ids":["cm_..."]}) -> explicitly acknowledge received IDs
-- exec(capability="collab", operation="inbox") -> claim pending messages explicitly
+- exec(capability="collab", operation="inbox") -> claim pending messages explicitly; optional arguments={"message_id":"cm_..."} recovers only that authorized message
 - exec(capability="collab", operation="wake", arguments={"worker":"chatgpt#1","message_id":"cm_..."}) -> request delivery of an existing pending message
 - exec(capability="collab", operation="wait", yield_ms=12000) -> stand by in listening state (12s default tail window)`
 

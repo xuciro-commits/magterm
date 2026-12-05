@@ -28,10 +28,21 @@ var discoveryContractHash = sync.OnceValue(func() string {
 	slices.SortFunc(help, func(a, b [4]string) int { return strings.Compare(a[0], b[0]) })
 	caps := slices.Clone(capabilityCatalog)
 	slices.SortFunc(caps, func(a, b CapabilityDescriptor) int { return strings.Compare(a.ID, b.ID) })
+	type operationContract struct {
+		Key      string
+		ReadOnly bool
+		Schema   map[string]any
+	}
+	ops := make([]operationContract, 0, len(memoOperations))
+	for _, op := range memoOperations {
+		ops = append(ops, operationContract{op.help.key, op.readOnly, op.schema})
+	}
+	slices.SortFunc(ops, func(a, b operationContract) int { return strings.Compare(a.Key, b.Key) })
 	raw, err := json.Marshal(struct {
 		Help         [][4]string
 		Capabilities []CapabilityDescriptor
-	}{help, caps})
+		Operations   []operationContract
+	}{help, caps, ops})
 	if err != nil {
 		panic(err)
 	}

@@ -787,14 +787,14 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 				"thread_id":    map[string]any{"type": "string", "description": "Optional thread identifier"},
 				"timeout_s":    map[string]any{"type": "integer", "description": "Optional standby wait seconds for wait operation"},
 				"worker":       map[string]any{"type": "string", "description": "Exact recipient worker for wake"},
-				"message_id":   map[string]any{"type": "string", "description": "Existing pending message sent by this conversation; for wake"},
+				"message_id":   map[string]any{"type": "string", "description": "Exact message ID for inbox recovery, withdraw or wake"},
 				"host_kind":    map[string]any{"type": "string", "enum": []string{"chatgpt-web", "gemini-macos", "codex-cli", "claude-cli", "gemini-cli"}, "description": "Optional proposed host locator for checkin"},
 				"host_locator": map[string]any{"type": "string", "description": "Proposed exact conversation URL, AX identifier, or CLI session UUID; requires owner confirmation"},
 				"message_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "IDs explicitly received; for ack operation"},
 				"listen":       map[string]any{"type": "boolean", "description": "checkin: true to renew work listening intent; false when finished"},
 			},
 		}
-		out["operations"] = []string{"checkin", "board", "send", "reply", "ack", "inbox", "wait", "wake"}
+		out["operations"] = []string{"checkin", "done", "board", "send", "reply", "ack", "inbox", "withdraw", "wait", "wake", "self", "continuity"}
 		out["input_schema"] = schema
 		out["broker_schema"] = schema
 		return ToolReply{Text: text, Structured: out}, nil

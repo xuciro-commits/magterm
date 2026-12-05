@@ -100,3 +100,16 @@ func TestJobStatusRPCDoesNotConsumeResult(t *testing.T) {
 		t.Fatal("RPC result not recovered", r.Text, e)
 	}
 }
+
+func TestJobStatusLegacyReplyFailsClosed(t *testing.T) {
+	if _, err := checkRemoteStatusReply(ToolReply{Text: "state=running id=legacy\nold endpoint stdout output=not_read"}); engine.ErrorEffect(err) != engine.EffectNone {
+		t.Fatalf("legacy output misclassified: %v", err)
+	}
+	want := ToolReply{Text: "state=succeeded exit=0 id=modern output=not_read", Effect: engine.EffectNone}
+	if got, err := checkRemoteStatusReply(want); err != nil || got.Text != want.Text {
+		t.Fatalf("modern status rejected: %+v %v", got, err)
+	}
+	if err := validateStatusIO(IOArgs{Stream: "status", Signal: "SIGTERM"}); engine.ErrorEffect(err) != engine.EffectNone {
+		t.Fatalf("mutating status not rejected: %v", err)
+	}
+}
