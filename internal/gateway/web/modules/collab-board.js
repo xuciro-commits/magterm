@@ -19,6 +19,11 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabReplyOpen = new Set();
   const collabRowsOpen = new Set();
   const collabDetailOpen = new Set();
+  const collabContinuityOpen = new Set();
+  const detailScrollTop = new Map();
+  const rowScrollTop = new Map();
+  let msgListScrollTop = 0;
+  let collabMsgTab = "all";
   let collabFocusKey = "";
   let pendingBoardRender = false;
   const collabMsgLimit = 60;
@@ -98,9 +103,11 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   }
 
   function renderCollabContinuity(workers,links) {
-    const panel=$("collab-continuity"), form=$("collab-continuity-form"), list=$("collab-continuity-links");
+    const panel=$("collab-continuity");
+    if(panel)panel.hidden=true;
+    return;
+    const form=$("collab-continuity-form"), list=$("collab-continuity-links");
     if(!panel||!form||!list)return;
-    panel.hidden=workers.length<2&&!links.length;
     const pred=$("collab-continuity-predecessor"),succ=$("collab-continuity-successor");
     const choices=workers.map(w=>[w.id,w.display_title||w.id]);
     for(const [el,placeholder] of [[pred,"选择旧会话"],[succ,"选择新会话"]]){
@@ -203,6 +210,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       btn.type = "button";
       btn.onclick = () => {
         if (it.owner) {
+          collabMsgTab = "owner";
+          renderCollabBoard();
           const card = $("owner-inbox-card");
           if (card) { card.open = true; card.scrollIntoView({behavior: "smooth", block: "center"}); }
           return;
@@ -301,7 +310,21 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
 
       const popBody = () => {
         const box = node("div", undefined, "collab-detail-body");
+        box.dataset.workerId = w.id;
         box.append(...collabPopSections(w));
+        const links = collabBoard.continuity_links || [];
+        const curLink = links.find(l => l.successor === w.id);
+        if (curLink) {
+          const linkRow = node("div", undefined, "collab-inline-continuity");
+          linkRow.append(node("span", "已接续前任：" + curLink.predecessor, "collab-w-meta"));
+          const unBtn = node("button", "解除接续", "quiet");
+          unBtn.type = "button";
+          unBtn.onclick = async () => {
+            try { await api("/collab/continuity/" + encodeURIComponent(w.id), "DELETE"); toast("已解除接续"); await refreshCollabBoard(); } catch (e) { showError(e); }
+          };
+          linkRow.append(unBtn);
+          box.append(linkRow);
+        }
         const acts = node("div", undefined, "collab-detail-acts");
         const aliasBtn = node("button", w.owner_alias ? "改备注" : "备注", "chip-btn");
         aliasBtn.type = "button";
@@ -310,6 +333,17 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         bindBtn.type = "button";
         bindBtn.onclick = () => bindAction();
         acts.append(aliasBtn, bindBtn);
+        const others = workers.filter(x => x.id !== w.id);
+        if (others.length) {
+          const contBtn = node("button", curLink ? "更换前任" : "接续前任", "chip-btn");
+          contBtn.type = "button";
+          contBtn.onclick = () => {
+            if (collabContinuityOpen.has(w.id)) collabContinuityOpen.delete(w.id);
+            else collabContinuityOpen.add(w.id);
+            renderCollabBoard();
+          };
+          acts.append(contBtn);
+        }
         if (w.locator_verified && w.host_kind === "chatgpt-web" && /^https:\/\/chatgpt\.com\/c\/[0-9a-f-]{36}$/i.test(w.host_locator || "")) {
           const openBtn = node("button", "打开对话", "chip-btn");
           openBtn.type = "button";
@@ -317,6 +351,34 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
           acts.append(openBtn);
         }
         box.append(acts);
+        if (collabContinuityOpen.has(w.id) && others.length) {
+          const picker = node("div", undefined, "collab-inline-continuity");
+          const sel = document.createElement("select");
+          sel.className = "std-select";
+          sel.append(new Option("选择要接续的前任会话…", ""));
+          for (const ow of others) {
+            const label = ow.display_title && ow.display_title !== ow.id ? (ow.display_title + " · " + ow.id) : ow.id;
+            sel.append(new Option(label, ow.id));
+          }
+          if (curLink) sel.value = curLink.predecessor;
+          const okBtn = node("button", "确认接续", "primary");
+          okBtn.type = "button";
+          okBtn.onclick = async () => {
+            if (!sel.value) { toast("请先选择前任会话"); return; }
+            okBtn.disabled = true;
+            try {
+              await api("/collab/continuity/" + encodeURIComponent(w.id), "PUT", { predecessor: sel.value });
+              collabContinuityOpen.delete(w.id);
+              toast("已记录工作接续");
+              await refreshCollabBoard();
+            } catch (e) { showError(e); } finally { okBtn.disabled = false; }
+          };
+          const cancelBtn = node("button", "取消", "quiet");
+          cancelBtn.type = "button";
+          cancelBtn.onclick = () => { collabContinuityOpen.delete(w.id); renderCollabBoard(); };
+          picker.append(sel, okBtn, cancelBtn);
+          box.append(picker);
+        }
         return box;
       };
 
@@ -372,7 +434,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
           row.ontoggle = () => { if (row.open) collabRowsOpen.add(rk); else collabRowsOpen.delete(rk); };
           const sm = document.createElement("summary");
           sm.append(node("span", label, "collab-row-k"), node("span", brief, "collab-row-v" + (mono ? " mono" : "")), node("span", "›", "collab-row-chev"));
-          row.append(sm, node("div", full, "collab-row-full" + (mono ? " mono" : "")));
+          const fullEl = node("div", full, "collab-row-full" + (mono ? " mono" : "")); fullEl.dataset.rowKey = rk; row.append(sm, fullEl);
           rows.append(row);
         }
         chip.append(rows);
@@ -397,7 +459,14 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     };
 
     if (!preserveWorkers) {
-      wBox.replaceChildren();
+      for (const el of wBox.querySelectorAll(".collab-detail-body[data-worker-id]")) {
+      detailScrollTop.set(el.dataset.workerId, el.scrollTop);
+    }
+    for (const el of wBox.querySelectorAll(".collab-row-full[data-row-key]")) {
+      rowScrollTop.set(el.dataset.rowKey, el.scrollTop);
+    }
+    msgListScrollTop = mBox.scrollTop;
+    wBox.replaceChildren();
       const {primary: rawPrimary, archived: archivedWorkers} = collabPartitionWorkers(workers);
       const primaryWorkers = collabOrderWorkers(rawPrimary, workerOrder);
       const primaryIds = primaryWorkers.map(w => w.id);
@@ -569,48 +638,90 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       return row;
     };
     const settledStates = new Set(["replied", "acknowledged", "withdrawn"]);
-    const isSettled = m => settledStates.has(m.state) || (m.state === "delivered" && !m.ack_required && m.to_actor !== "owner");
-    const openMsgs = recent.filter(m => !isSettled(m)), settledMsgs = recent.filter(isSettled);
-    for (const m of openMsgs) mBox.append(buildMsgRow(m));
-    if (settledMsgs.length) {
-      const fold = document.createElement("details");
-      fold.className = "collab-archive-fold collab-receipts";
-      fold.open = collabReceiptsOpen;
-      fold.ontoggle = () => { collabReceiptsOpen = fold.open; };
-      const sum = document.createElement("summary");
-      sum.className = "collab-w-meta";
-      sum.textContent = "已处理的回执 (" + settledMsgs.length + ")";
-      fold.append(sum);
-      for (const m of settledMsgs) fold.append(buildMsgRow(m));
-      mBox.append(fold);
+    const isExpired = m => m.state === "expired";
+    const isSettled = m => !isExpired(m) && (settledStates.has(m.state) || (m.state === "delivered" && !m.ack_required && m.to_actor !== "owner"));
+    const isPending = m => !isExpired(m) && !isSettled(m);
+    const pendingCnt = recent.filter(isPending).length;
+    const expiredCnt = recent.filter(isExpired).length;
+    const ownerTodoCnt = Number(collabBoard.owner_inbox_counts?.owner_unread || 0) + Number(collabBoard.owner_inbox_counts?.owner_unreplied || 0);
+
+    const tabsBox = $("collab-msg-tabs");
+    const ownerCard = $("owner-inbox-card");
+    if (tabsBox) {
+      tabsBox.hidden = recent.length === 0 && ownerTodoCnt === 0;
+      tabsBox.replaceChildren();
+      const defs = [
+        ["all", "全部 (" + recent.length + ")"],
+        ["pending", "待处理" + (pendingCnt ? " (" + pendingCnt + ")" : "")],
+        ["settled", "已处理"],
+        ["expired", "已过期" + (expiredCnt ? " (" + expiredCnt + ")" : "")],
+        ["owner", "我的待办" + (ownerTodoCnt ? " (" + ownerTodoCnt + ")" : "")],
+      ];
+      for (const [key, label] of defs) {
+        const b = node("button", label, "seg" + (collabMsgTab === key ? " active" : ""));
+        b.type = "button";
+        b.dataset.tab = key;
+        b.onclick = () => {
+          collabMsgTab = key;
+          if (key === "owner" && ownerCard) ownerCard.open = true;
+          renderCollabBoard();
+          if (key === "owner") ownerInboxPanel.refreshIfOpen();
+        };
+        tabsBox.append(b);
+      }
     }
-    if (olderHasMore && messages.length >= collabMsgLimit) {
-      const moreBtn = node("button", loadingOlderMsgs ? "正在加载更早历史…" : ("加载更早历史（已显示 " + messages.length + " 条）"), "quiet collab-load-more");
-      moreBtn.type = "button";
-      moreBtn.disabled = loadingOlderMsgs;
-      moreBtn.onclick = async () => {
-        const oldest = messages.at(-1);
-        if (!oldest || loadingOlderMsgs) return;
-        const sessionToken = getToken(), session = api.stamp();
-        loadingOlderMsgs = true;
-        moreBtn.disabled = true;
-        try {
-          const q = new URLSearchParams({ limit: String(collabMsgLimit), before_ts: String(oldest.created_at || 0), before_id: String(oldest.id || "") });
-          const r = await api("/collab/messages?" + q.toString());
-          if (getToken() !== sessionToken || api.stamp() !== session || !getMe()?.admin) return;
-          const batch = Array.isArray(r?.messages) ? r.messages : [];
-          if (batch.length) {
-            const seen = new Set(olderCollabMsgs.map(x => x.id));
-            olderCollabMsgs = [...olderCollabMsgs, ...batch.filter(x => !seen.has(x.id))];
+
+    if (collabMsgTab === "owner") {
+      mBox.hidden = true;
+      if (ownerCard) { ownerCard.hidden = false; ownerCard.open = true; }
+    } else {
+      if (ownerCard) ownerCard.hidden = true;
+      const filtered = collabMsgTab === "pending" ? recent.filter(isPending)
+        : collabMsgTab === "settled" ? recent.filter(isSettled)
+        : collabMsgTab === "expired" ? recent.filter(isExpired)
+        : recent;
+      mBox.hidden = recent.length === 0 && filtered.length === 0;
+      if (!filtered.length && recent.length > 0) {
+        mBox.append(node("div", "当前分类下暂无消息", "collab-w-meta"));
+      }
+      for (const m of filtered) mBox.append(buildMsgRow(m));
+      if (olderHasMore && messages.length >= collabMsgLimit) {
+        const moreBtn = node("button", loadingOlderMsgs ? "正在加载更早历史…" : ("加载更早历史（已显示 " + messages.length + " 条）"), "quiet collab-load-more");
+        moreBtn.type = "button";
+        moreBtn.disabled = loadingOlderMsgs;
+        moreBtn.onclick = async () => {
+          const oldest = messages.at(-1);
+          if (!oldest || loadingOlderMsgs) return;
+          const sessionToken = getToken(), session = api.stamp();
+          loadingOlderMsgs = true;
+          moreBtn.disabled = true;
+          try {
+            const q = new URLSearchParams({ limit: String(collabMsgLimit), before_ts: String(oldest.created_at || 0), before_id: String(oldest.id || "") });
+            const r = await api("/collab/messages?" + q.toString());
+            if (getToken() !== sessionToken || api.stamp() !== session || !getMe()?.admin) return;
+            const batch = Array.isArray(r?.messages) ? r.messages : [];
+            if (batch.length) {
+              const seen = new Set(olderCollabMsgs.map(x => x.id));
+              olderCollabMsgs = [...olderCollabMsgs, ...batch.filter(x => !seen.has(x.id))];
+            }
+            olderHasMore = Boolean(r?.has_more) && batch.length > 0;
+          } catch (e) { showError(e); } finally {
+            loadingOlderMsgs = false;
+            if (getToken() === sessionToken && api.stamp() === session && getMe()?.admin) renderCollabBoard();
           }
-          olderHasMore = Boolean(r?.has_more) && batch.length > 0;
-        } catch (e) { showError(e); } finally {
-          loadingOlderMsgs = false;
-          if (getToken() === sessionToken && api.stamp() === session && getMe()?.admin) renderCollabBoard();
-        }
-      };
-      mBox.append(moreBtn);
+        };
+        mBox.append(moreBtn);
+      }
     }
+    for (const el of wBox.querySelectorAll(".collab-detail-body[data-worker-id]")) {
+      const saved = detailScrollTop.get(el.dataset.workerId);
+      if (saved) el.scrollTop = saved;
+    }
+    for (const el of wBox.querySelectorAll(".collab-row-full[data-row-key]")) {
+      const saved = rowScrollTop.get(el.dataset.rowKey);
+      if (saved) el.scrollTop = saved;
+    }
+    if (msgListScrollTop && !mBox.hidden) mBox.scrollTop = msgListScrollTop;
     collabSeenReady = true;
   }
 
@@ -785,7 +896,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   function reset() {
     ownerInboxPanel.reset();
     pendingBoardRender=false;collabSeenMsgs.clear();collabSeenReady=false;collabReceiptsOpen=false;
-    collabDrafts.clear();collabReplyOpen.clear();collabRowsOpen.clear();collabDetailOpen.clear();sending.clear();collabMentions.length=0;collabFocusKey="";
+    collabDrafts.clear();collabReplyOpen.clear();collabRowsOpen.clear();collabDetailOpen.clear();collabContinuityOpen.clear();detailScrollTop.clear();rowScrollTop.clear();msgListScrollTop=0;collabMsgTab="all";sending.clear();collabMentions.length=0;collabFocusKey="";
     if($("collab-send-body"))$("collab-send-body").value="";
     renderCollabMentionChips();closeCollabMention();
     lastCollabSeq = null;

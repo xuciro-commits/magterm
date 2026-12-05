@@ -574,7 +574,14 @@ function renderCollab(workers, messages) {
       const toLabel = m.to_actor === "owner" ? "我" : (m.to_worker || (m.to_actor === "*" ? "全部 AI" : m.to_actor));
       const fromLabel = m.from_kind === "owner" ? "我" : (m.from_worker || m.from_actor);
       const timeStr = m.created_at ? new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
-      route.textContent = fromLabel + " → " + toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : "");
+      const mAv = (label, isOwn, isAll) => {
+        const s = document.createElement("span");
+        s.className = "collab-recent-avatar" + (isOwn ? " owner" : "");
+        s.textContent = isOwn ? "主" : (isAll ? "全" : (Array.from(String(label || "A").trim())[0]?.toUpperCase() || "?"));
+        return s;
+      };
+      route.className = "collab-recent-route";
+      route.append(mAv(fromLabel, m.from_kind === "owner", false), document.createTextNode(fromLabel + " → "), mAv(toLabel, m.to_actor === "owner", m.to_actor === "*"), document.createTextNode(toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : "")));
       const st = document.createElement("span");
       st.style.flex = "none";
       st.className="collab-mail-state";
