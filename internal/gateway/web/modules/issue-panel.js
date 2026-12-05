@@ -8,11 +8,13 @@ export function createIssuePanel({root,request,notify=()=>{}}){
  const select=(name,options,value="")=>{const e=el("select");e.setAttribute("aria-label",name);for(const [k,v] of options)e.append(new Option(v,k));e.value=value;return e;};
  const fmt=t=>t?new Date(t).toLocaleString():"";
  const types=[["followup","task"],["bug","bug"],["idea","enhancement"],["ops","ops"],["research","research"]];
+ const reviewLabels={pending:"待审核",approved:"已准入",deferred:"已暂缓",rejected:"已拒绝"};
+ const relationLabels={batch:"一起做",depends_on:"前置依赖",blocks:"前置阻塞",duplicate:"重复",duplicated_by:"被标重复",related:"相关"};
  const kindLabel=k=>types.find(x=>x[0]===k)?.[1]||k;
  const closed=m=>["done","archived"].includes(m.status);
  const labels=m=>[...new Set([kindLabel(m.kind),...(m.issue?.labels||[])])].filter(Boolean);
  const assigneeName=id=>!id?"未领取":id==="owner"?"我":id;
- const stateText=m=>closed(m)?"Closed":m.issue?.fix_commit?"待发版":m.issue?.assignee?"处理中":"Open";
+ const stateText=m=>closed(m)?"Closed":m.issue?.review_state==="pending"?"待审核":m.issue?.review_state==="deferred"?"已暂缓":m.issue?.fix_commit?"待发版":m.issue?.assignee?"处理中":"Open";
  const uuid=()=>globalThis.crypto?.randomUUID?.()||Date.now()+"-"+Math.random().toString(36).slice(2);
  const heading=el("div",undefined,"issue-heading");
  heading.append(el("h2","Issues"));
@@ -22,8 +24,10 @@ export function createIssuePanel({root,request,notify=()=>{}}){
  detail.hidden=true;
  const filters=el("form",undefined,"issue-filters");
  const search=input("搜索 Issues","搜索标题、内容或 #编号");search.type="search";
- const label=input("标签筛选","Label");const assignee=select("领取人筛选",[["","Assignee · 全部"]]);
- const filterBtn=el("button","搜索","quiet");filterBtn.type="submit";filters.append(search,label,assignee,filterBtn);
+ const label=input("标签筛选","Label");
+ const reviewFilter=select("审核状态筛选",[["","审核 · 全部"],["pending","待审核"],["approved","已准入"],["deferred","已暂缓"],["rejected","已拒绝"]]);
+ const assignee=select("领取人筛选",[["","Assignee · 全部"]]);
+ const filterBtn=el("button","搜索","quiet");filterBtn.type="submit";filters.append(search,label,reviewFilter,assignee,filterBtn);
  const box=el("div",undefined,"issue-list-box"),bar=el("div",undefined,"issue-list-bar");
  const open=btn("○ Open",()=>changeState("open"),"issue-tab"),done=btn("✓ Closed",()=>changeState("closed"),"issue-tab");
  const refresh=btn("刷新",()=>load(),"quiet");bar.append(open,done,el("span",undefined,"issue-spacer"),refresh);
@@ -33,7 +37,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
  root.append(heading,info,listView,detail);
  let epoch=0,revision=0,state="open",next=0,reviewNext=0,selected="",loaded=false,workers=[];
  function fail(err){info.textContent=err.message||String(err);notify(info.textContent);}
- function reset(){epoch++;revision++;loaded=false;selected="";state="open";next=reviewNext=0;workers=[];search.value=label.value="";assignee.replaceChildren(new Option("Assignee · 全部",""));list.replaceChildren();detail.replaceChildren();info.textContent="";more.hidden=reviewMore.hidden=true;detail.hidden=true;listView.hidden=false;newBtn.hidden=false;}
+ function reset(){epoch++;revision++;loaded=false;selected="";state="open";next=reviewNext=0;workers=[];search.value=label.value=reviewFilter.value="";assignee.replaceChildren(new Option("Assignee · 全部",""));list.replaceChildren();detail.replaceChildren();info.textContent="";more.hidden=reviewMore.hidden=true;detail.hidden=true;listView.hidden=false;newBtn.hidden=false;}
  function badge(t,cls="issue-label"){return el("span",t,cls);}
  function location(m){return [m.workspace,m.node,m.cwd].filter(Boolean).join(" · ");}
  function renderIssue(m){
@@ -41,6 +45,8 @@ export function createIssuePanel({root,request,notify=()=>{}}){
   const icon=el("span",closed(m)?"✓":"○","issue-icon "+(closed(m)?"closed":"open"));
   const body=el("div",undefined,"issue-row-body"),line=el("div",undefined,"issue-row-title");
   line.append(btn(m.title,()=>showDetail(m.id),"issue-title-link"));for(const x of labels(m))line.append(badge(x));
+  if(m.issue?.review_state&&m.issue.review_state!=="approved")line.append(badge(reviewLabels[m.issue.review_state]||m.issue.review_state,"issue-label ready"));
+  if(m.issue?.relations?.length)line.append(badge("关联×"+m.issue.relations.length,"issue-label"));
   if(!closed(m)&&m.issue?.fix_commit)line.append(badge("待发版","issue-label ready"));
   const meta=el("div","#"+m.seq+" · "+assigneeName(m.source_worker||m.author_actor||"owner")+" · "+fmt(m.created_at),"issue-meta");
   body.append(line,meta);const who=el("span",m.issue?.assignee?assigneeName(m.issue.assignee):"","issue-assignee");who.title=assigneeName(m.issue?.assignee);
@@ -57,7 +63,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
   body.append(line,el("div",o.id+" · "+(o.gateway_context?.worker_id||o.gateway_context?.actor||"")+" · "+fmt(o.created_at),"issue-meta"));
   row.append(el("span",["dismissed","verified"].includes(o.owner_triage?.status)?"✓":"○","issue-icon review"),body);return row;
  }
- function queryParams(){return new URLSearchParams({status:state,query:search.value.trim(),label:label.value.trim(),assignee:assignee.value,limit:"30",review:"1"});}
+ function queryParams(){return new URLSearchParams({status:state,query:search.value.trim(),label:label.value.trim(),review_state:reviewFilter.value,assignee:assignee.value,limit:"30",review:"1"});}
  async function load(append=false){
   if(append&&!next)return;
   const g=epoch,t=++revision,q=queryParams();if(append)q.set("before_seq",String(next));
@@ -177,7 +183,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    detail.append(f,actions);
   }catch(e){if(g===epoch&&t===revision)fail(e);}
  }
- const actionText={claimed:"领取",assigned:"指派",unclaimed:"取消领取",comment:"评论",edited:"编辑",ready:"标记待发版",closed:"关闭",released:"正式发布关闭",reopened:"重新打开"};
+ const actionText={claimed:"领取",assigned:"指派",unclaimed:"取消领取",reviewed:"审核",linked:"建立关联",unlinked:"解除关联",comment:"评论",edited:"编辑",ready:"标记待发版",closed:"关闭",released:"正式发布关闭",reopened:"重新打开"};
  async function showDetail(id){
   beginDetail(id);const g=epoch,t=revision;
   try{
@@ -194,6 +200,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    if(m.resolution)description.append(el("p","历史处理结果："+m.resolution,"issue-body"));
    if(location(m))description.append(el("p",location(m),"issue-meta"));
    if(m.when_hint)description.append(el("p","处理时机："+m.when_hint,"issue-meta"));
+   if(meta.candidate_fingerprint)description.append(el("p","候选指纹："+meta.candidate_fingerprint,"issue-meta"));
    const edit=el("details",undefined,"issue-extra");edit.append(el("summary","Edit issue"),formIssue(m,async(payload)=>update({action:"edit",...payload})));description.append(edit);main.append(description);
    if(data.observations?.length){const group=el("section",undefined,"issue-evidence-group");group.append(el("h3","关联证据 · "+data.observations.length));for(const o of data.observations)group.append(evidenceCard(o));main.append(group);}
    const timeline=el("div",undefined,"issue-timeline");
@@ -215,6 +222,26 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    cf.append(comment,cfBtns);
    cf.onsubmit=async e=>{e.preventDefault();if(cb.disabled||!comment.value.trim())return;cb.disabled=true;try{await update({action:"comment",comment:comment.value});}catch(err){fail(err);}finally{cb.disabled=false;}};
    main.append(cf);
+   side.append(el("h3","审核状态"),el("p",reviewLabels[meta.review_state||"approved"]||"已准入","issue-meta"));
+   const reviewBtns=el("div",undefined,"issue-actions");
+   if(meta.review_state&&meta.review_state!=="approved")reviewBtns.append(btn("准入开发",()=>update({action:"review",review_state:"approved",evidence:comment.value.trim()}),"primary"));
+   if(!closed(m)&&meta.review_state!=="deferred")reviewBtns.append(btn("暂缓",()=>update({action:"review",review_state:"deferred",evidence:comment.value.trim()}),"quiet"));
+   if(!closed(m))reviewBtns.append(btn("拒绝不做",()=>update({action:"review",review_state:"rejected",evidence:comment.value.trim()}),"quiet"));
+   if(reviewBtns.children.length)side.append(reviewBtns);
+   side.append(el("h3","关联事项"));
+   if(meta.relations?.length){
+    for(const rel of meta.relations){
+     const row=el("div",undefined,"issue-actions");
+     const tagText=(relationLabels[rel.kind]||rel.kind)+" · #"+(rel.seq||rel.target)+(rel.title?" "+rel.title:"");
+     row.append(btn(tagText,()=>showDetail(rel.target),"issue-title-link"),btn("解除",()=>update({action:"unlink",target_id:rel.target}),"quiet"));
+     side.append(row);
+    }
+   }else side.append(el("p","暂无关联事项","issue-meta"));
+   const relKind=select("关联类型",[["batch","一起做（同批开发）"],["depends_on","前置依赖"],["duplicate","重复事项"],["related","相关事项"]],"batch");
+   const relTarget=input("关联 Issue 编号","输入 #编号（如 #18）");
+   const relForm=el("div",undefined,"issue-form");
+   relForm.append(relKind,relTarget,btn("添加关联",async()=>{if(!relTarget.value.trim())throw Error("请填写要关联的 Issue #编号");await update({action:"link",relation_kind:relKind.value,target_id:relTarget.value.trim()});},"quiet"));
+   side.append(relForm);
    side.append(el("h3","Assignees"),el("p",assigneeName(meta.assignee),"issue-meta"));
    if(!closed(m)){
     const candidates=select("指派领取人",[["","未领取"],...workers.map(x=>[x.id,x.title===x.id?x.id:x.title+" · "+x.id])],meta.assignee||"");
@@ -249,7 +276,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    content.append(main,side);detail.append(btn("← Issues",goBack),head,strip,content);
   }catch(e){if(g===epoch&&t===revision)fail(e);}
  }
- filters.onsubmit=e=>{e.preventDefault();load();};assignee.onchange=()=>load();
+ filters.onsubmit=e=>{e.preventDefault();load();};assignee.onchange=()=>load();reviewFilter.onchange=()=>load();
  root.closest("details")?.addEventListener("toggle",e=>{if(e.currentTarget.open&&!loaded&&!selected)load();});
  return{reset,refresh:()=>selected?(selected.startsWith("review:")?showReview(selected.slice(7)):selected==="new"?Promise.resolve():showDetail(selected)):load()};
 }

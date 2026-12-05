@@ -111,6 +111,7 @@ func usage() {
   magterm serve [--addr 127.0.0.1:18780] [--allow-remote] [--mcp-addr 127.0.0.1:18781] [--web-addr 127.0.0.1:18782] [--web] [--relay-addr :18444]
   magterm install | reload | uninstall [--disconnect] | status | permissions [--request] | token | dashboard | desktop [--tray]
   magterm storage [--offline | --prune-updates]
+  magterm capability-mine [--db PATH] [--repo DIR] [--since-ms N] [--markdown] [--submit-review]
   magterm update-diagnostics
   magterm workspace add|edit NAME /absolute/path | delete NAME | list
   magterm nodes | node add NAME SSH_TARGET [--mode reliable_ssh|ssh] [--cwd ~] | node delete NAME
@@ -190,6 +191,8 @@ func run(args []string) error {
 	case "version", "--version":
 		fmt.Println(engine.Version)
 		return nil
+	case "capability-mine":
+		return runCapabilityMine(args[1:])
 	case "update-diagnostics":
 		if len(args) != 1 {
 			return errors.New("update-diagnostics 不接受额外参数")
