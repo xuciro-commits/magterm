@@ -51,6 +51,8 @@ func assertJobStatusOnly(t *testing.T, s *engine.Store, node, workspace string) 
 	}
 }
 func TestJobStatusLocalAndPoly(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	t.Run("local", func(t *testing.T) {
 		s, e := engine.Open(t.TempDir())
 		if e != nil {

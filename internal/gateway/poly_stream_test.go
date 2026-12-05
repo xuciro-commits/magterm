@@ -13,6 +13,8 @@ import (
 )
 
 func TestPolyLargeOutputCursorAndZeroYield(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	for _, kind := range []string{"python_cmd", "node_cmd"} {
 		t.Run(kind, func(t *testing.T) {
 			s, node, cleanup := startMutualPolyAgent(t, kind)
@@ -81,6 +83,8 @@ func TestPolyLargeOutputCursorAndZeroYield(t *testing.T) {
 }
 
 func TestPolyExecTimeoutContract(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	for _, kind := range []string{"python_cmd", "node_cmd"} {
 		t.Run(kind, func(t *testing.T) {
 			s, node, cleanup := startMutualPolyAgent(t, kind)

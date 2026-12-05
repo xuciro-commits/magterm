@@ -14,6 +14,8 @@ import (
 )
 
 func TestConsoleDeltaAcrossStoreCommitsAndHumanAnswers(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	s, e := engine.Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)

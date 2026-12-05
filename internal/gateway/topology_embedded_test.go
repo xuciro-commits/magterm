@@ -12,6 +12,8 @@ import (
 )
 
 func TestEmbeddedRelayPkPinWithPythonAndNodeNoSSHInvite(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	ctrlStore, err := engine.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +89,8 @@ func TestEmbeddedRelayPkPinWithPythonAndNodeNoSSHInvite(t *testing.T) {
 }
 
 func TestExecutionGatewayOverRelayWithChildDevicesAndRoutedExec(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}

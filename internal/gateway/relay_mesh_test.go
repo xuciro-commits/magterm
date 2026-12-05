@@ -69,6 +69,8 @@ func hostAllowsPrivateSelfDial() bool {
 }
 
 func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	hub := relay.NewHub()
 	relaySrv := httptest.NewServer(hub.HTTPHandler("test"))
 	defer relaySrv.Close()
@@ -155,6 +157,8 @@ func TestRelayMeshOneStepE2EEExecAndSession(t *testing.T) {
 }
 
 func TestPolyJoinPythonAndNodeZeroBinaryE2EEAndPTY(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	hub := relay.NewHub()
 	relaySrv := httptest.NewServer(hub.HTTPHandler("test"))
 	defer relaySrv.Close()

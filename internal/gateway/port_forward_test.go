@@ -254,6 +254,8 @@ func candidateFreeRelayHandler(t *testing.T) http.Handler {
 }
 
 func TestRelayOnlyPortPreview(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	srv := candidateFreeRelay(t)
 	defer srv.Close()
 	ctrl, e := engine.Open(t.TempDir())

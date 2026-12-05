@@ -199,6 +199,8 @@ func TestCatalogAccessAndLazyDiscovery(t *testing.T) {
 }
 
 func TestCatalogColdPartialNoBackgroundJob(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	s, e := engine.Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -605,6 +607,8 @@ func TestCatalogCursorDetectsSchemaAndMetadataChange(t *testing.T) {
 }
 
 func TestCatalogSlowServersDoNotStarveRareTool(t *testing.T) {
+	// This fixture owns its store, listeners and child processes.
+	t.Parallel()
 	s, e := engine.Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
