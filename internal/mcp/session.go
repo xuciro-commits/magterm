@@ -110,14 +110,11 @@ func AddTool[In, Out any](s *Server, t *Tool, h ToolHandlerFor[In, Out]) {
 		if res == nil {
 			res = &CallToolResult{}
 		}
-		if any(out) != nil && res.StructuredContent == nil {
-			rv := reflect.ValueOf(out)
-			if rv.Kind() != reflect.Pointer || !rv.IsNil() {
-				res.StructuredContent = out
-				if len(res.Content) == 0 {
-					if b, err := json.Marshal(out); err == nil {
-						res.Content = []Content{&TextContent{Text: string(b)}}
-					}
+		if !nilResult(out) && nilResult(res.StructuredContent) {
+			res.StructuredContent = out
+			if len(res.Content) == 0 {
+				if b, err := json.Marshal(out); err == nil {
+					res.Content = []Content{&TextContent{Text: string(b)}}
 				}
 			}
 		}
@@ -500,6 +497,9 @@ func (s *Server) handleRequest(ctx context.Context, ss *ServerSession, msg rpcMe
 		return errorReply(msg.ID, err)
 	}
 	raw, err := json.Marshal(res)
+	if err == nil && s.modernRequest(ss, msg) {
+		raw, err = s.modernResult(msg.Method, raw)
+	}
 	if err != nil {
 		return errorReply(msg.ID, err)
 	}
@@ -517,16 +517,18 @@ func errorReply(id json.RawMessage, err error) rpcMessage {
 type ServerSessionOptions struct{}
 
 type ServerSession struct {
-	server       *Server
-	conn         Connection
-	cancel       context.CancelFunc
-	done         chan struct{}
-	initialized  atomic.Bool
-	toolsChanged chan struct{}
-	requestMu    sync.Mutex
-	requests     map[string]context.CancelFunc
-	metaMu       sync.RWMutex
-	initMeta     Meta
+	server           *Server
+	conn             Connection
+	cancel           context.CancelFunc
+	done             chan struct{}
+	initialized      atomic.Bool
+	modernDiscovered atomic.Bool
+	httpVersion      string
+	toolsChanged     chan struct{}
+	requestMu        sync.Mutex
+	requests         map[string]context.CancelFunc
+	metaMu           sync.RWMutex
+	initMeta         Meta
 }
 
 func (ss *ServerSession) setInitMeta(m Meta) {
@@ -752,6 +754,14 @@ func (c *Client) Connect(ctx context.Context, t Transport, opts *ClientSessionOp
 			}
 			if neg >= "2026-07-28" {
 				info := disc.ServerInfo
+				if raw, ok := disc.Meta[serverInfoMetaKey]; ok {
+					if b, e := json.Marshal(raw); e == nil {
+						var v Implementation
+						if json.Unmarshal(b, &v) == nil && v.Name != "" && v.Version != "" {
+							info = &v
+						}
+					}
+				}
 				if info == nil {
 					info = &Implementation{}
 				}
@@ -874,6 +884,13 @@ func (cs *ClientSession) call(ctx context.Context, method string, params any, ou
 	}
 	if len(rawParams) == 0 {
 		rawParams = json.RawMessage(`{}`)
+	}
+	if cs.initRes != nil && cs.initRes.ProtocolVersion == modernProtocolVersion {
+		var err error
+		rawParams, err = modernRequestParams(rawParams, cs.client.impl)
+		if err != nil {
+			return err
+		}
 	}
 	ch := make(chan rpcMessage, 1)
 	cs.mu.Lock()

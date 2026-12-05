@@ -380,7 +380,25 @@ type CallToolResult struct {
 	IsError           bool      `json:"isError,omitempty"`
 }
 
+// nilResult distinguishes an absent interface value from an intentionally
+// empty object, false, zero, or explicitly encoded JSON value.
+func nilResult(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map, reflect.Pointer, reflect.Slice, reflect.Interface, reflect.Chan, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
+}
+
 func (r *CallToolResult) MarshalJSON() ([]byte, error) {
+	structured := r.StructuredContent
+	if nilResult(structured) {
+		structured = nil
+	}
 	content := r.Content
 	if content == nil {
 		content = []Content{}
@@ -393,7 +411,7 @@ func (r *CallToolResult) MarshalJSON() ([]byte, error) {
 	}{
 		Meta:              r.Meta,
 		Content:           content,
-		StructuredContent: r.StructuredContent,
+		StructuredContent: structured,
 		IsError:           r.IsError,
 	})
 }

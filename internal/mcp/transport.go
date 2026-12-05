@@ -356,6 +356,13 @@ func (c *httpClientConn) Write(ctx context.Context, msg rpcMessage) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	if requestProtocolVersion(msg.Params) == modernProtocolVersion {
+		req.Header.Set("MCP-Protocol-Version", modernProtocolVersion)
+		req.Header.Set("Mcp-Method", msg.Method)
+		if name := requestPrincipalName(msg.Method, msg.Params); name != "" {
+			req.Header.Set("Mcp-Name", name)
+		}
+	}
 	c.mu.Lock()
 	sid := c.sessionID
 	c.mu.Unlock()
@@ -493,7 +500,7 @@ func NewStreamableHTTPHandler(getServer func(*http.Request) *Server, opts *Strea
 			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		ss := &ServerSession{server: srv}
+		ss := &ServerSession{server: srv, httpVersion: strings.TrimSpace(r.Header.Get("MCP-Protocol-Version"))}
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 {
 			http.Error(w, "Empty JSON-RPC body", http.StatusBadRequest)
