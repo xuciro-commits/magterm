@@ -384,3 +384,68 @@ func TestUnboundNamedLocalHeartbeatDoesNotBroadcastOrCreateLease(t *testing.T) {
 		t.Fatalf("enrolled stdio disconnect should bump board seq: enrolled=%d after=%d", seqEnrolled, seqDisc)
 	}
 }
+
+func TestCollabMessagesCursorPaginationPreservesExpiredHistory(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, st, "pager-agent")
+	d := Local(st, p)
+	w := extractHeaderToken(reliabilityCall(t, d, v2Context("pg1"), "exec", map[string]any{"command": "true"}).Text, "worker=")
+	if w == "" {
+		t.Fatal("missing worker")
+	}
+	fixedTS := time.Now().UnixMilli() - 5000
+	for i := 0; i < 75; i++ {
+		m, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: w, Kind: "note", Body: fmt.Sprintf("history-msg-%03d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i >= 20 && i < 40 {
+			_, _ = st.DB.Exec("UPDATE collab_messages SET created_at=? WHERE id=?", fixedTS, m.ID)
+		}
+		if i < 10 {
+			_, _ = st.DB.Exec("UPDATE collab_messages SET state='expired' WHERE id=?", m.ID)
+		}
+	}
+	boardPage1, err := st.CollabBoard(engine.Admin, true, 30)
+	if err != nil || len(boardPage1.Messages) != 30 {
+		t.Fatalf("board page1: len=%d err=%v", len(boardPage1.Messages), err)
+	}
+	seen := map[string]bool{}
+	expiredSeen := 0
+	for _, m := range boardPage1.Messages {
+		seen[m.ID] = true
+		if m.State == "expired" {
+			expiredSeen++
+		}
+	}
+	lastP1 := boardPage1.Messages[len(boardPage1.Messages)-1]
+	beforeTS, beforeID := lastP1.CreatedAt, lastP1.ID
+	pages := 1
+	for {
+		msgs, hasMore, err := st.ListCollabMessages(engine.Admin, 30, beforeTS, beforeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages++
+		for _, m := range msgs {
+			if seen[m.ID] {
+				t.Fatalf("duplicate message %s on page %d", m.ID, pages)
+			}
+			seen[m.ID] = true
+			if m.State == "expired" {
+				expiredSeen++
+			}
+		}
+		if !hasMore {
+			break
+		}
+		last := msgs[len(msgs)-1]
+		beforeTS, beforeID = last.CreatedAt, last.ID
+		if pages > 10 {
+			t.Fatal("pagination did not terminate")
+		}
+	}
+	if len(seen) != 75 || expiredSeen != 10 || pages != 3 {
+		t.Fatalf("unexpected pagination result: total=%d expired=%d pages=%d", len(seen), expiredSeen, pages)
+	}
+}

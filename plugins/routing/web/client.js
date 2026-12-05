@@ -194,6 +194,65 @@ magterm.plugin("routing", ctx => {
   let activitySeeded=false;
   const groupMembership=new Map();
   const openKeys=new Set(), detailsCache=new Map(), outputCache=new Map(), outputFlights=new Map(), liveReaders=new Map();
+  const remoteJobCache=new Map(), remoteJobFlights=new Map(), remoteJobAt=new Map(), remoteJobErr=new Map();
+  const REMOTE_CACHE_MAX=200;
+  function evictRemoteKey(key){remoteJobCache.delete(key);remoteJobAt.delete(key);remoteJobErr.delete(key);}
+  function touchRemoteAt(key, now){
+    remoteJobAt.delete(key);
+    remoteJobAt.set(key, now);
+    while(remoteJobAt.size>REMOTE_CACHE_MAX)evictRemoteKey(remoteJobAt.keys().next().value);
+  }
+  function putRemoteCache(key, norm){
+    const hadErr=remoteJobErr.has(key);
+    touchRemoteAt(key, Date.now());
+    remoteJobCache.delete(key);
+    remoteJobCache.set(key, norm);
+    remoteJobErr.delete(key);
+    while(remoteJobCache.size>REMOTE_CACHE_MAX)evictRemoteKey(remoteJobCache.keys().next().value);
+    return hadErr;
+  }
+  function putRemoteErr(key, msg){
+    touchRemoteAt(key, Date.now());
+    const changed=remoteJobErr.get(key)!==msg;
+    remoteJobErr.delete(key);
+    remoteJobErr.set(key, msg);
+    while(remoteJobErr.size>REMOTE_CACHE_MAX)evictRemoteKey(remoteJobErr.keys().next().value);
+    return changed;
+  }
+  function normalizeRemoteJob(j, node){
+    if(!j||!j.id)return null;
+    return {
+      id:j.id,
+      actor:j.actor||"",
+      node:node||(j.node&&j.node!=="local"?j.node:"local"),
+      command:j.command||j.spec?.command||(Array.isArray(j.spec?.argv)?j.spec.argv.join(" "):"")||j.spec?.initial_command||"",
+      cwd:j.cwd||"",
+      state:j.state||"",
+      created:Number(j.created)||0,
+      updated:Number(j.updated)||0,
+      exit:j.exit!==undefined?j.exit:j.exit_code,
+      persistent:Boolean(j.persistent),
+      pid:Number(j.pid)||0,
+    };
+  }
+  function syncRemoteJob(c){
+    if(!c?.handle||c.handle.startsWith("call:")||!c.node||c.node==="local")return;
+    if(remoteJobFlights.has(c.key))return;
+    const last=remoteJobAt.get(c.key)||0;
+    if(Date.now()-last<5000)return;
+    touchRemoteAt(c.key, Date.now());
+    const p=ctx.api("/jobs/"+encodeURIComponent(c.handle)+"?node="+encodeURIComponent(c.node)).then(res=>{
+      const norm=normalizeRemoteJob(res,c.node);
+      if(!norm)return;
+      const prev=remoteJobCache.get(c.key);
+      const hadErr=putRemoteCache(c.key,norm);
+      if(rtLast&&(hadErr||!prev||prev.state!==norm.state||prev.exit!==norm.exit||prev.updated!==norm.updated))renderActivity(rtLast);
+    }).catch(err=>{
+      const msg=String(err?.message||"远端不可达");
+      if(putRemoteErr(c.key,msg)&&rtLast)renderActivity(rtLast);
+    }).finally(()=>remoteJobFlights.delete(c.key));
+    remoteJobFlights.set(c.key,p);
+  }
   const groupKey=(actor,node,handle)=>JSON.stringify([actor,node,handle]);
   const fmt=ms=>ms<1000?Math.max(0,ms)+" ms":(ms/1000).toFixed(1)+" 秒";
   const when=ts=>new Date(ts).toLocaleTimeString("zh-CN");
@@ -213,6 +272,11 @@ magterm.plugin("routing", ctx => {
     }
     const buckets=new Map();
     for(const c of all.values()){
+      if(!c.job&&c.node&&c.node!=="local"&&c.handle&&!c.handle.startsWith("call:")){
+        const cached=remoteJobCache.get(c.key);
+        if(cached)c.job=cached;
+        if(!cached||["starting","running","waiting_for_human"].includes(cached.state))syncRemoteJob(c);
+      }
       c.calls.sort((a,b)=>a.started-b.started||a.id-b.id);
       c.last=Math.max(c.job?.updated||c.started,...c.calls.map(r=>r.ended||r.started));
       const k=JSON.stringify([c.actor,c.node,c.cwd||""]);
@@ -247,10 +311,13 @@ magterm.plugin("routing", ctx => {
     return [c.command,c.handle,c.cwd,c.actor,c.node,c.job?.pid].filter(v=>v!==undefined&&v!==null).join(' ').toLowerCase().includes(rtFilter.q);
   }
   function taskStatus(c){
+    const remErr=remoteJobErr.get(c.key);
     if(c.job){
-      if(c.job.persistent&&isActive(c))return "会话在线";
-      return ({starting:"启动中",running:"后台运行中",waiting_for_human:"等待输入",succeeded:"已完成",failed:"失败",cancelled:"已取消",lost:"已失联",timed_out:"已超时",interrupted:"已中断"}[c.job.state]||c.job.state)+(c.job.exit!==undefined?" · Exit "+c.job.exit:"");
+      const stale=remErr?" · 远端暂不可达（显示缓存）":"";
+      if(c.job.persistent&&isActive(c))return "会话在线"+stale;
+      return ({starting:"启动中",running:"后台运行中",waiting_for_human:"等待输入",succeeded:"已完成",failed:"失败",cancelled:"已取消",lost:"已失联",timed_out:"已超时",interrupted:"已中断"}[c.job.state]||c.job.state)+(c.job.exit!==undefined?" · Exit "+c.job.exit:"")+stale;
     }
+    if(remErr)return "远端状态未知 · "+remErr;
     if(isActive(c))return "调用等待中";
     const last=c.calls.at(-1);
     if(last?.return_state==="running"||last?.return_state==="starting")return "上次返回时仍在运行 · 远端状态待续读";
@@ -287,8 +354,22 @@ magterm.plugin("routing", ctx => {
     const promise=(async()=>{
       let v=more?outputCache.get(c.key):null;
       if(!v)v={stdout:"",stderr:"",cursor:0,more:false};
-      const query=new URLSearchParams({cursor:String(v.cursor),actor:c.actor,node:c.node});
-      const res=await ctx.api("/plugins/routing/output/"+encodeURIComponent(c.handle)+"?"+query);
+      const isRemote=Boolean(c.node&&c.node!=="local"&&!c.handle.startsWith("mcpjob-"));
+      let res;
+      if(isRemote){
+        const rq=new URLSearchParams({node:c.node,cursor:String(v.cursor),stream:"all"});
+        res=await ctx.api("/jobs/"+encodeURIComponent(c.handle)+"/logs?"+rq);
+        const norm=normalizeRemoteJob(res?.job,c.node);
+        if(norm){
+          const prev=remoteJobCache.get(c.key);
+          const hadErr=putRemoteCache(c.key,norm);
+          c.job=norm;
+          if(rtLast&&(hadErr||!prev||prev.state!==norm.state||prev.exit!==norm.exit))renderActivity(rtLast);
+        }
+      }else{
+        const query=new URLSearchParams({cursor:String(v.cursor),actor:c.actor,node:c.node});
+        res=await ctx.api("/plugins/routing/output/"+encodeURIComponent(c.handle)+"?"+query);
+      }
       const cap=512*1024;
       v={stdout:v.stdout+(res.stdout||""),stderr:v.stderr+(res.stderr||""),cursor:res.next_cursor,more:res.more,capped:v.capped};
       if(v.stdout.length+v.stderr.length>cap){v.capped=true;v.stdout=v.stdout.slice(-cap/2);v.stderr=v.stderr.slice(-cap/2);}
@@ -448,9 +529,25 @@ magterm.plugin("routing", ctx => {
     rtLast=data;
     const metric=main?.querySelector(".rt-metrics");
     if(metric){
-      const done=data.calls.filter(r=>r.ended);
-      const args=done.reduce((a,r)=>a+(r.argument_bytes||0),0),text=done.reduce((a,r)=>a+(r.response_text_bytes||0),0);
-      metric.textContent="最近 "+done.length+" 次调用 · 发现 "+done.filter(r=>r.discovery).length+" 次 · 请求 "+args.toLocaleString()+" B · 文本返回 "+text.toLocaleString()+" B（非模型 Token）";
+      const mv=data.metrics, m=mv?.metrics;
+      if(m){
+        const cov=data.coverage||mv;
+        const parts=[
+          "进程累计 "+Number(m.calls||0).toLocaleString()+" 次完成调用（发现 "+Number(m.discover||0)+" · 执行 "+Number(m.execute||0)+" · 续读 "+Number(m.resume||0)+" · 失败 "+Number(m.failed||0)+"）",
+          "请求 "+Number(m.argument_bytes||0).toLocaleString()+" B",
+          "文本 "+Number(m.text_bytes||0).toLocaleString()+" B",
+        ];
+        if(m.structured_bytes)parts.push("结构化 "+Number(m.structured_bytes).toLocaleString()+" B");
+        if(m.binary_bytes)parts.push("非文本 "+Number(m.binary_bytes).toLocaleString()+" B");
+        const windowNote=cov&&typeof cov.retained_completed==="number"
+          ?(" · 明细窗口保留 "+cov.retained_completed+" 条"+(cov.evicted_completed?("，已淘汰 "+cov.evicted_completed+" 条"):""))
+          :"";
+        metric.textContent=parts.join(" · ")+"（非模型 Token）"+windowNote;
+      }else{
+        const done=data.calls.filter(r=>r.ended);
+        const args=done.reduce((a,r)=>a+(r.argument_bytes||0),0),text=done.reduce((a,r)=>a+(r.response_text_bytes||0),0);
+        metric.textContent="最近 "+done.length+" 次调用 · 发现 "+done.filter(r=>r.discovery).length+" 次 · 请求 "+args.toLocaleString()+" B · 文本返回 "+text.toLocaleString()+" B（非模型 Token）";
+      }
     }
     for(const n of ledger.querySelectorAll("[data-running-since]"))n.textContent=n.dataset.state+" · "+fmt(Date.now()-Number(n.dataset.runningSince));
     const groups=activityGroups(data);
@@ -542,7 +639,7 @@ magterm.plugin("routing", ctx => {
   document.addEventListener("magterm:activity-changed",scheduleRefreshEvent);
   document.addEventListener("visibilitychange",visibility);
   window.addEventListener("resize",resize);
-  ctx.onDispose(()=>{close();detailsCache.clear();outputCache.clear();liveReaders.clear();groupMembership.clear();openKeys.clear();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);document.removeEventListener("magterm:activity-changed",scheduleRefreshEvent);});
+  ctx.onDispose(()=>{close();detailsCache.clear();outputCache.clear();liveReaders.clear();remoteJobCache.clear();remoteJobFlights.clear();remoteJobAt.clear();remoteJobErr.clear();groupMembership.clear();openKeys.clear();layoutObserver?.disconnect(); document.removeEventListener("visibilitychange",visibility); window.removeEventListener("resize",resize);document.removeEventListener("magterm:connection-snapshot",onConnections);document.removeEventListener("magterm:activity-changed",scheduleRefreshEvent);});
   ctx.slots.add("page",{
     key:"routing",title:"调用走向图",icon:'<path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
     html:`<div class="ag-lead"><span>实时观察智能体与执行终端之间的调用。</span><button class="secondary rt-refresh">刷新</button></div>
