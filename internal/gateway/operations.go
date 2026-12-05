@@ -26,23 +26,15 @@ func init() {
 	catalogOperations = buildCatalogOperations()
 	nodeOperations = buildNodeOperations()
 	sessionOperations = buildSessionOperations()
-	catalogHelp = append(append(append(append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), catalogHelpEntries()...), nodeHelpEntries()...), sessionHelpEntries()...), []operationSpec{
-		feedbackHelp,
-
-		{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `exec(node="local",command="magterm update-diagnostics") — authorized local shell; records persist across daemon restarts.`},
-
-		{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(node="ORIGINAL_NODE",id="JOB_ID",cursor=NEXT_CURSOR)`},
-		{"job.status", "Check or await task completion / 任务状态与终态等待", "job status completion wait terminal 状态 等结束 不读日志", `io(node="ORIGINAL_NODE",id="JOB_ID",stream="status",yield_ms=15000) — omit yield_ms for immediate state; bounded wait ignores stdout activity, returns task state only; use ordinary io to read output afterward. No cursor or input with status.`},
-		{"process.exec", "Execute a command / 执行命令", "shell command run terminal 命令 执行", `exec(command="...")`},
-		{"process.argv", "Execute argv / 执行参数数组", "argv command binary 参数 程序", `exec(argv=["program","arg"])`},
-		{"process.background", "Start a background job / 后台运行", "background long task 后台 长任务", `exec(command="...",background=true)`},
-		{"job.list", "List jobs / 查询任务", "job list task running history 任务 查询 历史", `jobs(state="active")`},
-		{"job.input", "Send input / 任务输入", "stdin input pty 输入 终端", `io(id="JOB_ID",stdin="...")`},
-		{"job.signal", "Signal a job / 发送进程信号", "signal interrupt terminate cancel 中断 取消", `io(id="JOB_ID",signal="SIGINT")`},
-		{"job.eof", "Close input / 结束输入", "stdin eof close input 结束 输入", `io(id="JOB_ID",eof=true)`},
-		{"node.list", "List execution nodes / 查询设备", "node device fleet endpoint 设备 节点", `nodes()`},
-		{"mcp.invoke", "Invoke shared tool / 调用共享工具", "mcp invoke call tool 调用 执行", `exec(node="NODE",capability="SERVER_ID",operation="TOOL",arguments={...})`},
-	}...)
+	buildPrimitiveOperations()
+	catalogHelp = append(catalogHelp, memoHelpEntries()...)
+	catalogHelp = append(catalogHelp, collabHelpEntries()...)
+	catalogHelp = append(catalogHelp, ownerHelpEntries()...)
+	catalogHelp = append(catalogHelp, catalogHelpEntries()...)
+	catalogHelp = append(catalogHelp, nodeHelpEntries()...)
+	catalogHelp = append(catalogHelp, sessionHelpEntries()...)
+	catalogHelp = append(catalogHelp, feedbackHelp)
+	catalogHelp = append(catalogHelp, primitiveHelpEntries()...)
 }
 
 var helpIndex = sync.OnceValue(func() map[string]int {
@@ -143,6 +135,7 @@ var registeredContractList = sync.OnceValue(func() []operationContract {
 
 	ops = append(ops, sessionContracts()...)
 	ops = append(ops, feedbackContract())
+	ops = append(ops, primitiveContracts()...)
 	return ops
 })
 

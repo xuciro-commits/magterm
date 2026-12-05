@@ -136,7 +136,7 @@ func TestNodeRegisteredOperationsProjection(t *testing.T) {
 	s, _ := openCollabTestEnv(t)
 	p := reliabilityClient(t, s, "registry-nodes")
 	d, ctx := Local(s, p), v2Context("registry-nodes")
-	if len(nodeOperations) != 7 {
+	if len(nodeOperations) != 9 {
 		t.Fatal(len(nodeOperations))
 	}
 	seen := map[string]bool{}
@@ -145,7 +145,7 @@ func TestNodeRegisteredOperationsProjection(t *testing.T) {
 			t.Fatal(op.action)
 		}
 		seen[op.action] = true
-		contract, ok := nodeContractByHelp(op.help.key)
+		contract, ok := registeredContractByHelp(op.help.key)
 		if !ok || !contract.ReadOnly {
 			t.Fatal(op.help.key)
 		}
@@ -200,5 +200,35 @@ func TestSessionFeedbackRegisteredOperations(t *testing.T) {
 		if _, ok := helpIndex()[c.Key]; !ok {
 			t.Fatal("registered operation missing help", c.Key)
 		}
+	}
+}
+
+func TestPrimitiveOperationRegistryComplete(t *testing.T) {
+	aliases := map[string]string{"process.argv": "process.exec", "process.background": "process.exec", "update.diagnostics": "process.exec", "job.input": "job.resume", "job.signal": "job.resume", "job.eof": "job.resume", "collab.multito": "collab.send", "collab.broadcast": "collab.send"}
+	keys := map[string]bool{}
+	for _, op := range registeredContracts() {
+		if keys[op.Key] {
+			t.Fatal("duplicate", op.Key)
+		}
+		keys[op.Key] = true
+	}
+	if len(keys) != 46 || len(catalogHelp) != 54 {
+		t.Fatal("canonical/help counts", len(keys), len(catalogHelp))
+	}
+	for _, h := range catalogHelp {
+		op, ok := registeredContractByHelp(h.key)
+		if !ok {
+			t.Fatal("orphan help", h.key)
+		}
+		want := h.key
+		if alias, ok := aliases[h.key]; ok {
+			want = alias
+		}
+		if op.Key != want {
+			t.Fatal(h.key, op.Key, want)
+		}
+	}
+	if statusOperation.contract.ReadOnly != true || ioOperation.contract.ReadOnly != false || processOperation.contract.ReadOnly != false {
+		t.Fatal("combined effect misclassified")
 	}
 }

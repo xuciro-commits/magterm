@@ -16,7 +16,6 @@ import (
 
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
-	"magterm/internal/ptycore"
 )
 
 type ToolReply struct {
@@ -518,64 +517,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, err
 				}
 			}
-			if op, ok := nodeOperationByAction(v.Action); ok {
-				return op.run(ctx, s, p, v)
-			}
-			if strings.HasPrefix(v.Action, "mcp/") || strings.HasPrefix(v.Action, "skills/") {
+			if v.Action != "" {
 				return dispatchNodeOperation(ctx, s, p, v)
 			}
 
-			if v.Action != "" {
-				return discoverCapabilities(ctx, s, p, v)
-			}
-
-			views, err := s.FleetViews(ctx, p, baseURL)
-			if err != nil {
-				return ToolReply{}, err
-			}
-			routed, _ := (Server{Store: s}).routedGatewayViews(ctx, p, views)
-			views = append(views, routed...)
-			var lines []string
-			for _, v := range views {
-				st := "offline"
-				if v.Online {
-					st = "online"
-				} else if v.Stale {
-					st = "unknown"
-				}
-				conn := v.ConnState
-				if conn == "" {
-					conn = st
-				}
-				rtInfo := "-"
-				if v.Runtime != nil {
-					rtInfo = fmt.Sprintf("%s/%s cpus=%d shell=%s", v.Runtime.OS, v.Runtime.Arch, v.Runtime.CPUs, v.Runtime.Shell)
-				}
-				var wsNames []string
-				for _, w := range v.Workspaces {
-					wsNames = append(wsNames, w.Name)
-				}
-				lbl := ""
-				if strings.TrimSpace(v.Label) != "" && v.Label != v.Name {
-					lbl = fmt.Sprintf(" label=%q", v.Label)
-				}
-				lines = append(lines, fmt.Sprintf("node=%s%s state=%s conn=%s latency=%dms mode=%s %s workspaces=[%s]",
-					v.Name, lbl, st, conn, v.LatencyMs, v.Mode, rtInfo, strings.Join(wsNames, ",")))
-				if v.ObservedAt > 0 {
-					lines[len(lines)-1] += fmt.Sprintf(" observed_age_ms=%d", max(int64(0), time.Now().UnixMilli()-v.ObservedAt))
-				}
-				if v.Stale {
-					lines[len(lines)-1] += " stale=true"
-				}
-				if v.Path.Transport != "" {
-					lines[len(lines)-1] += fmt.Sprintf(" transport=%s connect_ms=%d fallback=%q", v.Path.Transport, v.Path.ConnectMs, v.Path.Fallback)
-				}
-			}
-			if len(lines) == 0 {
-				return ToolReply{Text: "no authorized nodes"}, nil
-			}
-			lines = append(lines, catalogSummary(s, p))
-			return ToolReply{Text: strings.Join(lines, "\n") + "\n" + protocolReply(s, p).Text}, nil
+			return fleetOperation.run(executionCall{ctx: ctx, s: s, p: p, baseURL: baseURL}, v)
 		}
 
 		if strings.Contains(node, "/") {
@@ -596,9 +542,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					s.Routes.Route(traceID)
 				}
 				if ioCheck.Stream == "status" {
-					return jobStatus(ctx, s, p, strings.TrimSpace(targetNode), ioCheck, collabWorker, dispatchStart, traceID)
+					return statusOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: strings.TrimSpace(targetNode), collabWorker: collabWorker, dispatchStart: dispatchStart, traceID: traceID}, ioCheck)
 				}
-				return mcpJobIO(ctx, s, p, strings.TrimSpace(targetNode), ioCheck, dispatchStart)
+				return ioOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: strings.TrimSpace(targetNode), dispatchStart: dispatchStart}, ioCheck)
 			}
 		}
 		if name == "exec" {
@@ -611,7 +557,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					s.Routes.Route(traceID)
 				}
 				if strings.HasPrefix(v.Capability, "mcp-") {
-					return invokeLibraryMCP(ctx, s, p, node, v)
+					return sharedMCPOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: node}, v)
 				}
 				return invokeCapability(ctx, s, p, node, v)
 			}
@@ -694,127 +640,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					Structured: map[string]any{"worker": wDone},
 				}, nil
 			}
-			if typedEncoding(v.Encoding) && (v.PTY || v.KeepStdin) {
-				return ToolReply{}, errors.New("typed output requires non-PTY exec")
-			}
-			mode := "exec"
-			if v.PTY {
-				mode = "pty"
-			} else if v.KeepStdin {
-				mode = "stream"
-			}
-			spec := engine.Spec{
-				Node:        execNode,
-				Workspace:   v.Workspace,
-				RequestID:   v.RequestID,
-				Mode:        mode,
-				Cwd:         v.Cwd,
-				Command:     v.Command,
-				Argv:        v.Argv,
-				Env:         v.Env,
-				Stdin:       v.Stdin,
-				StdinBase64: v.StdinBase64,
-				StdinEOF:    !v.KeepStdin && !v.PTY && (v.Stdin != "" || v.StdinBase64 != ""),
-				Cols:        v.Cols,
-				Rows:        v.Rows,
-			}
-			timeoutS, err := ptycore.ResolveExecTimeout(v.TimeoutS, v.NoTimeout, v.Background, v.KeepStdin)
-			if err != nil {
-				return ToolReply{}, err
-			}
-			spec.TimeoutS = timeoutS
-			spec.NoTimeout = timeoutS == 0
-
-			t0 := time.Now()
-			j, reused, err := s.StartWithIdempotency(p, spec)
-			if err != nil {
-				return ToolReply{}, err
-			}
-			s.Routes.Bind(traceID, j.ID)
-			s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
-			effect = engine.EffectUnknown
-			waitMs := 0
-			if !v.Background {
-				waitMs = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)
-			}
-			if waitMs > 0 && j.Active() {
-				waitStarted := time.Now()
-				waitCtx, stopWake, wokeByMail := collabWakeContext(ctx, s, p, collabWorker, 120*time.Millisecond)
-				waited, e := s.WaitTask(waitCtx, p, j.ID, j.Node, waitMs)
-				stopWake()
-				s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
-				if e == nil {
-					j = *waited.Process
-				} else if ctx.Err() == nil && *wokeByMail {
-					if cur, jErr := s.Job(p, j.ID); jErr == nil {
-						j = cur
-					}
-				} else {
-					return ToolReply{Text: fmt.Sprintf("state=%s job=%s wait interrupted: %v", j.State, j.ID, e), Structured: map[string]any{"job": j.ID, "state": j.State}, IsError: true, Effect: engine.EffectUnknown}, nil
-				}
-			}
-			jobID := j.ID
-			j, sl, err := s.ReadJobStream(p, jobID, 0, 256<<10, "all")
-			if err != nil {
-				return ToolReply{Text: fmt.Sprintf("job=%s output unavailable: %v", jobID, err), Structured: map[string]any{"job": jobID}, IsError: true, Effect: engine.EffectUnknown}, nil
-			}
-			s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
-			elapsed := time.Since(t0).Milliseconds()
-			if !j.Active() && j.Updated >= j.Created {
-				elapsed = j.Updated - j.Created
-			}
-			reusedPart := ""
-			if reused {
-				reusedPart = " reused=true"
-			}
-			var hdr string
-			if j.Active() {
-				hdr = fmt.Sprintf("state=%s mode=%s pid=%d elapsed=%s cursor=%d next_cursor=%d cwd=%s job=%s%s",
-					j.State, j.Mode, j.PID, formatElapsed(elapsed), sl.Cursor, sl.NextCursor, j.Cwd, j.ID, reusedPart)
-			} else {
-				exitVal := -1
-				if j.ExitCode != nil {
-					exitVal = *j.ExitCode
-				}
-				sigPart := ""
-				if j.Signal != "" {
-					sigPart = " signal=" + j.Signal
-				}
-				statePart := ""
-				if j.State != "succeeded" && j.State != "failed" {
-					statePart = " state=" + j.State
-				}
-				hdr = fmt.Sprintf("exit=%d%s%s elapsed=%s cwd=%s job=%s%s",
-					exitVal, sigPart, statePart, formatElapsed(elapsed), j.Cwd, j.ID, reusedPart)
-				if j.Error != "" && exitVal == -1 {
-					hdr += " error=" + strconvQuote(j.Error)
-				}
-			}
-			// A completed process may still have unread output. Preserve the raw
-			// stream cursor independently of the short text preview.
-			previewOmitted := streamPreviewOmitted(sl, j, v.Encoding)
-			if j.Active() {
-				hdr += fmt.Sprintf(" more=%t", sl.More)
-			} else if sl.More || previewOmitted {
-				hdr += fmt.Sprintf(" cursor=%d next_cursor=%d more=%t", sl.Cursor, sl.NextCursor, sl.More)
-			}
-			if previewOmitted {
-				hdr += " preview=truncated"
-			}
-			if j.Truncated {
-				hdr += " log_truncated=true"
-			}
-			if typedEncoding(v.Encoding) {
-				return typedReply(s, p, j, attachNodeHeader(hdr, j.Node), v.Encoding)
-			}
-			body := formatStreamBody(sl, j, v.Encoding)
-			txt := hdr
-			if body != "" {
-				txt += "\n" + body
-			}
-			txt = attachNodeHeader(txt, j.Node)
-			failed := !j.Active() && j.State != "succeeded"
-			return ToolReply{Text: txt, IsError: failed, Effect: j.Effect, ProcessExit: j.ExitCode}, nil
+			return processOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}, v)
 
 		case "session":
 			var v SessionArgs
@@ -837,173 +663,25 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if !ok {
 				return ToolReply{}, errors.New("未知 session 操作，支持 " + sessionActionNames())
 			}
-			return op.run(sessionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}, v)
+			return op.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}, v)
 
 		case "io":
 			var v IOArgs
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return ToolReply{}, err
 			}
-			if v.ID == "" {
-				return ToolReply{}, errors.New("请提供目标任务或会话 id")
-			}
-			if j, e := s.Job(p, v.ID); e == nil && j.Node == execNode {
-				s.Routes.Bind(traceID, v.ID)
-			}
+			c := executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}
 			if v.Stream == "status" {
-				return jobStatus(ctx, s, p, execNode, v, collabWorker, dispatchStart, traceID)
+				return statusOperation.run(c, v)
 			}
-			if typedEncoding(v.Encoding) && (v.Stdin != "" || v.StdinBase64 != "" || v.Signal != "" || v.EOF) {
-				return ToolReply{}, errors.New("typed io is read-only")
-			}
-			var preCursor *int64
-			wroteOrSignaled := false
-			if v.Stdin != "" || v.StdinBase64 != "" || v.EOF {
-				if v.Cursor == nil {
-					_, curSl, _ := s.ReadJobStream(p, v.ID, 0, 1, "all")
-					c := curSl.TotalSize
-					preCursor = &c
-				}
-				var data []byte
-				if v.StdinBase64 != "" {
-					var dErr error
-					data, dErr = base64.StdEncoding.DecodeString(v.StdinBase64)
-					if dErr != nil {
-						return ToolReply{}, errors.New("stdin_base64 解码失败")
-					}
-				} else if v.Stdin != "" {
-					data = []byte(v.Stdin)
-				}
-				if err := s.WriteInput(ctx, p, v.ID, data, v.EOF); err != nil {
-					return ToolReply{}, err
-				}
-				wroteOrSignaled = true
-				effect = engine.EffectUnknown
-			}
-			if v.Signal != "" {
-				if v.Cursor == nil && preCursor == nil {
-					_, curSl, _ := s.ReadJobStream(p, v.ID, 0, 1, "all")
-					c := curSl.TotalSize
-					preCursor = &c
-				}
-				if _, err := s.SendSignal(ctx, p, v.ID, v.Signal); err != nil {
-					return ToolReply{}, err
-				}
-				wroteOrSignaled = true
-				effect = engine.EffectUnknown
-			}
-
-			cursor := int64(-1)
-			if v.Cursor != nil {
-				cursor = *v.Cursor
-			} else if preCursor != nil {
-				cursor = *preCursor
-			}
-			hasExplicitWait := v.YieldMs != nil || v.WaitMs != nil
-			waitMs := 0
-			if hasExplicitWait {
-				waitMs = resolveYieldMs(v.YieldMs, v.WaitMs, 0, dispatchStart)
-			} else if wroteOrSignaled {
-				waitMs = resolveYieldMs(nil, nil, 250, dispatchStart)
-			} else if v.Cursor != nil {
-				waitMs = resolveYieldMs(nil, nil, DefaultYieldMs, dispatchStart)
-			}
-			var (
-				j   engine.Job
-				sl  engine.StreamSlice
-				err error
-			)
-			waitStarted := time.Now()
-			grace := time.Duration(0)
-			if wroteOrSignaled {
-				grace = 40 * time.Millisecond
-			}
-			waitCtx, stopWake, wokeByMail := collabWakeContext(ctx, s, p, collabWorker, grace)
-			if !hasExplicitWait && !wroteOrSignaled && v.Cursor != nil {
-				if curJob, jErr := s.Job(p, v.ID); jErr == nil && curJob.Active() && curJob.Mode == "exec" && !curJob.Persistent {
-					j, sl, err = s.WaitExecChunk(waitCtx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
-				} else {
-					j, sl, err = s.WaitOutput(waitCtx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
-				}
-			} else {
-				j, sl, err = s.WaitOutput(waitCtx, p, v.ID, cursor, waitMs, 128<<10, v.Stream)
-			}
-			stopWake()
-			if err != nil && ctx.Err() == nil && *wokeByMail {
-				j, sl, err = s.ReadJobStream(p, v.ID, cursor, 128<<10, v.Stream)
-			}
-			if waitMs > 0 {
-				s.Routes.Waited(traceID, time.Since(waitStarted).Milliseconds())
-			}
-			if err != nil {
-				return ToolReply{}, err
-			}
-			s.BindTaskWorker(j.ID, collabWorker.ID, j.Active() && !j.Persistent, j.Cwd)
-			parts := []string{fmt.Sprintf("state=%s", j.State)}
-			if j.Active() {
-				if j.PID > 0 {
-					parts = append(parts, fmt.Sprintf("pid=%d", j.PID))
-				}
-				if j.Created > 0 {
-					elapsed := time.Since(time.UnixMilli(j.Created)).Round(10 * time.Millisecond)
-					parts = append(parts, "elapsed="+elapsed.String())
-				}
-				if sl.NextCursor == sl.Cursor && isLocalNode(j.Node) && j.PID > 0 {
-					if chName := sampleActiveChildComm(j.PID); chName != "" {
-						parts = append(parts, "child="+chName)
-					}
-				}
-			} else if j.ExitCode != nil {
-				parts = append(parts, fmt.Sprintf("exit=%d", *j.ExitCode))
-			}
-			if j.Signal != "" {
-				parts = append(parts, "signal="+j.Signal)
-			}
-			parts = append(parts,
-				fmt.Sprintf("cursor=%d", sl.Cursor),
-				fmt.Sprintf("next_cursor=%d", sl.NextCursor),
-				fmt.Sprintf("more=%t", sl.More),
-				"cwd="+j.Cwd,
-				"id="+j.ID,
-			)
-			if streamPreviewOmitted(sl, j, v.Encoding) {
-				parts = append(parts, "preview=truncated")
-			}
-			if j.Truncated {
-				parts = append(parts, "log_truncated=true")
-			}
-			hdr := strings.Join(parts, " ")
-			if typedEncoding(v.Encoding) {
-				return typedReply(s, p, j, attachNodeHeader(hdr, j.Node), v.Encoding)
-			}
-			body := formatStreamBody(sl, j, v.Encoding)
-			if body != "" {
-				hdr += "\n" + body
-			}
-			return ToolReply{Text: attachNodeHeader(hdr, j.Node), Effect: j.Effect}, nil
+			return ioOperation.run(c, v)
 
 		case "jobs":
 			var v JobsArgs
 			if len(raw) > 0 {
 				_ = json.Unmarshal(raw, &v)
 			}
-			nodeFilter := targetNode
-			if execNode != "local" {
-				nodeFilter = execNode
-			}
-			limit := v.Limit
-			if limit <= 0 || limit > 100 {
-				limit = 30
-			}
-			list, err := s.Tasks(p, engine.TaskQuery{Node: nodeFilter, State: v.State, Limit: limit})
-			if err != nil {
-				return ToolReply{}, err
-			}
-			lines := formatTaskLines(list, time.Now().UnixMilli())
-			if len(lines) == 0 {
-				return ToolReply{Text: "no matching jobs"}, nil
-			}
-			return ToolReply{Text: strings.Join(lines, "\n")}, nil
+			return jobsOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, targetNode: targetNode}, v)
 
 		default:
 			return ToolReply{}, errors.New("未知传输原语：" + name)

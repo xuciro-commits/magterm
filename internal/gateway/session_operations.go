@@ -11,21 +11,22 @@ import (
 	"magterm/internal/mcp"
 )
 
-type sessionCall struct {
-	ctx           context.Context
-	s             *engine.Store
-	p             engine.Principal
-	execNode      string
-	traceID       uint64
-	collabWorker  engine.CollabWorker
-	dispatchStart time.Time
-	effect        *engine.Effect
+type executionCall struct {
+	ctx                 context.Context
+	s                   *engine.Store
+	p                   engine.Principal
+	execNode            string
+	targetNode, baseURL string
+	traceID             uint64
+	collabWorker        engine.CollabWorker
+	dispatchStart       time.Time
+	effect              *engine.Effect
 }
 type sessionOperation struct {
 	action   string
 	help     operationSpec
 	readOnly bool
-	run      func(sessionCall, SessionArgs) (ToolReply, error)
+	run      func(executionCall, SessionArgs) (ToolReply, error)
 }
 
 var sessionOperations []sessionOperation
@@ -70,7 +71,7 @@ func sessionContracts() []operationContract {
 	return out
 }
 
-func runSessionOpen(c sessionCall, v SessionArgs) (ToolReply, error) {
+func runSessionOpen(c executionCall, v SessionArgs) (ToolReply, error) {
 	ctx := c.ctx
 	s := c.s
 	p := c.p
@@ -134,7 +135,7 @@ func runSessionOpen(c sessionCall, v SessionArgs) (ToolReply, error) {
 
 }
 
-func runSessionExec(c sessionCall, v SessionArgs) (ToolReply, error) {
+func runSessionExec(c executionCall, v SessionArgs) (ToolReply, error) {
 	ctx := c.ctx
 	s := c.s
 	p := c.p
@@ -163,7 +164,7 @@ func runSessionExec(c sessionCall, v SessionArgs) (ToolReply, error) {
 
 }
 
-func runSessionResize(c sessionCall, v SessionArgs) (ToolReply, error) {
+func runSessionResize(c executionCall, v SessionArgs) (ToolReply, error) {
 	ctx := c.ctx
 	s := c.s
 	p := c.p
@@ -179,7 +180,7 @@ func runSessionResize(c sessionCall, v SessionArgs) (ToolReply, error) {
 
 }
 
-func runSessionClose(c sessionCall, v SessionArgs) (ToolReply, error) {
+func runSessionClose(c executionCall, v SessionArgs) (ToolReply, error) {
 	s := c.s
 	p := c.p
 	if v.ID == "" {
@@ -194,7 +195,7 @@ func runSessionClose(c sessionCall, v SessionArgs) (ToolReply, error) {
 
 }
 
-func runSessionList(c sessionCall, v SessionArgs) (ToolReply, error) {
+func runSessionList(c executionCall, v SessionArgs) (ToolReply, error) {
 	s := c.s
 	p := c.p
 	execNode := c.execNode

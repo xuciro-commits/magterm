@@ -94,14 +94,6 @@ func ownerContracts() []operationContract {
 	}
 	return out
 }
-func ownerContractByHelp(key string) (operationContract, bool) {
-	for _, op := range ownerContracts() {
-		if op.Key == key {
-			return op, true
-		}
-	}
-	return operationContract{}, false
-}
 func describeOwnerOperation(domain, name string, out map[string]any) (string, error) {
 	var names, examples []string
 	for _, op := range ownerOperations {

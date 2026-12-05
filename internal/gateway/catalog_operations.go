@@ -45,11 +45,3 @@ func catalogContracts() []operationContract {
 	}
 	return out
 }
-func catalogContractByHelp(key string) (operationContract, bool) {
-	for _, op := range catalogContracts() {
-		if op.Key == key {
-			return op, true
-		}
-	}
-	return operationContract{}, false
-}

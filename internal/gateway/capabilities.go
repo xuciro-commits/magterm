@@ -716,10 +716,10 @@ type NodesArgs struct {
 	Operation  string   `json:"operation,omitempty"`
 }
 
-func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+func filteredCapabilityViews(s *engine.Store, p engine.Principal, v NodesArgs) ([]capabilityView, error) {
 	views, e := capabilityViews(s, p)
 	if e != nil {
-		return ToolReply{}, e
+		return nil, e
 	}
 	filtered := []capabilityView{}
 	for _, x := range views {
@@ -727,11 +727,25 @@ func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Princip
 			filtered = append(filtered, x)
 		}
 	}
-	if v.Action == "discover" {
-		b, _ := json.Marshal(filtered)
-		return ToolReply{Text: capabilityInstructions + "\n" + string(b), Structured: map[string]any{"capabilities": filtered}}, nil
+	return filtered, nil
+}
+func discoverCapabilities(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	return dispatchNodeOperation(ctx, s, p, v)
+}
+func runNodeDiscover(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	filtered, e := filteredCapabilityViews(s, p, v)
+	if e != nil {
+		return ToolReply{}, e
 	}
-	if v.Action != "describe" || v.Capability == "" || v.Node == "" {
+	b, _ := json.Marshal(filtered)
+	return ToolReply{Text: capabilityInstructions + "\n" + string(b), Structured: map[string]any{"capabilities": filtered}}, nil
+}
+func runNodeDescribe(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	filtered, e := filteredCapabilityViews(s, p, v)
+	if e != nil {
+		return ToolReply{}, e
+	}
+	if v.Capability == "" || v.Node == "" {
 		return ToolReply{}, errors.New("nodes describe requires capability and node")
 	}
 	if len(filtered) != 1 {
@@ -924,6 +938,11 @@ func invokeCapability(ctx context.Context, s *engine.Store, p engine.Principal, 
 	if v.Capability == "glass" {
 		return invokeGlassCapability(ctx, s, p, node, v)
 	}
+	return cuaOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: node}, v)
+}
+
+func runCuaCapability(c executionCall, v ExecArgs) (ToolReply, error) {
+	ctx, s, p, node := c.ctx, c.s, c.p, c.execNode
 	if v.Capability != "cua-driver" || strings.TrimSpace(v.Operation) == "" {
 		return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 	}

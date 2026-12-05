@@ -18,6 +18,9 @@ var nodeOperations []nodeOperation
 
 func buildNodeOperations() []nodeOperation {
 	return []nodeOperation{
+		{action: "discover", help: operationSpec{"node.discover", "Discover available capabilities / 发现可用能力", "discover capability availability 节点 能力 发现", `nodes(action="discover") — catalog/search is the short path for ordinary tool discovery.`}, run: runNodeDiscover},
+		{action: "describe", help: operationSpec{"node.describe", "Inspect a capability / 查看能力详情", "describe capability schema 详情 能力 参数", `nodes(action="describe",node="NODE",capability="CAPABILITY",operation="OP") — live downstream schema where applicable.`}, run: runNodeDescribe},
+
 		{action: "protocol", help: operationSpec{"node.protocol", "Inspect protocol / 查询协议", "protocol schema hash 版本 协议", `nodes(action="protocol")`}, run: runNodeProtocol},
 		{action: "skills/list", help: operationSpec{"skills.list", "List skills / 查询技能", "skill workflow list 技能 工作流", `nodes(action="skills/list")`}, run: runSkillList},
 		{action: "skills/get", help: operationSpec{"skills.get", "Get skill metadata / 技能详情", "skill metadata get 技能 详情", `nodes(action="skills/get",uri="SKILL_URI")`}, run: runSkillGet},
@@ -59,12 +62,4 @@ func nodeContracts() []operationContract {
 		out = append(out, operationContract{Key: op.help.key, ReadOnly: true, Schema: schema, Route: "nodes:" + op.action})
 	}
 	return out
-}
-func nodeContractByHelp(key string) (operationContract, bool) {
-	for _, op := range nodeContracts() {
-		if op.Key == key {
-			return op, true
-		}
-	}
-	return operationContract{}, false
 }
