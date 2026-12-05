@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync, mkdirSync, lstatSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -80,5 +80,37 @@ test("A13 Sample S1: verified transfer normal, idempotent, clobber guard, checks
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// An isolated fake SSH transport executes the remote commands against real local
+// paths. The scp fixture introduces a directory exactly between stat and placement.
+test("remote placement refuses a directory appearing after initial stat", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "magterm-vt-race-"));
+  const previousPath = process.env.PATH;
+  const previousDest = process.env.MAGTERM_TEST_TRANSFER_RACE_DEST;
+  try {
+    const bin = join(dir, "bin"); mkdirSync(bin);
+    const src = join(dir, "source.bin"), dst = join(dir, "dest.bin");
+    writeFileSync(src, "independent payload");
+    writeFileSync(join(bin, "ssh"), '#!/bin/sh\nfor arg do last="$arg"; done\nexec /bin/sh -c "$last"\n');
+    writeFileSync(join(bin, "scp"), '#!/bin/sh\nfor arg do prev="$last"; last="$arg"; done\ncp "$prev" "${last#*:}" && mkdir "$MAGTERM_TEST_TRANSFER_RACE_DEST"\n');
+    chmodSync(join(bin,"ssh"),0o700);chmodSync(join(bin,"scp"),0o700);
+    process.env.PATH = bin + ":" + previousPath;
+    process.env.MAGTERM_TEST_TRANSFER_RACE_DEST = dst;
+    await assert.rejects(()=>verifiedTransfer({src,dst:"fixture:"+dst}),{code:"EEXIST_RACE"});
+    assert.equal(lstatSync(dst).isDirectory(),true);
+    assert.deepEqual(readdirSync(dst),[]);
+    assert.equal(readdirSync(dir).some(n=>n.startsWith(".verified-stage.")),false);
+    rmSync(dst,{recursive:true});
+    await assert.rejects(()=>verifiedTransfer({src,dst:"fixture:"+dst,overwrite:true}));
+    assert.equal(lstatSync(dst).isDirectory(),true);
+    assert.deepEqual(readdirSync(dst),[]);
+    assert.equal(readdirSync(dir).some(n=>n.startsWith(".verified-stage.")),false);
+  } finally {
+    process.env.PATH=previousPath;
+    if(previousDest===undefined) delete process.env.MAGTERM_TEST_TRANSFER_RACE_DEST;
+    else process.env.MAGTERM_TEST_TRANSFER_RACE_DEST=previousDest;
+    rmSync(dir,{recursive:true,force:true});
   }
 });

@@ -3,8 +3,8 @@
 // Safety invariants:
 // 1. If --expect-sha256 is supplied, verify src_sha256 === expectSha256 FIRST before touching destination.
 // 2. Stage into isolated sibling temp file, verify staged SHA256 === src_sha256.
-// 3. Non-overwrite placement uses atomic POSIX hard-link no-clobber (ln / linkSync) to prevent TOCTOU clobber.
-// 4. Never silently swallow remote/local cleanup failures; register SIGINT/SIGTERM cleanup for active staging file.
+// 3. Non-overwrite placement uses atomic POSIX hard-link no-clobber (link / linkSync) to prevent TOCTOU clobber.
+// 4. Never silently swallow remote/local cleanup failures; attempt SIGINT/SIGTERM cleanup for active staging file; SIGKILL/host loss cannot guarantee cleanup.
 
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -55,7 +55,7 @@ function sshRun(host, remoteScript) {
 
 function remoteStatAndSha(host, remotePath) {
   const q = shQuote(remotePath);
-  const script = `if [ ! -e ${q} ] && [ ! -L ${q} ]; then echo MISSING; elif [ -L ${q} ]; then echo SYMLINK; elif [ -d ${q} ]; then echo DIR; else SZ=$(wc -c < ${q} | tr -d ' '); if command -v shasum >/dev/null 2>&1; then H=$(shasum -a 256 ${q} | awk '{print $1}'); else H=$(sha256sum ${q} | awk '{print $1}'); fi; echo "OK $SZ $H"; fi`;
+  const script = `if [ ! -e ${q} ] && [ ! -L ${q} ]; then echo MISSING; elif [ -L ${q} ]; then echo SYMLINK; elif [ ! -f ${q} ]; then echo NONREGULAR; else SZ=$(wc -c < ${q} | tr -d ' '); if command -v shasum >/dev/null 2>&1; then H=$(shasum -a 256 ${q} | awk '{print $1}'); else H=$(sha256sum ${q} | awk '{print $1}'); fi; echo "OK $SZ $H"; fi`;
   const out = sshRun(host, script);
   if (out === "MISSING") return { exists: false };
   if (out === "SYMLINK") {
@@ -63,7 +63,7 @@ function remoteStatAndSha(host, remotePath) {
     err.code = "ESYMLINK";
     throw err;
   }
-  if (out === "DIR") throw new Error("target path is a directory: " + remotePath);
+  if (out === "NONREGULAR") throw new Error("target path is not a regular file: " + remotePath);
   const parts = out.split(/\s+/);
   if (parts[0] !== "OK" || !parts[2]) throw new Error("unexpected remote stat output: " + out);
   return { exists: true, size: Number(parts[1]), sha256: parts[2].toLowerCase() };
@@ -136,14 +136,16 @@ export async function verifiedTransfer({
       }
     }
   } else {
-    if (existsSync(dstEp.path)) {
-      const lst = lstatSync(dstEp.path);
+    let dstStat;
+    try { dstStat = lstatSync(dstEp.path); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    if (dstStat) {
+      const lst = dstStat;
       if (lst.isSymbolicLink()) {
         const err = new Error("destination_symlink_refused: " + dstEp.path);
         err.code = "ESYMLINK";
         throw err;
       }
-      if (lst.isDirectory()) throw new Error("target path is a directory: " + dstEp.path);
+      if (!lst.isFile()) throw new Error("target path is not a regular file: " + dstEp.path);
       const existingHash = await localSha256(dstEp.path);
       if (existingHash === srcHash && lst.size === srcSize) {
         return {
@@ -183,6 +185,11 @@ export async function verifiedTransfer({
   if (dstEp.remote) {
     const remoteDir = dstEp.path.includes("/") ? dstEp.path.slice(0, dstEp.path.lastIndexOf("/")) || "/" : ".";
     const remoteStage = `${remoteDir}/.verified-stage.${basename(dstEp.path)}.${token}`;
+    // link(1) calls link(2) for the exact destination, unlike ln which
+    // silently appends the basename when a directory appears at dst.
+    // Explicit remote overwrite needs rename semantics without mv's directory
+    // interpretation; fail closed if the remote host lacks python3.
+    sshRun(dstEp.host, overwrite ? "command -v python3 >/dev/null" : "command -v link >/dev/null");
     sshRun(dstEp.host, `mkdir -p ${shQuote(remoteDir)}`);
     let cleaned = false;
     const cleanupRemote = () => {
@@ -215,12 +222,12 @@ export async function verifiedTransfer({
         throw err;
       }
       if (overwrite) {
-        sshRun(dstEp.host, `mv -f ${shQuote(remoteStage)} ${shQuote(dstEp.path)}`);
+        sshRun(dstEp.host, `python3 -c ${shQuote("import os,sys; os.replace(sys.argv[1],sys.argv[2])")} ${shQuote(remoteStage)} ${shQuote(dstEp.path)}`);
         cleaned = true;
       } else {
         // Atomic POSIX no-clobber link prevents TOCTOU overwrite if dst appeared concurrently.
         try {
-          sshRun(dstEp.host, `ln ${shQuote(remoteStage)} ${shQuote(dstEp.path)} && rm -f ${shQuote(remoteStage)}`);
+          sshRun(dstEp.host, `link ${shQuote(remoteStage)} ${shQuote(dstEp.path)} && rm -f ${shQuote(remoteStage)}`);
           cleaned = true;
         } catch (le) {
           const cl = cleanupRemote();
