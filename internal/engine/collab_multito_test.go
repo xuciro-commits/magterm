@@ -117,7 +117,10 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		}
 	}
 	_, _ = s.SetCollabBudget(Admin, wClaude.ID, wGem.ID, 5, 120)
-	preClaimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	preClaimed, _, claimErr := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(preClaimed, wGem.ID, false)
 
 	waitCh, releaseWait, _ := s.RegisterCollabWaiter(pGem.Name, wGem.ID, wsRoot, true)
@@ -191,7 +194,11 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 		t.Fatalf("expected ErrRequestConflict when switching ToWorkers -> To with same RequestID, got %v", cErr2)
 	}
 
-	chatClaimed, _ := s.ClaimPiggybackEnvelope(pChat, wChat, false)
+	chatClaimed, _, claimErr := s.ClaimPiggybackEnvelope(pChat, wChat, false)
+
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(chatClaimed, wChat.ID, false)
 	if len(chatClaimed) != 1 || chatClaimed[0].ID != res.Recipients[0].MessageID {
 		t.Fatalf("unexpected claimed mail for chatgpt: %+v", chatClaimed)
@@ -211,7 +218,10 @@ func TestSendCollabMessagesExplicitMultiRecipientsAtomicityAndIdempotency(t *tes
 	if hudGem.Unread != 1 || hudGem.FirstUnreadID != res.Recipients[1].MessageID {
 		t.Fatalf("expected gemini#1 copy to remain unread/queued, got HUD=%+v", hudGem)
 	}
-	gemClaimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	gemClaimed, _, claimErr := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(gemClaimed, wGem.ID, false)
 	if len(gemClaimed) != 1 || gemClaimed[0].ID != res.Recipients[1].MessageID {
 		t.Fatalf("expected gemini#1 to claim its own independent copy, got %+v", gemClaimed)

@@ -257,15 +257,7 @@ func (s *Store) InspectSelfContextDetails(p Principal, in CollabReadOnlyIdentity
 		out.Claims = slices.Clone(w.Claims[:limitClaims])
 	}
 
-	jRows, err := s.DB.Query(`SELECT id, kind, actor, node, workspace, state, created FROM (
-		SELECT j.id AS id, 'exec' AS kind, j.actor AS actor, j.node AS node, j.workspace AS workspace, j.state AS state, j.created AS created
-		FROM collab_task_bindings b JOIN jobs j ON j.id = b.task_id
-		WHERE b.worker_id = ? AND j.persistent = 0 AND j.state IN ('starting', 'running', 'waiting_for_human')
-		UNION ALL
-		SELECT m.id AS id, 'rpc' AS kind, m.actor AS actor, m.node AS node, '' AS workspace, m.state AS state, m.created AS created
-		FROM collab_task_bindings b JOIN mcp_jobs m ON m.id = b.task_id
-		WHERE b.worker_id = ? AND m.state IN ('starting', 'running', 'waiting_for_human')
-	) ORDER BY created DESC`, w.ID, w.ID)
+	jRows, err := s.DB.Query(`SELECT id,kind,actor,node,workspace,state,created FROM `+collabBoundTaskFacts+` WHERE worker_id=? AND active ORDER BY created DESC,id DESC`, w.ID)
 	if err != nil {
 		return CollabSelfSnapshot{}, err
 	}
@@ -493,13 +485,7 @@ func (s *Store) InspectSelfContextDetails(p Principal, in CollabReadOnlyIdentity
 
 func (s *Store) selfTerminalReceipts(p Principal, workerID string) ([]SelfTerminalReceipt, bool, error) {
 	const limit = 5
-	rows, e := s.DB.Query(`SELECT id,kind,node,workspace,state,exit_code,updated FROM (
- SELECT j.id AS id,'exec' AS kind,j.node AS node,j.workspace AS workspace,j.state AS state,j.exit_code AS exit_code,j.updated AS updated
- FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE b.worker_id=? AND j.actor=? AND j.persistent=0
- UNION ALL
- SELECT m.id AS id,'rpc' AS kind,m.node AS node,'' AS workspace,m.state AS state,NULL AS exit_code,m.updated AS updated
- FROM collab_task_bindings b JOIN mcp_jobs m ON m.id=b.task_id WHERE b.worker_id=? AND m.actor=?
- ) WHERE state IN ('succeeded','failed','cancelled','timed_out','lost','interrupted') ORDER BY updated DESC,id DESC`, workerID, p.Name, workerID, p.Name)
+	rows, e := s.DB.Query(`SELECT id,kind,node,workspace,state,exit_code,updated FROM `+collabBoundTaskFacts+` WHERE worker_id=? AND actor=? AND state IN ('succeeded','failed','cancelled','timed_out','lost','interrupted') ORDER BY updated DESC,id DESC`, workerID, p.Name)
 	if e != nil {
 		return nil, false, e
 	}

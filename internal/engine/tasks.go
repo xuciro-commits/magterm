@@ -9,6 +9,18 @@ import (
 	"strings"
 )
 
+// The durable activity projection shared by the board, HUD and self view.
+// Persistent sessions are intentionally excluded: open PTY is not active work.
+const collabBoundTaskFacts = `(
+ SELECT b.worker_id,j.id,'exec' AS kind,j.actor,j.node,j.workspace,j.state,j.created,j.updated,j.exit_code,
+        (j.state IN ('starting','running')) AS active
+ FROM collab_task_bindings b JOIN jobs j ON j.id=b.task_id WHERE j.persistent=0
+ UNION ALL
+ SELECT b.worker_id,m.id,'rpc' AS kind,m.actor,m.node,'' AS workspace,m.state,m.created,m.updated,NULL AS exit_code,
+        (m.state IN ('running','waiting_for_human')) AS active
+ FROM collab_task_bindings b JOIN mcp_jobs m ON m.id=b.task_id
+ )`
+
 type Task struct {
 	Process *Job
 	RPC     *MCPJob

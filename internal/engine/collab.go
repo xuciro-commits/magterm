@@ -2294,25 +2294,31 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 	return strings.Join(lines, "\n")
 }
 
-func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, includeRadar bool) ([]CollabMessage, string) {
-	return s.claimCollabEnvelope(p, worker, includeRadar, false, CollabMaxBatchDeliver, CollabPiggybackBytes, false)
+func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, includeRadar bool) ([]CollabMessage, string, error) {
+	return s.claimCollabEnvelope(p, worker, collabDeliveryPolicy{radar: includeRadar, limit: CollabMaxBatchDeliver, bytes: CollabPiggybackBytes})
 }
 
-func (s *Store) ClaimWaitEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string) {
-	return s.claimCollabEnvelope(p, worker, false, true, CollabMaxExplicitDeliver, CollabInboxBatchBytes, true)
+func (s *Store) ClaimWaitEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string, error) {
+	return s.claimCollabEnvelope(p, worker, collabDeliveryPolicy{dedicated: true, explicit: true, limit: CollabMaxExplicitDeliver, bytes: CollabInboxBatchBytes})
 }
 
-func (s *Store) ClaimInboxEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string) {
-	return s.claimCollabEnvelope(p, worker, false, false, CollabMaxExplicitDeliver, CollabInboxBatchBytes, true)
+func (s *Store) ClaimInboxEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string, error) {
+	return s.claimCollabEnvelope(p, worker, collabDeliveryPolicy{explicit: true, limit: CollabMaxExplicitDeliver, bytes: CollabInboxBatchBytes})
 }
-func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRadar, dedicated bool, limit, byteBudget int, explicit bool) ([]CollabMessage, string) {
+
+type collabDeliveryPolicy struct {
+	radar, dedicated, explicit bool
+	limit, bytes               int
+}
+
+func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, policy collabDeliveryPolicy) ([]CollabMessage, string, error) {
 	s.Collab.deliveryMu.Lock()
 	defer s.Collab.deliveryMu.Unlock()
-	if dedicated != s.HasDedicatedCollabWaiter(worker.ID) {
-		return nil, ""
+	if policy.dedicated != s.HasDedicatedCollabWaiter(worker.ID) {
+		return nil, "", nil
 	}
 	if worker.ID == "" || (p.Admin && !p.Delegated) {
-		return nil, ""
+		return nil, "", nil
 	}
 	now := time.Now().UnixMilli()
 	s.maintainCollabMessages(now)
@@ -2325,16 +2331,15 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 
 	tx, err := s.DB.Begin()
 	if err != nil {
-		return nil, ""
+		return nil, "", err
 	}
 	defer tx.Rollback()
 
 	maxAutoBytes := 0
-	if !explicit {
-		maxAutoBytes = byteBudget
+	if !policy.explicit {
+		maxAutoBytes = policy.bytes
 	}
-	rows, err := tx.Query(`SELECT id, thread_id, reply_to_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, ack_required
+	rows, err := tx.Query(`SELECT `+collabMessageColumns+`
 		FROM collab_messages
 		WHERE state='queued' AND expires_at>?
 		AND (? = 1 OR from_kind = 'owner')
@@ -2346,29 +2351,16 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 		)
 		ORDER BY (from_kind = 'owner') DESC, created_at ASC, rowid ASC
 		LIMIT ?`,
-		now, allowInt, maxAutoBytes, maxAutoBytes, worker.ID, worker.Actor, worker.ID, worker.ID, normCwd, normCwd, limit+1,
+		now, allowInt, maxAutoBytes, maxAutoBytes, worker.ID, worker.Actor, worker.ID, worker.ID, normCwd, normCwd, policy.limit+1,
 	)
 	if err != nil {
-		return nil, ""
+		return nil, "", err
 	}
-	var fetched []CollabMessage
-	bodyBytes := 0
-	hasMore := false
-	for rows.Next() {
-		var m CollabMessage
-		var ackReq int
-		if sErr := rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
-			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt, &ackReq); sErr == nil {
-			m.AckRequired = ackReq != 0
-			if len(fetched) >= limit || (len(fetched) > 0 && bodyBytes+len(m.Body) > byteBudget) {
-				hasMore = true
-				break
-			}
-			fetched = append(fetched, m)
-			bodyBytes += len(m.Body)
-		}
+	page, err := readCollabMessagePage(rows, policy.limit, policy.bytes)
+	if err != nil {
+		return nil, "", err
 	}
-	rows.Close()
+	fetched, hasMore := page.messages, page.hasMore
 
 	claimed := make([]CollabMessage, 0, len(fetched))
 	for _, m := range fetched {
@@ -2376,18 +2368,23 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 			SET state='inflight', inflight_worker=?, inflight_seq=?, inflight_at=?
 			WHERE id=? AND state='queued'`,
 			worker.ID, worker.CallSeq, now, m.ID)
-		if uErr == nil {
-			if aff, _ := res.RowsAffected(); aff == 1 {
-				m.State = "inflight"
-				m.InflightWorker = worker.ID
-				m.InflightSeq = worker.CallSeq
-				m.InflightAt = now
-				claimed = append(claimed, m)
-			}
+		if uErr != nil {
+			return nil, "", uErr
+		}
+		aff, err := res.RowsAffected()
+		if err != nil {
+			return nil, "", err
+		}
+		if aff == 1 {
+			m.State = "inflight"
+			m.InflightWorker = worker.ID
+			m.InflightSeq = worker.CallSeq
+			m.InflightAt = now
+			claimed = append(claimed, m)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, ""
+		return nil, "", err
 	}
 
 	if len(claimed) > 0 {
@@ -2403,12 +2400,12 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 	if hasMore {
 		blocks = append(blocks, `[magterm.mail.more] 信箱中还有未读口信，可调用 exec(capability="collab", operation="inbox") 继续领取。`)
 	}
-	if includeRadar {
+	if policy.radar {
 		if radar := s.checkCollisionRadar(p, worker); radar != "" {
 			blocks = append(blocks, radar)
 		}
 	}
-	return claimed, strings.Join(blocks, "\n")
+	return claimed, strings.Join(blocks, "\n"), nil
 }
 
 type CollabBoardSnapshot struct {
@@ -2480,14 +2477,14 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	}
 	s.Collab.mu.Lock()
 	s.Collab.initLocked()
-	var checkJobIDs [][2]string
+	var observedActive = map[string]string{}
 	actorSet := map[string]struct{}{}
 	for _, w := range s.Collab.workers {
 		if w.DismissedAt > 0 {
 			continue
 		}
 		if w.State == "running" && w.ActiveJob != "" {
-			checkJobIDs = append(checkJobIDs, [2]string{w.ID, w.ActiveJob})
+			observedActive[w.ID] = w.ActiveJob
 		}
 		l := locators[w.ID]
 		if (!viewer.Admin && w.Actor != viewer.Name) || (l.Verified && s.Collab.adapters[l.Kind] != nil) {
@@ -2497,13 +2494,17 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	s.Collab.mu.Unlock()
 
 	liveJobs := map[string]string{}
-	liveRows, liveErr := s.DB.Query(`SELECT b.worker_id, j.id FROM collab_task_bindings b JOIN (SELECT id,state,created FROM jobs WHERE persistent=0 UNION ALL SELECT id,state,created FROM mcp_jobs) j ON j.id=b.task_id WHERE j.state IN ('starting','running') ORDER BY j.created DESC`)
+	liveRows, liveErr := s.DB.Query(`SELECT worker_id,id FROM ` + collabBoundTaskFacts + ` WHERE active ORDER BY created DESC,id DESC`)
 	if liveErr != nil {
 		return CollabBoardSnapshot{}, liveErr
 	}
 	for liveRows.Next() {
 		var wid, id string
-		if liveRows.Scan(&wid, &id) == nil && liveJobs[wid] == "" {
+		if err := liveRows.Scan(&wid, &id); err != nil {
+			liveRows.Close()
+			return CollabBoardSnapshot{}, err
+		}
+		if liveJobs[wid] == "" {
 			liveJobs[wid] = id
 		}
 	}
@@ -2512,13 +2513,6 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		return CollabBoardSnapshot{}, err
 	}
 	liveRows.Close()
-	deadJobs := map[string]string{}
-	for _, pair := range checkJobIDs {
-		var jState string
-		if s.DB.QueryRow(`SELECT state FROM jobs WHERE id=? UNION ALL SELECT state FROM mcp_jobs WHERE id=?`, pair[1], pair[1]).Scan(&jState) != nil || (jState != "starting" && jState != "running") {
-			deadJobs[pair[0]] = pair[1]
-		}
-	}
 	allowedActors := map[string]bool{}
 	for actor := range actorSet {
 		allowedActors[actor] = s.actorAllowsCollab(actor)
@@ -2537,22 +2531,22 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 		if w.DismissedAt > 0 {
 			continue
 		}
+		cp := *w
 		if id := liveJobs[w.ID]; id != "" {
-			w.ActiveJob = id
-			w.State = "running"
-		} else if deadJobs[w.ID] != "" && deadJobs[w.ID] == w.ActiveJob {
-			w.ActiveJob = ""
-			w.State = "active"
+			cp.ActiveJob = id
+			cp.State = "running"
+		} else if observedActive[w.ID] != "" && observedActive[w.ID] == w.ActiveJob {
+			cp.ActiveJob = ""
+			cp.State = "active"
 		}
 		ageMs := now - w.LastSeenAt
 		qCnt := queuedByWorker[w.ID] + queuedByActor[w.Actor]
-		if !includeIdle && ageMs > CollabActiveWindow.Milliseconds() && !activeWaiterSet[w.ID] && w.State != "running" && qCnt == 0 && ackCounts[w.ID] == 0 && !wakes[w.ID] && s.Collab.inflight[w.ID] == 0 {
+		if !includeIdle && ageMs > CollabActiveWindow.Milliseconds() && !activeWaiterSet[w.ID] && cp.State != "running" && qCnt == 0 && ackCounts[w.ID] == 0 && !wakes[w.ID] && s.Collab.inflight[w.ID] == 0 {
 			continue
 		}
 		if !viewer.Admin && w.Actor != viewer.Name && !allowedActors[w.Actor] {
 			continue
 		}
-		cp := *w
 		cp.Claims = slices.Clone(w.Claims)
 		cp.ActiveWaiter = activeWaiterSet[w.ID]
 		cp.InFlight = s.Collab.inflight[w.ID]
@@ -2632,36 +2626,25 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 	hasMore := false
 	if msgLimit > 0 {
 		limit := min(msgLimit, 200)
-		const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-			to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
 		var mRows *sql.Rows
 		if viewer.Admin {
-			mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, id DESC LIMIT ?`, limit+1)
+			mRows, err = s.DB.Query(`SELECT `+collabMessageColumns+` FROM collab_messages ORDER BY created_at DESC, id DESC LIMIT ?`, limit+1)
 		} else {
 			if len(viewerWorker) > 0 && viewerWorker[0] != "" {
 				wid := viewerWorker[0]
-				mRows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE (from_actor=? AND from_worker=?) OR (to_actor=? AND to_worker=? AND state IN ('delivered','acknowledged','replied')) OR (to_actor='*' AND delivered_worker=? AND state IN ('delivered','acknowledged','replied')) ORDER BY created_at DESC, id DESC LIMIT ?`, viewer.Name, wid, viewer.Name, wid, wid, limit+1)
+				mRows, err = s.DB.Query(`SELECT `+collabMessageColumns+` FROM collab_messages WHERE (from_actor=? AND from_worker=?) OR (to_actor=? AND to_worker=? AND state IN ('delivered','acknowledged','replied')) OR (to_actor='*' AND delivered_worker=? AND state IN ('delivered','acknowledged','replied')) ORDER BY created_at DESC, id DESC LIMIT ?`, viewer.Name, wid, viewer.Name, wid, wid, limit+1)
 			} else {
-				return CollabBoardSnapshot{Workers: workers, Messages: []CollabMessage{}}, nil
+				mRows, err = s.DB.Query(`SELECT ` + collabMessageColumns + ` FROM collab_messages WHERE 0`)
 			}
 		}
-		if err == nil {
-			bodyBytes := 0
-			for mRows.Next() {
-				var m CollabMessage
-				if mRows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
-					&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-					&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired, &m.TransportSeen) == nil {
-					if len(msgs) >= limit || (len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes) {
-						hasMore = true
-						break
-					}
-					msgs = append(msgs, m)
-					bodyBytes += len(m.Body)
-				}
-			}
-			mRows.Close()
+		if err != nil {
+			return CollabBoardSnapshot{}, err
 		}
+		page, e := readCollabMessagePage(mRows, limit, CollabInboxBatchBytes)
+		if e != nil {
+			return CollabBoardSnapshot{}, e
+		}
+		msgs, hasMore = page.messages, page.hasMore
 	}
 	if msgs == nil {
 		msgs = []CollabMessage{}
@@ -2706,45 +2689,20 @@ func (s *Store) ListCollabMessages(viewer Principal, limit int, beforeCreatedAt 
 		limit = 200
 	}
 	s.maintainCollabMessages(time.Now().UnixMilli())
-	const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
 	var (
 		rows *sql.Rows
 		err  error
 	)
 	if beforeCreatedAt > 0 && strings.TrimSpace(beforeID) != "" {
-		rows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`, beforeCreatedAt, beforeCreatedAt, strings.TrimSpace(beforeID), limit+1)
+		rows, err = s.DB.Query(`SELECT `+collabMessageColumns+` FROM collab_messages WHERE (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`, beforeCreatedAt, beforeCreatedAt, strings.TrimSpace(beforeID), limit+1)
 	} else {
-		rows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, id DESC LIMIT ?`, limit+1)
+		rows, err = s.DB.Query(`SELECT `+collabMessageColumns+` FROM collab_messages ORDER BY created_at DESC, id DESC LIMIT ?`, limit+1)
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	defer rows.Close()
-	msgs := make([]CollabMessage, 0, limit)
-	bodyBytes := 0
-	hasMore := false
-	for rows.Next() {
-		var m CollabMessage
-		var ackReq, transportSeen int
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
-			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-			&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &ackReq, &transportSeen); err != nil {
-			return nil, false, err
-		}
-		m.AckRequired = ackReq != 0
-		m.TransportSeen = transportSeen != 0
-		if len(msgs) >= limit || (len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes) {
-			hasMore = true
-			break
-		}
-		msgs = append(msgs, m)
-		bodyBytes += len(m.Body)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-	return msgs, hasMore, nil
+	page, err := readCollabMessagePage(rows, limit, CollabInboxBatchBytes)
+	return page.messages, page.hasMore, err
 }
 
 func FormatCollabMailBlock(m CollabMessage, recipientID string) string {
@@ -2803,23 +2761,13 @@ func (s *Store) ClaimOrInspectCollabMessageByID(p Principal, worker CollabWorker
 	}
 	defer tx.Rollback()
 
-	var m CollabMessage
-	var ackReq, transportSeen int
-	err = tx.QueryRow(`SELECT id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen
-		FROM collab_messages WHERE id = ?`, messageID).Scan(
-		&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
-		&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-		&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &ackReq, &transportSeen,
-	)
+	m, err := scanCollabMessage(tx.QueryRow(`SELECT `+collabMessageColumns+` FROM collab_messages WHERE id=?`, messageID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return CollabMessage{}, false, false, "", nil
 		}
 		return CollabMessage{}, false, false, "", err
 	}
-	m.AckRequired = ackReq != 0
-	m.TransportSeen = transportSeen != 0
 	if !allowPeer && m.FromKind != "owner" {
 		return CollabMessage{}, false, false, "", nil
 	}
@@ -2882,22 +2830,12 @@ func (s *Store) GetCollabMessageByIDAdmin(p Principal, messageID string) (Collab
 		return CollabMessage{}, false, nil
 	}
 	s.maintainCollabMessages(time.Now().UnixMilli())
-	var m CollabMessage
-	var ackReq, transportSeen int
-	err := s.DB.QueryRow(`SELECT id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen
-		FROM collab_messages WHERE id = ?`, messageID).Scan(
-		&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
-		&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-		&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &ackReq, &transportSeen,
-	)
+	m, err := scanCollabMessage(s.DB.QueryRow(`SELECT `+collabMessageColumns+` FROM collab_messages WHERE id=?`, messageID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return CollabMessage{}, false, nil
 		}
 		return CollabMessage{}, false, err
 	}
-	m.AckRequired = ackReq != 0
-	m.TransportSeen = transportSeen != 0
 	return m, true, nil
 }

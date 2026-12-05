@@ -195,15 +195,7 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 	}
 
 	excludeJobID = strings.TrimSpace(excludeJobID)
-	jRows, err := s.DB.Query(`SELECT id FROM (
-		SELECT j.id AS id, j.created AS created
-		FROM collab_task_bindings b JOIN jobs j ON j.id = b.task_id
-		WHERE b.worker_id = ? AND j.state IN ('starting', 'running', 'waiting_for_human') AND j.persistent = 0
-		UNION ALL
-		SELECT m.id AS id, m.created AS created
-		FROM collab_task_bindings b JOIN mcp_jobs m ON m.id = b.task_id
-		WHERE b.worker_id = ? AND m.state IN ('starting', 'running', 'waiting_for_human')
-	) ORDER BY created ASC`, worker.ID, worker.ID)
+	jRows, err := s.DB.Query(`SELECT id FROM `+collabBoundTaskFacts+` WHERE worker_id=? AND active ORDER BY created ASC,id ASC`, worker.ID)
 	if err == nil {
 		for jRows.Next() {
 			var id string
@@ -249,15 +241,18 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		}
 		snaps := make(map[string]jobSnap, len(trackedIDs))
 
-		if rows, qErr := s.DB.Query(`SELECT id, state, exit_code, node, workspace FROM jobs WHERE persistent = 0 AND id IN (`+placeholders+`)`, args...); qErr == nil {
+		readOK := false
+		if rows, qErr := s.DB.Query(`SELECT id,state,exit_code,node,workspace,active FROM `+collabBoundTaskFacts+` WHERE worker_id=? AND id IN (`+placeholders+`)`, append([]any{worker.ID}, args...)...); qErr == nil {
+			readOK = true
 			for rows.Next() {
 				var id, state, node, ws string
+				var active bool
 				var exitCode sql.NullInt64
-				if rows.Scan(&id, &state, &exitCode, &node, &ws) != nil {
-					continue
+				if err := rows.Scan(&id, &state, &exitCode, &node, &ws, &active); err != nil {
+					readOK = false
+					break
 				}
-				active := state == "starting" || state == "running" || state == "waiting_for_human"
-				allowed := freshErr == nil && (node == "" || fresh.AllowsNode(node)) && (ws == "" || fresh.Workspace == "" || ws == fresh.Workspace)
+				allowed := freshErr == nil && fresh.AllowsNode(node) && (ws == "" || fresh.Workspace == "" || ws == fresh.Workspace)
 				item := CompletedJobHUD{ID: id, State: state}
 				if exitCode.Valid {
 					v := int(exitCode.Int64)
@@ -265,35 +260,13 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 				}
 				snaps[id] = jobSnap{found: true, active: active, allowed: allowed, completed: item}
 			}
+			readOK = readOK && rows.Err() == nil
 			rows.Close()
-		}
-
-		var mcpMissing []any
-		for _, id := range trackedIDs {
-			if !snaps[id].found {
-				mcpMissing = append(mcpMissing, id)
-			}
-		}
-		if len(mcpMissing) > 0 {
-			mp := strings.Repeat("?,", len(mcpMissing))
-			mp = mp[:len(mp)-1]
-			if mRows, mErr := s.DB.Query(`SELECT id, state, node FROM mcp_jobs WHERE id IN (`+mp+`)`, mcpMissing...); mErr == nil {
-				for mRows.Next() {
-					var id, state, node string
-					if mRows.Scan(&id, &state, &node) != nil {
-						continue
-					}
-					active := state == "starting" || state == "running" || state == "waiting_for_human"
-					allowed := freshErr == nil && (node == "" || fresh.AllowsNode(node))
-					snaps[id] = jobSnap{found: true, active: active, allowed: allowed, completed: CompletedJobHUD{ID: id, State: state}}
-				}
-				mRows.Close()
-			}
 		}
 
 		// Atomic check-and-delete under Collab.mu so concurrent calls never double-consume.
 		s.Collab.mu.Lock()
-		if tracked := s.Collab.bgTracked[worker.ID]; tracked != nil {
+		if tracked := s.Collab.bgTracked[worker.ID]; tracked != nil && readOK {
 			for _, id := range trackedIDs {
 				snap, ok := snaps[id]
 				if !ok || !snap.found {

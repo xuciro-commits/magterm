@@ -8,16 +8,17 @@ import (
 // An RPC gets identity from the actual authenticated dispatch, never from
 // downstream payload fields or the shared client token alone.
 type rpcWorkerKey struct{}
+type rpcIdentity struct{ actor, id string }
 
 func withRPCWorker(ctx context.Context, w engine.CollabWorker) context.Context {
-	return context.WithValue(ctx, rpcWorkerKey{}, w)
+	return context.WithValue(ctx, rpcWorkerKey{}, rpcIdentity{w.Actor, w.ID})
 }
 func rpcWorker(ctx context.Context, p engine.Principal) string {
-	w, _ := ctx.Value(rpcWorkerKey{}).(engine.CollabWorker)
-	if w.Actor != p.Name {
+	w, _ := ctx.Value(rpcWorkerKey{}).(rpcIdentity)
+	if w.actor != p.Name {
 		return ""
 	}
-	return w.ID
+	return w.id
 }
 func bindLaunchedRPC(ctx context.Context, s *engine.Store, p engine.Principal, j engine.MCPJob, reused bool) {
 	w := rpcWorker(ctx, p)

@@ -247,9 +247,6 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 		return OwnerInboxSnapshot{}, err
 	}
 
-	const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
-		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
-
 	var conds []string
 	var args []any
 	switch view {
@@ -282,32 +279,15 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 	}
 	args = append(args, limit+1)
 
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+cols+` FROM collab_messages WHERE `+strings.Join(conds, " AND ")+` ORDER BY created_at DESC, id DESC LIMIT ?`, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+collabMessageColumns+` FROM collab_messages WHERE `+strings.Join(conds, " AND ")+` ORDER BY created_at DESC, id DESC LIMIT ?`, args...)
 	if err != nil {
 		return OwnerInboxSnapshot{}, err
 	}
-	defer rows.Close()
-
-	msgs := make([]CollabMessage, 0, min(limit, 32))
-	hasMore := false
-	bodyBytes := 0
-	for rows.Next() {
-		var m CollabMessage
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
-			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
-			&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired, &m.TransportSeen); err != nil {
-			return OwnerInboxSnapshot{}, err
-		}
-		if len(msgs) >= limit || (len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes) {
-			hasMore = true
-			break
-		}
-		msgs = append(msgs, m)
-		bodyBytes += len(m.Body)
-	}
-	if err := rows.Err(); err != nil {
+	page, err := readCollabMessagePage(rows, limit, CollabInboxBatchBytes)
+	if err != nil {
 		return OwnerInboxSnapshot{}, err
 	}
+	msgs, hasMore := page.messages, page.hasMore
 
 	next := ""
 	if hasMore && len(msgs) > 0 {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -392,7 +393,10 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 			rep.Structured["handle"] = worker.SelfHandle()
 		}
 	}
-	claimed, banner := s.ClaimPiggybackEnvelope(p, worker, includeRadar)
+	claimed, banner, mailErr := s.ClaimPiggybackEnvelope(p, worker, includeRadar)
+	if mailErr != nil {
+		banner = "[magterm.control] mail_delivery=unavailable; retry collab/inbox"
+	}
 	finalizeClaimedDelivery(ctx, s, worker.ID, claimed)
 
 	claimedIDs := make([]string, 0, len(claimed))
@@ -1114,7 +1118,10 @@ func runCollabInbox(c *collabCall, a collabInboxArgs) (ToolReply, error) {
 		}
 		return ToolReply{Text: hdr, Structured: st}, nil
 	}
-	claimed, banner := s.ClaimInboxEnvelope(p, self)
+	claimed, banner, err := s.ClaimInboxEnvelope(p, self)
+	if err != nil {
+		return ToolReply{}, err
+	}
 	finalizeClaimedDelivery(ctx, s, self.ID, claimed)
 	if claimed == nil {
 		claimed = []engine.CollabMessage{}
@@ -1193,7 +1200,10 @@ func runCollabWait(c *collabCall, a collabWaitArgs) (ToolReply, error) {
 
 	mailCh, unreg, stopped := s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
 	defer func() { unreg() }()
-	claimed, banner := s.ClaimWaitEnvelope(p, self)
+	claimed, banner, err := s.ClaimWaitEnvelope(p, self)
+	if err != nil {
+		return ToolReply{}, err
+	}
 	if len(claimed) > 0 {
 		return mkWaitReply("received", claimed, banner, ""), nil
 	}
@@ -1220,7 +1230,10 @@ func runCollabWait(c *collabCall, a collabWaitArgs) (ToolReply, error) {
 				return mkWaitReply("stopped", nil, "", "监听已结束，信箱保留。"), nil
 			default:
 			}
-			claimed, banner = s.ClaimWaitEnvelope(p, self)
+			claimed, banner, err = s.ClaimWaitEnvelope(p, self)
+			if err != nil {
+				return ToolReply{}, err
+			}
 			if len(claimed) > 0 {
 				return mkWaitReply("received", claimed, banner, ""), nil
 			}
@@ -1231,7 +1244,10 @@ func runCollabWait(c *collabCall, a collabWaitArgs) (ToolReply, error) {
 			}
 			unreg()
 			mailCh, unreg, stopped = s.RegisterCollabWaiter(self.Actor, self.ID, self.Cwd, true)
-			claimed, banner = s.ClaimWaitEnvelope(p, self)
+			claimed, banner, err = s.ClaimWaitEnvelope(p, self)
+			if err != nil {
+				return ToolReply{}, err
+			}
 			if len(claimed) > 0 {
 				return mkWaitReply("received", claimed, banner, ""), nil
 			}
@@ -1645,7 +1661,7 @@ func collabMultiReply(res engine.CollabSendResult) ToolReply {
 		lines = append(lines, fmt.Sprintf("to=%s id=%s delivery=%s", v.To, v.MessageID, v.DeliveryState))
 	}
 	lines = append(lines, "已保存各接收会话的独立消息；投递机会不等于已读取或完成。")
-	if len(res.Message.Body) > engine.CollabPiggybackBytes {
+	if collabSendReceiptMessage(res.Message).BodyOmitted {
 		lines = append(lines, "正文已完整保存，回执不重复回显；双方可用 collab/inbox(message_id) 原文读取。")
 	}
 	return ToolReply{Text: strings.Join(lines, "\n"), Structured: collabMultiHTTP(res)}
@@ -1658,6 +1674,7 @@ func collabSendReceiptMessage(msg engine.CollabMessage) engine.CollabMessage {
 	return msg
 }
 func collabMultiHTTP(res engine.CollabSendResult) map[string]any {
+	res.Recipients = slices.Clone(res.Recipients)
 	for i := range res.Recipients {
 		res.Recipients[i].Message = collabSendReceiptMessage(res.Recipients[i].Message)
 	}

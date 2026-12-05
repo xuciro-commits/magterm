@@ -164,7 +164,10 @@ func TestCollabContinuitySameActorBranchRollbackScenario(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, _ := s.ClaimInboxEnvelope(pChat, wPred)
+	claimed, _, claimErr := s.ClaimInboxEnvelope(pChat, wPred)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	if len(claimed) != 2 {
 		t.Fatalf("expected 2 claimed messages on predecessor, got %d", len(claimed))
 	}

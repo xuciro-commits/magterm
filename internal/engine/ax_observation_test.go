@@ -198,7 +198,10 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, _ := s.ClaimPiggybackEnvelope(p, w1, false)
+	claimed, _, claimErr := s.ClaimPiggybackEnvelope(p, w1, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(claimed, w1.ID, false)
 
 	msgQueued, _, err := s.SendCollabMessage(Admin, "admin", CollabSendSpec{
@@ -585,7 +588,10 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	claimed, _, claimErr := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(claimed, wGem.ID, false)
 
 	nextStartSeq := s.NextCollabCausalSeq()
@@ -632,7 +638,10 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimedTask, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	claimedTask, _, claimErr := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(claimedTask, wGem.ID, false)
 
 	hudTaskPre := s.ComputeWorkerHUD(pGem, wGem, nil, "")
@@ -677,12 +686,25 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 		t.Fatalf("expected idempotent broadcast reuse (%s), got %+v state=%s err=%v", bFirst.ID, bReplay, bState, err)
 	}
 
-	cClaimed, _ := s.ClaimPiggybackEnvelope(pChat, wChat, false)
+	cClaimed, _, claimErr := s.ClaimPiggybackEnvelope(pChat, wChat, false)
+
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(cClaimed, wChat.ID, false)
-	gClaimed, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	gClaimed, _, claimErr := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(gClaimed, wGem.ID, false)
-	dClaimed, _ := s.ClaimPiggybackEnvelope(pGem, wDone, false)
-	iClaimed, _ := s.ClaimPiggybackEnvelope(pIso, wIso, false)
+	dClaimed, _, claimErr := s.ClaimPiggybackEnvelope(pGem, wDone, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
+	iClaimed, _, claimErr := s.ClaimPiggybackEnvelope(pIso, wIso, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 
 	if len(cClaimed) != 1 || len(gClaimed) != 1 || cClaimed[0].ID == gClaimed[0].ID {
 		t.Fatalf("expected distinct per-recipient broadcast copies for chatgpt & gemini, got chat=%+v gem=%+v", cClaimed, gClaimed)
@@ -699,9 +721,15 @@ func TestCollabOwnerExplicitAckUnifiedSelfHUDAndBroadcastFanout(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	gPeerBcast, _ := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	gPeerBcast, _, claimErr := s.ClaimPiggybackEnvelope(pGem, wGem, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(gPeerBcast, wGem.ID, false)
-	isoPeerBcast, _ := s.ClaimPiggybackEnvelope(pIso, wIso, false)
+	isoPeerBcast, _, claimErr := s.ClaimPiggybackEnvelope(pIso, wIso, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	if len(gPeerBcast) != 1 || len(isoPeerBcast) != 0 {
 		t.Fatalf("expected peer broadcast to reach gemini (1) and exclude DisallowCollab isolated (0), got gem=%d iso=%d", len(gPeerBcast), len(isoPeerBcast))
 	}
@@ -714,7 +742,10 @@ func TestCollabOwnerTransportRetryOnlyBeforeCausalObservation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	claims, _ := s.ClaimInboxEnvelope(p, w)
+	claims, _, claimErr := s.ClaimInboxEnvelope(p, w)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(claims, w.ID, false)
 	var seq uint64
 	if e = s.DB.QueryRow("SELECT delivered_seq FROM collab_messages WHERE id=?", m.ID).Scan(&seq); e != nil || seq == 0 {
@@ -732,7 +763,10 @@ func TestCollabOwnerTransportRetryOnlyBeforeCausalObservation(t *testing.T) {
 	check("delivered", 0)
 	s.RequeueExpiredInflightAt(time.Now().Add(CollabInflightTimeout + time.Second).UnixMilli())
 	check("queued", 0)
-	claims, _ = s.ClaimInboxEnvelope(p, w)
+	claims, _, claimErr = s.ClaimInboxEnvelope(p, w)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	s.FinalizeCollabClaims(claims, w.ID, false)
 	s.AutoAckPriorDelivered(w, s.NextCollabCausalSeq())
 	s.RequeueExpiredInflightAt(time.Now().Add(CollabInflightTimeout + time.Second).UnixMilli())

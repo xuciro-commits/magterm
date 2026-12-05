@@ -367,7 +367,10 @@ func TestC05_PersistentMailboxImmediateCommitAndAbortRollback(t *testing.T) {
 	}
 
 	w := st.TouchWorker(chatP, engine.CollabTouchInput{SessionKey: "s_ack", Node: "local", Tool: "exec"})
-	claimed, _ := st.ClaimPiggybackEnvelope(chatP, w, false)
+	claimed, _, claimErr := st.ClaimPiggybackEnvelope(chatP, w, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	if len(claimed) != 1 || claimed[0].ID != msg.ID {
 		t.Fatalf("expected 1 claimed message, got %+v", claimed)
 	}

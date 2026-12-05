@@ -66,7 +66,7 @@ func TestC12_WaitPriorityAndCancellationFallback(t *testing.T) {
 		t.Fatal("ordinary waiter woken despite dedicated listener")
 	default:
 	}
-	if got, _ := st.ClaimPiggybackEnvelope(p, w, false); len(got) != 0 {
+	if got, _, err := st.ClaimPiggybackEnvelope(p, w, false); err != nil || len(got) != 0 {
 		t.Fatal("piggyback stole dedicated mail")
 	}
 	releaseWait()
@@ -75,7 +75,10 @@ func TestC12_WaitPriorityAndCancellationFallback(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("canceled wait did not wake fallback")
 	}
-	got, _ := st.ClaimPiggybackEnvelope(p, w, false)
+	got, _, claimErr := st.ClaimPiggybackEnvelope(p, w, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	if len(got) != 1 || got[0].ID != msg.ID {
 		t.Fatalf("fallback: %+v", got)
 	}
@@ -222,7 +225,10 @@ func TestC15_ConfirmedHandleNeverAbsorbsUnknownChatAndTaskBindingSurvivesRestart
 	if w.ID != id {
 		t.Fatalf("durable task identity lost: got %s want %s", w.ID, id)
 	}
-	got, _ := reopened.ClaimPiggybackEnvelope(p, w, false)
+	got, _, claimErr := reopened.ClaimPiggybackEnvelope(p, w, false)
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
 	if len(got) != 1 || got[0].ID != m.ID {
 		t.Fatalf("mail not restored: %+v", got)
 	}
