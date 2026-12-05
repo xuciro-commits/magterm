@@ -480,7 +480,7 @@ try {
   await mobPage.locator("#collab-multi").click();
 
   const ownerQuestion=await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"send",arguments:{to:"owner",kind:"question",body:"Owner receipt fixture: 待确认与待回复分开"}});
-  await page.locator("#owner-inbox-card summary").first().click();
+  await page.locator('#collab-msg-tabs button[data-tab="owner"]').click();
   const ownerItem=page.locator("#owner-inbox-panel .memo-item",{hasText:"Owner receipt fixture"});
   await ownerItem.waitFor();
   await ownerItem.getByRole("button",{name:"确认收到"}).click();
@@ -499,7 +499,7 @@ try {
   await ownerItem.waitFor({state:"detached"});
   const ownerReply=await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"inbox"});
   assert.match(ownerReply.text,/手机真实引用回复/);
-  await page.locator("#owner-inbox-card summary").first().click();
+  await page.locator('#collab-msg-tabs button[data-tab="all"]').click();
   await mobPage.locator("#owner-inbox-card summary").first().click();
   console.log("✔ Owner inbox actual browser: explicit read, pending reply, paired mobile quote reply");
 
