@@ -1,0 +1,205 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"magterm/internal/engine"
+)
+
+// TestAutoAndonGatewayHTTPClosedLoop verifies the full production HTTP closed
+// loop required by docs/plan.md Track 1:
+// real MCP gateway friction calls -> AutoAndon bounded aggregation & flush ->
+// Owner GET /api/v1/ax/observations -> POST /api/v1/ax/observations/{id}/memo ->
+// PATCH /api/v1/ax/observations/{id} (status=verified).
+func TestAutoAndonGatewayHTTPClosedLoop(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	tok, err := s.NewClientWithGrants(engine.Admin, "andonagent", "main", engine.DefaultClientGrants())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Auth(tok, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Local(s, p)
+	ctxA := v2Context("andon-e2e-a")
+	ctxB := v2Context("andon-e2e-b")
+
+	// Establish confirmed worker scopes for two sessions of the same client.
+	reliabilityCall(t, d, ctxA, "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "e2e-a"}})
+	reliabilityCall(t, d, ctxB, "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "e2e-b"}})
+
+	// Trigger real discovery/inspect contract errors via real MCP gateway dispatch:
+	// 2 errors in session A (signal #1) + 2 errors in session B (signal #2 -> reaches SurfaceThreshold=2).
+	for _, c := range []context.Context{ctxA, ctxB} {
+		for i := 0; i < 2; i++ {
+			_, _ = d(c, "nodes", json.RawMessage(`{"action":"inspect","id":"nonexistent_e2e_item"}`))
+		}
+	}
+	if n := s.Andon.FlushNow(context.Background()); n < 1 {
+		t.Fatalf("expected AutoAndon to surface and flush >=1 observation, got %d (stats=%+v)", n, s.Andon.Stats())
+	}
+
+	adminTok, err := s.AdminToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Server{Store: s, AdminToken: adminTok}.Handler()
+	reqHTTP := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:18780"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Owner lists pending AX observations via HTTP (same endpoint used by Owner Inbox 安灯 Tab).
+	w := reqHTTP(http.MethodGet, "/api/v1/ax/observations?status=captured", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/ax/observations failed: %d %s", w.Code, w.Body.String())
+	}
+	var obsList engine.AXObservationList
+	if err := json.Unmarshal(w.Body.Bytes(), &obsList); err != nil {
+		t.Fatal(err)
+	}
+	var target *engine.AXObservation
+	for i := range obsList.Items {
+		if obsList.Items[i].GatewayContext.IdentityKind == "auto_andon" {
+			target = &obsList.Items[i]
+			break
+		}
+	}
+	if target == nil {
+		t.Fatalf("expected surfaced auto_andon observation in owner inbox, got %+v", obsList.Items)
+	}
+	if len(target.SanitizedTraces.Calls) == 0 {
+		t.Fatalf("expected sanitized trace metadata attached to %s", target.ID)
+	}
+
+	// 2. Owner promotes surfaced observation to Memo (single requirement source of truth).
+	promoBody := `{"title":"修复 nodes/inspect 缺失项发现引导","body":"来自自动安灯闭环复验","workspace":"main","node":"local"}`
+	w2 := reqHTTP(http.MethodPost, "/api/v1/ax/observations/"+target.ID+"/memo", promoBody)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("POST promote failed: %d %s", w2.Code, w2.Body.String())
+	}
+	var promo struct {
+		Observation engine.AXObservation `json:"observation"`
+		Memo        engine.Memo          `json:"memo"`
+		Reused      bool                 `json:"reused"`
+	}
+	if err := json.Unmarshal(w2.Body.Bytes(), &promo); err != nil {
+		t.Fatal(err)
+	}
+	if promo.Reused || promo.Memo.ID == "" || promo.Observation.OwnerTriage.Status != "accepted" || promo.Observation.OwnerTriage.ResolutionRef != promo.Memo.ID {
+		t.Fatalf("unexpected promote result: %+v", promo)
+	}
+
+	// 3. Owner marks observation verified after fix & re-check.
+	w3 := reqHTTP(http.MethodPatch, "/api/v1/ax/observations/"+target.ID, `{"status":"verified","notes":"修复后同场景复测通过"}`)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("PATCH verified failed: %d %s", w3.Code, w3.Body.String())
+	}
+	var closed engine.AXObservation
+	if err := json.Unmarshal(w3.Body.Bytes(), &closed); err != nil {
+		t.Fatal(err)
+	}
+	if closed.OwnerTriage.Status != "verified" || closed.OwnerTriage.ResolutionRef != promo.Memo.ID {
+		t.Fatalf("expected verified observation keeping resolution_ref %s, got %+v", promo.Memo.ID, closed.OwnerTriage)
+	}
+}
+
+// TestCollabBurstOver60CrossPagePaginationZeroLoss verifies that a burst of
+// 85 (>60 default board page) collab messages paginates across /collab/board
+// and /collab/messages with zero dropped messages and zero duplicates.
+func TestCollabBurstOver60CrossPagePaginationZeroLoss(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	const totalMsgs = 85
+	expected := make(map[string]bool, totalMsgs)
+	for i := 0; i < totalMsgs; i++ {
+		m, _, err := s.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{
+			To:   "*",
+			Kind: "note",
+			Body: fmt.Sprintf("burst-msg-%03d", i),
+		})
+		if err != nil {
+			t.Fatalf("send %d failed: %v", i, err)
+		}
+		expected[m.ID] = true
+	}
+
+	adminTok, err := s.AdminToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Server{Store: s, AdminToken: adminTok}.Handler()
+	getJSON := func(path string, dst any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18780"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d %s", path, w.Code, w.Body.String())
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), dst); err != nil {
+			t.Fatalf("decode %s failed: %v", path, err)
+		}
+	}
+
+	var board struct {
+		Messages []engine.CollabMessage `json:"messages"`
+	}
+	getJSON("/api/v1/collab/board?include_idle=1&limit=60", &board)
+	if len(board.Messages) != 60 {
+		t.Fatalf("expected 60 messages on initial board page, got %d", len(board.Messages))
+	}
+
+	seen := make(map[string]bool, totalMsgs)
+	for _, m := range board.Messages {
+		if seen[m.ID] {
+			t.Fatalf("duplicate message on board page: %s", m.ID)
+		}
+		seen[m.ID] = true
+	}
+
+	oldest := board.Messages[len(board.Messages)-1]
+	pages := 1
+	for {
+		var page struct {
+			Messages []engine.CollabMessage `json:"messages"`
+			HasMore  bool                   `json:"has_more"`
+		}
+		q := fmt.Sprintf("/api/v1/collab/messages?limit=30&before_ts=%d&before_id=%s", oldest.CreatedAt, oldest.ID)
+		getJSON(q, &page)
+		pages++
+		for _, m := range page.Messages {
+			if seen[m.ID] {
+				t.Fatalf("duplicate message across cursor page %d: %s", pages, m.ID)
+			}
+			seen[m.ID] = true
+		}
+		if !page.HasMore || len(page.Messages) == 0 {
+			break
+		}
+		oldest = page.Messages[len(page.Messages)-1]
+		if pages > 10 {
+			t.Fatal("pagination loop did not terminate")
+		}
+	}
+
+	if len(seen) != totalMsgs {
+		t.Fatalf("expected %d unique burst messages across pages, got %d", totalMsgs, len(seen))
+	}
+	for id := range expected {
+		if !seen[id] {
+			t.Fatalf("missing burst message %s across cursor pagination", id)
+		}
+	}
+}
