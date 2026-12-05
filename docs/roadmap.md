@@ -9,6 +9,26 @@ Magterm 是个人 AI 执行网关，不是通用业务平台。始终围绕 Agen
 - 交叉审计已补齐调用归属、启动意图指纹、取消后任务句柄、脚本启动边界、离线 LAN 冷启动、缓存覆盖、端口预览、急停、人工介入、推送及 Glass 回收等反例。保留这些测试，不以降行数为由弱化行为。无中继冷启动已有回归，不代表所有公网迁移、双向防火墙、真实手机锁屏均已验收。
 - 脚本端点进程重启后不承诺持久幂等；物理网卡换 IP 与公网迁移仍需真实验收。旧端点兼容范围、系统权限、实际外部工具能力必须如实说明。
 
+## AX 工作台基线（2026-12-05）
+
+正式发布 v1.2.19（main `38ba1e0`，19 个发布附件，CI 与 Release 通过，本机已安装）。五原语冻结；跨设备执行事实、事件驱动等待、原始日志和幂等仍是产品底座。上轮分页单项 10k 基准约 5.75ms→1.45ms、16.1MB→4.5KB 分配，不等于全链路发现；独立真实宿主主动唤醒与物理设备仍需验收。
+
+市场工具对标原始依据（2026-12-05 查阅）：[Codex unified exec](https://github.com/openai/codex/blob/main/codex-rs/core/src/unified_exec/mod.rs)、[Codex apply-patch](https://github.com/openai/codex/blob/main/codex-rs/apply-patch/src/lib.rs)、[Claude Code tools](https://code.claude.com/docs/en/tools-reference)、[Claude Code hooks](https://code.claude.com/docs/en/agent-sdk/hooks)、[OpenCode tools](https://opencode.ai/docs/tools/)、[Gemini CLI 文件工具](https://geminicli.com/docs/tools/file-system/)。比较的是工具契约，不是不同模型的效果排名；未运行四家完整模型任务。
+
+本机安装版 v1.2.19 实际 MCP 五个文件场景，隔离在授权 Home 目录，结果校验通过，目录已清理。首次 /tmp 工作目录被正确拒绝，未绕过授权；本地请求字节为 UTF8 compact JSON（扣除共同 cwd/wait_ms），fs 列为未实现的接口形状估算，不是实际执行或模型 Token。实际工具返回报告的 elapsed 范围 60–102ms（单次非严格统计）。
+
+| 场景 | 当前调用方式 | 现有请求字节 | 拟议 fs 请求字节 | elapsed |
+| --- | --- | ---: | ---: | ---: |
+| 读指定行 | sed -n | 38 | 100 | 82ms |
+| 精确搜索 | grep -nF | 41 | 107 | 73ms |
+| 唯一块替换 | Python heredoc + 唯一匹配 | 188 | 110 | 102ms |
+| 双文件补丁 | argv git apply - + stdin | 294 | 319 | 60ms |
+| 文件清单 | rg --files | 24 | 63 | 88ms |
+
+结论：Shell 不是普遍劣势；精确编辑与跨平台一致性的收益需要真实对照，保留已有直接 argv+stdin 路线。
+
+实际回归第一刀：新测试 TestLocalCompletedExecLargeOutputReceipt 在旧实现失败（exit=0 无续读 cursor/more），修订后按原始游标 base64 逐页验证全部 400,000 字节；保留已有取消续读、session 幂等及 Python/Node 1MiB 续读测试。TestSuccessfulEffectProjectionIsQuiet 验证成功/运行/只读失败状态回执不附带重试警告，结构化 effect 保留，真正错误仍保留 unknown 风险提醒。未改变公共原语输入 Schema。
+
 ## 下一阶段：架构降熵与性能收敛
 
 功能扩展结束后，主线从增加能力转为共享底座。冻结非必要新功能，先测量、再消除重复和浪费，不推倒重写。
