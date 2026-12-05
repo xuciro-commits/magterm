@@ -83,3 +83,71 @@ func TestExecGracefulYieldAndIOAutoFollow(t *testing.T) {
 		t.Fatalf("expected phase-2 in io follow-up output, got: %s", ioRep.Text)
 	}
 }
+
+func TestYieldClampedReportedAndShortCommandGraceWithQueuedMail(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	a := reliabilityClient(t, st, "a")
+	d := Local(st, a)
+	ctx := v2Context("a")
+
+	initRep := reliabilityCall(t, d, ctx, "exec", map[string]any{"command": "true"})
+	aid := extractHeaderToken(initRep.Text, "worker=")
+	if aid == "" {
+		t.Fatalf("missing worker id: %s", initRep.Text)
+	}
+
+	msg, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{
+		To:   aid,
+		Kind: "steer",
+		Body: "queued mail during short command",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A ~200ms command must complete in 1 call (instead of yielding at 120ms and requiring a 2nd io call),
+	// while still piggybacking the queued collab mail in the same reply.
+	shortRep, err := d(ctx, "exec", json.RawMessage(`{"command":"sleep 0.2; printf 'done-in-one'"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shortRep.Text, "exit=0") || !strings.Contains(shortRep.Text, "done-in-one") {
+		t.Fatalf("expected 200ms command to complete in 1 call instead of backgrounding early, got: %s", shortRep.Text)
+	}
+	if !strings.Contains(shortRep.Text, msg.ID) {
+		t.Fatalf("expected queued mail %s piggybacked on completed short command, got: %s", msg.ID, shortRep.Text)
+	}
+
+	hi := MaxMCPYieldMs + 15000
+	exact := MaxMCPYieldMs
+	if got := yieldClampedMs(&hi, nil); got != MaxMCPYieldMs {
+		t.Fatalf("yieldClampedMs(%d) = %d, want %d", hi, got, MaxMCPYieldMs)
+	}
+	if got := yieldClampedMs(&exact, nil); got != 0 {
+		t.Fatalf("yieldClampedMs(%d) = %d, want 0", exact, got)
+	}
+
+	bgRep, err := d(ctx, "exec", json.RawMessage(`{"command":"sleep 2","background":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobMatch := regexp.MustCompile(`job=([0-9a-f]+)`).FindStringSubmatch(bgRep.Text)
+	if len(jobMatch) != 2 {
+		t.Fatalf("missing job id: %s", bgRep.Text)
+	}
+	jobID := jobMatch[1]
+	defer func() {
+		_, _ = d(ctx, "io", json.RawMessage(fmt.Sprintf(`{"id":%q,"signal":"SIGKILL","yield_ms":0}`, jobID)))
+	}()
+
+	if _, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: aid, Kind: "steer", Body: "wake status"}); err != nil {
+		t.Fatal(err)
+	}
+	statusRep, err := d(ctx, "io", json.RawMessage(fmt.Sprintf(`{"id":%q,"stream":"status","yield_ms":30000}`, jobID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(statusRep.Text, fmt.Sprintf("yield_clamped=%d", MaxMCPYieldMs)) {
+		t.Fatalf("expected yield_clamped=%d in active status reply, got: %s", MaxMCPYieldMs, statusRep.Text)
+	}
+}
