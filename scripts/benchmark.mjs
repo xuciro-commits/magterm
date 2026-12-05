@@ -45,18 +45,18 @@ async function observe(pid,home,seconds){
   return { seconds:round(elapsed), cpuCorePercent:round((b.cpuSeconds-a.cpuSeconds)/elapsed*100), rssMiB:b.rssMiB, rssStartMiB:a.rssMiB, fdStart:beforeFD, fdEnd:fds(pid), stateBytesDelta:dirBytes(home)-disk };
 }
 async function measure(label,count,parallel,fn){
-  let durations=[],failures=0,firstError=null;
+  let durations=[],failedDurations=[],failures=0,firstError=null;
   const start=ms();
   for(let i=0;i<count;i+=parallel){
     await Promise.all(Array.from({length:Math.min(count-i,parallel)},async(_,j)=>{
       const t=ms();
       try{await fn(i+j);durations.push(ms()-t)}
-      catch(e){failures++;firstError??=e.message}
+      catch(e){failures++;failedDurations.push(ms()-t);firstError??=e.message}
     }));
   }
   const elapsed=ms()-start;
   if(failures)process.exitCode=1;
-  return {label,count,parallel,ok:durations.length,failures,firstError,p50Ms:quantile(durations,.5),p95Ms:quantile(durations,.95),wallMs:round(elapsed),successPerSecond:round(durations.length/elapsed*1000)};
+  return {label,count,parallel,ok:durations.length,failures,firstError,p50Ms:quantile(durations,.5),p95Ms:quantile(durations,.95),p99Ms:quantile(durations,.99),failureP95Ms:quantile(failedDurations,.95),successRate:durations.length/count,wallMs:round(elapsed),successPerSecond:round(durations.length/elapsed*1000)};
 }
 emit({type:"environment",version,binaryBytes:statSync(bin).size,binarySHA256:createHash("sha256").update(readFileSync(bin)).digest("hex"),platform:platform(),arch:arch(),os:release(),cpu:cpus()[0]?.model,cores:cpus().length,memoryBytes:totalmem(),rounds,idleSeconds,samples,node:process.version,smoke:idleSeconds<60||rounds<3});
 
@@ -98,7 +98,8 @@ for(let iteration=1;iteration<=rounds;iteration++){
       const args={argv:["/usr/bin/printf",marker],timeout_s:8,yield_ms:8000};
       if(target==="local")args.workspace="bench";else args.node=target;
       const r=await invoke("exec",args);
-      assert(r.text?.includes(marker)&&/\bexit=0\b/.test(r.text),"short exec did not return successful output");
+      const [header,...body]=String(r.text||"").split("\n");
+      assert(/(?:^|\s)exit=0(?:\s|$)/.test(header)&&!/(?:^|\s)state=(?:failed|lost|running|starting|interrupted|cancelled|timed_out)(?:\s|$)/.test(header)&&body.join("\n").trim()===marker,"short exec did not return successful terminal output");
       return r;
     };
     await sleep(3000);
@@ -113,7 +114,8 @@ for(let iteration=1;iteration<=rounds;iteration++){
       const id=r.text?.match(/\bjob=([a-f0-9]+)/)?.[1];
       assert(id&&/state=(starting|running)/.test(r.text),"missing yielded job");
       const reply=await invoke("io",{id,cursor:0,wait_ms:2000});
-      assert(reply.text?.includes("BENCH_YIELD_OK"),"yielded output missing");
+      const [header,...body]=String(reply.text||"").split("\n");
+      assert(/\bstate=succeeded\b/.test(header)&&/\bexit=0\b/.test(header)&&body.join("\n").trim()==="BENCH_YIELD_OK","yielded terminal output missing");
     }));
     out("workload",await measure("local-pty",Math.min(samples,5),1,async()=>{
       const s=await invoke("session",{action:"open",workspace:"bench",pty:true});
@@ -154,8 +156,23 @@ for(let iteration=1;iteration<=rounds;iteration++){
           assert(v?.online,"probe offline");
         }));
       }catch(e){out("fixture-error",{endpoint:name,error:e.message});process.exitCode=1}
-      finally{await api("/nodes/"+name,"DELETE").catch(()=>{})}
+      // Published older endpoints may unregister a host-global service on
+      // DELETE/revocation. Never send uninstall or revoke to fixture binaries.
+      // The outer finally owns their exact process groups and temporary home.
     }
+    // Register an actual offline direct node in the isolated controller.
+    // A missing-node or rejected registration is not an offline-path pass.
+    const offlinePort=await freePort();
+    const offlineURL="http://127.0.0.1:"+offlinePort;
+    const added=await api("/nodes","POST",{name:"offline-bench",mode:"direct",url:offlineURL,token:"fixture-offline-token",default_cwd:ws});
+    const registered=(await api("/nodes")).find(n=>n.name==="offline-bench");
+    assert(added.name==="offline-bench"&&registered?.url===offlineURL&&registered.online===false,"offline fixture not registered and offline");
+    out("workload",await measure("registered-offline-rejection",Math.min(samples,10),1,async()=>{
+      const r=await fetch(base+"/api/v1/tools/exec",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({node:"offline-bench",command:"printf SHOULD_NOT_RUN",yield_ms:1000}),signal:AbortSignal.timeout(10000)});
+      const data=await r.json();
+      assert(!r.ok&&data.effect==="none"&&!/不存在|not found|未授权|denied/i.test(data.error||""),"offline rejection must be genuine pre-dispatch failure");
+    }));
+    out("offline",{registered:true,online:false});
     out("resource-after",{...proc(ctrl.pid),fd:fds(ctrl.pid),stateBytes:dirBytes(home)});
   }finally{
     for(const p of children.reverse())if(p.pid&&p.exitCode===null&&p.signalCode===null){try{process.kill(-p.pid,"SIGTERM")}catch{}}
