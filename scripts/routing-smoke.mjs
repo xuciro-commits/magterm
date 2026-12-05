@@ -397,9 +397,14 @@ try {
   console.log("✔ Memo actual browser: MCP capture, desktop/mobile shared store, edit and close");
   await page.locator('.nav[data-panel="collab"]').click();
   await page.locator('#collab-board-card:not([hidden])').waitFor();
-  await wChip1.locator(".collab-composer input").fill("来自电脑面板的顺风口信");
+  const workerComposer = wChip1.locator(".collab-composer input");
+  await workerComposer.fill("来自电脑面板的顺风口信");
+  await workerComposer.evaluate(e => { e.dataset.focusRegression = "retained"; });
   await wChip1.getByRole("button", { name: "捎句话", exact: true }).click();
   await page.locator(".collab-msg-row", { hasText: "来自电脑面板的顺风口信" }).waitFor();
+  assert.equal(await workerComposer.evaluate(e=>e.dataset.focusRegression),"retained","send must not replace focused composer");
+  assert.equal(await workerComposer.evaluate(e=>document.activeElement===e),true,"send retains focus while history updates");
+  assert.equal(await workerComposer.inputValue(),"","successful send clears the draft");
   const ownerBadge=page.locator(".collab-msg-row",{hasText:"来自电脑面板的顺风口信"}).locator(".collab-owner-badge");
   assert.equal(await ownerBadge.textContent(),"主人");
   assert.match(await ownerBadge.evaluate(e=>getComputedStyle(e).backgroundImage),/linear-gradient/);

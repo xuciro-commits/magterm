@@ -223,12 +223,13 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const focused = document.activeElement;
     // Do not detach a composer during typing, IME/voice composition, or while submitting inside the card.
     const typingInCard = Boolean(focused?.dataset?.composerKey && focused.isConnected && card.contains(focused));
-    if (typingInCard && (!collabFocusKey || collabFocusKey === focused.dataset.composerKey)) {
-      collabFocusKey = "";
-      pendingBoardRender = true;
-      return;
-    }
-    pendingBoardRender=false;
+    const preserveComposer = typingInCard && (!collabFocusKey || collabFocusKey === focused.dataset.composerKey);
+    // Defer only the subtree containing the active composer. A focused worker
+    // input must not freeze incoming messages or the receipt for its own send.
+    const preserveWorkers = preserveComposer && wBox.contains(focused);
+    const preserveMessages = preserveComposer && mBox.contains(focused);
+    if (preserveComposer) collabFocusKey = "";
+    pendingBoardRender = preserveWorkers || preserveMessages;
     const workers = collabBoard.workers || [];
     const liveMessages = collabBoard.messages || [];
     const seenMsgIds = new Set(liveMessages.map(m => m.id));
@@ -395,68 +396,71 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       return chip;
     };
 
-    wBox.replaceChildren();
-    const {primary: rawPrimary, archived: archivedWorkers} = collabPartitionWorkers(workers);
-    const primaryWorkers = collabOrderWorkers(rawPrimary, workerOrder);
-    const primaryIds = primaryWorkers.map(w => w.id);
-    if (primaryIds.length && primaryIds.some(id => !workerOrder.includes(id))) {
-      workerOrder = [...workerOrder.filter(id => primaryIds.includes(id) || workers.some(w => w.id === id)), ...primaryIds.filter(id => !workerOrder.includes(id))];
-      saveWorkerOrder(workerOrder);
-    }
-    for (const w of primaryWorkers) {
-      const chip = buildWorkerChip(w);
-      chip.dataset.workerId = w.id;
-      chip.draggable = true;
-      chip.addEventListener("dragstart", e => {
-        if (e.target?.closest?.("input,textarea,button,summary,a")) { e.preventDefault(); return; }
-        draggingWorkerId = w.id;
-        chip.classList.add("dragging");
-        e.dataTransfer?.setData("text/plain", w.id);
-      });
-      chip.addEventListener("dragend", () => {
-        draggingWorkerId = "";
-        chip.classList.remove("dragging");
-        for (const el of wBox.querySelectorAll(".collab-worker-chip.drag-over")) el.classList.remove("drag-over");
-      });
-      chip.addEventListener("dragover", e => {
-        if (!draggingWorkerId || draggingWorkerId === w.id) return;
-        e.preventDefault();
-        chip.classList.add("drag-over");
-      });
-      chip.addEventListener("dragleave", () => chip.classList.remove("drag-over"));
-      chip.addEventListener("drop", e => {
-        e.preventDefault();
-        chip.classList.remove("drag-over");
-        const srcId = draggingWorkerId || e.dataTransfer?.getData("text/plain");
-        if (!srcId || srcId === w.id) return;
-        const order = primaryWorkers.map(x => x.id);
-        const from = order.indexOf(srcId), to = order.indexOf(w.id);
-        if (from < 0 || to < 0) return;
-        order.splice(from, 1);
-        order.splice(to, 0, srcId);
-        workerOrder = order;
+    if (!preserveWorkers) {
+      wBox.replaceChildren();
+      const {primary: rawPrimary, archived: archivedWorkers} = collabPartitionWorkers(workers);
+      const primaryWorkers = collabOrderWorkers(rawPrimary, workerOrder);
+      const primaryIds = primaryWorkers.map(w => w.id);
+      if (primaryIds.length && primaryIds.some(id => !workerOrder.includes(id))) {
+        workerOrder = [...workerOrder.filter(id => primaryIds.includes(id) || workers.some(w => w.id === id)), ...primaryIds.filter(id => !workerOrder.includes(id))];
         saveWorkerOrder(workerOrder);
-        renderCollabBoard();
-      });
-      wBox.append(chip);
-    }
-    if (!workers.length) {
-      const empty = node("div", undefined, "collab-board-empty");
-      empty.append(node("strong", "还没有 AI 在岗"), node("span", "任意 AI 通过 Magterm 执行第一条命令后，它的工牌会自动出现在这里；也可以先在上方留口信，它上线后会收到。"));
-      wBox.append(empty);
-    }
-    if (archivedWorkers.length) {
-      const fold = document.createElement("details");
-      fold.className = "collab-archive-fold";
-      const foldSum = document.createElement("summary");
-      foldSum.className = "collab-w-meta";
-      foldSum.style.cursor = "pointer";
-      foldSum.textContent = "已归档与完工会话 (" + archivedWorkers.length + ")";
-      fold.append(foldSum);
-      for (const w of archivedWorkers) fold.append(buildWorkerChip(w));
-      wBox.append(fold);
-    }
+      }
+      for (const w of primaryWorkers) {
+        const chip = buildWorkerChip(w);
+        chip.dataset.workerId = w.id;
+        chip.draggable = true;
+        chip.addEventListener("dragstart", e => {
+          if (e.target?.closest?.("input,textarea,button,summary,a")) { e.preventDefault(); return; }
+          draggingWorkerId = w.id;
+          chip.classList.add("dragging");
+          e.dataTransfer?.setData("text/plain", w.id);
+        });
+        chip.addEventListener("dragend", () => {
+          draggingWorkerId = "";
+          chip.classList.remove("dragging");
+          for (const el of wBox.querySelectorAll(".collab-worker-chip.drag-over")) el.classList.remove("drag-over");
+        });
+        chip.addEventListener("dragover", e => {
+          if (!draggingWorkerId || draggingWorkerId === w.id) return;
+          e.preventDefault();
+          chip.classList.add("drag-over");
+        });
+        chip.addEventListener("dragleave", () => chip.classList.remove("drag-over"));
+        chip.addEventListener("drop", e => {
+          e.preventDefault();
+          chip.classList.remove("drag-over");
+          const srcId = draggingWorkerId || e.dataTransfer?.getData("text/plain");
+          if (!srcId || srcId === w.id) return;
+          const order = primaryWorkers.map(x => x.id);
+          const from = order.indexOf(srcId), to = order.indexOf(w.id);
+          if (from < 0 || to < 0) return;
+          order.splice(from, 1);
+          order.splice(to, 0, srcId);
+          workerOrder = order;
+          saveWorkerOrder(workerOrder);
+          renderCollabBoard();
+        });
+        wBox.append(chip);
+      }
+      if (!workers.length) {
+        const empty = node("div", undefined, "collab-board-empty");
+        empty.append(node("strong", "还没有 AI 在岗"), node("span", "任意 AI 通过 Magterm 执行第一条命令后，它的工牌会自动出现在这里；也可以先在上方留口信，它上线后会收到。"));
+        wBox.append(empty);
+      }
+      if (archivedWorkers.length) {
+        const fold = document.createElement("details");
+        fold.className = "collab-archive-fold";
+        const foldSum = document.createElement("summary");
+        foldSum.className = "collab-w-meta";
+        foldSum.style.cursor = "pointer";
+        foldSum.textContent = "已归档与完工会话 (" + archivedWorkers.length + ")";
+        fold.append(foldSum);
+        for (const w of archivedWorkers) fold.append(buildWorkerChip(w));
+        wBox.append(fold);
+      }
 
+    }
+    if (preserveMessages) return;
     const recent = messages;
     mBox.hidden = recent.length === 0;
     mBox.replaceChildren();
@@ -527,7 +531,11 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
           key: "m:" + m.id,
           placeholder: "回复 " + (m.from_worker || m.from_actor) + "（回车发送）…",
           submit: { reply_to: m.id, kind: "reply" },
-          onClose: () => { collabReplyOpen.delete(m.id); renderCollabBoard(); },
+          onClose: () => {
+            collabReplyOpen.delete(m.id);
+            if (document.activeElement?.dataset?.composerKey === "m:" + m.id) document.activeElement.blur();
+            renderCollabBoard();
+          },
         }));
       }
       return row;
