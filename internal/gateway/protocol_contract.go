@@ -28,11 +28,7 @@ var discoveryContractHash = sync.OnceValue(func() string {
 	slices.SortFunc(help, func(a, b [4]string) int { return strings.Compare(a[0], b[0]) })
 	caps := slices.Clone(capabilityCatalog)
 	slices.SortFunc(caps, func(a, b CapabilityDescriptor) int { return strings.Compare(a.ID, b.ID) })
-	ops := append(append(collabContracts(), ownerContracts()...), catalogContracts()...)
-	ops = append(ops, nodeContracts()...)
-	for _, op := range memoOperations {
-		ops = append(ops, operationContract{Key: op.help.key, ReadOnly: op.readOnly, Schema: op.schema, Route: "memo_ingress"})
-	}
+	ops := registeredContracts()
 	slices.SortFunc(ops, func(a, b operationContract) int { return strings.Compare(a.Key, b.Key) })
 	raw, err := json.Marshal(struct {
 		Help         [][4]string

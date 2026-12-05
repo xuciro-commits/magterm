@@ -224,23 +224,10 @@ func axFeedbackDispatch(ctx context.Context, s *engine.Store, p engine.Principal
 	invalid := func(msg string) (bool, ToolReply, error) {
 		return true, ToolReply{}, engine.WithEffect(errors.New(msg), engine.EffectNone)
 	}
-	if envelope.Operation != "submit" {
+	if "feedback."+envelope.Operation != feedbackHelp.key {
 		return invalid("feedback supports submit only")
 	}
-	var v struct {
-		Capability string `json:"capability"`
-		Operation  string `json:"operation"`
-		Handle     string `json:"handle,omitempty"`
-		RequestID  string `json:"request_id,omitempty"`
-		Arguments  struct {
-			Kind        string `json:"kind,omitempty"`
-			Body        string `json:"body"`
-			Intent      string `json:"intent,omitempty"`
-			Workaround  string `json:"workaround,omitempty"`
-			Expectation string `json:"expectation,omitempty"`
-			Hypothesis  string `json:"hypothesis,omitempty"`
-		} `json:"arguments"`
-	}
+	var v feedbackRequest
 	if e := decodeBytes(raw, &v); e != nil {
 		return invalid("feedback/submit accepts operation, arguments, handle and request_id only")
 	}

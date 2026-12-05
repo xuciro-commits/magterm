@@ -161,3 +161,44 @@ func TestNodeRegisteredOperationsProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionFeedbackRegisteredOperations(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	p := reliabilityClient(t, s, "registry-session")
+	d, ctx := Local(s, p), v2Context("registry-session")
+	if len(sessionOperations) != 5 {
+		t.Fatal(len(sessionOperations))
+	}
+	for _, op := range sessionOperations {
+		contract, ok := registeredContractByHelp(op.help.key)
+		if !ok || op.run == nil || contract.ReadOnly != op.readOnly || contract.Route != "session:"+op.action {
+			t.Fatal(op.help.key)
+		}
+		help := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "id": op.help.key})
+		if !reflect.DeepEqual(help.Structured["input_schema"], contract.Schema) || help.Structured["canonical_id"] != contract.Key {
+			t.Fatal(help.Structured)
+		}
+	}
+	feedback := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "id": "feedback.submit"})
+	if !reflect.DeepEqual(feedback.Structured["input_schema"], feedbackContract().Schema) || feedback.Structured["read_only"] != false {
+		t.Fatal(feedback.Structured)
+	}
+	raw := json.RawMessage(`{"capability":"feedback","operation":"submit","arguments":{"body":"test","undeclared":true}}`)
+	if _, e := d(ctx, "exec", raw); e == nil || engine.ErrorEffect(e) != engine.EffectNone {
+		t.Fatal(e)
+	}
+	list, e := s.ListAXObservations(engine.Admin, engine.AXQueryFilter{})
+	if e != nil || len(list.Items) != 0 {
+		t.Fatal("invalid feedback captured", e, list)
+	}
+	keys := map[string]bool{}
+	for _, c := range registeredContracts() {
+		if keys[c.Key] || c.Schema == nil || c.Route == "" {
+			t.Fatal(c)
+		}
+		keys[c.Key] = true
+		if _, ok := helpIndex()[c.Key]; !ok {
+			t.Fatal("registered operation missing help", c.Key)
+		}
+	}
+}

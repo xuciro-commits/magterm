@@ -25,22 +25,17 @@ func init() {
 	ownerOperations = buildOwnerOperations()
 	catalogOperations = buildCatalogOperations()
 	nodeOperations = buildNodeOperations()
-	catalogHelp = append(append(append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), catalogHelpEntries()...), nodeHelpEntries()...), []operationSpec{
+	sessionOperations = buildSessionOperations()
+	catalogHelp = append(append(append(append(append(append(memoHelpEntries(), collabHelpEntries()...), ownerHelpEntries()...), catalogHelpEntries()...), nodeHelpEntries()...), sessionHelpEntries()...), []operationSpec{
+		feedbackHelp,
 
 		{"update.diagnostics", "Diagnose update / 升级故障现场", "update upgrade failed rollback diagnostics 更新 升级 失败 回滚 诊断", `exec(node="local",command="magterm update-diagnostics") — authorized local shell; records persist across daemon restarts.`},
-
-		{"feedback.submit", "Report actual friction / 反馈体验摩擦", "feedback friction observation 反馈 摩擦 体验", `exec(capability="feedback",operation="submit",arguments={"body":"实际遇到的问题"}) — optional; omit secrets and private business data; no task creation.`},
 
 		{"job.resume", "Resume a running job / 续读任务", "job cursor io background 后台 进度 续读", `io(node="ORIGINAL_NODE",id="JOB_ID",cursor=NEXT_CURSOR)`},
 		{"job.status", "Check or await task completion / 任务状态与终态等待", "job status completion wait terminal 状态 等结束 不读日志", `io(node="ORIGINAL_NODE",id="JOB_ID",stream="status",yield_ms=15000) — omit yield_ms for immediate state; bounded wait ignores stdout activity, returns task state only; use ordinary io to read output afterward. No cursor or input with status.`},
 		{"process.exec", "Execute a command / 执行命令", "shell command run terminal 命令 执行", `exec(command="...")`},
 		{"process.argv", "Execute argv / 执行参数数组", "argv command binary 参数 程序", `exec(argv=["program","arg"])`},
 		{"process.background", "Start a background job / 后台运行", "background long task 后台 长任务", `exec(command="...",background=true)`},
-		{"session.open", "Open a terminal / 打开终端", "pty terminal open interactive 交互 终端", `session(action="open",cwd="...")`},
-		{"session.exec", "Execute in terminal / 终端执行", "pty session command 执行 交互", `session(action="exec",id="SESSION_ID",command="...")`},
-		{"session.resize", "Resize terminal / 调整终端大小", "pty resize cols rows 终端 尺寸", `session(action="resize",id="SESSION_ID",cols=120,rows=36)`},
-		{"session.list", "List terminals / 查看终端", "pty session list 终端 列表", `session(action="list")`},
-		{"session.close", "Close terminal / 关闭终端", "pty session close 终端 关闭", `session(action="close",id="SESSION_ID")`},
 		{"job.list", "List jobs / 查询任务", "job list task running history 任务 查询 历史", `jobs(state="active")`},
 		{"job.input", "Send input / 任务输入", "stdin input pty 输入 终端", `io(id="JOB_ID",stdin="...")`},
 		{"job.signal", "Signal a job / 发送进程信号", "signal interrupt terminate cancel 中断 取消", `io(id="JOB_ID",signal="SIGINT")`},
@@ -108,19 +103,7 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 			return ToolReply{}, true, engine.ErrNotFound
 		}
 		h := catalogHelp[i]
-		if op, ok := memoOperationByKey(h.key); ok {
-			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "input_schema": op.schema, "read_only": op.readOnly}}, true, nil
-		}
-		if op, ok := collabContractByHelp(h.key); ok {
-			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
-		}
-		if op, ok := ownerContractByHelp(h.key); ok {
-			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
-		}
-		if op, ok := catalogContractByHelp(h.key); ok {
-			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
-		}
-		if op, ok := nodeContractByHelp(h.key); ok {
+		if op, ok := registeredContractByHelp(h.key); ok {
 			return ToolReply{Text: h.example, Structured: map[string]any{"id": h.key, "canonical_id": op.Key, "input_schema": op.Schema, "read_only": op.ReadOnly}}, true, nil
 		}
 		return ToolReply{Text: h.example}, true, nil
@@ -149,4 +132,49 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 	page.Scope = scope
 	b, _ := json.Marshal(page)
 	return ToolReply{Text: string(b) + "\nCall directly using call; inspect for details."}, true, nil
+}
+
+var registeredContractList = sync.OnceValue(func() []operationContract {
+	ops := append(append(collabContracts(), ownerContracts()...), catalogContracts()...)
+	ops = append(ops, nodeContracts()...)
+	for _, op := range memoOperations {
+		ops = append(ops, operationContract{Key: op.help.key, ReadOnly: op.readOnly, Schema: op.schema, Route: "memo_ingress"})
+	}
+
+	ops = append(ops, sessionContracts()...)
+	ops = append(ops, feedbackContract())
+	return ops
+})
+
+func registeredContracts() []operationContract {
+	return append([]operationContract(nil), registeredContractList()...)
+}
+
+var registeredContractIndex = sync.OnceValue(func() map[string]operationContract {
+	out := map[string]operationContract{}
+	for _, op := range registeredContractList() {
+		if _, ok := out[op.Key]; ok {
+			panic("duplicate canonical operation " + op.Key)
+		}
+		out[op.Key] = op
+	}
+	for _, op := range registeredContractList() {
+		for _, alias := range op.Aliases {
+			// Only fully-qualified discovery keys participate here. Wire aliases
+			// and empty defaults remain with their owning domain.
+			if !strings.Contains(alias, ".") {
+				continue
+			}
+			if _, ok := out[alias]; ok {
+				panic("duplicate operation alias " + alias)
+			}
+			out[alias] = op
+		}
+	}
+	return out
+})
+
+func registeredContractByHelp(key string) (operationContract, bool) {
+	op, ok := registeredContractIndex()[key]
+	return op, ok
 }
