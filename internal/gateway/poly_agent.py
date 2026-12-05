@@ -272,7 +272,7 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
     while j.state=="running" and time.monotonic()<end: j.cond.wait(timeout=max(0,end-time.monotonic()))
     state,code=j.state,j.exit_code
    exitpart=f" exit={code}" if code is not None else ""
-   return {"text":f"state={state}{exitpart} id={j.id} output=not_read","effect":"none"}
+   return {"text":f"state={state}{exitpart} id={j.id} output=not_read","effect":"none","process_exit":code}
   cur=read_cursor(args); budget=wait_budget(args,2000)
   sig=args.get("signal")
   if sig:
@@ -286,7 +286,7 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
   if args.get("eof") and not j.master and j.proc.stdin: j.proc.stdin.close()
   st,ec,chunk,nxt,more=wait_job(j,cur,budget)
   cur=nxt-len(chunk)
-  return {"text":f"state={st} exit={ec} cursor={cur} next_cursor={nxt} more={str(more).lower()}\n"+chunk.decode("utf-8","replace")}
+  return {"text":f"state={st} exit={ec} cursor={cur} next_cursor={nxt} more={str(more).lower()}\n"+chunk.decode("utf-8","replace"),"process_exit":ec}
  if tool=="jobs":
   state=str(args.get("state") or "").strip().lower()
   if state not in ("","*","all","active","starting","running","waiting_for_human","succeeded","failed","cancelled","timed_out","lost","interrupted"): raise StartError("invalid jobs state","none")

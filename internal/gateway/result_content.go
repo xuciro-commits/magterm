@@ -162,6 +162,18 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 	if r.Native != nil {
 		return r.Native
 	}
+	// A process result and a tool transport failure are different things.
+	// Keep internal execution failure flags for workflow gates, but never make
+	// the host throw away a known ordinary nonzero exit as a failed MCP call.
+	// Only an authoritative ProcessExit can establish this; a printed exit=...
+	// from stdout or an external MCP tool is not evidence.
+	toolError := r.IsError
+	if r.IsError && r.ProcessExit != nil && *r.ProcessExit > 0 {
+		state, _ := traceReplyOutcome("", r)
+		if state == "failed" {
+			toolError = false
+		}
+	}
 	if r.Effect == engine.EffectNone || r.Effect == engine.EffectUnknown {
 		// Effect describes possible external changes, not whether a known
 		// execution result was returned. Preserve it for machine readers;
@@ -181,12 +193,17 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 			st[k] = v
 		}
 		st["effect"] = string(r.Effect)
-		if r.IsError && r.ProcessExit != nil && *r.ProcessExit >= 0 {
+		if r.ProcessExit != nil && *r.ProcessExit >= 0 && (r.IsError || r.Structured == nil) {
 			st["process_exit"] = *r.ProcessExit
 		}
 		r.Structured = st
 	}
-	out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: r.Text}}, IsError: r.IsError, StructuredContent: r.Structured}
+	// Endpoints may omit effect on successful process completion. Expose the
+	// authoritative exit independently of effect; preserve typed JSON payloads.
+	if r.ProcessExit != nil && *r.ProcessExit >= 0 && r.Structured == nil {
+		r.Structured = map[string]any{"process_exit": *r.ProcessExit}
+	}
+	out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: r.Text}}, IsError: toolError, StructuredContent: r.Structured}
 	for _, c := range r.Contents {
 		switch c.Type {
 		case "image":

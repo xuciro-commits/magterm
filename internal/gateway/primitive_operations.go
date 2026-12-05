@@ -368,7 +368,7 @@ func runJobStream(c executionCall, v IOArgs) (ToolReply, error) {
 	if body != "" {
 		hdr += "\n" + body
 	}
-	return ToolReply{Text: attachNodeHeader(hdr, j.Node), Effect: j.Effect}, nil
+	return ToolReply{Text: attachNodeHeader(hdr, j.Node), Effect: j.Effect, ProcessExit: j.ExitCode}, nil
 
 }
 

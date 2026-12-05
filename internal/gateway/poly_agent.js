@@ -137,14 +137,14 @@ async function handleTool(t,a,actor="owner",allowPTY=true){
    if(a.cursor!=null||a.encoding||a.stdin||a.stdin_base64||a.eof||a.signal)throw startError("io stream=status is read-only; omit cursor, encoding, stdin and signal");
    const end=performance.now()+waitBudget(a,0);
    while(j.state==="running"&&performance.now()<end)await waitChange(j,end-performance.now());
-   return{text:"state="+j.state+(j.code!=null?" exit="+j.code:"")+" id="+j.id+" output=not_read",effect:"none"};
+   return{text:"state="+j.state+(j.code!=null?" exit="+j.code:"")+" id="+j.id+" output=not_read",effect:"none",process_exit:j.code};
   }
   const cursor=readCursor(a),budget=waitBudget(a,2000);
   if(a.signal){killJobProc(j.proc,a.signal);}
   if(a.stdin)j.proc.stdin.write(a.stdin);
   if(a.eof)j.proc.stdin.end();
   const [st,ec,ch,nxt,more,cur]=await waitJob(j,cursor,budget);
-  return{text:"state="+st+" exit="+ec+" cursor="+cur+" next_cursor="+nxt+" more="+more+"\n"+ch.toString("utf8")};
+  return{text:"state="+st+" exit="+ec+" cursor="+cur+" next_cursor="+nxt+" more="+more+"\n"+ch.toString("utf8"),process_exit:ec};
  }
  const state=String(a.state||"").trim().toLowerCase();
  if(!["","*","all","active","starting","running","waiting_for_human","succeeded","failed","cancelled","timed_out","lost","interrupted"].includes(state))throw startError("invalid jobs state");

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
 	"net"
@@ -87,6 +88,9 @@ func TestProcessExitKnownSeparatesEffect(t *testing.T) {
 			t.Fatalf("known exit misclassified: %v %+v", e, rep)
 		}
 		r := rep.MCPResult()
+		if r.IsError {
+			t.Fatal("known process exit became MCP error")
+		}
 		text := r.Content[0].(*mcp.TextContent).Text
 		if !strings.Contains(text, "process exit is known") || strings.Contains(text, "inspect jobs/io") {
 			t.Fatal(text)
@@ -107,6 +111,61 @@ func TestProcessExitKnownSeparatesEffect(t *testing.T) {
 			if e != nil || !rep.IsError || rep.ProcessExit == nil || *rep.ProcessExit != 1 || rep.Effect != engine.EffectUnknown {
 				t.Fatal(rep, e)
 			}
+			if res := rep.MCPResult(); res.IsError || res.StructuredContent.(map[string]any)["process_exit"] != 1 {
+				t.Fatal(res)
+			}
 		})
+	}
+}
+
+func TestMCPKnownProcessExitWire(t *testing.T) {
+	s, _ := openCollabTestEnv(t)
+	ctx := context.Background()
+	server := NewMCP(Local(s, engine.Admin))
+	a, b := mcp.NewInMemoryTransports()
+	ss, e := server.Connect(ctx, a, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "exit-fixture", Version: "1"}, nil)
+	cs, e := client.Connect(ctx, b, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer cs.Close()
+	call := func(name string, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		r, e := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	r := call("exec", map[string]any{"workspace": "main", "command": "printf diagnostic; exit 7"})
+	if r.IsError || !strings.Contains(r.Content[0].(*mcp.TextContent).Text, "diagnostic") {
+		t.Fatalf("known exit wire: %s", r.Content[0].(*mcp.TextContent).Text)
+	}
+	st, ok := r.StructuredContent.(map[string]any)
+	if !ok || fmt.Sprint(st["process_exit"]) != "7" || st["effect"] != "unknown" {
+		t.Fatal(st)
+	}
+	if r = call("exec", map[string]any{"workspace": "main", "command": "printf OK"}); r.IsError || fmt.Sprint(r.StructuredContent.(map[string]any)["process_exit"]) != "0" {
+		t.Fatal(r)
+	}
+	if r = call("session", map[string]any{"action": "invalid"}); !r.IsError {
+		t.Fatal("actual tool failure suppressed")
+	}
+}
+func TestMCPUnknownOutcomeRemainsError(t *testing.T) {
+	code := 124
+	for _, r := range []ToolReply{
+		{Text: "exit=1", IsError: true, Effect: engine.EffectUnknown}, // no authoritative exit
+		{Text: "state=timed_out exit=124", IsError: true, Effect: engine.EffectUnknown, ProcessExit: &code},
+		{Text: "state=interrupted exit=124", IsError: true, Effect: engine.EffectUnknown, ProcessExit: &code},
+	} {
+		if !r.MCPResult().IsError {
+			t.Fatal("uncertain or abnormal outcome suppressed", r)
+		}
 	}
 }

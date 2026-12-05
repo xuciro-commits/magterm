@@ -671,7 +671,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			if v.ExitCode != nil {
 				exit = fmt.Sprintf(" exit=%d", *v.ExitCode)
 			}
-			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s%s id=%s output=not_read", v.State, exit, j.ID), Effect: "none"})
+			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s%s id=%s output=not_read", v.State, exit, j.ID), Effect: "none", ProcessExit: v.ExitCode})
 			return
 		}
 		if in.Stdin != "" || in.StdinBase64 != "" || in.EOF {
@@ -716,7 +716,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			exit = fmt.Sprintf(" exit=%d", *v.ExitCode)
 		}
 		writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s%s cursor=%d next_cursor=%d more=%t id=%s\n%s",
-			v.State, exit, usedCur, next, more, j.ID, string(data))})
+			v.State, exit, usedCur, next, more, j.ID, string(data)), ProcessExit: v.ExitCode})
 
 	case "jobs":
 		var in struct {
