@@ -73,3 +73,42 @@ func TestRouteTraceResolvedNode(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestRouteFinishHookOnceAndOutsideLock(t *testing.T) {
+	var tr RouteTrace
+	id := tr.Begin("alice", "local", "exec")
+	tr.Bind(id, "job-1")
+	tr.BindAXScope(id, "alice#1", "scope", true, "memo", "add")
+	var mu sync.Mutex
+	var events []RouteFinishEvent
+	tr.SetFinishHook(func(e RouteFinishEvent) {
+		// Reentrant read proves the trace mutex is no longer held.
+		if tr.Metrics().Metrics.Calls != 1 {
+			t.Error("hook before publication")
+		}
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tr.Finish(id, RouteCompletion{Kind: "execute", TextBytes: 11, Failed: true, ErrClass: "internal", Response: "PRIVATE_CONTENT", CaptureResponse: true})
+		}()
+	}
+	wg.Wait()
+	if len(events) != 1 {
+		t.Fatal(events)
+	}
+	e := events[0]
+	if e.CallID != id || e.WorkerID != "alice#1" || !e.Confirmed || e.Capability != "memo" || e.Operation != "add" || e.Handle != "job-1" || !e.Failed || e.TextBytes != 11 || e.ErrClass != "internal" {
+		t.Fatal(e)
+	}
+	tr.SetFinishHook(nil)
+	tr.End(tr.Begin("alice", "local", "nodes"), false)
+	if len(events) != 1 {
+		t.Fatal("detached hook fired")
+	}
+}

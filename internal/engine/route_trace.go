@@ -10,15 +10,16 @@ import (
 )
 
 type RouteTrace struct {
-	mu        sync.Mutex
-	next      uint64
-	active    map[uint64]*RouteCall
-	completed []RouteCall
-	nextSlot  int
-	finished  uint64
-	totals    RouteMetrics
-	revision  uint64
-	changed   chan struct{}
+	mu         sync.Mutex
+	next       uint64
+	active     map[uint64]*RouteCall
+	completed  []RouteCall
+	nextSlot   int
+	finished   uint64
+	totals     RouteMetrics
+	revision   uint64
+	changed    chan struct{}
+	finishHook func(RouteFinishEvent)
 }
 
 func (t *RouteTrace) Watch() (uint64, <-chan struct{}) {
@@ -142,12 +143,49 @@ type RouteCompletion struct {
 	CaptureResponse                                                                  bool
 }
 
+// RouteFinishEvent is the minimal completion evidence shared with internal
+// consumers. No raw request, response, command, environment or private mail
+// is copied. Identity/handle values are scope anchors, not authorization.
+type RouteFinishEvent struct {
+	CallID                                                                                       uint64
+	Actor, Node, Tool, Kind, Handle, WorkerID, ConnScope, Capability, Operation, ErrClass, State string
+	Confirmed, Failed, MeasurementIncomplete                                                     bool
+	Started, Ended, DurationUs, WaitedMs                                                         int64
+	ArgumentBytes, TextBytes, StructuredBytes, BinaryBytes, LinkBytes, RPCErrorBytes             int
+}
+
+// SetFinishHook installs one internal, bounded, nonblocking completion consumer.
+// Called after the trace lock is released. The consumer must tolerate concurrent
+// invocation and out-of-order completion; it must not perform synchronous I/O.
+func (t *RouteTrace) SetFinishHook(fn func(RouteFinishEvent)) {
+	t.mu.Lock()
+	t.finishHook = fn
+	t.mu.Unlock()
+}
+
+func routeFinishEvent(r *RouteCall) RouteFinishEvent {
+	e := RouteFinishEvent{
+		CallID: r.ID, Actor: r.Actor, Node: r.Node, Tool: r.Tool, Kind: r.Kind, Handle: r.Handle,
+		WorkerID: r.workerID, ConnScope: r.connScope, Capability: r.capability, Operation: r.operation,
+		ErrClass: r.errClass, State: r.ReturnState, Confirmed: r.identityConfirmed,
+		Failed: r.Phase == "failed", MeasurementIncomplete: r.MeasurementIncomplete,
+		Started: r.Started, Ended: r.Ended, DurationUs: r.DurationUs,
+		ArgumentBytes: r.ArgumentBytes, TextBytes: r.ResponseTextBytes,
+		StructuredBytes: r.ResponseStructuredBytes, BinaryBytes: r.ResponseBinaryBytes,
+		LinkBytes: r.ResponseLinkBytes, RPCErrorBytes: r.RPCErrorBytes,
+	}
+	if r.WaitedMs != nil {
+		e.WaitedMs = *r.WaitedMs
+	}
+	return e
+}
+
 // Finish publishes final sizes, outcome and phase in one revision, exactly once.
 func (t *RouteTrace) Finish(id uint64, c RouteCompletion) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	r := t.active[id]
 	if r == nil {
+		t.mu.Unlock()
 		return
 	}
 	r.ArgumentBytes = c.ArgumentBytes
@@ -192,6 +230,15 @@ func (t *RouteTrace) Finish(id uint64, c RouteCompletion) {
 		t.nextSlot = (t.nextSlot + 1) % routeHistoryLimit
 	}
 	t.bumpLocked()
+	hook := t.finishHook
+	var event RouteFinishEvent
+	if hook != nil {
+		event = routeFinishEvent(r)
+	}
+	t.mu.Unlock()
+	if hook != nil {
+		hook(event)
+	}
 }
 func (t *RouteTrace) End(id uint64, failed bool) { t.Finish(id, RouteCompletion{Failed: failed}) }
 
