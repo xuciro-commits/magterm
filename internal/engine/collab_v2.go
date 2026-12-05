@@ -190,6 +190,7 @@ type CollabWakeRequest struct {
 	Worker    string `json:"worker"`
 	State     string `json:"state"`
 	New       bool   `json:"new_request"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 func (s *Store) RequestCollabWake(p Principal, self, worker, message string) (CollabWakeRequest, error) {
