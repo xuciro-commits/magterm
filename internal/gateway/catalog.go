@@ -139,10 +139,10 @@ func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, han
 	return r, false, false, nil
 }
 
-func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogItem, error) {
+func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]*catalogItem, error) {
 	return catalogLocalBase(s, p, node, true)
 }
-func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeSkills bool) ([]catalogItem, error) {
+func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeSkills bool) ([]*catalogItem, error) {
 	if p.Delegated {
 		return nil, engine.ErrDenied
 	}
@@ -151,7 +151,10 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		return nil, e
 	}
 	allowed := func(n string) bool { return (node == "" || node == n) && p.AllowsNode(n) && fresh.AllowsNode(n) }
-	out := make([]catalogItem, 0, len(catalogHelp)+12)
+	// Help projections are process-wide immutable values. Reference them
+	// rather than copying large prepared documents on every request. Dynamic
+	// sources are still authorized and projected from the live store.
+	out := make([]*catalogItem, 0, len(catalogHelp)+12)
 	caps, e := capabilityViews(s, fresh)
 	if e != nil {
 		return nil, e
@@ -176,7 +179,7 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		case "collab":
 			call = "exec(capability=\"collab\",operation=\"board\")"
 		}
-		out = append(out, catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: v.State, Call: call, Terms: v.ID + " " + terms})
+		out = append(out, &catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: v.State, Call: call, Terms: v.ID + " " + terms})
 	}
 	all, e := s.MCPServerCatalog(fresh, node)
 	if e != nil {
@@ -186,7 +189,7 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		if !allowed(v.Node) {
 			continue
 		}
-		out = append(out, catalogItem{Kind: "mcp", ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", Call: fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("mcp", v.ID)), Terms: v.ID + " " + v.Name, Revision: v.Revision})
+		out = append(out, &catalogItem{Kind: "mcp", ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", Call: fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("mcp", v.ID)), Terms: v.ID + " " + v.Name, Revision: v.Revision})
 	}
 	if node == "" {
 		if includeSkills {
@@ -195,7 +198,8 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 				return nil, e
 			}
 			for _, v := range skills {
-				out = append(out, skillCatalogItem(v))
+				item := skillCatalogItem(v)
+				out = append(out, &item)
 			}
 		}
 		human := helpVisible(s, p, fresh, "human.ask")
@@ -203,7 +207,7 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 			if strings.HasPrefix(v.key, "collab.") && !collab || (strings.HasPrefix(v.key, "human.") || strings.HasPrefix(v.key, "glass.")) && !human {
 				continue
 			}
-			out = append(out, helpItem(i))
+			out = append(out, &helpProjection()[i])
 		}
 	}
 	return out, nil
@@ -446,10 +450,10 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 	if expand {
 		for _, v := range items {
 			if v.Kind == "mcp" {
-				if _, _, ok := catalogCached(s, p, v); !ok {
-					cold = append(cold, v)
+				if _, _, ok := catalogCached(s, p, *v); !ok {
+					cold = append(cold, *v)
 				}
-			} else if r.Kind == "" && query.score(v) >= 60 {
+			} else if r.Kind == "" && v.Score(query.text, query.terms) >= 60 {
 				localMatch = true
 			}
 		}
@@ -514,13 +518,15 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 			indexes = append(indexes, skillIndex)
 		}
 	} else {
-		items = append(items, skillRaw...)
+		for i := range skillRaw {
+			items = append(items, &skillRaw[i])
+		}
 	}
 
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(items))
 	var matches, exact []capability.CatalogMatch
 	for i := range items {
-		v := &items[i]
+		v := items[i]
 		if seen[v.ID] {
 			continue
 		}
@@ -593,7 +599,7 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 	w.Int(int64(size))
 	w.Int(int64(len(items)))
 	for i := range items {
-		w.Item(&items[i])
+		w.Item(items[i])
 	}
 	w.Int(int64(len(indexes)))
 	for _, index := range indexes {
