@@ -20,6 +20,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabRowsOpen = new Set();
   const collabDetailOpen = new Set();
   const collabContinuityOpen = new Set();
+  let collabContinuityRevealId = "";
   const detailScrollTop = new Map();
   const rowScrollTop = new Map();
   let msgListScrollTop = 0;
@@ -335,11 +336,17 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         acts.append(aliasBtn, bindBtn);
         const others = workers.filter(x => x.id !== w.id);
         if (others.length) {
-          const contBtn = node("button", curLink ? "更换前任" : "接续前任", "chip-btn");
+          const isContOpen = collabContinuityOpen.has(w.id);
+          const contBtn = node("button", isContOpen ? "收起接续" : (curLink ? "更换前任" : "接续前任"), "chip-btn");
           contBtn.type = "button";
           contBtn.onclick = () => {
-            if (collabContinuityOpen.has(w.id)) collabContinuityOpen.delete(w.id);
-            else collabContinuityOpen.add(w.id);
+            if (collabContinuityOpen.has(w.id)) {
+              collabContinuityOpen.delete(w.id);
+              if (collabContinuityRevealId === w.id) collabContinuityRevealId = "";
+            } else {
+              collabContinuityOpen.add(w.id);
+              collabContinuityRevealId = w.id;
+            }
             renderCollabBoard();
           };
           acts.append(contBtn);
@@ -714,7 +721,15 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       }
     }
     for (const el of wBox.querySelectorAll(".collab-detail-body[data-worker-id]")) {
-      const saved = detailScrollTop.get(el.dataset.workerId);
+      const wid = el.dataset.workerId;
+      if (collabContinuityRevealId && wid === collabContinuityRevealId) {
+        el.scrollTop = el.scrollHeight;
+        detailScrollTop.set(wid, el.scrollTop);
+        el.querySelector(".collab-inline-continuity select")?.focus();
+        collabContinuityRevealId = "";
+        continue;
+      }
+      const saved = detailScrollTop.get(wid);
       if (saved) el.scrollTop = saved;
     }
     for (const el of wBox.querySelectorAll(".collab-row-full[data-row-key]")) {
@@ -896,7 +911,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   function reset() {
     ownerInboxPanel.reset();
     pendingBoardRender=false;collabSeenMsgs.clear();collabSeenReady=false;collabReceiptsOpen=false;
-    collabDrafts.clear();collabReplyOpen.clear();collabRowsOpen.clear();collabDetailOpen.clear();collabContinuityOpen.clear();detailScrollTop.clear();rowScrollTop.clear();msgListScrollTop=0;collabMsgTab="all";sending.clear();collabMentions.length=0;collabFocusKey="";
+    collabDrafts.clear();collabReplyOpen.clear();collabRowsOpen.clear();collabDetailOpen.clear();collabContinuityOpen.clear();collabContinuityRevealId="";detailScrollTop.clear();rowScrollTop.clear();msgListScrollTop=0;collabMsgTab="all";sending.clear();collabMentions.length=0;collabFocusKey="";
     if($("collab-send-body"))$("collab-send-body").value="";
     renderCollabMentionChips();closeCollabMention();
     lastCollabSeq = null;
