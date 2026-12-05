@@ -48,17 +48,19 @@ type Memo struct {
 }
 
 type MemoAddInput struct {
-	RequestID    string
-	Identity     CollabReadOnlyIdentityInput
-	AuthorSource string
-	Labels       []string
-	Kind         string
-	Title        string
-	Body         string
-	WhenHint     string
-	Workspace    string
-	Node         string
-	Cwd          string
+	RequestID            string
+	Identity             CollabReadOnlyIdentityInput
+	AuthorSource         string
+	Labels               []string
+	ReviewState          string
+	CandidateFingerprint string
+	Kind                 string
+	Title                string
+	Body                 string
+	WhenHint             string
+	Workspace            string
+	Node                 string
+	Cwd                  string
 }
 
 type MemoUpdateInput struct {
@@ -74,16 +76,17 @@ type MemoUpdateInput struct {
 }
 
 type MemoListFilter struct {
-	Status     string
-	Kind       string
-	Workspace  string
-	Node       string
-	Query      string
-	Limit      int
-	BeforeSeq  int64
-	Label      string
-	Assignee   string
-	IssueBrief bool
+	Status      string
+	Kind        string
+	Workspace   string
+	Node        string
+	Query       string
+	Limit       int
+	BeforeSeq   int64
+	Label       string
+	Assignee    string
+	ReviewState string
+	IssueBrief  bool
 }
 
 type MemoListResult struct {
@@ -250,7 +253,15 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	if err != nil {
 		return Memo{}, false, err
 	}
-	meta := IssueMeta{Labels: labels}
+	revState, err := normalizeIssueCreateReviewState(in.ReviewState, p.IsOwner())
+	if err != nil {
+		return Memo{}, false, err
+	}
+	candFP, err := normalizeCandidateFingerprint(in.CandidateFingerprint)
+	if err != nil {
+		return Memo{}, false, err
+	}
+	meta := IssueMeta{Labels: labels, ReviewState: revState, CandidateFingerprint: candFP}
 	metaRaw, _ := json.Marshal(meta)
 	kind, err := normalizeMemoKind(in.Kind)
 	if err != nil {
@@ -320,9 +331,20 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 		sendKeyActor = "agent:" + fresh.Name
 	}
 
+	if candFP != "" {
+		if existing, ok, cErr := s.memoByCandidateFingerprint(ctx, ws, candFP); cErr != nil {
+			return Memo{}, false, cErr
+		} else if ok {
+			if !memoCanAccess(effective, existing) {
+				return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+			}
+			return existing, true, nil
+		}
+	}
+
 	sendKey := ""
 	fp := memoFingerprint(kind, title, body, whenHint, ws, node, cwdClean)
-	if len(labels) > 0 {
+	if len(labels) > 0 || revState != "" || candFP != "" {
 		fp = memoFingerprint(kind, title, body, whenHint, ws, node, cwdClean+string(metaRaw))
 	}
 	if reqID != "" {
@@ -448,6 +470,20 @@ func scanMemoRow(scanner interface{ Scan(...any) error }) (Memo, error) {
 	return m, err
 }
 
+func (s *Store) memoByCandidateFingerprint(ctx context.Context, workspace, candFP string) (Memo, bool, error) {
+	m, err := scanMemoRow(s.DB.QueryRowContext(ctx,
+		`SELECT `+memoSelectCols+` FROM memos WHERE workspace=? AND json_extract(issue_meta,'$.candidate_fingerprint')=? ORDER BY seq DESC LIMIT 1`,
+		workspace, candFP,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Memo{}, false, nil
+	}
+	if err != nil {
+		return Memo{}, false, err
+	}
+	return m, true, nil
+}
+
 func (s *Store) memoBySendKey(ctx context.Context, sendKey string) (Memo, string, bool, error) {
 	var m Memo
 	var red int
@@ -537,6 +573,11 @@ func (s *Store) ListMemosContext(ctx context.Context, p Principal, f MemoListFil
 	default:
 		return MemoListResult{}, WithEffect(fmt.Errorf("未知的备忘状态筛选 %q（支持 active|open|triaged|done|archived|all）", f.Status), EffectNone)
 	}
+	if f.ReviewState != "" {
+		if _, err := normalizeIssueReviewStateFilter(f.ReviewState); err != nil {
+			return MemoListResult{}, err
+		}
+	}
 	kindFilter := ""
 	if strings.TrimSpace(f.Kind) != "" {
 		kf, err := normalizeMemoKind(f.Kind)
@@ -605,8 +646,11 @@ func (s *Store) ListMemosContext(ctx context.Context, p Principal, f MemoListFil
 		if f.Assignee != "" && m.Issue.Assignee != f.Assignee {
 			continue
 		}
+		if f.ReviewState != "" && !issueMatchesReviewState(m.Issue.ReviewState, f.ReviewState) {
+			continue
+		}
 		if qSub != "" {
-			hay := strings.ToLower(strings.Join([]string{m.Title, m.Body, m.WhenHint, m.Cwd, m.Resolution, fmt.Sprintf("#%d", m.Seq), m.ID, strings.Join(m.Issue.Labels, " "), m.Issue.Assignee}, " "))
+			hay := strings.ToLower(strings.Join([]string{m.Title, m.Body, m.WhenHint, m.Cwd, m.Resolution, fmt.Sprintf("#%d", m.Seq), m.ID, strings.Join(m.Issue.Labels, " "), m.Issue.Assignee, m.Issue.CandidateFingerprint}, " "))
 			if !strings.Contains(hay, qSub) {
 				continue
 			}

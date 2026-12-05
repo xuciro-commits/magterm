@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,17 +12,28 @@ import (
 	"time"
 )
 
+type IssueRelation struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Seq    int64  `json:"seq,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Status string `json:"status,omitempty"`
+}
+
 // IssueMeta extends the existing single memo row. No copy of issue status or
 // content exists. Historical memo IDs and seq numbers are stable.
 type IssueMeta struct {
-	Labels        []string     `json:"labels,omitempty"`
-	Assignee      string       `json:"assignee,omitempty"`
-	FixCommit     string       `json:"fix_commit,omitempty"`
-	Evidence      string       `json:"evidence,omitempty"`
-	ReleaseTag    string       `json:"release_tag,omitempty"`
-	ReleaseCommit string       `json:"release_commit,omitempty"`
-	CloseReason   string       `json:"close_reason,omitempty"`
-	Events        []IssueEvent `json:"events,omitempty"`
+	Labels               []string        `json:"labels,omitempty"`
+	Assignee             string          `json:"assignee,omitempty"`
+	ReviewState          string          `json:"review_state,omitempty"`
+	CandidateFingerprint string          `json:"candidate_fingerprint,omitempty"`
+	Relations            []IssueRelation `json:"relations,omitempty"`
+	FixCommit            string          `json:"fix_commit,omitempty"`
+	Evidence             string          `json:"evidence,omitempty"`
+	ReleaseTag           string          `json:"release_tag,omitempty"`
+	ReleaseCommit        string          `json:"release_commit,omitempty"`
+	CloseReason          string          `json:"close_reason,omitempty"`
+	Events               []IssueEvent    `json:"events,omitempty"`
 }
 type IssueEvent struct {
 	Seq    int64  `json:"seq"`
@@ -41,6 +53,9 @@ type IssuePatch struct {
 	WhenHint      *string   `json:"when_hint,omitempty"`
 	Labels        *[]string `json:"labels,omitempty"`
 	Assignee      string    `json:"assignee,omitempty"`
+	ReviewState   string    `json:"review_state,omitempty"`
+	RelationKind  string    `json:"relation_kind,omitempty"`
+	TargetID      string    `json:"target_id,omitempty"`
 	Comment       string    `json:"comment,omitempty"`
 	FixCommit     string    `json:"fix_commit,omitempty"`
 	Evidence      string    `json:"evidence,omitempty"`
@@ -51,8 +66,94 @@ type IssuePatch struct {
 
 var issueSHA = regexp.MustCompile("^[0-9a-f]{40}$")
 var issueVersion = regexp.MustCompile("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
+var candidateFPRe = regexp.MustCompile("^[A-Za-z0-9_.:-]{4,80}$")
 
 func issueError(msg string) error { return WithEffect(errors.New(msg), EffectNone) }
+
+func normalizeIssueCreateReviewState(raw string, isOwner bool) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "":
+		return "", nil
+	case "pending":
+		return "pending", nil
+	case "approved", "deferred", "rejected":
+		if !isOwner {
+			return "", WithEffect(ErrDenied, EffectNone)
+		}
+		return v, nil
+	default:
+		return "", issueError("review_state 必须为 pending|approved|deferred|rejected")
+	}
+}
+
+func normalizeIssueReviewDecision(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "approve", "approved":
+		return "approved", nil
+	case "defer", "deferred":
+		return "deferred", nil
+	case "reject", "rejected":
+		return "rejected", nil
+	case "pending":
+		return "pending", nil
+	default:
+		return "", issueError("审核结论 review_state 必须为 approved|deferred|rejected|pending")
+	}
+}
+
+func normalizeIssueReviewStateFilter(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "all", "pending", "approved", "deferred", "rejected":
+		return v, nil
+	default:
+		return "", issueError("未知的 review_state 筛选（支持 pending|approved|deferred|rejected|all）")
+	}
+}
+
+func issueMatchesReviewState(actual, filter string) bool {
+	f := strings.ToLower(strings.TrimSpace(filter))
+	if f == "" || f == "all" {
+		return true
+	}
+	if f == "approved" {
+		return actual == "" || actual == "approved"
+	}
+	return actual == f
+}
+
+func normalizeCandidateFingerprint(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if !candidateFPRe.MatchString(v) {
+		return "", issueError("candidate_fingerprint 格式无效")
+	}
+	return v, nil
+}
+
+func normalizeIssueRelationKind(raw string) (forward, inverse string, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "batch", "together":
+		return "batch", "batch", nil
+	case "related":
+		return "related", "related", nil
+	case "depends_on":
+		return "depends_on", "blocks", nil
+	case "blocks":
+		return "blocks", "depends_on", nil
+	case "duplicate":
+		return "duplicate", "duplicated_by", nil
+	case "duplicated_by":
+		return "duplicated_by", "duplicate", nil
+	default:
+		return "", "", issueError("关联类型 relation_kind 必须为 batch|depends_on|blocks|duplicate|related")
+	}
+}
+
 func normalizeIssueLabels(raw []string) ([]string, error) {
 	if len(raw) > 20 {
 		return nil, issueError("最多 20 个标签")
@@ -120,6 +221,9 @@ func (s *Store) resolveIssueID(ctx context.Context, id string) (string, error) {
 	return id, nil
 }
 func (s *Store) UpdateIssue(ctx context.Context, p Principal, id string, patch IssuePatch, identity CollabReadOnlyIdentityInput) (Memo, error) {
+	if patch.Action == "link" || patch.Action == "unlink" {
+		return s.updateIssueRelation(ctx, p, id, patch, identity)
+	}
 	id, err := s.resolveIssueID(ctx, id)
 	if err != nil {
 		return Memo{}, err
@@ -139,10 +243,176 @@ func (s *Store) UpdateIssue(ctx context.Context, p Principal, id string, patch I
 			Body: fmt.Sprintf("已指派 Issue #%d 给你，可调用 issue/get(id=\"#%d\") 查看详情并推进。", m.Seq, m.Seq),
 		})
 	}
-	if patch.Action == "close" || patch.Action == "released" || patch.Action == "reopen" {
+	if patch.Action == "close" || patch.Action == "released" || patch.Action == "reopen" || (patch.Action == "review" && m.Status == "done") {
 		s.SyncIssueAXObservations(ctx, m)
 	}
 	return m, nil
+}
+
+func upsertRelation(list []IssueRelation, rel IssueRelation) ([]IssueRelation, error) {
+	for i := range list {
+		if list[i].Target == rel.Target {
+			list[i].Kind = rel.Kind
+			list[i].Seq = rel.Seq
+			return list, nil
+		}
+	}
+	if len(list) >= 30 {
+		return nil, issueError("单个 Issue 最多关联 30 个其他事项")
+	}
+	return append(list, rel), nil
+}
+
+func removeRelation(list []IssueRelation, targetID string) []IssueRelation {
+	out := list[:0]
+	for _, r := range list {
+		if r.Target != targetID {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (s *Store) updateIssueRelation(ctx context.Context, p Principal, rawSrcID string, patch IssuePatch, identity CollabReadOnlyIdentityInput) (Memo, error) {
+	if s == nil || s.DB == nil {
+		return Memo{}, WithEffect(errors.New("store unavailable"), EffectNone)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eff, err := s.resolveMemoCaller(ctx, p)
+	if err != nil {
+		return Memo{}, err
+	}
+	actor := "owner"
+	if !eff.IsOwner() {
+		res, iErr := s.ResolveCollabIdentityReadOnlyContext(ctx, eff, identity)
+		if iErr != nil {
+			return Memo{}, iErr
+		}
+		if res.State != "resolved" {
+			return Memo{}, issueError("请先建立会话身份（collab/checkin），再操作 Issue")
+		}
+		actor = res.Worker.ID
+	}
+
+	srcID, err := s.resolveIssueID(ctx, rawSrcID)
+	if err != nil {
+		return Memo{}, err
+	}
+	dstID, err := s.resolveIssueID(ctx, patch.TargetID)
+	if err != nil {
+		return Memo{}, issueError("未找到要关联的目标 Issue")
+	}
+	if srcID == dstID {
+		return Memo{}, issueError("不能将 Issue 关联到自身")
+	}
+
+	src, err := s.GetMemoContext(ctx, p, srcID)
+	if err != nil {
+		return Memo{}, err
+	}
+	dst, err := s.GetMemoContext(ctx, p, dstID)
+	if err != nil {
+		return Memo{}, err
+	}
+
+	var evAction, srcEvBody, dstEvBody string
+	if patch.Action == "link" {
+		fwd, inv, kErr := normalizeIssueRelationKind(patch.RelationKind)
+		if kErr != nil {
+			return Memo{}, kErr
+		}
+		var uErr error
+		src.Issue.Relations, uErr = upsertRelation(src.Issue.Relations, IssueRelation{Kind: fwd, Target: dst.ID, Seq: dst.Seq})
+		if uErr != nil {
+			return Memo{}, uErr
+		}
+		dst.Issue.Relations, uErr = upsertRelation(dst.Issue.Relations, IssueRelation{Kind: inv, Target: src.ID, Seq: src.Seq})
+		if uErr != nil {
+			return Memo{}, uErr
+		}
+		evAction = "linked"
+		srcEvBody = fmt.Sprintf("%s #%d", fwd, dst.Seq)
+		dstEvBody = fmt.Sprintf("%s #%d", inv, src.Seq)
+	} else {
+		src.Issue.Relations = removeRelation(src.Issue.Relations, dst.ID)
+		dst.Issue.Relations = removeRelation(dst.Issue.Relations, src.ID)
+		evAction = "unlinked"
+		srcEvBody = fmt.Sprintf("#%d", dst.Seq)
+		dstEvBody = fmt.Sprintf("#%d", src.Seq)
+	}
+
+	now := max(time.Now().UnixMilli(), max(src.UpdatedAt, dst.UpdatedAt)+1)
+	updActor := "owner"
+	if !eff.IsOwner() {
+		updActor = eff.Name
+	}
+	src.Issue.Events = nil
+	dst.Issue.Events = nil
+	srcRaw, err := json.Marshal(src.Issue)
+	if err != nil {
+		return Memo{}, err
+	}
+	dstRaw, err := json.Marshal(dst.Issue)
+	if err != nil {
+		return Memo{}, err
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Memo{}, err
+	}
+	defer tx.Rollback()
+	r1, err := tx.ExecContext(ctx, `UPDATE memos SET updated_by_actor=?, updated_at=?, issue_meta=? WHERE id=? AND updated_at=?`,
+		updActor, now, string(srcRaw), src.ID, src.UpdatedAt)
+	if err != nil {
+		return Memo{}, err
+	}
+	a1, _ := r1.RowsAffected()
+	r2, err := tx.ExecContext(ctx, `UPDATE memos SET updated_by_actor=?, updated_at=?, issue_meta=? WHERE id=? AND updated_at=?`,
+		updActor, now, string(dstRaw), dst.ID, dst.UpdatedAt)
+	if err != nil {
+		return Memo{}, err
+	}
+	a2, _ := r2.RowsAffected()
+	if a1 != 1 || a2 != 1 {
+		return Memo{}, issueError("关联的 Issue 已被并发修改，请刷新后重试")
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO issue_events(issue_id,actor,action,body,at) VALUES(?,?,?,?,?)", src.ID, actor, evAction, srcEvBody, now); err != nil {
+		return Memo{}, err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO issue_events(issue_id,actor,action,body,at) VALUES(?,?,?,?,?)", dst.ID, actor, evAction, dstEvBody, now); err != nil {
+		return Memo{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Memo{}, err
+	}
+	src.UpdatedAt = now
+	src.UpdatedByActor = updActor
+	s.enrichIssueRelations(ctx, eff, &src)
+	return src, nil
+}
+
+func (s *Store) enrichIssueRelations(ctx context.Context, eff Principal, m *Memo) {
+	if len(m.Issue.Relations) == 0 {
+		return
+	}
+	enriched := make([]IssueRelation, 0, len(m.Issue.Relations))
+	for _, r := range m.Issue.Relations {
+		target, err := scanMemoRow(s.DB.QueryRowContext(ctx, `SELECT `+memoSelectCols+` FROM memos WHERE id=?`, r.Target))
+		if err != nil || !memoCanAccess(eff, target) {
+			continue
+		}
+		r.Seq = target.Seq
+		r.Title = target.Title
+		r.Status = target.Status
+		enriched = append(enriched, r)
+	}
+	m.Issue.Relations = enriched
 }
 
 type IssueDetail struct {
@@ -157,10 +427,15 @@ func (s *Store) GetIssue(ctx context.Context, p Principal, id string, before int
 	if err != nil {
 		return IssueDetail{}, err
 	}
+	eff, err := s.resolveMemoCaller(ctx, p)
+	if err != nil {
+		return IssueDetail{}, err
+	}
 	m, err := s.GetMemoContext(ctx, p, id)
 	if err != nil {
 		return IssueDetail{}, err
 	}
+	s.enrichIssueRelations(ctx, eff, &m)
 	q := "SELECT seq,actor,action,body,at FROM issue_events WHERE issue_id=?"
 	args := []any{id}
 	if before > 0 {
@@ -227,9 +502,59 @@ func (s *Store) applyIssuePatch(ctx context.Context, p Principal, m *Memo, base 
 	// Each operation has one state transition, serialized by the same row CAS
 	// as the legacy memo update. Untrusted caller cannot set identity fields.
 	switch a.Action {
+	case "review":
+		if !p.IsOwner() {
+			return WithEffect(ErrDenied, EffectNone)
+		}
+		rawDecision := a.ReviewState
+		if rawDecision == "" {
+			rawDecision = a.Reason
+		}
+		decision, err := normalizeIssueReviewDecision(rawDecision)
+		if err != nil {
+			return err
+		}
+		note, err := clean(a.Evidence, 1000)
+		if err != nil {
+			return err
+		}
+		meta.ReviewState = decision
+		switch decision {
+		case "approved":
+			if closed {
+				meta.CloseReason = ""
+				if meta.Assignee != "" {
+					setStatus("triaged")
+				} else {
+					setStatus("open")
+				}
+			}
+		case "deferred":
+			if meta.Assignee != "" && meta.Assignee != "owner" {
+				meta.Assignee = ""
+			}
+			if !closed && meta.FixCommit == "" {
+				setStatus("open")
+			}
+		case "rejected":
+			if note == "" {
+				note = "主人审核：暂不纳入开发"
+			}
+			meta.CloseReason = "not_planned"
+			meta.Evidence = note
+			setStatus("done")
+		}
+		evBody := decision
+		if note != "" {
+			evBody += " " + note
+		}
+		appendEvent("reviewed", evBody)
 	case "claim":
 		if closed {
 			return issueError("已关闭的 Issue 不能领取")
+		}
+		if !p.IsOwner() && (meta.ReviewState == "pending" || meta.ReviewState == "deferred" || meta.ReviewState == "rejected") {
+			return issueError("该 Issue 尚未通过主人审核准入（当前审核状态：" + meta.ReviewState + "），请等待主人审核后再领取")
 		}
 		if meta.Assignee == actor {
 			return nil
@@ -259,6 +584,9 @@ func (s *Store) applyIssuePatch(ctx context.Context, p Principal, m *Memo, base 
 			if err != nil || !memoCanAccess(target, *m) {
 				return issueError("目标会话没有该 Issue 的工作区或节点权限，请调整事项范围或选择其他会话")
 			}
+		}
+		if p.IsOwner() && who != "" && (meta.ReviewState == "pending" || meta.ReviewState == "deferred") {
+			meta.ReviewState = "approved"
 		}
 		if meta.Assignee == who {
 			return nil
@@ -359,6 +687,9 @@ func (s *Store) applyIssuePatch(ctx context.Context, p Principal, m *Memo, base 
 				return issueError("需要关闭依据；重复问题请写关联 Issue 编号")
 			}
 		}
+		if reason == "not_planned" && meta.ReviewState == "pending" {
+			meta.ReviewState = "rejected"
+		}
 		meta.CloseReason = reason
 		meta.Evidence = evidence
 		setStatus("done")
@@ -392,6 +723,9 @@ func (s *Store) applyIssuePatch(ctx context.Context, p Principal, m *Memo, base 
 		meta.ReleaseTag = ""
 		meta.ReleaseCommit = ""
 		meta.CloseReason = ""
+		if meta.ReviewState == "rejected" {
+			meta.ReviewState = "pending"
+		}
 		if meta.Assignee != "" {
 			setStatus("triaged")
 		} else {
@@ -513,6 +847,15 @@ func (s *Store) listOwnerIssues(ctx context.Context, f MemoListFilter, status st
 	if f.Assignee != "" {
 		conditions = append(conditions, "json_extract(issue_meta,'$.assignee')=?")
 		args = append(args, f.Assignee)
+	}
+	if f.ReviewState != "" && f.ReviewState != "all" {
+		rs := strings.ToLower(strings.TrimSpace(f.ReviewState))
+		if rs == "approved" {
+			conditions = append(conditions, "COALESCE(json_extract(issue_meta,'$.review_state'),'') IN ('','approved')")
+		} else {
+			conditions = append(conditions, "COALESCE(json_extract(issue_meta,'$.review_state'),'')=?")
+			args = append(args, rs)
+		}
 	}
 	where := func(c []string) string {
 		if len(c) == 0 {

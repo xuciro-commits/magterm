@@ -14,12 +14,15 @@ import (
 
 type issueCreateRequest struct {
 	memoAddRequest
-	Labels []string `json:"labels,omitempty"`
+	Labels               []string `json:"labels,omitempty"`
+	ReviewState          string   `json:"review_state,omitempty"`
+	CandidateFingerprint string   `json:"candidate_fingerprint,omitempty"`
 }
 type issueListRequest struct {
 	memoListRequest
-	Label    string `json:"label,omitempty"`
-	Assignee string `json:"assignee,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Assignee    string `json:"assignee,omitempty"`
+	ReviewState string `json:"review_state,omitempty"`
 }
 type issueGetRequest struct {
 	ID        string `json:"id"`
@@ -37,6 +40,7 @@ func (v issueListRequest) issueFilter() engine.MemoListFilter {
 	}
 	f.Label = v.Label
 	f.Assignee = v.Assignee
+	f.ReviewState = v.ReviewState
 	f.IssueBrief = true
 	return f
 }
@@ -65,6 +69,8 @@ func createIssue(c memoCall, a issueCreateRequest) (any, error) {
 	a.Kind, a.Labels = normalizeIssueCreateKind(a.Kind, a.Labels)
 	in := a.input()
 	in.Labels = a.Labels
+	in.ReviewState = a.ReviewState
+	in.CandidateFingerprint = a.CandidateFingerprint
 	in.Identity = issueIdentity(c)
 	m, reused, e := c.store.AddMemoContext(c.ctx, c.principal, in)
 	return map[string]any{"issue": m, "reused": reused}, e
@@ -74,18 +80,18 @@ var issueOperations []memoOperation
 
 func buildIssueOperations() []memoOperation {
 	return []memoOperation{
-		defineMemoOperation(operationSpec{"issue.create", "Create an Issue / 新建 Issue", "issue create bug enhancement idea task issue 反馈 问题 需求 新建", `exec(capability="issue",operation="create",request_id="unique-id",arguments={"title":"...","body":"...","labels":["bug"]}) — local Issue, stable number; optional kind/workspace/node/cwd; reuse request_id on retry.`}, false, createIssue),
-		defineMemoOperation(operationSpec{"issue.list", "List Issues / 查询 Issues", "issue list open closed search label assignee 事项 查询 领取", `exec(capability="issue",operation="list",arguments={"status":"open","label":"bug"}) — status open|closed|all, optional query/assignee/workspace/node/limit/before_seq; read details with issue.get.`}, true, func(c memoCall, a issueListRequest) (any, error) {
+		defineMemoOperation(operationSpec{"issue.create", "Create an Issue / 新建 Issue", "issue create bug enhancement idea task issue 反馈 问题 需求 新建", `exec(capability="issue",operation="create",request_id="unique-id",arguments={"title":"...","body":"...","labels":["bug"]}) — local Issue, stable number; optional kind/workspace/node/cwd/review_state("pending")/candidate_fingerprint; reuse request_id on retry.`}, false, createIssue),
+		defineMemoOperation(operationSpec{"issue.list", "List Issues / 查询 Issues", "issue list open closed search label assignee review 事项 查询 领取 审核", `exec(capability="issue",operation="list",arguments={"status":"open","label":"bug"}) — status open|closed|all, optional query/assignee/review_state(pending|approved|deferred|rejected)/workspace/node/limit/before_seq; read details with issue.get.`}, true, func(c memoCall, a issueListRequest) (any, error) {
 			if a.Limit <= 0 {
 				a.Limit = 20
 			}
 			a.Limit = min(a.Limit, 50)
 			return c.store.ListMemosContext(c.ctx, c.principal, a.issueFilter())
 		}),
-		defineMemoOperation(operationSpec{"issue.get", "Read an Issue / 查看 Issue", "issue get detail timeline comment 详情 时间线", `exec(capability="issue",operation="get",arguments={"id":"#9"}) — accepts #N, N, or mm_...; returns detail and timeline.`}, true, func(c memoCall, a issueGetRequest) (any, error) {
+		defineMemoOperation(operationSpec{"issue.get", "Read an Issue / 查看 Issue", "issue get detail timeline comment relation 详情 时间线 关联", `exec(capability="issue",operation="get",arguments={"id":"#9"}) — accepts #N, N, or mm_...; returns detail, relations, and timeline.`}, true, func(c memoCall, a issueGetRequest) (any, error) {
 			return c.store.GetIssue(c.ctx, c.principal, a.ID, a.BeforeSeq)
 		}),
-		defineMemoOperation(operationSpec{"issue.update", "Claim, comment or update an Issue / 领取或处理 Issue", "issue claim assign edit comment ready release close reopen label 领取 评论 发版 关闭 重开", `exec(capability="issue",operation="claim|comment|ready|close|update",arguments={"id":"#9",...}) — id accepts #N, N, or mm_...; actions claim|unclaim|assign(owner)|edit|comment(comment/body)|ready(fix_commit,evidence)|close(reason,evidence)|reopen|released.`}, false, func(c memoCall, a issueUpdateRequest) (any, error) {
+		defineMemoOperation(operationSpec{"issue.update", "Claim, review, link or update an Issue / 领取、审核、关联或处理 Issue", "issue claim assign review link unlink edit comment ready release close reopen label 领取 审核 关联 一起做 评论 发版 关闭 重开", `exec(capability="issue",operation="claim|link|unlink|comment|ready|close|update",arguments={"id":"#9",...}) — id accepts #N, N, or mm_...; actions claim|unclaim|assign(owner)|review(owner: approved|deferred|rejected)|link(relation_kind: batch|depends_on|duplicate|related, target_id)|unlink(target_id)|edit|comment|ready(fix_commit,evidence)|close(reason,evidence)|reopen|released.`}, false, func(c memoCall, a issueUpdateRequest) (any, error) {
 			return c.store.UpdateIssue(c.ctx, c.principal, a.ID, a.IssuePatch, issueIdentity(c))
 		}),
 		defineMemoOperation(operationSpec{"issue.report", "Report observed friction / 提交 Issue 反馈", "issue report friction feedback andon 自动安灯 反馈", `exec(capability="issue",operation="report",request_id="unique-id",arguments={"body":"实际遇到的问题"}) — report evidence into Issues review; omit secrets and private business data.`}, false, func(c memoCall, a feedbackArguments) (any, error) {
@@ -139,7 +145,7 @@ func issueDispatch(ctx context.Context, s *engine.Store, p engine.Principal, too
 	effectiveOp := strings.ToLower(strings.TrimSpace(v.Operation))
 	var injectedAction string
 	switch effectiveOp {
-	case "claim", "unclaim", "assign", "comment", "edit", "ready", "close", "reopen", "released":
+	case "claim", "unclaim", "assign", "review", "link", "unlink", "comment", "edit", "ready", "close", "reopen", "released":
 		injectedAction = effectiveOp
 		effectiveOp = "update"
 	}
@@ -292,14 +298,19 @@ func issueHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine
 				return
 			}
 		}
-		a := issueListRequest{memoListRequest: memoListRequest{Status: q.Get("status"), Kind: q.Get("kind"), Node: q.Get("node"), Workspace: q.Get("workspace"), Query: q.Get("query"), Limit: limit, BeforeSeq: before}, Label: q.Get("label"), Assignee: q.Get("assignee")}
+		a := issueListRequest{
+			memoListRequest: memoListRequest{Status: q.Get("status"), Kind: q.Get("kind"), Node: q.Get("node"), Workspace: q.Get("workspace"), Query: q.Get("query"), Limit: limit, BeforeSeq: before},
+			Label:           q.Get("label"),
+			Assignee:        q.Get("assignee"),
+			ReviewState:     q.Get("review_state"),
+		}
 		v, e := s.ListMemosContext(ctx, p, a.issueFilter())
 		if e != nil {
 			fail(w, e)
 			return
 		}
 		result := map[string]any{"items": v.Items, "counts": v.Counts, "has_more": v.HasMore, "next_before_seq": v.NextBeforeSeq}
-		if q.Get("review") == "1" && before == 0 {
+		if q.Get("review") == "1" && before == 0 && (a.ReviewState == "" || a.ReviewState == "all" || a.ReviewState == "pending") {
 			state := q.Get("status")
 			if state == "" {
 				state = "open"
@@ -322,9 +333,12 @@ func issueHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine
 			fail(w, e)
 			return
 		}
+		a.Kind, a.Labels = normalizeIssueCreateKind(a.Kind, a.Labels)
 		in := a.input()
 		in.AuthorSource = source
 		in.Labels = a.Labels
+		in.ReviewState = a.ReviewState
+		in.CandidateFingerprint = a.CandidateFingerprint
 		m, reused, e := s.AddMemoContext(ctx, p, in)
 		respond(w, map[string]any{"issue": m, "reused": reused}, e)
 	case http.MethodPatch:
