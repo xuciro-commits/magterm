@@ -485,7 +485,9 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
         testWakeBtn.disabled = true;
         testWakeBtn.textContent = "唤醒中…";
         try {
-          let pendingMsg = messages.find(m => m.to_worker === w.id && (m.state === "queued" || m.state === "inflight" || (m.state === "delivered" && m.ack_required && !m.transport_seen)));
+          const now = Date.now();
+          const pendingMsg = messages.find(m => m.to_worker === w.id && (!m.expires_at || m.expires_at > now) &&
+            (m.state === "queued" || m.state === "inflight" || (m.state === "delivered" && !m.acknowledged_at && !m.replied_at && (m.ack_required || m.body === "唤醒连通性测试：请调用 collab/inbox 查收并显式 ACK。"))));
           let msgId = pendingMsg?.id || "";
           if (!msgId) {
             const sent = await api("/collab/send", "POST", { to: w.id, kind: "steer", body: "唤醒连通性测试：请调用 collab/inbox 查收并显式 ACK。" });

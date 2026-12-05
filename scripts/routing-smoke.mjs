@@ -564,6 +564,37 @@ try {
   console.log("✔ Owner inbox actual browser: explicit read, pending reply, paired mobile quote reply");
 
   const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" });
+  const wakeIdentity=await agentTool("smoke_wake_fixture","exec",{command:"printf WAKE_IDENTITY_FIXTURE"});
+  const wakeHandle=wakeIdentity.text.match(/handle=(ch_[a-f0-9]+)/)?.[1];
+  assert.ok(wakeHandle,wakeIdentity.text);
+  const confirmedIdentity=await agentTool("smoke_wake_fixture","exec",{command:"true",handle:wakeHandle});
+  assert.match(confirmedIdentity.text,/worker=remote-mcp#3/);
+  // Isolated fake locator has no adapter. The UI must never forge model ACK.
+  const bindWake=await fetch(base+"/api/v1/collab/workers/"+encodeURIComponent("remote-mcp#3")+"/locator",{method:"PUT",headers:{Authorization:"Bearer "+admin,"Content-Type":"application/json"},body:JSON.stringify({host_kind:"chatgpt-web",host_locator:"https://chatgpt.com/c/00000000-0000-0000-0000-000000000002"})});
+  assert.ok(bindWake.ok,await bindWake.text());
+  const wakeChip=page.locator(".collab-worker-chip",{hasText:"remote-mcp #3"});
+  const wakeButton=wakeChip.getByRole("button",{name:"测试唤醒",exact:true});
+  await page.waitForFunction(()=>[...document.querySelectorAll(".collab-worker-chip")].find(e=>e.textContent.includes("remote-mcp #3"))?.querySelector(".collab-w-foot button[title*='真实宿主续接']"));
+  const wakeResponse=page.waitForResponse(r=>r.url().endsWith("/api/v1/collab/wake")&&r.ok());
+  await wakeButton.click();
+  const wake=(await (await wakeResponse).json()).wake;
+  assert.equal(wake.state,"manual_notified");
+  assert.ok(wake.message_id);
+  const listWake=async()=> (await (await fetch(base+"/api/v1/collab/messages?limit=100",{headers:{Authorization:"Bearer "+admin}})).json()).messages;
+  let original=(await listWake()).find(m=>m.id===wake.message_id);
+  assert.equal(original.state,"queued");assert.ok(!original.acknowledged_at);
+  await page.locator(".collab-msg-row",{hasText:original.body}).first().waitFor();
+  const secondResponse=page.waitForResponse(r=>r.url().endsWith("/api/v1/collab/wake")&&r.ok());
+  await wakeButton.click();
+  const second=(await (await secondResponse).json()).wake;
+  assert.equal(second.message_id,wake.message_id,"repeat must reuse existing pending mail");
+  const receive=await agentTool("smoke_wake_fixture","exec",{capability:"collab",operation:"inbox",handle:wakeHandle,arguments:{message_id:wake.message_id}});
+  assert.match(receive.text,new RegExp(wake.message_id));
+  const ack=await agentTool("smoke_wake_fixture","exec",{capability:"collab",operation:"ack",handle:wakeHandle,arguments:{message_ids:[wake.message_id]}});
+  assert.match(ack.text,/count=1/);
+  original=(await listWake()).find(m=>m.id===wake.message_id);
+  assert.equal(original.state,"acknowledged");assert.ok(original.acknowledged_at);
+  console.log("✔ Worker-card test wake: real browser, manual fallback, pending reuse, actual fixture ACK (not a real model)");
   await wChip2.locator(".collab-dismiss-btn").click();
   await wChip2.waitFor({ state: "detached" });
 
