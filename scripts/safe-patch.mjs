@@ -1,19 +1,25 @@
 #!/usr/bin/env node
-// Sample S3 (L2/L3 Edit Friction Guard): Exact unique-match atomic file patcher
-// Eliminates fragile sed -i and ad-hoc python3 heredoc mismatches on shell-only hosts.
+// Sample S3 (L2/L3 Edit Friction Guard): Exact unique-match atomic UTF-8 file patcher.
+// Safety invariants:
+// 1. Strict fatal UTF-8 validation (refuses binary or invalid UTF-8 bytes without corruption).
+// 2. Refuses symlinks via lstatSync (never silently replaces a symlink with a regular file).
+// 3. Supports --expect-sha256 optimistic precondition check and re-checks mtime/size before rename.
+//    Note: atomic rename guarantees crash-atomicity, not lock-free multi-writer exclusion.
 
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+const strictUTF8 = new TextDecoder("utf-8", { fatal: true });
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -25,6 +31,7 @@ export function applySafePatch({
   newText,
   allowMultiple = false,
   dryRun = false,
+  expectSha256 = "",
 }) {
   if (!file) throw new Error("file is required");
   if (typeof oldText !== "string" || oldText.length === 0) {
@@ -33,15 +40,47 @@ export function applySafePatch({
   if (typeof newText !== "string") {
     throw new Error("newText must be a string");
   }
+  const expectedNorm = String(expectSha256 || "").trim().toLowerCase();
+  if (expectedNorm && !/^[0-9a-f]{64}$/.test(expectedNorm)) {
+    const err = new Error("invalid_expect_sha256");
+    err.code = "EINVAL";
+    throw err;
+  }
+
   const abs = resolve(file);
   if (!existsSync(abs)) {
     const err = new Error("target_not_found: " + abs);
     err.code = "ENOENT";
     throw err;
   }
-  const st = statSync(abs);
+  const stBefore = lstatSync(abs);
+  if (stBefore.isSymbolicLink()) {
+    const err = new Error("symlink_refused: refusing to patch symlink " + basename(abs));
+    err.code = "ESYMLINK";
+    throw err;
+  }
+  if (!stBefore.isFile()) {
+    const err = new Error("not_regular_file: " + basename(abs));
+    err.code = "EINVAL";
+    throw err;
+  }
+
   const rawBefore = readFileSync(abs);
-  const textBefore = rawBefore.toString("utf8");
+  const hashBefore = sha256(rawBefore);
+  if (expectedNorm && hashBefore !== expectedNorm) {
+    const err = new Error(`precondition_sha256_mismatch: expected=${expectedNorm} got=${hashBefore}`);
+    err.code = "ECONFLICT";
+    throw err;
+  }
+
+  let textBefore;
+  try {
+    textBefore = strictUTF8.decode(rawBefore);
+  } catch {
+    const err = new Error("invalid_utf8_refused: file contains non-UTF-8 bytes");
+    err.code = "EINVALID_UTF8";
+    throw err;
+  }
 
   let count = 0;
   let pos = 0;
@@ -69,7 +108,6 @@ export function applySafePatch({
     ? textBefore.split(oldText).join(newText)
     : textBefore.replace(oldText, () => newText);
   const rawAfter = Buffer.from(textAfter, "utf8");
-  const hashBefore = sha256(rawBefore);
   const hashAfter = sha256(rawAfter);
 
   if (dryRun) {
@@ -87,7 +125,14 @@ export function applySafePatch({
   );
   try {
     writeFileSync(tmp, rawAfter);
-    chmodSync(tmp, st.mode);
+    chmodSync(tmp, stBefore.mode);
+    // Re-check target identity & hash immediately before rename to catch concurrent edits.
+    const stNow = lstatSync(abs);
+    if (stNow.isSymbolicLink() || stNow.ino !== stBefore.ino || stNow.size !== stBefore.size || stNow.mtimeMs !== stBefore.mtimeMs) {
+      const err = new Error("concurrent_modification_detected: target changed during patch");
+      err.code = "ECONFLICT";
+      throw err;
+    }
     renameSync(tmp, abs);
   } catch (e) {
     try {
@@ -112,11 +157,13 @@ function cli() {
   let allowMultiple = false;
   let dryRun = false;
   let stdinJSON = false;
+  let expectSha256 = "";
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--file" && i + 1 < args.length) file = args[++i];
     else if (a === "--old" && i + 1 < args.length) oldText = args[++i];
     else if (a === "--new" && i + 1 < args.length) newText = args[++i];
+    else if (a === "--expect-sha256" && i + 1 < args.length) expectSha256 = args[++i];
     else if (a === "--allow-multiple") allowMultiple = true;
     else if (a === "--dry-run") dryRun = true;
     else if (a === "--stdin-json") stdinJSON = true;
@@ -129,8 +176,9 @@ function cli() {
     newText = spec.new ?? newText;
     allowMultiple = Boolean(spec.allow_multiple ?? allowMultiple);
     dryRun = Boolean(spec.dry_run ?? dryRun);
+    expectSha256 = spec.expect_sha256 ?? expectSha256;
   }
-  console.log(JSON.stringify(applySafePatch({ file, oldText, newText, allowMultiple, dryRun })));
+  console.log(JSON.stringify(applySafePatch({ file, oldText, newText, allowMultiple, dryRun, expectSha256 })));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {

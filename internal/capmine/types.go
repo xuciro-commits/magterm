@@ -4,6 +4,7 @@ package capmine
 type ScanOptions struct {
 	DBPath        string         `json:"db_path"`
 	RepoRoot      string         `json:"repo_root,omitempty"`
+	Workspace     string         `json:"workspace,omitempty"`
 	SinceMs       int64          `json:"since_ms,omitempty"`
 	UntilMs       int64          `json:"until_ms,omitempty"`
 	MaxCandidates int            `json:"max_candidates,omitempty"`
@@ -90,14 +91,14 @@ type BurstSummary struct {
 }
 
 type PythonFrictionSummary struct {
-	TotalHeredocJobs    int `json:"total_heredoc_jobs"`
-	InspectReadOnlyJobs int `json:"inspect_readonly_jobs"`
-	PatchWriteJobs      int `json:"patch_write_jobs"`
-	PatchWriteSucceeded int `json:"patch_write_succeeded"`
-	PatchErrorFailed    int `json:"patch_error_failed"`
-	DownstreamTestRed   int `json:"downstream_test_red"`
-	SedInplaceJobs      int `json:"sed_inplace_jobs"`
-	SedInplaceFailed    int `json:"sed_inplace_failed"`
+	TotalHeredocJobs       int `json:"total_heredoc_jobs"`
+	InspectReadOnlyJobs    int `json:"inspect_readonly_jobs"`
+	PatchWriteJobs         int `json:"patch_write_jobs"`
+	PatchWriteSucceeded    int `json:"patch_write_succeeded"`
+	PatchErrorFailed       int `json:"patch_error_failed"`
+	PatchWithTestAmbiguous int `json:"patch_with_test_ambiguous"`
+	SedInplaceJobs         int `json:"sed_inplace_jobs"`
+	SedInplaceFailed       int `json:"sed_inplace_failed"`
 }
 
 type AllView struct {

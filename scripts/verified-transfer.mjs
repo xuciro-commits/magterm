@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Sample S1 (L3 Project Script): Verified atomic file transfer (local or SSH remote)
-// Preserves all safety gates: staging temp file, dual-end SHA256 equality check,
-// idempotent skip on identical destination, refusal to clobber distinct destination
-// unless --overwrite, and guaranteed temp cleanup on mismatch or interruption.
+// Safety invariants:
+// 1. If --expect-sha256 is supplied, verify src_sha256 === expectSha256 FIRST before touching destination.
+// 2. Stage into isolated sibling temp file, verify staged SHA256 === src_sha256.
+// 3. Non-overwrite placement uses atomic POSIX hard-link no-clobber (ln / linkSync) to prevent TOCTOU clobber.
+// 4. Never silently swallow remote/local cleanup failures; register SIGINT/SIGTERM cleanup for active staging file.
 
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -10,6 +12,8 @@ import {
   copyFileSync,
   createReadStream,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   renameSync,
   rmSync,
@@ -51,9 +55,14 @@ function sshRun(host, remoteScript) {
 
 function remoteStatAndSha(host, remotePath) {
   const q = shQuote(remotePath);
-  const script = `if [ ! -e ${q} ]; then echo MISSING; elif [ -d ${q} ]; then echo DIR; else SZ=$(wc -c < ${q} | tr -d ' '); if command -v shasum >/dev/null 2>&1; then H=$(shasum -a 256 ${q} | awk '{print $1}'); else H=$(sha256sum ${q} | awk '{print $1}'); fi; echo "OK $SZ $H"; fi`;
+  const script = `if [ ! -e ${q} ] && [ ! -L ${q} ]; then echo MISSING; elif [ -L ${q} ]; then echo SYMLINK; elif [ -d ${q} ]; then echo DIR; else SZ=$(wc -c < ${q} | tr -d ' '); if command -v shasum >/dev/null 2>&1; then H=$(shasum -a 256 ${q} | awk '{print $1}'); else H=$(sha256sum ${q} | awk '{print $1}'); fi; echo "OK $SZ $H"; fi`;
   const out = sshRun(host, script);
   if (out === "MISSING") return { exists: false };
+  if (out === "SYMLINK") {
+    const err = new Error("symlink_target_refused: " + remotePath);
+    err.code = "ESYMLINK";
+    throw err;
+  }
   if (out === "DIR") throw new Error("target path is a directory: " + remotePath);
   const parts = out.split(/\s+/);
   if (parts[0] !== "OK" || !parts[2]) throw new Error("unexpected remote stat output: " + out);
@@ -70,8 +79,14 @@ export async function verifiedTransfer({
   if (!src || !dst) throw new Error("both --src and --dst are required");
   const srcEp = parseEndpoint(src);
   const dstEp = parseEndpoint(dst);
+  const expectedNorm = String(expectSha256 || "").trim().toLowerCase();
+  if (expectedNorm && !/^[0-9a-f]{64}$/.test(expectedNorm)) {
+    const err = new Error("invalid_expect_sha256: must be 64 lowercase hex chars");
+    err.code = "EINVAL";
+    throw err;
+  }
 
-  // 1. Inspect & hash source.
+  // 1. Inspect & hash source FIRST. Never bypass source verification with expectSha256.
   let srcSize = 0;
   let srcHash = "";
   if (srcEp.remote) {
@@ -81,19 +96,29 @@ export async function verifiedTransfer({
     srcHash = info.sha256;
   } else {
     if (!existsSync(srcEp.path)) throw new Error("source_not_found: " + srcEp.path);
+    const lst = lstatSync(srcEp.path);
+    if (lst.isSymbolicLink()) {
+      const err = new Error("source_symlink_refused: " + srcEp.path);
+      err.code = "ESYMLINK";
+      throw err;
+    }
     const st = statSync(srcEp.path);
     if (!st.isFile()) throw new Error("source_not_regular_file: " + srcEp.path);
     srcSize = st.size;
     srcHash = await localSha256(srcEp.path);
   }
 
-  const requiredHash = (expectSha256 || srcHash).toLowerCase();
+  if (expectedNorm && srcHash !== expectedNorm) {
+    const err = new Error(`source_checksum_mismatch: expected=${expectedNorm} got=${srcHash}`);
+    err.code = "ECHECKSUM";
+    throw err;
+  }
 
   // 2. Check destination for idempotent match or clobber protection.
   if (dstEp.remote) {
     const dstInfo = remoteStatAndSha(dstEp.host, dstEp.path);
     if (dstInfo.exists) {
-      if (dstInfo.sha256 === requiredHash && dstInfo.size === srcSize) {
+      if (dstInfo.sha256 === srcHash && dstInfo.size === srcSize) {
         return {
           status: "already_identical",
           transferred: false,
@@ -112,10 +137,15 @@ export async function verifiedTransfer({
     }
   } else {
     if (existsSync(dstEp.path)) {
-      const st = statSync(dstEp.path);
-      if (st.isDirectory()) throw new Error("target path is a directory: " + dstEp.path);
+      const lst = lstatSync(dstEp.path);
+      if (lst.isSymbolicLink()) {
+        const err = new Error("destination_symlink_refused: " + dstEp.path);
+        err.code = "ESYMLINK";
+        throw err;
+      }
+      if (lst.isDirectory()) throw new Error("target path is a directory: " + dstEp.path);
       const existingHash = await localSha256(dstEp.path);
-      if (existingHash === requiredHash && st.size === srcSize) {
+      if (existingHash === srcHash && lst.size === srcSize) {
         return {
           status: "already_identical",
           transferred: false,
@@ -134,20 +164,38 @@ export async function verifiedTransfer({
     }
   }
 
-  // 3. Stage into isolated sibling temp file, verify SHA256, and atomically rename.
+  // 3. Stage into isolated sibling temp file, verify SHA256, and place atomically (no-clobber unless --overwrite).
   const token = `${process.pid}.${randomBytes(6).toString("hex")}`;
+  let activeCleanup = null;
+  const onSignal = (sig) => {
+    if (activeCleanup) activeCleanup();
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
+  const detachSignals = () => {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    activeCleanup = null;
+  };
+
   if (dstEp.remote) {
     const remoteDir = dstEp.path.includes("/") ? dstEp.path.slice(0, dstEp.path.lastIndexOf("/")) || "/" : ".";
     const remoteStage = `${remoteDir}/.verified-stage.${basename(dstEp.path)}.${token}`;
     sshRun(dstEp.host, `mkdir -p ${shQuote(remoteDir)}`);
     let cleaned = false;
     const cleanupRemote = () => {
-      if (cleaned) return;
+      if (cleaned) return { ok: true };
       cleaned = true;
       try {
         sshRun(dstEp.host, `rm -f ${shQuote(remoteStage)}`);
-      } catch {}
+        return { ok: true };
+      } catch (ce) {
+        return { ok: false, error: ce.message };
+      }
     };
+    activeCleanup = cleanupRemote;
     try {
       const scpSrc = srcEp.remote ? `${srcEp.host}:${srcEp.path}` : srcEp.path;
       execFileSync(
@@ -156,16 +204,34 @@ export async function verifiedTransfer({
         { stdio: ["ignore", "pipe", "pipe"] }
       );
       const stagedInfo = remoteStatAndSha(dstEp.host, remoteStage);
-      if (!stagedInfo.exists || stagedInfo.sha256 !== requiredHash || stagedInfo.size !== srcSize) {
-        cleanupRemote();
+      if (!stagedInfo.exists || stagedInfo.sha256 !== srcHash || stagedInfo.size !== srcSize) {
+        const cl = cleanupRemote();
         const err = new Error(
-          `checksum_mismatch: expected=${requiredHash} got=${stagedInfo.sha256 || "missing"}`
+          `checksum_mismatch: expected=${srcHash} got=${stagedInfo.sha256 || "missing"}`
         );
         err.code = "ECHECKSUM";
+        err.temp_cleaned = cl.ok;
+        if (!cl.ok) err.cleanup_error = cl.error;
         throw err;
       }
-      sshRun(dstEp.host, `mv -f ${shQuote(remoteStage)} ${shQuote(dstEp.path)}`);
-      cleaned = true;
+      if (overwrite) {
+        sshRun(dstEp.host, `mv -f ${shQuote(remoteStage)} ${shQuote(dstEp.path)}`);
+        cleaned = true;
+      } else {
+        // Atomic POSIX no-clobber link prevents TOCTOU overwrite if dst appeared concurrently.
+        try {
+          sshRun(dstEp.host, `ln ${shQuote(remoteStage)} ${shQuote(dstEp.path)} && rm -f ${shQuote(remoteStage)}`);
+          cleaned = true;
+        } catch (le) {
+          const cl = cleanupRemote();
+          const err = new Error("destination_appeared_concurrently: " + le.message);
+          err.code = "EEXIST_RACE";
+          err.temp_cleaned = cl.ok;
+          if (!cl.ok) err.cleanup_error = cl.error;
+          throw err;
+        }
+      }
+      detachSignals();
       return {
         status: "transferred",
         transferred: true,
@@ -176,7 +242,10 @@ export async function verifiedTransfer({
         elapsed_ms: Date.now() - t0,
       };
     } catch (e) {
-      cleanupRemote();
+      const cl = cleanupRemote();
+      if (e.temp_cleaned === undefined) e.temp_cleaned = cl.ok;
+      if (!cl.ok && !e.cleanup_error) e.cleanup_error = cl.error;
+      detachSignals();
       throw e;
     }
   } else {
@@ -185,12 +254,16 @@ export async function verifiedTransfer({
     const localStage = join(localDir, `.verified-stage.${basename(dstEp.path)}.${token}`);
     let cleaned = false;
     const cleanupLocal = () => {
-      if (cleaned) return;
+      if (cleaned) return { ok: true };
       cleaned = true;
       try {
         rmSync(localStage, { force: true });
-      } catch {}
+        return { ok: true };
+      } catch (ce) {
+        return { ok: false, error: ce.message };
+      }
     };
+    activeCleanup = cleanupLocal;
     try {
       if (srcEp.remote) {
         execFileSync(
@@ -203,14 +276,33 @@ export async function verifiedTransfer({
       }
       const stagedStat = statSync(localStage);
       const stagedHash = await localSha256(localStage);
-      if (stagedHash !== requiredHash || stagedStat.size !== srcSize) {
-        cleanupLocal();
-        const err = new Error(`checksum_mismatch: expected=${requiredHash} got=${stagedHash}`);
+      if (stagedHash !== srcHash || stagedStat.size !== srcSize) {
+        const cl = cleanupLocal();
+        const err = new Error(`checksum_mismatch: expected=${srcHash} got=${stagedHash}`);
         err.code = "ECHECKSUM";
+        err.temp_cleaned = cl.ok;
+        if (!cl.ok) err.cleanup_error = cl.error;
         throw err;
       }
-      renameSync(localStage, dstEp.path);
-      cleaned = true;
+      if (overwrite) {
+        renameSync(localStage, dstEp.path);
+        cleaned = true;
+      } else {
+        // Atomic no-clobber hard-link prevents TOCTOU overwrite if dst appeared concurrently.
+        try {
+          linkSync(localStage, dstEp.path);
+          rmSync(localStage, { force: true });
+          cleaned = true;
+        } catch (le) {
+          const cl = cleanupLocal();
+          const err = new Error("destination_appeared_concurrently");
+          err.code = le.code === "EEXIST" ? "EEXIST_RACE" : le.code || "ERR";
+          err.temp_cleaned = cl.ok;
+          if (!cl.ok) err.cleanup_error = cl.error;
+          throw err;
+        }
+      }
+      detachSignals();
       return {
         status: "transferred",
         transferred: true,
@@ -221,7 +313,10 @@ export async function verifiedTransfer({
         elapsed_ms: Date.now() - t0,
       };
     } catch (e) {
-      cleanupLocal();
+      const cl = cleanupLocal();
+      if (e.temp_cleaned === undefined) e.temp_cleaned = cl.ok;
+      if (!cl.ok && !e.cleanup_error) e.cleanup_error = cl.error;
+      detachSignals();
       throw e;
     }
   }
@@ -249,7 +344,15 @@ async function cli() {
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   cli().catch((err) => {
-    console.error(JSON.stringify({ status: "failed", error: err.message, code: err.code || "ERR" }));
-    process.exitCode = err.code === "EEXIST_DIFF" ? 2 : 1;
+    console.error(
+      JSON.stringify({
+        status: "failed",
+        error: err.message,
+        code: err.code || "ERR",
+        temp_cleaned: err.temp_cleaned,
+        cleanup_error: err.cleanup_error,
+      })
+    );
+    process.exitCode = err.code === "EEXIST_DIFF" || err.code === "EEXIST_RACE" ? 2 : 1;
   });
 }

@@ -31,6 +31,24 @@ func TestIssueReviewGateSuppressionAndRelations(t *testing.T) {
 		t.Fatal("agent should not be able to create pre-approved issue")
 	}
 
+	// 1b. Non-owner submitting candidate_fingerprint with omitted review_state is forced to "pending" (cannot bypass review gate)!
+	autoPendFP := "cmfp_autopend_0001"
+	repAuto, err := invoke(d1, ctx1, "create", map[string]any{
+		"title":                 "[候选] 省略 review_state 的候选",
+		"kind":                  "idea",
+		"candidate_fingerprint": autoPendFP,
+	})
+	if err != nil || repAuto.IsError {
+		t.Fatalf("create candidate with omitted review_state failed: %v %s", err, repAuto.Text)
+	}
+	issueAuto := repAuto.Structured["result"].(map[string]any)["issue"].(engine.Memo)
+	if issueAuto.Issue.ReviewState != "pending" {
+		t.Fatalf("expected non-owner candidate with empty review_state to be forced to pending, got %q", issueAuto.Issue.ReviewState)
+	}
+	if _, err := invoke(d1, ctx1, "claim", map[string]any{"id": issueAuto.ID}); err == nil {
+		t.Fatal("agent must not claim auto-pending candidate issue")
+	}
+
 	// 2. Create pending candidate Issue #A with candidate_fingerprint; duplicate submission must deduplicate!
 	candFP := "cmfp_1a51adb56604b3f2"
 	repA, err := invoke(d1, ctx1, "create", map[string]any{

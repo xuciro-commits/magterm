@@ -100,7 +100,7 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 	}
 	defer tx.Rollback()
 
-	cat := loadCatalogAndSuppressions(ctx, tx, opts.RepoRoot)
+	cat := loadCatalogAndSuppressions(ctx, tx, opts.RepoRoot, opts.Workspace)
 	bindings := loadTaskBindings(ctx, tx)
 	mcpCount := countTableOptional(ctx, tx, "mcp_jobs", opts.SinceMs, opts.UntilMs)
 
@@ -293,7 +293,7 @@ func countTableOptional(ctx context.Context, tx *sql.Tx, table string, sinceMs, 
 	return n
 }
 
-func loadCatalogAndSuppressions(ctx context.Context, tx *sql.Tx, repoRoot string) dbCatalogSnapshot {
+func loadCatalogAndSuppressions(ctx context.Context, tx *sql.Tx, repoRoot, workspace string) dbCatalogSnapshot {
 	snap := dbCatalogSnapshot{suppressed: map[string]string{}}
 	if rows, err := tx.QueryContext(ctx, `SELECT uri FROM skill_entries WHERE enabled=1`); err == nil {
 		for rows.Next() {
@@ -322,8 +322,16 @@ func loadCatalogAndSuppressions(ctx context.Context, tx *sql.Tx, repoRoot string
 		}
 		rows.Close()
 	}
-	// Load suppressed candidate fingerprints from memos.issue_meta (rejected/deferred or closed not_planned/duplicate).
-	if rows, err := tx.QueryContext(ctx, `SELECT seq, status, issue_meta FROM memos WHERE issue_meta <> '{}'`); err == nil {
+	// Load suppressed candidate fingerprints from memos.issue_meta (rejected/deferred or closed not_planned/duplicate),
+	// scoped to the requested workspace (plus global workspace='') when workspace is specified.
+	ws := strings.TrimSpace(workspace)
+	supQuery := `SELECT seq, status, issue_meta FROM memos WHERE issue_meta <> '{}'`
+	var supArgs []any
+	if ws != "" {
+		supQuery += ` AND (workspace = '' OR workspace = ?)`
+		supArgs = append(supArgs, ws)
+	}
+	if rows, err := tx.QueryContext(ctx, supQuery, supArgs...); err == nil {
 		for rows.Next() {
 			var seq int64
 			var status, metaRaw string
@@ -406,8 +414,8 @@ func buildViewsAndObjectIndex(jobs []NormalizedJob) (Views, map[string][]objectP
 				pyFric.PatchWriteSucceeded++
 			case "patch_error":
 				pyFric.PatchErrorFailed++
-			case "downstream_test_red":
-				pyFric.DownstreamTestRed++
+			case "ambiguous_with_test":
+				pyFric.PatchWithTestAmbiguous++
 			}
 		}
 		if hasSedInplace {
@@ -651,12 +659,15 @@ func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPost
 	for i, j := range jobs {
 		hasTransfer := false
 		hasChecksum := false
+		var transferRefs, checksumRefs []string
 		for _, a := range j.Atoms {
 			if a.Family == "file.transfer" {
 				hasTransfer = true
+				transferRefs = append(transferRefs, a.ObjectRefs...)
 			}
 			if a.Family == "file.checksum" {
 				hasChecksum = true
+				checksumRefs = append(checksumRefs, a.ObjectRefs...)
 			}
 		}
 		if hasTransfer {
@@ -673,7 +684,16 @@ func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPost
 			}
 		}
 		if hasTransfer && hasChecksum && j.State == "succeeded" && (!j.HasExitCode || j.ExitCode == 0) {
-			intraCompositeIdx = append(intraCompositeIdx, i)
+			if sharesAnyRef(transferRefs, checksumRefs) {
+				intraCompositeIdx = append(intraCompositeIdx, i)
+			} else {
+				counterexamples = appendUniqueCounterexample(counterexamples, CounterexampleNote{
+					Rule:            "unrelated_transfer_checksum",
+					Disposition:     "capped_at_E1",
+					Reason:          "同条命令中的传输与校验未共享同一键控对象引用，不计为已证实组合样本",
+					EvidenceShortID: []string{j.ShortID},
+				})
+			}
 		}
 	}
 
@@ -744,19 +764,20 @@ func mineVerifiedTransfer(jobs []NormalizedJob, objIndex map[string][]objectPost
 		return CandidateCard{}, false
 	}
 
-	// Determine independent verified instances vs E1 candidates conservatively.
+	// Determine independent verified instances conservatively.
+	// Offline spec-only inspection cannot prove dual-end hash equality from stdout/exit semantics,
+	// so transfer candidates remain capped at E1 until explicit dual-end verification (E3 hold-out).
 	indep := len(intraCompositeIdx) + independentCrossPairs
 	grade := "E0"
 	if indep >= 1 || unverifiedBasenamePairs > 0 {
 		grade = "E1"
 	}
-	// Only upgrade to E2 when >=2 disjoint non-overlapping intra-job or verified workflows exist AND no unverified-only claim.
-	if len(intraCompositeIdx) >= 2 && len(scopes) >= 1 {
-		// Check non-overlapping timestamps among intraCompositeIdx
-		nonOverlap := countNonOverlapping(jobs, intraCompositeIdx)
-		if nonOverlap >= 2 && unverifiedBasenamePairs == 0 {
-			grade = "E2"
-		}
+	if len(intraCompositeIdx) > 0 {
+		counterexamples = appendUniqueCounterexample(counterexamples, CounterexampleNote{
+			Rule:        "offline_spec_only_transfer_cap",
+			Disposition: "capped_at_E1",
+			Reason:      "离线仅解析 jobs.spec 无法证实源/目标双端哈希值实际相等，传输候选保守封顶 E1，需第 3 独立输入 E3 实测升级",
+		})
 	}
 
 	var rev []ReverseLookupHit
@@ -960,7 +981,7 @@ func minePythonPatchFriction(jobs []NormalizedJob, views Views, cat dbCatalogSna
 			if j.PythonOutcome == "patch_error" && len(evidence) < 6 {
 				evidence = append(evidence, j.ShortID)
 			}
-			if j.PythonOutcome == "downstream_test_red" && len(redTestEvidence) < 4 {
+			if j.PythonOutcome == "ambiguous_with_test" && len(redTestEvidence) < 4 {
 				redTestEvidence = append(redTestEvidence, j.ShortID)
 			}
 		}
@@ -981,11 +1002,11 @@ func minePythonPatchFriction(jobs []NormalizedJob, views Views, cat dbCatalogSna
 			Reason:      fmt.Sprintf("已将 %d 条纯只读分析/查询 python3 heredoc 从改代码分母中剥离，绝不混算为编辑动作", pf.InspectReadOnlyJobs),
 		})
 	}
-	if pf.DownstreamTestRed > 0 {
+	if pf.PatchWithTestAmbiguous > 0 {
 		ce = append(ce, CounterexampleNote{
-			Rule:            "downstream_red_test_excluded",
-			Disposition:     "excluded_from_tool_failure",
-			Reason:          fmt.Sprintf("已将 %d 条「改写后串联测试预期红灯/编译失败」与 %d 条纯补丁脚本失败严格拆开，不夸大编辑失败率", pf.DownstreamTestRed, pf.PatchErrorFailed),
+			Rule:            "patch_with_test_ambiguous",
+			Disposition:     "separated_unattributed_failure",
+			Reason:          fmt.Sprintf("已将 %d 条「含测试命令的失败任务（无法仅凭 spec/exit 区分补丁失败或下游测试红灯）」与 %d 条纯补丁脚本失败严格拆开，避免臆断归因", pf.PatchWithTestAmbiguous, pf.PatchErrorFailed),
 			EvidenceShortID: redTestEvidence,
 		})
 	}
@@ -1012,7 +1033,7 @@ func minePythonPatchFriction(jobs []NormalizedJob, views Views, cat dbCatalogSna
 		Direction:            "negative_friction",
 		EvidenceGrade:        "E2",
 		RecommendedTier:      "L2_simplify",
-		TierRationale:        fmt.Sprintf("识别出改写候选 %d 次（纯补丁失败 %d 次、串联红测 %d 次；另 sed -i %d 次失败 %d 次），属工具使用摩擦，严禁封装为业务工作流或第 6 原语", pf.PatchWriteJobs, pf.PatchErrorFailed, pf.DownstreamTestRed, pf.SedInplaceJobs, pf.SedInplaceFailed),
+		TierRationale:        fmt.Sprintf("识别出改写候选 %d 次（纯补丁失败 %d 次、含测试未定归因失败 %d 次；另 sed -i %d 次失败 %d 次），属工具使用摩擦，严禁封装为业务工作流或第 6 原语", pf.PatchWriteJobs, pf.PatchErrorFailed, pf.PatchWithTestAmbiguous, pf.SedInplaceJobs, pf.SedInplaceFailed),
 		IndependentInstances: pf.PatchWriteJobs,
 		DistinctScopes:       len(scopes),
 		DistinctWorkers:      len(workers),

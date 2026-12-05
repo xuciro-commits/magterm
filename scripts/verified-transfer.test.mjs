@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { verifiedTransfer } from "./verified-transfer.mjs";
 
-test("A13 Sample S1: verified transfer normal, idempotent, clobber guard, checksum failure cleanup", async () => {
+const sha = (buf) => createHash("sha256").update(buf).digest("hex");
+
+test("A13 Sample S1: verified transfer normal, idempotent, clobber guard, checksum & symlink negative cases", async () => {
   const dir = mkdtempSync(join(tmpdir(), "magterm-vt-"));
   try {
     const srcSmall = join(dir, "clip_holdout_3.bin");
@@ -33,17 +35,35 @@ test("A13 Sample S1: verified transfer normal, idempotent, clobber guard, checks
     assert.equal(r2.transferred, false);
     assert.equal(r2.src_sha256, r2.dst_sha256);
 
-    // 3. Different source targeting existing destination refuses clobber by default.
+    // 3. Peer-reproduced regression: src='aaaa', dst='bbbb', expectSha256=hash('bbbb') MUST reject with ECHECKSUM!
+    const srcA = join(dir, "a.txt");
+    const dstB = join(dir, "b.txt");
+    writeFileSync(srcA, "aaaa");
+    writeFileSync(dstB, "bbbb");
+    await assert.rejects(
+      () => verifiedTransfer({ src: srcA, dst: dstB, expectSha256: sha(Buffer.from("bbbb")) }),
+      (err) => err.code === "ECHECKSUM"
+    );
+    assert.equal(readFileSync(dstB, "utf8"), "bbbb");
+
+    // 4. Different source targeting existing destination refuses clobber by default.
     const srcDiff = join(dir, "clip_different.bin");
     writeFileSync(srcDiff, randomBytes(1024));
     await assert.rejects(
       () => verifiedTransfer({ src: srcDiff, dst }),
       (err) => err.code === "EEXIST_DIFF"
     );
-    // Original destination must remain untouched.
     assert.deepEqual(readFileSync(dst), payload);
 
-    // 4. Injected checksum mismatch aborts, preserves clean destination, and removes staging file!
+    // 5. Symlink destination or source refused.
+    const symDst = join(dir, "sym_dst.bin");
+    symlinkSync(dst, symDst);
+    await assert.rejects(
+      () => verifiedTransfer({ src: srcSmall, dst: symDst, overwrite: true }),
+      (err) => err.code === "ESYMLINK"
+    );
+
+    // 6. Mismatched expectSha256 aborts before touching destination and leaves zero residue.
     const dstCorrupt = join(dir, "dest", "corrupt_target.bin");
     await assert.rejects(
       () =>
@@ -56,8 +76,7 @@ test("A13 Sample S1: verified transfer normal, idempotent, clobber guard, checks
     );
     assert.equal(
       readdirSync(join(dir, "dest")).filter((n) => n.includes("corrupt_target")).length,
-      0,
-      "staging or corrupt destination file must not remain after checksum failure"
+      0
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

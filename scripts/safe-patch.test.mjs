@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applySafePatch } from "./safe-patch.mjs";
 
-test("A15 Sample S3: safe-patch enforces unique match, rejects zero/ambiguous, atomic write", () => {
+test("A15 Sample S3: safe-patch unique match, fatal UTF-8 guard, symlink guard, and expectSha256 conflict", () => {
   const dir = mkdtempSync(join(tmpdir(), "magterm-sp-"));
   try {
     const file = join(dir, "sample.go");
@@ -24,16 +24,48 @@ test("A15 Sample S3: safe-patch enforces unique match, rejects zero/ambiguous, a
       () => applySafePatch({ file, oldText: "// dup", newText: "// ok" }),
       (err) => err.code === "EAMBIGUOUS"
     );
-    assert.equal(readFileSync(file, "utf8"), original);
 
-    // 3. Dry run succeeds without mutating file.
+    // 3. Peer-reproduced regression: invalid UTF-8 bytes (0xff 0x61 0x62 0x63) MUST be rejected with zero mutation!
+    const badUtf8 = join(dir, "bad_utf8.bin");
+    const rawBad = Buffer.from([0xff, 0x61, 0x62, 0x63]);
+    writeFileSync(badUtf8, rawBad);
+    assert.throws(
+      () => applySafePatch({ file: badUtf8, oldText: "abc", newText: "xyz" }),
+      (err) => err.code === "EINVALID_UTF8"
+    );
+    assert.deepEqual(readFileSync(badUtf8), rawBad);
+
+    // 4. Peer-reproduced regression: symlink MUST be refused and remain untouched!
+    const realTarget = join(dir, "real.txt");
+    const symLink = join(dir, "link.txt");
+    writeFileSync(realTarget, "abc");
+    symlinkSync(realTarget, symLink);
+    assert.throws(
+      () => applySafePatch({ file: symLink, oldText: "abc", newText: "xyz" }),
+      (err) => err.code === "ESYMLINK"
+    );
+    assert.equal(lstatSync(symLink).isSymbolicLink(), true);
+    assert.equal(readFileSync(realTarget, "utf8"), "abc");
+
+    // 5. Optimistic expectSha256 mismatch rejected cleanly.
+    assert.throws(
+      () => applySafePatch({ file, oldText: "return 1", newText: "return 2", expectSha256: "0".repeat(64) }),
+      (err) => err.code === "ECONFLICT"
+    );
+
+    // 6. Dry run succeeds without mutating file.
     const dry = applySafePatch({ file, oldText: "return 1", newText: "return 2", dryRun: true });
     assert.equal(dry.status, "dry_run_ok");
     assert.equal(dry.replacements, 1);
     assert.equal(readFileSync(file, "utf8"), original);
 
-    // 4. Unique match patches atomically with zero temp residue.
-    const res = applySafePatch({ file, oldText: "return 1", newText: "return 2" });
+    // 7. Unique match with matching expectSha256 patches atomically with zero temp residue.
+    const res = applySafePatch({
+      file,
+      oldText: "return 1",
+      newText: "return 2",
+      expectSha256: dry.sha256_before,
+    });
     assert.equal(res.status, "patched");
     assert.equal(res.replacements, 1);
     assert.notEqual(res.sha256_before, res.sha256_after);

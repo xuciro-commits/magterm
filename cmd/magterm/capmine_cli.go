@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -12,27 +13,73 @@ import (
 	"magterm/internal/engine"
 )
 
+func loadTrackedAssets(repoRoot, assetsFile string) ([]capmine.TrackedAsset, error) {
+	var assets []capmine.TrackedAsset
+	if strings.TrimSpace(assetsFile) != "" {
+		raw, err := os.ReadFile(assetsFile)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &assets); err != nil {
+			return nil, err
+		}
+		return assets, nil
+	}
+	if strings.TrimSpace(repoRoot) == "" {
+		return nil, nil
+	}
+	defaults := []struct {
+		file     string
+		tier     string
+		replaces []string
+	}{
+		{"verified-transfer.mjs", "L3_script", []string{"file.transfer", "file.checksum"}},
+		{"repo-ci-snapshot.mjs", "L3_script", []string{"git.status", "gh.run_list"}},
+		{"safe-patch.mjs", "L3_script", []string{"py.patch_write"}},
+	}
+	for _, d := range defaults {
+		p := filepath.Join(repoRoot, "scripts", d.file)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			assets = append(assets, capmine.TrackedAsset{
+				ID:               "scripts/" + d.file,
+				Tier:             d.tier,
+				MatchSubstrings:  []string{d.file},
+				ReplacesFamilies: d.replaces,
+			})
+		}
+	}
+	return assets, nil
+}
+
 func runCapabilityMine(args []string) error {
 	f := flag.NewFlagSet("capability-mine", flag.ContinueOnError)
 	dbPath := f.String("db", filepath.Join(engine.DefaultDir(), "magterm.db"), "只读扫描的 SQLite 数据库路径")
-	repoRoot := f.String("repo", "", "可选仓库根目录（用于反查既有 scripts）")
+	repoRoot := f.String("repo", "", "可选仓库根目录（用于反查既有 scripts 并自动追踪已沉淀资产代谢）")
+	assetsFile := f.String("assets-file", "", "可选 JSON 文件路径（自定义追踪的已沉淀资产清单）")
 	sinceMs := f.Int64("since-ms", 0, "仅扫描该毫秒时间戳之后的增量任务")
 	untilMs := f.Int64("until-ms", 0, "仅扫描该毫秒时间戳之前的任务")
 	maxCand := f.Int("max-candidates", 8, "收敛输出的最大候选卡数（1..10）")
 	markdown := f.Bool("markdown", false, "输出人类可读的精简审阅报告")
 	submitReview := f.Bool("submit-review", false, "将可行动高价值候选按待审核态（pending）投递至本机 Issues")
 	includeL1 := f.Bool("include-l1", false, "投递待审时包含 L1 既有能力发现提示项")
-	workspace := f.String("workspace", "magterm", "投递至 Issues 时绑定的工作区")
+	workspace := f.String("workspace", "magterm", "投递至 Issues 与指纹抑制的作用域工作区")
 	if err := f.Parse(args); err != nil {
+		return err
+	}
+
+	knownAssets, err := loadTrackedAssets(*repoRoot, *assetsFile)
+	if err != nil {
 		return err
 	}
 
 	rep, err := capmine.Mine(context.Background(), capmine.ScanOptions{
 		DBPath:        *dbPath,
 		RepoRoot:      *repoRoot,
+		Workspace:     strings.TrimSpace(*workspace),
 		SinceMs:       *sinceMs,
 		UntilMs:       *untilMs,
 		MaxCandidates: *maxCand,
+		KnownAssets:   knownAssets,
 	})
 	if err != nil {
 		return err

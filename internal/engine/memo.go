@@ -166,6 +166,10 @@ func (s *Store) ensureMemoTable() error {
 		return err
 	}
 	_, err = s.DB.Exec(`CREATE INDEX IF NOT EXISTS memos_assigned_open_seq ON memos(json_extract(issue_meta,'$.assignee'),seq) WHERE status IN ('open','triaged') AND COALESCE(json_extract(issue_meta,'$.fix_commit'),'')=''`)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS memos_cand_fp_ws ON memos(workspace, json_extract(issue_meta,'$.candidate_fingerprint')) WHERE COALESCE(json_extract(issue_meta,'$.candidate_fingerprint'),'') <> ''`)
 	return err
 }
 
@@ -260,6 +264,9 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 	candFP, err := normalizeCandidateFingerprint(in.CandidateFingerprint)
 	if err != nil {
 		return Memo{}, false, err
+	}
+	if !p.IsOwner() && candFP != "" && revState == "" {
+		revState = "pending"
 	}
 	meta := IssueMeta{Labels: labels, ReviewState: revState, CandidateFingerprint: candFP}
 	metaRaw, _ := json.Marshal(meta)
@@ -384,6 +391,14 @@ func (s *Store) AddMemoContext(ctx context.Context, p Principal, in MemoAddInput
 		"", redInt, now, now, string(metaRaw), MemoHardCap, authorKind, authorActor, now-60_000, MemoActorPerMinuteLimit,
 	)
 	if err != nil {
+		if candFP != "" {
+			if existing, ok, cErr := s.memoByCandidateFingerprint(ctx, ws, candFP); cErr == nil && ok {
+				if !memoCanAccess(effective, existing) {
+					return Memo{}, false, WithEffect(ErrDenied, EffectNone)
+				}
+				return existing, true, nil
+			}
+		}
 		if sendKey != "" {
 			if existing, prevFP, ok, qErr := s.memoBySendKey(ctx, sendKey); qErr == nil && ok {
 				if !memoCanAccess(effective, existing) {

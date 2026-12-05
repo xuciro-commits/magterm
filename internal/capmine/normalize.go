@@ -227,7 +227,8 @@ func finalizePythonAttribution(nj *NormalizedJob) {
 		if !failed {
 			nj.PythonOutcome = "succeeded"
 		} else if hasTest {
-			nj.PythonOutcome = "downstream_test_red"
+			// Offline spec alone cannot prove whether python3 failed before test ran (e.g. set -e) or test failed after patch.
+			nj.PythonOutcome = "ambiguous_with_test"
 		} else {
 			nj.PythonOutcome = "patch_error"
 		}

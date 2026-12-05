@@ -61,6 +61,7 @@ func createFixtureDB(t *testing.T) string {
 		CREATE TABLE memos(
 			seq INTEGER PRIMARY KEY AUTOINCREMENT,
 			id TEXT NOT NULL,
+			workspace TEXT NOT NULL DEFAULT '',
 			status TEXT NOT NULL,
 			issue_meta TEXT NOT NULL
 		);
@@ -207,9 +208,9 @@ func TestCapabilityMiningGatesAndCounterexamples(t *testing.T) {
 		t.Fatalf("expected exactly 1 bound burst of length 3, got %+v", rep.Views.Friction)
 	}
 
-	// A15: Python heredoc attribution must separate inspect_ro (1), patch_error (1), downstream_test_red (1)!
+	// A15: Python heredoc attribution must separate inspect_ro (1), patch_error (1), ambiguous_with_test (1)!
 	pf := rep.Views.Friction.PythonFriction
-	if pf.TotalHeredocJobs != 3 || pf.InspectReadOnlyJobs != 1 || pf.PatchWriteJobs != 2 || pf.PatchErrorFailed != 1 || pf.DownstreamTestRed != 1 {
+	if pf.TotalHeredocJobs != 3 || pf.InspectReadOnlyJobs != 1 || pf.PatchWriteJobs != 2 || pf.PatchErrorFailed != 1 || pf.PatchWithTestAmbiguous != 1 {
 		t.Fatalf("A15 python attribution mismatch: %+v", pf)
 	}
 
@@ -265,18 +266,37 @@ func TestCapabilityMiningGatesAndCounterexamples(t *testing.T) {
 		t.Fatalf("A16 asset metabolism mismatch: %+v", rep.AssetMetabolism)
 	}
 
-	// A11 Suppression check: mark transfer fingerprint as rejected in memos, re-run Mine, verify suppressed!
+	// A11 Workspace-scoped suppression check:
+	// 1) A rejection in 'otherws' must NOT suppress 'magterm'!
 	db2, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	metaJSON := fmt.Sprintf(`{"review_state":"rejected","candidate_fingerprint":%q}`, transferCard.Fingerprint)
-	if _, err := db2.Exec(`INSERT INTO memos(id,status,issue_meta) VALUES('mm_rej1','done',?)`, metaJSON); err != nil {
+	if _, err := db2.Exec(`INSERT INTO memos(id,workspace,status,issue_meta) VALUES('mm_rej_other','otherws','done',?)`, metaJSON); err != nil {
 		t.Fatal(err)
 	}
 	db2.Close()
 
-	rep2, err := Mine(context.Background(), ScanOptions{DBPath: dbPath, RepoRoot: repoRoot})
+	repOther, err := Mine(context.Background(), ScanOptions{DBPath: dbPath, RepoRoot: repoRoot, Workspace: "magterm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repOther.SuppressedCount != 0 {
+		t.Fatalf("otherws rejection leaked into magterm workspace: %d (%v)", repOther.SuppressedCount, repOther.SuppressedFingerprints)
+	}
+
+	// 2) A rejection in 'magterm' MUST suppress transferCard!
+	db3, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db3.Exec(`INSERT INTO memos(id,workspace,status,issue_meta) VALUES('mm_rej1','magterm','done',?)`, metaJSON); err != nil {
+		t.Fatal(err)
+	}
+	db3.Close()
+
+	rep2, err := Mine(context.Background(), ScanOptions{DBPath: dbPath, RepoRoot: repoRoot, Workspace: "magterm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,6 +308,43 @@ func TestCapabilityMiningGatesAndCounterexamples(t *testing.T) {
 			t.Fatalf("rejected candidate %s re-surfaced!", c.Fingerprint)
 		}
 	}
+}
+
+func TestUnrelatedTransferChecksumStaysE1(t *testing.T) {
+	dbPath := createFixtureDB(t)
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two non-overlapping intra-job scp + unrelated shasum must NEVER promote to E2!
+	insertJob(t, db, "unrel00000001", "magterm", "chatgpt", "local", "chatgpt#2", "succeeded", 0, 1000, 2000,
+		`scp /tmp/a.mp4 macserver:Movies/a.mp4 && shasum -a 256 /tmp/unrelated1.mp4`, nil)
+	insertJob(t, db, "unrel00000002", "magterm", "chatgpt", "local", "chatgpt#2", "succeeded", 0, 3000, 4000,
+		`scp /tmp/b.mp4 macserver:Movies/b.mp4 && shasum -a 256 /tmp/unrelated2.mp4`, nil)
+	db.Close()
+
+	rep, err := Mine(context.Background(), ScanOptions{DBPath: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.Candidates {
+		if c.BehaviorFamily == "transfer.verified_copy" {
+			if c.EvidenceGrade == "E2" {
+				t.Fatalf("unrelated scp+shasum promoted to E2: %+v", c)
+			}
+			foundRule := false
+			for _, ce := range c.Counterexamples {
+				if ce.Rule == "unrelated_transfer_checksum" {
+					foundRule = true
+				}
+			}
+			if !foundRule {
+				t.Fatalf("expected unrelated_transfer_checksum counterexample, got %+v", c.Counterexamples)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected transfer.verified_copy candidate in %+v", rep.Candidates)
 }
 
 func TestProductionReadOnlySnapshotGate(t *testing.T) {

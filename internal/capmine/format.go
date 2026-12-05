@@ -19,8 +19,8 @@ func FormatMarkdown(r Report) string {
 	pf := r.Views.Friction.PythonFriction
 	fmt.Fprintf(&b, "## 一、摩擦与突发折叠视图（可逆摘要）\n\n")
 	fmt.Fprintf(&b, "- **连续同动作突发（≥3 跳）**：共 `%d` 段\n", r.Views.Friction.BurstTotal)
-	fmt.Fprintf(&b, "- **Python / 原地改写归因**：Heredoc 共 `%d` 条 → 纯只读查询 `%d` 条、文件改写 `%d` 条（成功 `%d` / 纯补丁失败 `%d` / 串联红测 `%d`）；`sed -i` `%d` 条（失败 `%d`）\n\n",
-		pf.TotalHeredocJobs, pf.InspectReadOnlyJobs, pf.PatchWriteJobs, pf.PatchWriteSucceeded, pf.PatchErrorFailed, pf.DownstreamTestRed, pf.SedInplaceJobs, pf.SedInplaceFailed)
+	fmt.Fprintf(&b, "- **Python / 原地改写归因**：Heredoc 共 `%d` 条 → 纯只读查询 `%d` 条、文件改写 `%d` 条（成功 `%d` / 纯补丁失败 `%d` / 含测试未确定归因 `%d`）；`sed -i` `%d` 条（失败 `%d`）\n\n",
+		pf.TotalHeredocJobs, pf.InspectReadOnlyJobs, pf.PatchWriteJobs, pf.PatchWriteSucceeded, pf.PatchErrorFailed, pf.PatchWithTestAmbiguous, pf.SedInplaceJobs, pf.SedInplaceFailed)
 
 	fmt.Fprintf(&b, "## 二、待审高价值候选卡（≤10）\n\n")
 	if len(r.Candidates) == 0 {
