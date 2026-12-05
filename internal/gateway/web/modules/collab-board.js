@@ -170,7 +170,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const claims = Array.isArray(w.claims) ? w.claims.join("\n") : "";
     return [
       sec("会话身份", [["客户端", w.actor], ["会话 ID", w.id], ["身份级别", kind ? kind + (w.identity_kind === "handle" ? (w.handle_confirmed ? "（已确认）" : "（未确认）") : "") : ""], ["用户备注", w.owner_alias], ["登记角色", w.role], ["宿主", w.host_kind ? w.host_kind + (w.locator_verified ? " · 已绑定" : " · 尚未绑定") : "尚未绑定"]]),
-      sec("执行状态", [["生命周期", collabLifecycleText(w)], ["命令执行", w.executing ? "正在执行" : "未在执行"], ["MCP 连接", collabConnText(w)], ["监听通道", w.active_waiter ? "已开启" : "未开启"], ["最近调用", collabAgo(w.last_seen_at)], ["最近工具", w.last_tool], ["进行中的工具调用", w.inflight > 0 ? w.inflight : ""], ["当前任务编号", w.active_job], ["活动详情", w.activity_detail], ["入职提醒", w.lifecycle === "onboarding" && w.onboard_reminds ? w.onboard_reminds + " 次" : ""]]),
+      sec("执行状态", [["生命周期", collabLifecycleText(w)], ["命令执行", w.executing ? "正在执行" : "未在执行"], ["MCP 连接", collabConnText(w)], ...(w.active_waiter ? [["监听通道", "等待中"]] : []), ["最近调用", collabAgo(w.last_seen_at)], ["最近工具", w.last_tool], ["进行中的工具调用", w.inflight > 0 ? w.inflight : ""], ["当前任务编号", w.active_job], ["活动详情", w.activity_detail], ["入职提醒", w.lifecycle === "onboarding" && w.onboard_reminds ? w.onboard_reminds + " 次" : ""]]),
       sec("信箱", [["待领取", w.queued_count || 0], ["待确认", w.pending_ack_count || 0], ["接收方式", collabReceptionText(w)], ["宿主激活", collabWakeLabel(w)]]),
       sec("命令与目录", [["最近记录的命令", w.last_command ? "$ " + w.last_command : ""], ["工作目录", w.cwd], ["关注文件", claims]]),
       sec("完工", [["完工总结", w.done_summary], ["完工时间", collabClock(w.done_at)]]),

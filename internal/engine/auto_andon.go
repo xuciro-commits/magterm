@@ -1,0 +1,1103 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// AndonSignal is emitted by a deterministic domain detector when an observed
+// sequence of normalized RouteFinishEvents exhibits a real friction/recovery pattern.
+type AndonSignal struct {
+	Domain        string
+	SignatureHint string
+	Kind          string
+	Summary       string
+	CostBytes     int64
+	DurationUs    int64
+	HighImpact    bool
+	Traces        []AXTraceEntry
+}
+
+// AndonDetector evaluates the latest completed call against the bounded
+// per-scope history window. Detectors must be pure, fast, and deterministic.
+type AndonDetector func(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal
+
+// AutoAndonConfig tunes bounded memory, batching, and surfacing thresholds.
+type AutoAndonConfig struct {
+	MaxScopes         int
+	MaxEventsPerScope int
+	MaxBuckets        int
+	MaxPendingFlush   int
+	BatchSize         int
+	SurfaceThreshold  int
+	Cooldown          time.Duration
+	Now               func() time.Time
+}
+
+func defaultAutoAndonConfig(cfg AutoAndonConfig) AutoAndonConfig {
+	if cfg.MaxScopes <= 0 {
+		cfg.MaxScopes = 256
+	}
+	if cfg.MaxEventsPerScope <= 0 {
+		cfg.MaxEventsPerScope = 16
+	}
+	if cfg.MaxBuckets <= 0 {
+		cfg.MaxBuckets = 256
+	}
+	if cfg.MaxPendingFlush <= 0 {
+		cfg.MaxPendingFlush = 64
+	}
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = 8
+	}
+	if cfg.SurfaceThreshold <= 0 {
+		cfg.SurfaceThreshold = 2
+	}
+	if cfg.Cooldown <= 0 {
+		cfg.Cooldown = 10 * time.Minute
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return cfg
+}
+
+// AutoAndonStats exposes operational counters for telemetry and regression tests.
+type AutoAndonStats struct {
+	ObservedEvents      uint64 `json:"observed_events"`
+	SignalsDetected     uint64 `json:"signals_detected"`
+	BucketsActive       int    `json:"buckets_active"`
+	PendingFlush        int    `json:"pending_flush"`
+	FlushSucceeded      uint64 `json:"flush_succeeded"`
+	FlushFailed         uint64 `json:"flush_failed"`
+	DroppedBackpressure uint64 `json:"dropped_backpressure"`
+	DroppedRevoked      uint64 `json:"dropped_revoked"`
+	CoverageGapUnknown  uint64 `json:"coverage_gap_unknown"`
+}
+
+type andonScopeKey struct {
+	actor     string
+	workerID  string
+	connScope string
+	node      string
+}
+
+type andonScopeWindow struct {
+	events   []RouteFinishEvent
+	lastSeen int64
+}
+
+type andonBucket struct {
+	key            string // domain + ":" + signature_hint
+	domain         string
+	signatureHint  string
+	kind           string
+	summary        string
+	actor          string
+	workerID       string
+	node           string
+	distinctActors map[string]struct{}
+	count          int
+	totalCostBytes int64
+	totalDurUs     int64
+	firstSeenAt    int64
+	lastSeenAt     int64
+	lastSurfacedAt int64
+	surfacedCount  int
+	traces         []AXTraceEntry
+	queued         bool
+}
+
+type andonFlushItem struct {
+	sendKey        string
+	domain         string
+	signatureHint  string
+	kind           string
+	summary        string
+	actor          string
+	workerID       string
+	node           string
+	distinctActors int
+	count          int
+	totalCostBytes int64
+	totalDurUs     int64
+	firstSeenAt    int64
+	lastSeenAt     int64
+	traces         []AXTraceEntry
+}
+
+type namedDetector struct {
+	domain string
+	fn     AndonDetector
+}
+
+// AutoAndon detects recurring agent-experience friction from normalized
+// RouteFinishEvents using deterministic rules and bounded in-memory state,
+// flushing surfaced aggregates in fixed small batches into ax_observations.
+// Zero idle sampling; zero per-call synchronous DB writes.
+type AutoAndon struct {
+	store *Store
+	cfg   AutoAndonConfig
+
+	mu        sync.Mutex
+	detectors []namedDetector
+	scopes    map[andonScopeKey]*andonScopeWindow
+	buckets   map[string]*andonBucket
+	pending   []andonFlushItem
+	closed    bool
+
+	notifyCh chan struct{}
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+	started  atomic.Bool
+
+	observedEvents      atomic.Uint64
+	signalsDetected     atomic.Uint64
+	flushSucceeded      atomic.Uint64
+	flushFailed         atomic.Uint64
+	droppedBackpressure atomic.Uint64
+	droppedRevoked      atomic.Uint64
+	coverageGapUnknown  atomic.Uint64
+}
+
+// NewAutoAndon constructs an AutoAndon instance with the 5 built-in detectors.
+// Call Start() to enable event-driven async persistence, or FlushNow() in tests.
+func NewAutoAndon(store *Store, cfg AutoAndonConfig) *AutoAndon {
+	cfg = defaultAutoAndonConfig(cfg)
+	a := &AutoAndon{
+		store:    store,
+		cfg:      cfg,
+		scopes:   make(map[andonScopeKey]*andonScopeWindow, 32),
+		buckets:  make(map[string]*andonBucket, 32),
+		pending:  make([]andonFlushItem, 0, cfg.BatchSize),
+		notifyCh: make(chan struct{}, 1),
+		stopCh:   make(chan struct{}),
+		doneCh:   make(chan struct{}),
+	}
+	a.RegisterDetector("tool_edit", detectToolEditFriction)
+	a.RegisterDetector("long_poll", detectLongPollFriction)
+	a.RegisterDetector("discovery", detectDiscoveryFriction)
+	a.RegisterDetector("collab_flow", detectCollabFlowFriction)
+	a.RegisterDetector("exec_chain", detectExecChainFriction)
+	return a
+}
+
+// RegisterDetector registers a lightweight domain rule function.
+// If the domain already exists, its detector function is replaced.
+func (a *AutoAndon) RegisterDetector(domain string, fn AndonDetector) {
+	domain = strings.TrimSpace(domain)
+	if a == nil || domain == "" || fn == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.detectors {
+		if a.detectors[i].domain == domain {
+			a.detectors[i].fn = fn
+			return
+		}
+	}
+	a.detectors = append(a.detectors, namedDetector{domain: domain, fn: fn})
+}
+
+// Start launches the event-driven background flusher (zero idle wakeups)
+// and reloads open auto_andon fingerprints from ax_observations for crash recovery.
+func (a *AutoAndon) Start() {
+	if a == nil || !a.started.CompareAndSwap(false, true) {
+		return
+	}
+	a.reloadOpenBuckets()
+	go a.flushLoop()
+}
+
+// Close stops the background flusher and synchronously drains pending items
+// within a bounded timeout.
+func (a *AutoAndon) Close() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.closed = true
+	a.mu.Unlock()
+
+	if a.started.Load() {
+		close(a.stopCh)
+		<-a.doneCh
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	a.FlushNow(ctx)
+}
+
+// Stats returns a point-in-time snapshot of AutoAndon counters.
+func (a *AutoAndon) Stats() AutoAndonStats {
+	if a == nil {
+		return AutoAndonStats{}
+	}
+	a.mu.Lock()
+	bucketsActive := len(a.buckets)
+	pendingFlush := len(a.pending)
+	a.mu.Unlock()
+	return AutoAndonStats{
+		ObservedEvents:      a.observedEvents.Load(),
+		SignalsDetected:     a.signalsDetected.Load(),
+		BucketsActive:       bucketsActive,
+		PendingFlush:        pendingFlush,
+		FlushSucceeded:      a.flushSucceeded.Load(),
+		FlushFailed:         a.flushFailed.Load(),
+		DroppedBackpressure: a.droppedBackpressure.Load(),
+		DroppedRevoked:      a.droppedRevoked.Load(),
+		CoverageGapUnknown:  a.coverageGapUnknown.Load(),
+	}
+}
+
+func (a *AutoAndon) flushLoop() {
+	defer close(a.doneCh)
+	for {
+		select {
+		case <-a.stopCh:
+			return
+		case <-a.notifyCh:
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			a.FlushNow(ctx)
+			cancel()
+		}
+	}
+}
+
+func (a *AutoAndon) signalFlush() {
+	select {
+	case a.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+// Observe ingests one completed RouteFinishEvent on the hot path.
+// It performs only bounded in-memory work and never touches SQLite.
+func (a *AutoAndon) Observe(ev RouteFinishEvent) {
+	if a == nil {
+		return
+	}
+	a.observedEvents.Add(1)
+
+	actor := strings.TrimSpace(ev.Actor)
+	if actor == "" {
+		a.coverageGapUnknown.Add(1)
+		return
+	}
+	// Shared mux_ bridge without confirmed identity cannot be attributed safely
+	// to a specific session; record coverage gap as unknown instead of guessing.
+	connScope := sanitizeSessionKey(ev.ConnScope)
+	workerID := strings.TrimSpace(ev.WorkerID)
+	if workerID == "" && !ev.Confirmed && (connScope == "" || strings.HasPrefix(connScope, "mux_")) {
+		a.coverageGapUnknown.Add(1)
+		return
+	}
+
+	ev.Actor = actor
+	ev.WorkerID = workerID
+	ev.ConnScope = connScope
+	ev.Tool = normalizeAXTool(ev.Tool)
+	ev.Capability = normalizeAXCapability(ev.Capability)
+	ev.Operation = normalizeAXOperation(ev.Operation)
+	ev.ErrClass = normalizeEventErrClass(ev)
+	if ev.Node == "" {
+		ev.Node = "local"
+	}
+	nowMs := ev.Ended
+	if nowMs <= 0 {
+		nowMs = a.cfg.Now().UnixMilli()
+		ev.Ended = nowMs
+	}
+	if ev.Started <= 0 {
+		ev.Started = nowMs
+	}
+
+	scopeKey := andonScopeKey{
+		actor:     actor,
+		workerID:  workerID,
+		connScope: connScope,
+		node:      ev.Node,
+	}
+
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	win := a.scopes[scopeKey]
+	if win == nil {
+		if len(a.scopes) >= a.cfg.MaxScopes {
+			a.evictOldestScopeLocked()
+		}
+		win = &andonScopeWindow{
+			events: make([]RouteFinishEvent, 0, a.cfg.MaxEventsPerScope),
+		}
+		a.scopes[scopeKey] = win
+	}
+	if len(win.events) >= a.cfg.MaxEventsPerScope {
+		copy(win.events, win.events[1:])
+		win.events[len(win.events)-1] = ev
+	} else {
+		win.events = append(win.events, ev)
+	}
+	win.lastSeen = nowMs
+
+	needNotify := false
+	for _, d := range a.detectors {
+		sig := d.fn(ev, win.events)
+		if sig == nil {
+			continue
+		}
+		if sig.Domain == "" {
+			sig.Domain = d.domain
+		}
+		a.signalsDetected.Add(1)
+		if a.recordSignalLocked(ev, sig, nowMs) {
+			needNotify = true
+		}
+	}
+	a.mu.Unlock()
+
+	if needNotify {
+		a.signalFlush()
+	}
+}
+
+func (a *AutoAndon) evictOldestScopeLocked() {
+	var oldestKey andonScopeKey
+	var oldestTS int64
+	first := true
+	for k, w := range a.scopes {
+		if first || w.lastSeen < oldestTS {
+			oldestKey = k
+			oldestTS = w.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(a.scopes, oldestKey)
+	}
+}
+
+func (a *AutoAndon) evictOldestBucketLocked() {
+	var oldestKey string
+	var oldestTS int64
+	first := true
+	for k, b := range a.buckets {
+		if first || b.lastSeenAt < oldestTS {
+			oldestKey = k
+			oldestTS = b.lastSeenAt
+			first = false
+		}
+	}
+	if !first {
+		delete(a.buckets, oldestKey)
+	}
+}
+
+func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, nowMs int64) bool {
+	domain := strings.TrimSpace(sig.Domain)
+	sigHint := strings.TrimSpace(sig.SignatureHint)
+	if domain == "" || sigHint == "" {
+		return false
+	}
+	key := domain + ":" + sigHint
+	b := a.buckets[key]
+	if b == nil {
+		if len(a.buckets) >= a.cfg.MaxBuckets {
+			a.evictOldestBucketLocked()
+		}
+		b = &andonBucket{
+			key:            key,
+			domain:         domain,
+			signatureHint:  sigHint,
+			kind:           normalizeAXKind(sig.Kind),
+			summary:        sig.Summary,
+			actor:          ev.Actor,
+			workerID:       ev.WorkerID,
+			node:           ev.Node,
+			distinctActors: make(map[string]struct{}, 4),
+			firstSeenAt:    nowMs,
+		}
+		a.buckets[key] = b
+	}
+	b.count++
+	if sig.HighImpact && b.count < a.cfg.SurfaceThreshold {
+		b.count = a.cfg.SurfaceThreshold
+	}
+	b.totalCostBytes += max(0, sig.CostBytes)
+	b.totalDurUs += max(0, sig.DurationUs)
+	b.lastSeenAt = nowMs
+	if sig.Summary != "" {
+		b.summary = sig.Summary
+	}
+	if len(b.distinctActors) < 32 {
+		b.distinctActors[ev.Actor] = struct{}{}
+	}
+	if len(sig.Traces) > 0 {
+		if len(sig.Traces) > 5 {
+			b.traces = append([]AXTraceEntry(nil), sig.Traces[len(sig.Traces)-5:]...)
+		} else {
+			b.traces = append([]AXTraceEntry(nil), sig.Traces...)
+		}
+	}
+
+	if b.count < a.cfg.SurfaceThreshold {
+		return false
+	}
+	cooldownMs := a.cfg.Cooldown.Milliseconds()
+	if b.lastSurfacedAt > 0 && nowMs-b.lastSurfacedAt < cooldownMs {
+		return false
+	}
+	if b.queued {
+		return false
+	}
+	if len(a.pending) >= a.cfg.MaxPendingFlush {
+		a.droppedBackpressure.Add(1)
+		return false
+	}
+	b.lastSurfacedAt = nowMs
+	b.surfacedCount++
+	b.queued = true
+	a.pending = append(a.pending, andonFlushItem{
+		sendKey:        "auto_andon:" + b.key,
+		domain:         b.domain,
+		signatureHint:  b.signatureHint,
+		kind:           b.kind,
+		summary:        b.summary,
+		actor:          b.actor,
+		workerID:       b.workerID,
+		node:           b.node,
+		distinctActors: len(b.distinctActors),
+		count:          b.count,
+		totalCostBytes: b.totalCostBytes,
+		totalDurUs:     b.totalDurUs,
+		firstSeenAt:    b.firstSeenAt,
+		lastSeenAt:     b.lastSeenAt,
+		traces:         append([]AXTraceEntry(nil), b.traces...),
+	})
+	return true
+}
+
+// FlushNow drains queued surfaced buckets in fixed small batches into
+// ax_observations. Safe for direct invocation in tests and graceful shutdown.
+func (a *AutoAndon) FlushNow(ctx context.Context) int {
+	if a == nil || a.store == nil || a.store.DB == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	flushed := 0
+	for {
+		a.mu.Lock()
+		if len(a.pending) == 0 {
+			a.mu.Unlock()
+			return flushed
+		}
+		n := a.cfg.BatchSize
+		if n > len(a.pending) {
+			n = len(a.pending)
+		}
+		batch := make([]andonFlushItem, n)
+		copy(batch, a.pending[:n])
+		a.pending = a.pending[n:]
+		for _, item := range batch {
+			if b := a.buckets[item.domain+":"+item.signatureHint]; b != nil {
+				b.queued = false
+			}
+		}
+		a.mu.Unlock()
+
+		for _, item := range batch {
+			if ctx.Err() != nil {
+				a.flushFailed.Add(1)
+				return flushed
+			}
+			persisted, err := a.persistItem(ctx, item)
+			if err != nil {
+				a.flushFailed.Add(1)
+			} else if persisted {
+				a.flushSucceeded.Add(1)
+				flushed++
+			}
+		}
+	}
+}
+
+func (a *AutoAndon) isActorActive(ctx context.Context, actor string) bool {
+	if actor == "" || actor == "owner" || actor == "local-admin" {
+		return true
+	}
+	if a.store == nil || a.store.DB == nil {
+		return false
+	}
+	var cnt int
+	err := a.store.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM clients WHERE name=? AND revoked=0`, actor).Scan(&cnt)
+	return err == nil && cnt > 0
+}
+
+func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool, error) {
+	if !a.isActorActive(ctx, item.actor) {
+		a.droppedRevoked.Add(1)
+		return false, nil
+	}
+	unlock, err := a.store.lockAX(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	now := a.cfg.Now().UnixMilli()
+	bodyRaw := fmt.Sprintf("[自动安灯/%s] %s（累计触发 %d 次，涉及 %d 个客户端，累计流量 %d B，耗时 %d ms；仅元数据轨迹，未含原始命令/文件/密文）",
+		item.domain, item.summary, item.count, max(1, item.distinctActors), item.totalCostBytes, item.totalDurUs/1000)
+	body, redacted, err := scrubAXUserText(bodyRaw, 1000)
+	if err != nil {
+		return false, err
+	}
+	sigKey := item.domain + ":" + item.signatureHint
+	obsNode, err := a.store.validObservedNodeContext(ctx, item.node)
+	if err != nil {
+		return false, err
+	}
+	gwCtx := AXGatewayContext{
+		TrustLevel:      "gateway_observed_partial",
+		ProductVersion:  Version,
+		ProtocolVersion: "1.0",
+		Actor:           item.actor,
+		WorkerID:        item.workerID,
+		IdentityKind:    "auto_andon",
+		Node:            obsNode,
+		CatalogState:    "observed",
+	}
+	traces := AXTraceWindow{
+		TrustLevel: "worker_metadata_window_not_complete_proof",
+		WindowS:    120,
+		Calls:      item.traces,
+	}
+	if traces.Calls == nil {
+		traces.Calls = []AXTraceEntry{}
+	}
+	ctxRaw, _ := json.Marshal(gwCtx)
+	tracesRaw, _ := json.Marshal(traces)
+
+	tx, err := a.store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var existingSeq int64
+	var existingStatus, existingTriage string
+	err = tx.QueryRowContext(ctx, `SELECT seq, status, triage_json FROM ax_observations WHERE send_key=?`, item.sendKey).
+		Scan(&existingSeq, &existingStatus, &existingTriage)
+	if err == nil {
+		triageMap := map[string]any{}
+		_ = json.Unmarshal([]byte(existingTriage), &triageMap)
+		triageMap["andon_stats"] = map[string]any{
+			"domain":           item.domain,
+			"count":            item.count,
+			"distinct_actors":  max(1, item.distinctActors),
+			"total_cost_bytes": item.totalCostBytes,
+			"total_dur_us":     item.totalDurUs,
+			"first_seen_at":    item.firstSeenAt,
+			"last_seen_at":     item.lastSeenAt,
+		}
+		triageRaw, _ := json.Marshal(triageMap)
+		nextStatus := existingStatus
+		if existingStatus == "verified" {
+			nextStatus = "captured"
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ax_observations
+			SET body=?, context_json=?, traces_json=?, triage_json=?, status=?, updated_at=?
+			WHERE seq=?`,
+			body, string(ctxRaw), string(tracesRaw), string(triageRaw), nextStatus, now, existingSeq); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+
+	// Enforce existing hard cap without silently deleting active user history.
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+		return false, err
+	}
+	if total >= AXObservationHardCap {
+		need := total - AXObservationHardCap + 1
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ax_observations WHERE seq IN (
+			SELECT seq FROM ax_observations
+			WHERE status IN ('dismissed', 'verified') AND updated_at <= ?
+			ORDER BY seq ASC LIMIT ?
+		)`, now-AXDismissedRetention.Milliseconds(), need); err != nil {
+			return false, err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+			return false, err
+		}
+		if total >= AXObservationHardCap {
+			return false, ErrCapacity
+		}
+	}
+
+	triageRaw, _ := json.Marshal(map[string]any{
+		"andon_stats": map[string]any{
+			"domain":           item.domain,
+			"count":            item.count,
+			"distinct_actors":  max(1, item.distinctActors),
+			"total_cost_bytes": item.totalCostBytes,
+			"total_dur_us":     item.totalDurUs,
+			"first_seen_at":    item.firstSeenAt,
+			"last_seen_at":     item.lastSeenAt,
+		},
+	})
+	redactedInt := 0
+	if redacted {
+		redactedInt = 1
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ax_observations(
+		send_key, send_fingerprint, created_at, actor, worker_id, identity_kind,
+		product_version, catalog_state, signature_hint, kind, body, intent, workaround,
+		expectation, hypothesis, redacted, context_json, traces_json, status, cluster_key, triage_json, updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'captured',?,?,?)`,
+		item.sendKey, sigKey, now, item.actor, item.workerID, "auto_andon",
+		Version, "observed", sigKey, item.kind, body, "", "", "", "", redactedInt,
+		string(ctxRaw), string(tracesRaw), sigKey, string(triageRaw), now,
+	); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reloadOpenBuckets restores bounded auto_andon aggregate counts on restart so
+// recurring friction keeps accumulating instead of duplicating records.
+func (a *AutoAndon) reloadOpenBuckets() {
+	if a == nil || a.store == nil || a.store.DB == nil {
+		return
+	}
+	rows, err := a.store.DB.Query(`SELECT send_key, actor, worker_id, signature_hint, kind, triage_json, created_at, updated_at
+		FROM ax_observations
+		WHERE send_key LIKE 'auto_andon:%' AND status IN ('captured', 'clustered', 'accepted', 'deferred')
+		ORDER BY updated_at DESC LIMIT ?`, a.cfg.MaxBuckets)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for rows.Next() {
+		var sendKey, actor, workerID, sigHint, kind, triageJSON string
+		var createdAt, updatedAt int64
+		if rows.Scan(&sendKey, &actor, &workerID, &sigHint, &kind, &triageJSON, &createdAt, &updatedAt) != nil {
+			continue
+		}
+		rest := strings.TrimPrefix(sendKey, "auto_andon:")
+		domain, sig, ok := strings.Cut(rest, ":")
+		if !ok || domain == "" || sig == "" {
+			continue
+		}
+		var extra struct {
+			AndonStats struct {
+				Count          int   `json:"count"`
+				TotalCostBytes int64 `json:"total_cost_bytes"`
+				TotalDurUs     int64 `json:"total_dur_us"`
+				FirstSeenAt    int64 `json:"first_seen_at"`
+				LastSeenAt     int64 `json:"last_seen_at"`
+			} `json:"andon_stats"`
+		}
+		_ = json.Unmarshal([]byte(triageJSON), &extra)
+		cnt := extra.AndonStats.Count
+		if cnt <= 0 {
+			cnt = a.cfg.SurfaceThreshold
+		}
+		firstSeen := extra.AndonStats.FirstSeenAt
+		if firstSeen <= 0 {
+			firstSeen = createdAt
+		}
+		lastSeen := extra.AndonStats.LastSeenAt
+		if lastSeen <= 0 {
+			lastSeen = updatedAt
+		}
+		b := &andonBucket{
+			key:            rest,
+			domain:         domain,
+			signatureHint:  sig,
+			kind:           normalizeAXKind(kind),
+			actor:          actor,
+			workerID:       workerID,
+			node:           "local",
+			distinctActors: map[string]struct{}{actor: {}},
+			count:          cnt,
+			totalCostBytes: extra.AndonStats.TotalCostBytes,
+			totalDurUs:     extra.AndonStats.TotalDurUs,
+			firstSeenAt:    firstSeen,
+			lastSeenAt:     lastSeen,
+			lastSurfacedAt: updatedAt,
+		}
+		a.buckets[rest] = b
+	}
+}
+
+func normalizeEventErrClass(ev RouteFinishEvent) string {
+	if ev.ErrClass != "" {
+		return NormalizeAXErrClass(ev.ErrClass)
+	}
+	if ev.State == "timed_out" {
+		return "timeout"
+	}
+	if ev.Failed {
+		return "internal"
+	}
+	return "ok"
+}
+
+func toTraceEntries(events []RouteFinishEvent, nowMs int64) []AXTraceEntry {
+	if len(events) > 5 {
+		events = events[len(events)-5:]
+	}
+	out := make([]AXTraceEntry, 0, len(events))
+	for _, r := range events {
+		var waitedCopy *int64
+		if r.WaitedMs > 0 {
+			v := r.WaitedMs
+			waitedCopy = &v
+		}
+		phase := "returned"
+		if r.Failed {
+			phase = "failed"
+		}
+		out = append(out, AXTraceEntry{
+			OffsetMs:    r.Started - nowMs,
+			Tool:        r.Tool,
+			Capability:  r.Capability,
+			Operation:   r.Operation,
+			Node:        r.Node,
+			Phase:       phase,
+			ReturnState: r.State,
+			ErrClass:    r.ErrClass,
+			WaitedMs:    waitedCopy,
+		})
+	}
+	return out
+}
+
+// --- Built-in Deterministic Domain Detectors (5 Domains) ---
+
+// 1. tool_edit: repeated exec/session failure-and-recovery loops on same scope+node.
+// Positive: >= 3 failed execute calls in 90s, OR >= 2 failed execute calls followed by an ok recovery within 90s.
+// Negative: single expected non-zero exit (grep/test), normal multi-step ok workflow.
+func detectToolEditFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
+	if ev.Kind != "execute" || (ev.Tool != "exec" && ev.Tool != "session") {
+		return nil
+	}
+	const windowMs = 90_000
+	recentCount := 0
+	failCount := 0
+	prevFailed := false
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if h.Kind != "execute" || (h.Tool != "exec" && h.Tool != "session") {
+			continue
+		}
+		recentCount++
+		if recentCount == 2 && h.ErrClass != "ok" {
+			prevFailed = true
+		}
+		if h.ErrClass == "exec_nonzero" || h.ErrClass == "invalid_arg" || h.ErrClass == "conflict" {
+			failCount++
+		}
+	}
+	if recentCount < 3 {
+		return nil
+	}
+	isRecoveryTrajectory := ev.ErrClass == "ok" && failCount >= 2 && prevFailed
+	isRepeatedLoop := ev.ErrClass != "ok" && failCount >= 3
+	if !isRecoveryTrajectory && !isRepeatedLoop {
+		return nil
+	}
+
+	recent := make([]RouteFinishEvent, 0, recentCount)
+	var costBytes, durUs int64
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if h.Kind != "execute" || (h.Tool != "exec" && h.Tool != "session") {
+			continue
+		}
+		recent = append(recent, h)
+		costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+		durUs += max(0, h.DurationUs)
+	}
+	sort.Slice(recent, func(i, j int) bool { return recent[i].Started < recent[j].Started })
+
+	sig := fmt.Sprintf("%s:%s:retry_recovery", ev.Tool, ev.Node)
+	return &AndonSignal{
+		Domain:        "tool_edit",
+		SignatureHint: sig,
+		Kind:          "recovery",
+		Summary:       fmt.Sprintf("同会话在节点 %s 出现连续执行失败与补偿重试轨迹（窗口内失败 %d 次）", ev.Node, failCount),
+		CostBytes:     costBytes,
+		DurationUs:    durUs,
+		Traces:        toTraceEntries(recent, ev.Ended),
+	}
+}
+
+// 2. long_poll: hot polling inflation on the same running job handle.
+// Positive: >= 4 rapid io/jobs calls on same Handle within 60s with running/starting state, low wait (<500ms) and small payload (<128B).
+// Negative: normal pagination (large output >=128B), proper blocking wait (>=500ms), or <=3 checks.
+func detectLongPollFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
+	if (ev.Tool != "io" && ev.Tool != "jobs") || ev.Handle == "" {
+		return nil
+	}
+	if ev.State != "running" && ev.State != "starting" {
+		return nil
+	}
+	if ev.WaitedMs >= 500 || ev.TextBytes >= 128 {
+		return nil
+	}
+	const windowMs = 60_000
+	var matched []RouteFinishEvent
+	var costBytes, durUs int64
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if (h.Tool != "io" && h.Tool != "jobs") || h.Handle != ev.Handle {
+			continue
+		}
+		if h.State != "running" && h.State != "starting" {
+			continue
+		}
+		if h.WaitedMs >= 500 || h.TextBytes >= 128 {
+			continue
+		}
+		matched = append(matched, h)
+		costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+		durUs += max(0, h.DurationUs)
+	}
+	if len(matched) < 4 {
+		return nil
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
+	return &AndonSignal{
+		Domain:        "long_poll",
+		SignatureHint: fmt.Sprintf("%s:hot_poll", ev.Tool),
+		Kind:          "noise",
+		Summary:       fmt.Sprintf("同一任务在 60s 内触发 %d 次低等待空转轮询，未使用阻塞等待或 status 流", len(matched)),
+		CostBytes:     costBytes,
+		DurationUs:    durUs,
+		Traces:        toTraceEntries(matched, ev.Ended),
+	}
+}
+
+// 3. discovery: repeated schema/contract errors during capability discovery or control calls.
+// Positive: >= 2 invalid_arg / not_found errors on discover/inspect/control calls within 120s.
+// Negative: normal proactive discover/inspect (ok), single typo, authorization denied.
+func detectDiscoveryFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
+	if ev.ErrClass != "invalid_arg" && ev.ErrClass != "not_found" {
+		return nil
+	}
+	if ev.Kind != "discover" && ev.Kind != "inspect" && ev.Kind != "control" && ev.Tool != "nodes" {
+		return nil
+	}
+	const windowMs = 120_000
+	var matched []RouteFinishEvent
+	var costBytes, durUs int64
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if h.ErrClass != "invalid_arg" && h.ErrClass != "not_found" {
+			continue
+		}
+		if h.Kind != "discover" && h.Kind != "inspect" && h.Kind != "control" && h.Tool != "nodes" {
+			continue
+		}
+		matched = append(matched, h)
+		costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+		durUs += max(0, h.DurationUs)
+	}
+	if len(matched) < 2 {
+		return nil
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
+	capOp := ev.Capability
+	if ev.Operation != "" {
+		if capOp != "" {
+			capOp += "/" + ev.Operation
+		} else {
+			capOp = ev.Operation
+		}
+	}
+	if capOp == "" {
+		capOp = ev.Tool
+	}
+	return &AndonSignal{
+		Domain:        "discovery",
+		SignatureHint: fmt.Sprintf("%s:%s", capOp, ev.ErrClass),
+		Kind:          "discovery",
+		Summary:       fmt.Sprintf("能力发现或参数契约在 120s 内连续报错 %d 次（%s / %s）", len(matched), capOp, ev.ErrClass),
+		CostBytes:     costBytes,
+		DurationUs:    durUs,
+		Traces:        toTraceEntries(matched, ev.Ended),
+	}
+}
+
+// 4. collab_flow: repeated collaboration failures or stalled wake/inbox loops.
+// Positive: >= 2 collab errors (invalid_arg/conflict/not_found/timeout) within 120s,
+// OR >= 4 rapid collab/inbox or collab/wake calls within 60s with tiny payload (<128B).
+// Negative: normal collab/inbox -> reply -> ack (ok), single not_found lookup.
+func detectCollabFlowFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
+	if ev.Capability != "collab" {
+		return nil
+	}
+	const errWindowMs = 120_000
+	const stallWindowMs = 60_000
+
+	if ev.ErrClass == "invalid_arg" || ev.ErrClass == "conflict" || ev.ErrClass == "not_found" || ev.ErrClass == "timeout" {
+		var matched []RouteFinishEvent
+		var costBytes, durUs int64
+		for i := len(history) - 1; i >= 0; i-- {
+			h := history[i]
+			if ev.Ended-h.Ended > errWindowMs {
+				break
+			}
+			if h.Capability != "collab" {
+				continue
+			}
+			if h.ErrClass == "invalid_arg" || h.ErrClass == "conflict" || h.ErrClass == "not_found" || h.ErrClass == "timeout" {
+				matched = append(matched, h)
+				costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+				durUs += max(0, h.DurationUs)
+			}
+		}
+		if len(matched) >= 2 {
+			sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
+			return &AndonSignal{
+				Domain:        "collab_flow",
+				SignatureHint: fmt.Sprintf("collab/%s:%s", ev.Operation, ev.ErrClass),
+				Kind:          "operation",
+				Summary:       fmt.Sprintf("协作流程 collab/%s 在 120s 内连续异常 %d 次（%s）", ev.Operation, len(matched), ev.ErrClass),
+				CostBytes:     costBytes,
+				DurationUs:    durUs,
+				Traces:        toTraceEntries(matched, ev.Ended),
+			}
+		}
+		return nil
+	}
+
+	if (ev.Operation == "inbox" || ev.Operation == "wake") && ev.TextBytes < 128 {
+		var matched []RouteFinishEvent
+		var costBytes, durUs int64
+		for i := len(history) - 1; i >= 0; i-- {
+			h := history[i]
+			if ev.Ended-h.Ended > stallWindowMs {
+				break
+			}
+			if h.Capability == "collab" && h.Operation == ev.Operation && h.TextBytes < 128 {
+				matched = append(matched, h)
+				costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+				durUs += max(0, h.DurationUs)
+			}
+		}
+		if len(matched) >= 4 {
+			sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
+			return &AndonSignal{
+				Domain:        "collab_flow",
+				SignatureHint: fmt.Sprintf("collab/%s:stall_loop", ev.Operation),
+				Kind:          "state",
+				Summary:       fmt.Sprintf("协作通道 collab/%s 在 60s 内连续空转 %d 次，疑似唤醒或确认停滞", ev.Operation, len(matched)),
+				CostBytes:     costBytes,
+				DurationUs:    durUs,
+				Traces:        toTraceEntries(matched, ev.Ended),
+			}
+		}
+	}
+	return nil
+}
+
+// 5. exec_chain: timeout, remote disconnect (lost), or capacity failures.
+// Positive: State=="lost" (high-impact disconnect) OR >= 2 timeout/capacity/timed_out events within 5 minutes.
+// Negative: normal ok command, user-cancelled job, single normal exec_nonzero.
+func detectExecChainFriction(ev RouteFinishEvent, history []RouteFinishEvent) *AndonSignal {
+	if ev.State == "cancelled" {
+		return nil
+	}
+	isLost := ev.State == "lost"
+	isChainErr := isLost || ev.ErrClass == "timeout" || ev.ErrClass == "capacity" || ev.State == "timed_out"
+	if !isChainErr {
+		return nil
+	}
+	if isLost {
+		return &AndonSignal{
+			Domain:        "exec_chain",
+			SignatureHint: fmt.Sprintf("%s:lost", ev.Node),
+			Kind:          "failure",
+			Summary:       fmt.Sprintf("节点 %s 发生执行链路断连（lost）", ev.Node),
+			CostBytes:     int64(max(0, ev.ArgumentBytes) + max(0, ev.TextBytes)),
+			DurationUs:    max(0, ev.DurationUs),
+			HighImpact:    true,
+			Traces:        toTraceEntries([]RouteFinishEvent{ev}, ev.Ended),
+		}
+	}
+	const windowMs = 5 * 60 * 1000
+	var matched []RouteFinishEvent
+	var costBytes, durUs int64
+	for i := len(history) - 1; i >= 0; i-- {
+		h := history[i]
+		if ev.Ended-h.Ended > windowMs {
+			break
+		}
+		if h.ErrClass == "timeout" || h.ErrClass == "capacity" || h.State == "timed_out" {
+			matched = append(matched, h)
+			costBytes += int64(max(0, h.ArgumentBytes) + max(0, h.TextBytes))
+			durUs += max(0, h.DurationUs)
+		}
+	}
+	if len(matched) < 2 {
+		return nil
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].Started < matched[j].Started })
+	reason := ev.ErrClass
+	if ev.State == "timed_out" {
+		reason = "timed_out"
+	}
+	return &AndonSignal{
+		Domain:        "exec_chain",
+		SignatureHint: fmt.Sprintf("%s:%s", ev.Node, reason),
+		Kind:          "failure",
+		Summary:       fmt.Sprintf("节点 %s 在 5 分钟内连续出现 %d 次链路异常（%s）", ev.Node, len(matched), reason),
+		CostBytes:     costBytes,
+		DurationUs:    durUs,
+		Traces:        toTraceEntries(matched, ev.Ended),
+	}
+}
