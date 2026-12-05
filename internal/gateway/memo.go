@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
@@ -62,6 +61,11 @@ func defineMemoOperation[A any](help operationSpec, readOnly bool, fn func(memoC
 		if e := decodeBytes(raw, &a); e != nil {
 			return nil, engine.WithEffect(e, engine.EffectNone)
 		}
+		if !readOnly {
+			if err := c.admitWrite(help.key); err != nil {
+				return nil, err
+			}
+		}
 		return fn(c, a)
 	}}
 }
@@ -80,14 +84,13 @@ type memoDoneRequest struct {
 
 var memoOperations = []memoOperation{
 	defineMemoOperation(operationSpec{"memo.add", "Capture a memo / 记录随身备忘", "memo backlog idea ops followup bug research 需求 收件箱 待办 备忘 灵感 运维 记录", `exec(capability="memo",operation="add",request_id="unique-id",arguments={"title":"..."}) — optional body, kind (idea|ops|followup|bug|research), node, cwd, when_hint. Capture is not task execution. Keep the same request_id for retry.`}, false, func(c memoCall, a memoAddRequest) (any, error) {
-		if c.requestID != "" && a.RequestID != "" && c.requestID != a.RequestID {
-			return nil, engine.WithEffect(errors.New("conflicting request_id"), engine.EffectNone)
-		}
-		if c.requestID != "" {
-			a.RequestID = c.requestID
-		}
 		in := a.input()
-		in.Identity = engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(c.ctx), CallMeta: engine.CollabCallMetaFromContext(c.ctx), ConvHandle: c.handle}
+		var err error
+		in.RequestID, err = c.resolveRequestID(in.RequestID)
+		if err != nil {
+			return nil, err
+		}
+		in.Identity = c.identity()
 		m, reused, e := c.store.AddMemoContext(c.ctx, c.principal, in)
 		return map[string]any{"memo": m, "reused": reused}, e
 	}),
@@ -148,64 +151,6 @@ func memoOperationByKey(key string) (memoOperation, bool) {
 		}
 	}
 	return memoOperation{}, false
-}
-
-func memoDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
-	if tool != "exec" {
-		return false, ToolReply{}, nil
-	}
-	var head struct {
-		Capability string `json:"capability"`
-	}
-	if json.Unmarshal(raw, &head) != nil || head.Capability != "memo" {
-		return false, ToolReply{}, nil
-	}
-	bad := func(e error) (bool, ToolReply, error) {
-		return true, ToolReply{}, engine.WithEffect(e, engine.EffectNone)
-	}
-	var v struct {
-		Capability string          `json:"capability"`
-		Operation  string          `json:"operation"`
-		Handle     string          `json:"handle,omitempty"`
-		RequestID  string          `json:"request_id,omitempty"`
-		Arguments  json.RawMessage `json:"arguments"`
-	}
-	if e := decodeBytes(raw, &v); e != nil {
-		return bad(e)
-	}
-	op, ok := memoOperationByKey("memo." + v.Operation)
-	if !ok {
-		return bad(errors.New("unknown memo operation; inspect memo.* in catalog"))
-	}
-	if len(v.Arguments) == 0 {
-		v.Arguments = json.RawMessage("{}")
-	}
-	if strings.TrimSpace(string(v.Arguments)) == "null" {
-		return bad(errors.New("arguments must be an object"))
-	}
-	if v.Operation != "add" && v.RequestID != "" {
-		return bad(errors.New("request_id is supported by memo/add only"))
-	}
-	// Handle is optional conversation evidence, not authorization. Memo access
-	// remains principal/workspace scoped in the store, even for read calls.
-	if !op.readOnly && !p.Admin && !p.Delegated && (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(engine.CollabSessionFromContext(ctx))) {
-		if _, _, _, _, err := prepareDispatchCollab(ctx, s, p, "local", tool, raw); err != nil {
-			return bad(err)
-		}
-	}
-	value, e := op.run(memoCall{ctx, s, p, v.Handle, v.RequestID}, v.Arguments)
-	if e != nil {
-		return true, ToolReply{}, e
-	}
-	b, e := json.Marshal(value)
-	if e != nil {
-		return true, ToolReply{}, e
-	}
-	rep := ToolReply{Text: "state=ok op=memo/" + v.Operation + "\n" + string(b), Structured: map[string]any{"result": value}}
-	if op.readOnly {
-		rep.Effect = engine.EffectNone
-	}
-	return true, rep, nil
 }
 
 func memoHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine.Principal, source string) {

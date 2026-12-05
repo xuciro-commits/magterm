@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -44,9 +43,6 @@ func (v issueListRequest) issueFilter() engine.MemoListFilter {
 	f.IssueBrief = true
 	return f
 }
-func issueIdentity(c memoCall) engine.CollabReadOnlyIdentityInput {
-	return engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(c.ctx), CallMeta: engine.CollabCallMetaFromContext(c.ctx), ConvHandle: c.handle}
-}
 func normalizeIssueCreateKind(kind string, labels []string) (string, []string) {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	switch k {
@@ -60,18 +56,17 @@ func normalizeIssueCreateKind(kind string, labels []string) (string, []string) {
 }
 
 func createIssue(c memoCall, a issueCreateRequest) (any, error) {
-	if c.requestID != "" && a.RequestID != "" && c.requestID != a.RequestID {
-		return nil, engine.WithEffect(errors.New("conflicting request_id"), engine.EffectNone)
+	requestID, err := c.resolveRequestID(a.RequestID)
+	if err != nil {
+		return nil, err
 	}
-	if c.requestID != "" {
-		a.RequestID = c.requestID
-	}
+	a.RequestID = requestID
 	a.Kind, a.Labels = normalizeIssueCreateKind(a.Kind, a.Labels)
 	in := a.input()
 	in.Labels = a.Labels
 	in.ReviewState = a.ReviewState
 	in.CandidateFingerprint = a.CandidateFingerprint
-	in.Identity = issueIdentity(c)
+	in.Identity = c.identity()
 	m, reused, e := c.store.AddMemoContext(c.ctx, c.principal, in)
 	return map[string]any{"issue": m, "reused": reused}, e
 }
@@ -92,7 +87,7 @@ func buildIssueOperations() []memoOperation {
 			return c.store.GetIssue(c.ctx, c.principal, a.ID, a.BeforeSeq)
 		}),
 		defineMemoOperation(operationSpec{"issue.update", "Claim, review, link or update an Issue / 领取、审核、关联或处理 Issue", "issue claim assign review link unlink edit comment ready release close reopen label 领取 审核 关联 一起做 评论 发版 关闭 重开", `exec(capability="issue",operation="claim|link|unlink|comment|ready|close|update",arguments={"id":"#9",...}) — id accepts #N, N, or mm_...; actions claim|unclaim|assign(owner)|review(owner: approved|deferred|rejected)|link(relation_kind: batch|depends_on|duplicate|related, target_id)|unlink(target_id)|edit|comment|ready(fix_commit,evidence)|close(reason,evidence)|reopen|released.`}, false, func(c memoCall, a issueUpdateRequest) (any, error) {
-			return c.store.UpdateIssue(c.ctx, c.principal, a.ID, a.IssuePatch, issueIdentity(c))
+			return c.store.UpdateIssue(c.ctx, c.principal, a.ID, a.IssuePatch, c.identity())
 		}),
 		defineMemoOperation(operationSpec{"issue.report", "Report observed friction / 提交 Issue 反馈", "issue report friction feedback andon 自动安灯 反馈", `exec(capability="issue",operation="report",request_id="unique-id",arguments={"body":"实际遇到的问题"}) — report evidence into Issues review; omit secrets and private business data.`}, false, func(c memoCall, a feedbackArguments) (any, error) {
 			in := axSubmitContext(c.ctx, c.store, c.principal, c.handle)
@@ -118,90 +113,6 @@ func issueOperationByKey(key string) (memoOperation, bool) {
 		}
 	}
 	return memoOperation{}, false
-}
-func issueDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
-	if tool != "exec" {
-		return false, ToolReply{}, nil
-	}
-	var h struct {
-		Capability string `json:"capability"`
-	}
-	if json.Unmarshal(raw, &h) != nil || h.Capability != "issue" {
-		return false, ToolReply{}, nil
-	}
-	bad := func(e error) (bool, ToolReply, error) {
-		return true, ToolReply{}, engine.WithEffect(e, engine.EffectNone)
-	}
-	var v struct {
-		Capability string          `json:"capability"`
-		Operation  string          `json:"operation"`
-		Handle     string          `json:"handle,omitempty"`
-		RequestID  string          `json:"request_id,omitempty"`
-		Arguments  json.RawMessage `json:"arguments"`
-	}
-	if e := decodeBytes(raw, &v); e != nil {
-		return bad(e)
-	}
-	effectiveOp := strings.ToLower(strings.TrimSpace(v.Operation))
-	var injectedAction string
-	switch effectiveOp {
-	case "claim", "unclaim", "assign", "review", "link", "unlink", "comment", "edit", "ready", "close", "reopen", "released":
-		injectedAction = effectiveOp
-		effectiveOp = "update"
-	}
-	op, ok := issueOperationByKey("issue." + effectiveOp)
-	if !ok {
-		return bad(errors.New("unknown issue operation"))
-	}
-	if len(v.Arguments) == 0 {
-		v.Arguments = json.RawMessage("{}")
-	}
-	if strings.TrimSpace(string(v.Arguments)) == "null" {
-		return bad(errors.New("arguments must be an object"))
-	}
-	if effectiveOp == "update" {
-		var argMap map[string]any
-		if err := json.Unmarshal(v.Arguments, &argMap); err == nil && argMap != nil {
-			if injectedAction != "" {
-				if existing, ok := argMap["action"].(string); ok && strings.TrimSpace(existing) != "" && existing != injectedAction {
-					return bad(errors.New("conflicting action argument"))
-				}
-				argMap["action"] = injectedAction
-			}
-			if act, _ := argMap["action"].(string); act == "comment" {
-				if cur, _ := argMap["comment"].(string); strings.TrimSpace(cur) == "" {
-					if bStr, ok := argMap["body"].(string); ok && strings.TrimSpace(bStr) != "" {
-						argMap["comment"] = bStr
-						delete(argMap, "body")
-					}
-				}
-			}
-			if rewritten, err := json.Marshal(argMap); err == nil {
-				v.Arguments = rewritten
-			}
-		}
-	}
-	if v.RequestID != "" && v.Operation != "create" && v.Operation != "report" {
-		return bad(errors.New("request_id supported by create/report only"))
-	}
-	if !op.readOnly && !p.Admin && !p.Delegated && (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(engine.CollabSessionFromContext(ctx))) {
-		if _, _, _, _, err := prepareDispatchCollab(ctx, s, p, "local", tool, raw); err != nil {
-			return bad(err)
-		}
-	}
-	value, e := op.run(memoCall{ctx, s, p, v.Handle, v.RequestID}, v.Arguments)
-	if e != nil {
-		return true, ToolReply{}, e
-	}
-	b, e := json.Marshal(value)
-	if e != nil {
-		return true, ToolReply{}, e
-	}
-	rep := ToolReply{Text: "state=ok op=issue/" + v.Operation + "\n" + string(b), Structured: map[string]any{"result": value}}
-	if op.readOnly {
-		rep.Effect = engine.EffectNone
-	}
-	return true, rep, nil
 }
 
 // Owner-only desktop/mobile HTTP use the same Issue engine and data as MCP.

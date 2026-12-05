@@ -28,7 +28,7 @@ func TestOwnExecutionScopeAndCwdDenial(t *testing.T) {
 	if !strings.Contains(r.Text, "execution_scope=") || !strings.Contains(r.Text, w.Root) || strings.Contains(r.Text, outside) {
 		t.Fatal(r.Text)
 	}
-	if scope, ok := r.Structured["execution_scope"].(map[string]any); !ok || scope["default_cwd"] != w.Root {
+	if scope, ok := r.Structured["execution_scope"].(executionScope); !ok || scope.DefaultCwd != w.Root {
 		t.Fatal(r.Structured)
 	}
 	r = reliabilityCall(t, d, ctx, "exec", map[string]any{"capability": "collab", "operation": "checkin", "arguments": map[string]any{"role": "fixture"}})
@@ -61,7 +61,7 @@ func TestOwnExecutionScopeAndCwdDenial(t *testing.T) {
 		t.Fatal(e)
 	}
 	scope, e := ownExecutionScope(ctx, st, p, "local")
-	if e != nil || len(scope["allowed_roots"].([]string)) != 0 || scope["default_cwd"] != nil {
+	if e != nil || len(scope.AllowedRoots) != 0 || scope.DefaultCwd != "" {
 		t.Fatal(scope, e)
 	}
 

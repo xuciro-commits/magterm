@@ -372,11 +372,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			p = fresh
 		}
 		traceAuthorized = true
-		if handled, rep, err := issueDispatch(ctx, s, p, name, raw); handled {
-			setTraceNode("local")
-			return rep, err
-		}
-		if handled, rep, err := memoDispatch(ctx, s, p, name, raw); handled {
+		if handled, rep, err := recordDispatch(ctx, s, p, name, raw); handled {
 			setTraceNode("local")
 			return rep, err
 		}

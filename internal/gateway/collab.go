@@ -202,7 +202,11 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		Argv       []string       `json:"argv"`
 		Encoding   string         `json:"encoding"`
 	}
-	_ = json.Unmarshal(raw, &meta)
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return engine.CollabWorker{}, false, false, "", engine.WithEffect(err, engine.EffectNone)
+		}
+	}
 
 	capName := strings.TrimSpace(meta.Capability)
 	opName := strings.TrimSpace(meta.Operation)
@@ -245,9 +249,9 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		toolLabel = "exec/" + capName
 	}
 
-	convHandle := strings.TrimSpace(meta.Handle)
-	if convHandle == "" && meta.Arguments != nil {
-		convHandle, _ = meta.Arguments["handle"].(string)
+	convHandle, err := operationHandle(meta.Handle, meta.Arguments)
+	if err != nil {
+		return engine.CollabWorker{}, false, false, "", err
 	}
 	taskSummary := strings.TrimSpace(meta.Task)
 	if taskSummary == "" && meta.Arguments != nil {
@@ -256,7 +260,7 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 	isRealWork := (tool == "exec" && capName == "" && (strings.TrimSpace(meta.Command) != "" || len(meta.Argv) > 0)) ||
 		(tool == "session" && (meta.Action == "exec" || (meta.Action == "open" && strings.TrimSpace(meta.Command) != "")))
 
-	transportOnly := engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(sessKey)
+	transportOnly := requiresExplicitIdentity(ctx)
 	taskID := meta.ID
 	if transportOnly {
 		// Knowing a task ID is not proof of conversation identity. Old

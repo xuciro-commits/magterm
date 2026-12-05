@@ -2,46 +2,60 @@ package gateway
 
 import (
 	"context"
-	"magterm/internal/engine"
 	"strings"
+
+	"magterm/internal/engine"
 )
 
 // Expose only the caller's current local workspaces and node grants.
 // A remote gateway or SSH host has its own resolution semantics: do
 // not advertise the local workspace root as an enforceable remote root.
-func ownExecutionScope(ctx context.Context, s *engine.Store, p engine.Principal, node string) (map[string]any, error) {
+type executionScope struct {
+	AllowedNodes     []string `json:"allowed_nodes"`
+	AllowedRoots     []string `json:"allowed_roots"`
+	DefaultCwd       string   `json:"default_cwd,omitempty"`
+	Workspace        string   `json:"workspace,omitempty"`
+	TargetNode       string   `json:"target_node,omitempty"`
+	TargetDefaultCwd string   `json:"target_default_cwd,omitempty"`
+	RootScope        string   `json:"root_scope"`
+}
+
+func ownExecutionScope(ctx context.Context, s *engine.Store, p engine.Principal, node string) (executionScope, error) {
 	fresh, err := s.CurrentPrincipalContext(ctx, p)
 	if err != nil {
-		return nil, engine.WithEffect(err, engine.EffectNone)
+		return executionScope{}, engine.WithEffect(err, engine.EffectNone)
 	}
-	out := map[string]any{"allowed_nodes": fresh.Grants.AllowedNodes}
+	out := executionScope{AllowedNodes: fresh.Grants.AllowedNodes, AllowedRoots: []string{}}
+	if out.AllowedNodes == nil {
+		out.AllowedNodes = []string{"local"}
+	}
 	if fresh.Admin && !fresh.Delegated {
-		out["allowed_nodes"] = []string{"*"}
+		out.AllowedNodes = []string{"*"}
 	}
 	roots := []string{}
 	if !fresh.Delegated && fresh.AllowsNode("local") {
 		ws, err := s.Workspaces(fresh)
 		if err != nil {
-			return nil, err
+			return executionScope{}, err
 		}
 		for _, w := range ws {
 			roots = append(roots, w.Root)
 			if w.Name == fresh.Workspace {
-				out["default_cwd"] = w.Root
-				out["workspace"] = w.Name
+				out.DefaultCwd = w.Root
+				out.Workspace = w.Name
 			}
 		}
 	}
-	out["allowed_roots"] = roots
+	out.AllowedRoots = roots
 	node = strings.TrimSpace(node)
 	if node != "" && node != "local" && fresh.AllowsNode(node) && !fresh.Delegated {
 		// Native SSH resolves its default directory on the remote host.
 		// Relay/proxy targets must report their own scope, not ours.
 		if n, e := s.Node(node); e == nil && n.IsNativeSSH() {
-			out["target_node"] = node
-			out["target_default_cwd"] = n.DefaultCwd
+			out.TargetNode = node
+			out.TargetDefaultCwd = n.DefaultCwd
 		}
 	}
-	out["root_scope"] = "local initial cwd; remote scope resolved by target; not a filesystem sandbox"
+	out.RootScope = "local initial cwd; remote scope resolved by target; not a filesystem sandbox"
 	return out, nil
 }
