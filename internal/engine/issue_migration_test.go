@@ -33,7 +33,7 @@ func TestIssueMigrationExistingMemoAndAX(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Drop only the additive feature schema, yielding the previous production layout.
-	if _, err = s.DB.Exec("DROP TABLE issue_events; DROP INDEX memos_assigned_open_seq; ALTER TABLE memos DROP COLUMN issue_meta"); err != nil {
+	if _, err = s.DB.Exec("DROP TABLE issue_events; DROP INDEX memos_assigned_open_seq; DROP INDEX memos_cand_fp_ws; ALTER TABLE memos DROP COLUMN issue_meta"); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Close(); err != nil {
@@ -149,5 +149,45 @@ func TestOwnerIssueListSQLProjectionParity(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestIssueCandidateIndexMigrationV124(t *testing.T) {
+	dir := t.TempDir()
+	s, e := Open(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	old, _, e := s.AddMemo(Admin, MemoAddInput{Title: "existing issue", Body: "retain", Labels: []string{"legacy"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.DB.Exec("DROP INDEX memos_cand_fp_ws"); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	s, e = Open(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	got, e := s.GetIssue(context.Background(), Admin, old.ID, 0)
+	if e != nil || got.Issue.Body != "retain" || len(got.Issue.Issue.Labels) != 1 || got.Issue.Issue.Labels[0] != "legacy" {
+		t.Fatal(got, e)
+	}
+	in := MemoAddInput{Title: "candidate", CandidateFingerprint: "cmfp_migration_fixture", ReviewState: "pending"}
+	a, reused, e := s.AddMemo(Admin, in)
+	if e != nil || reused {
+		t.Fatal(a, reused, e)
+	}
+	b, reused, e := s.AddMemo(Admin, in)
+	if e != nil || !reused || a.ID != b.ID {
+		t.Fatal(b, reused, e)
+	}
+	var n int
+	if e = s.DB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='memos_cand_fp_ws'").Scan(&n); e != nil || n != 1 {
+		t.Fatal(n, e)
 	}
 }
