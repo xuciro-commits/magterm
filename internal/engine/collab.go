@@ -31,7 +31,8 @@ const (
 	CollabInflightTimeout    = 30 * time.Second
 	CollabDefaultTTL         = 30 * time.Minute
 	CollabMaxPeerHops        = 16
-	CollabMaxBodyRunes       = 4000
+	CollabPiggybackBytes     = 32 << 10
+	CollabInboxBatchBytes    = 512 << 10
 	CollabMaxBatchDeliver    = 8
 	CollabMaxExplicitDeliver = 20
 )
@@ -283,6 +284,7 @@ type CollabMessage struct {
 	AckRequired     bool   `json:"ack_required"`
 	TransportSeen   bool   `json:"transport_seen,omitempty"`
 	RepliedAt       int64  `json:"replied_at,omitempty"`
+	BodyOmitted     bool   `json:"body_omitted,omitempty"`
 }
 
 const CollabMaxExplicitRecipients = 16
@@ -1722,12 +1724,9 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 			return CollabMessage{}, "", err
 		}
 	}
-	body := strings.TrimSpace(spec.Body)
-	if body == "" {
+	body := spec.Body
+	if strings.TrimSpace(body) == "" {
 		return CollabMessage{}, "", WithEffect(errors.New("口信内容不能为空"), EffectNone)
-	}
-	if utf8.RuneCountInString(body) > CollabMaxBodyRunes {
-		return CollabMessage{}, "", WithEffect(fmt.Errorf("口信内容过长（最多 %d 字）", CollabMaxBodyRunes), EffectNone)
 	}
 	isOwner := sender.Admin && !sender.Delegated
 	replyToID := strings.TrimSpace(spec.ReplyTo)
@@ -2296,17 +2295,17 @@ func (s *Store) checkCollisionRadar(p Principal, self CollabWorker) string {
 }
 
 func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, includeRadar bool) ([]CollabMessage, string) {
-	return s.claimCollabEnvelope(p, worker, includeRadar, false, CollabMaxBatchDeliver)
+	return s.claimCollabEnvelope(p, worker, includeRadar, false, CollabMaxBatchDeliver, CollabPiggybackBytes, false)
 }
 
 func (s *Store) ClaimWaitEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string) {
-	return s.claimCollabEnvelope(p, worker, false, true, CollabMaxExplicitDeliver)
+	return s.claimCollabEnvelope(p, worker, false, true, CollabMaxExplicitDeliver, CollabInboxBatchBytes, true)
 }
 
 func (s *Store) ClaimInboxEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string) {
-	return s.claimCollabEnvelope(p, worker, false, false, CollabMaxExplicitDeliver)
+	return s.claimCollabEnvelope(p, worker, false, false, CollabMaxExplicitDeliver, CollabInboxBatchBytes, true)
 }
-func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRadar, dedicated bool, limit int) ([]CollabMessage, string) {
+func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRadar, dedicated bool, limit, byteBudget int, explicit bool) ([]CollabMessage, string) {
 	s.Collab.deliveryMu.Lock()
 	defer s.Collab.deliveryMu.Unlock()
 	if dedicated != s.HasDedicatedCollabWaiter(worker.ID) {
@@ -2330,11 +2329,16 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 	}
 	defer tx.Rollback()
 
+	maxAutoBytes := 0
+	if !explicit {
+		maxAutoBytes = byteBudget
+	}
 	rows, err := tx.Query(`SELECT id, thread_id, reply_to_id, hop, from_kind, from_actor, from_worker, from_role,
 		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, ack_required
 		FROM collab_messages
 		WHERE state='queued' AND expires_at>?
 		AND (? = 1 OR from_kind = 'owner')
+		AND (? = 0 OR length(CAST(body AS BLOB)) <= ?)
 		AND (
 			to_worker = ?
 			OR (to_worker = '' AND to_actor = ?)
@@ -2342,28 +2346,29 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, includeRad
 		)
 		ORDER BY (from_kind = 'owner') DESC, created_at ASC, rowid ASC
 		LIMIT ?`,
-		now, allowInt, worker.ID, worker.Actor, worker.ID, worker.ID, normCwd, normCwd, limit+1,
+		now, allowInt, maxAutoBytes, maxAutoBytes, worker.ID, worker.Actor, worker.ID, worker.ID, normCwd, normCwd, limit+1,
 	)
 	if err != nil {
 		return nil, ""
 	}
 	var fetched []CollabMessage
+	bodyBytes := 0
+	hasMore := false
 	for rows.Next() {
 		var m CollabMessage
 		var ackReq int
 		if sErr := rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
 			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt, &ackReq); sErr == nil {
 			m.AckRequired = ackReq != 0
+			if len(fetched) >= limit || (len(fetched) > 0 && bodyBytes+len(m.Body) > byteBudget) {
+				hasMore = true
+				break
+			}
 			fetched = append(fetched, m)
+			bodyBytes += len(m.Body)
 		}
 	}
 	rows.Close()
-
-	hasMore := false
-	if len(fetched) > limit {
-		hasMore = true
-		fetched = fetched[:limit]
-	}
 
 	claimed := make([]CollabMessage, 0, len(fetched))
 	for _, m := range fetched {
@@ -2639,12 +2644,17 @@ func (s *Store) CollabBoard(viewer Principal, includeIdle bool, msgLimit int, vi
 			}
 		}
 		if err == nil {
+			bodyBytes := 0
 			for mRows.Next() {
 				var m CollabMessage
 				if mRows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
 					&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
 					&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired, &m.TransportSeen) == nil {
+					if len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes {
+						break
+					}
 					msgs = append(msgs, m)
+					bodyBytes += len(m.Body)
 				}
 			}
 			mRows.Close()
@@ -2709,6 +2719,8 @@ func (s *Store) ListCollabMessages(viewer Principal, limit int, beforeCreatedAt 
 	}
 	defer rows.Close()
 	msgs := make([]CollabMessage, 0, limit)
+	bodyBytes := 0
+	hasMore := false
 	for rows.Next() {
 		var m CollabMessage
 		var ackReq, transportSeen int
@@ -2719,14 +2731,15 @@ func (s *Store) ListCollabMessages(viewer Principal, limit int, beforeCreatedAt 
 		}
 		m.AckRequired = ackReq != 0
 		m.TransportSeen = transportSeen != 0
+		if len(msgs) >= limit || (len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes) {
+			hasMore = true
+			break
+		}
 		msgs = append(msgs, m)
+		bodyBytes += len(m.Body)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
-	}
-	hasMore := len(msgs) > limit
-	if hasMore {
-		msgs = msgs[:limit]
 	}
 	return msgs, hasMore, nil
 }
@@ -2806,6 +2819,9 @@ func (s *Store) ClaimOrInspectCollabMessageByID(p Principal, worker CollabWorker
 	m.TransportSeen = transportSeen != 0
 	if !allowPeer && m.FromKind != "owner" {
 		return CollabMessage{}, false, false, "", nil
+	}
+	if m.FromActor == worker.Actor && m.FromWorker == worker.ID {
+		return m, true, true, FormatCollabMailBlock(m, m.ToWorker), nil
 	}
 
 	switch m.State {

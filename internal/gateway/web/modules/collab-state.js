@@ -159,7 +159,6 @@ export function collabSendResultNotice(r){
   return collabSendNotice(r.delivery_state);
 }
 
-export function collabBodyValid(body){return Array.from(String(body).trim()).length<=4000;}
 
 export function collabOrderWorkers(workers, savedOrder = []) {
   const list = Array.isArray(workers) ? workers.slice() : [];

@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 type CollabRecipientReceipt struct {
@@ -131,12 +130,9 @@ func (s *Store) SendCollabMessages(sender Principal, fromSource string, spec Col
 	if strings.TrimSpace(spec.ReplyTo) != "" {
 		return CollabSendResult{}, WithEffect(errors.New("引用回复（reply_to）仅针对原发送方单点回信，不能与多人 to_workers 同时使用"), EffectNone)
 	}
-	body := strings.TrimSpace(spec.Body)
-	if body == "" {
+	body := spec.Body
+	if strings.TrimSpace(body) == "" {
 		return CollabSendResult{}, WithEffect(errors.New("口信内容不能为空"), EffectNone)
-	}
-	if utf8.RuneCountInString(body) > CollabMaxBodyRunes {
-		return CollabSendResult{}, WithEffect(fmt.Errorf("口信内容过长（最多 %d 字）", CollabMaxBodyRunes), EffectNone)
 	}
 
 	type targetInfo struct {

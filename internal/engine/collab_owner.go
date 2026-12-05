@@ -290,6 +290,7 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 
 	msgs := make([]CollabMessage, 0, min(limit, 32))
 	hasMore := false
+	bodyBytes := 0
 	for rows.Next() {
 		var m CollabMessage
 		if err := rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
@@ -297,11 +298,12 @@ func (s *Store) InspectOwnerInboxContext(ctx context.Context, p Principal, f Own
 			&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &m.AckRequired, &m.TransportSeen); err != nil {
 			return OwnerInboxSnapshot{}, err
 		}
-		if len(msgs) < limit {
-			msgs = append(msgs, m)
-		} else {
+		if len(msgs) >= limit || (len(msgs) > 0 && bodyBytes+len(m.Body) > CollabInboxBatchBytes) {
 			hasMore = true
+			break
 		}
+		msgs = append(msgs, m)
+		bodyBytes += len(m.Body)
 	}
 	if err := rows.Err(); err != nil {
 		return OwnerInboxSnapshot{}, err

@@ -920,12 +920,15 @@ func (r Remote) Request(ctx context.Context, method, path string, body io.Reader
 	if clock != nil {
 		clock.receivedHeaders(resp.Header.Get(gatewayTimingHeader))
 	}
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
 	if clock != nil && e == nil {
 		clock.mark(&clock.body)
 	}
 	if e != nil {
 		return nil, engine.WithEffect(e, effect())
+	}
+	if len(raw) > 16<<20 {
+		return nil, engine.WithEffect(errors.New("gateway response exceeds 16 MiB transport limit; use smaller pages or exact message retrieval"), effect())
 	}
 	if resp.StatusCode/100 != 2 {
 		var v map[string]string

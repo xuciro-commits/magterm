@@ -932,6 +932,9 @@ func runCollabSend(c *collabCall, a collabSendArgs) (ToolReply, error) {
 	default:
 		note = "对方当前未在执行命令或挂起监听，口信已存入该会话专属信箱，将在其下次调用时送达。"
 	}
+	if len(msg.Body) > engine.CollabPiggybackBytes {
+		note += " 正文已完整保存，回执不重复回显；双方可用 collab/inbox(message_id) 原文读取。"
+	}
 	resolvedTo := msg.ToWorker
 	if resolvedTo == "" {
 		resolvedTo = msg.ToActor
@@ -944,7 +947,7 @@ func runCollabSend(c *collabCall, a collabSendArgs) (ToolReply, error) {
 	rep := ToolReply{
 		Text: hdr + "\n" + note,
 		Structured: map[string]any{
-			"message":        msg,
+			"message":        collabSendReceiptMessage(msg),
 			"delivery_state": dState,
 			"idle_hop":       msg.Hop,
 		},
@@ -1081,8 +1084,12 @@ func runCollabInbox(c *collabCall, a collabInboxArgs) (ToolReply, error) {
 		}
 		hud := s.ComputeWorkerHUD(p, self, []string{msg.ID}, "")
 		hdrText := fmt.Sprintf("state=ok op=inbox messages=1 message_id=%s", msg.ID)
+		sent := msg.FromActor == self.Actor && msg.FromWorker == self.ID
 		if recovered {
 			hdrText += " recovered=true"
+		}
+		if sent {
+			hdrText += " direction=outbox"
 		}
 		hdr := attachWorkerIdentityHeader(hdrText, self)
 		if hudStr := s.FilterWorkerHUDText(self.ID, hud); hudStr != "" {
@@ -1090,7 +1097,7 @@ func runCollabInbox(c *collabCall, a collabInboxArgs) (ToolReply, error) {
 		}
 		if banner != "" {
 			hdr += "\n" + banner
-			if !recovered || (msg.State == "delivered" && (msg.AckRequired || msg.FromKind == "owner")) {
+			if !sent && (!recovered || (msg.State == "delivered" && (msg.AckRequired || msg.FromKind == "owner"))) {
 				if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
 					hdr += "\n" + mailCtrl
 				}
@@ -1635,6 +1642,16 @@ func collabMultiReply(res engine.CollabSendResult) ToolReply {
 	lines = append(lines, "已保存各接收会话的独立消息；投递机会不等于已读取或完成。")
 	return ToolReply{Text: strings.Join(lines, "\n"), Structured: collabMultiHTTP(res)}
 }
+func collabSendReceiptMessage(msg engine.CollabMessage) engine.CollabMessage {
+	if len(msg.Body) > engine.CollabPiggybackBytes {
+		msg.Body = ""
+		msg.BodyOmitted = true
+	}
+	return msg
+}
 func collabMultiHTTP(res engine.CollabSendResult) map[string]any {
-	return map[string]any{"ok": true, "state": res.State, "message": res.Message, "thread_id": res.ThreadID, "delivery_state": res.Delivery, "recipients": res.Recipients}
+	for i := range res.Recipients {
+		res.Recipients[i].Message = collabSendReceiptMessage(res.Recipients[i].Message)
+	}
+	return map[string]any{"ok": true, "state": res.State, "message": collabSendReceiptMessage(res.Message), "thread_id": res.ThreadID, "delivery_state": res.Delivery, "recipients": res.Recipients}
 }

@@ -1,4 +1,4 @@
-import {collabMsgStateInfo,collabBodyValid} from "./collab-state.js";
+import {collabMsgStateInfo} from "./collab-state.js";
 import {confirmDialog} from "./dom.js";
 export function createOwnerInboxPanel({root,count,request,notify=()=>{},onChanged=()=>{}}){
  if(!root)return{reset(){},refreshIfOpen(){},setCounts(){}};
@@ -43,13 +43,13 @@ export function createOwnerInboxPanel({root,count,request,notify=()=>{},onChange
   if(actions.children.length)item.append(actions);
   if(pending){
     const detail=el("details",undefined,"memo-context");detail.append(el("summary","回复"));
-    const f=el("form",undefined,"memo-capture"),body=el("textarea");body.rows=2;body.required=true;body.maxLength=8000;body.placeholder="回复这个会话…";body.setAttribute("aria-label","消息回复");
+    const f=el("form",undefined,"memo-capture"),body=el("textarea");body.rows=2;body.required=true;body.placeholder="回复这个会话…";body.setAttribute("aria-label","消息回复");
     const saved=drafts.get(m.id);body.value=saved?.body||"";detail.open=!!saved;
     const submit=el("button","发送回复","primary");submit.type="submit";f.append(body,submit);detail.append(f);item.append(detail);
     body.oninput=()=>drafts.set(m.id,{body:body.value,id:""});
     detail.ontoggle=()=>{if(detail.open&&!drafts.has(m.id))drafts.set(m.id,{body:body.value,id:""});};
     f.onsubmit=async e=>{
-      e.preventDefault();if(!body.value.trim()||submit.disabled)return;if(!collabBodyValid(body.value)){notify("口信内容过长（最多 4000 字）");return;}submit.disabled=true;const g=epoch;
+      e.preventDefault();if(!body.value.trim()||submit.disabled)return;submit.disabled=true;const g=epoch;
       let draft=drafts.get(m.id)||{body:body.value,id:""};
       draft.id ||= "owner-reply-"+(globalThis.crypto?.randomUUID?.()||Date.now()+"-"+Math.random().toString(36).slice(2));drafts.set(m.id,draft);
       try{

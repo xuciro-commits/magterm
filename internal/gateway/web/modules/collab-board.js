@@ -1,4 +1,4 @@
-import {collabPartitionWorkers,collabOrderWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice,collabBodyValid} from "./collab-state.js";
+import {collabPartitionWorkers,collabOrderWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice} from "./collab-state.js";
 import {createOwnerInboxPanel} from "./owner-inbox.js";
 import {node,brandIcon,confirmDialog} from "./dom.js";
 import {agentPresets} from "./agents.js";
@@ -56,7 +56,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   function collabComposer({key, placeholder, submit, onClose, label = "发送"}) {
     const form = node("form", undefined, "collab-composer");
     const inp = document.createElement("input");
-    inp.type = "text"; inp.maxLength = 8000; inp.autocomplete = "off"; inp.required = true;
+    inp.type = "text"; inp.autocomplete = "off"; inp.required = true;
     inp.placeholder = placeholder;
     inp.dataset.composerKey = key;
     inp.value = collabDrafts.get(key) || "";
@@ -87,7 +87,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       e.preventDefault();
       const body = inp.value.trim();
       if (!body) return;
-      if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
       if(sending.has(key))return;
       sending.add(key);btn.disabled = true;
       try {
@@ -944,7 +943,6 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       const body = inp.value.trim();
       if (!body || btn.disabled) return;
       if (collabMentionQuery(inp)) {toast("请先选择有效的 @ 会话");return;}
-      if (!collabBodyValid(body)) { toast("口信内容过长（最多 4000 字）"); return; }
       const live = new Set((collabBoard.workers || []).map(w => w.id));
       if (collabMentions.some(id => !live.has(id))) { toast("所 @ 的会话已不在岗，请重新选择"); return; }
       const payload = collabMentions.length === 0 ? { to: "*" } : collabMentions.length === 1 ? { to: collabMentions[0] } : { to_workers: [...collabMentions] };
