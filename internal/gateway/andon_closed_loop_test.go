@@ -142,4 +142,22 @@ func TestAutoAndonClosedLoopAndOwnerOneClickClose(t *testing.T) {
 	if _, err := st.UpdateIssue(ctx, engine.Admin, mDup.ID, engine.IssuePatch{Action: "close", Reason: "duplicate"}, engine.CollabReadOnlyIdentityInput{}); err == nil {
 		t.Fatal("expected duplicate close with empty evidence to fail")
 	}
+
+	// 7. AI agent can assign an unassigned Issue to "owner" (for real-device/owner-only work),
+	// but cannot assign to another agent or steal an already-assigned Issue.
+	d := Local(st, a)
+	ctxA := v2Context("a")
+	reliabilityCall(t, d, ctxA, "exec", map[string]any{"command": "true"})
+	mOwnerTask, _, err := st.AddMemo(a, engine.MemoAddInput{Title: "Windows 真机验收"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idInput := engine.CollabReadOnlyIdentityInput{CallMeta: map[string]any{"openai/session": "v2-a"}}
+	routed, err := st.UpdateIssue(ctx, a, mOwnerTask.ID, engine.IssuePatch{Action: "assign", Assignee: "owner"}, idInput)
+	if err != nil || routed.Issue.Assignee != "owner" {
+		t.Fatalf("expected agent to route unassigned issue to owner, got %+v err=%v", routed, err)
+	}
+	if _, err := st.UpdateIssue(ctx, a, mOwnerTask.ID, engine.IssuePatch{Action: "assign", Assignee: "b#1"}, idInput); err == nil {
+		t.Fatal("agent must not assign issue to another agent")
+	}
 }

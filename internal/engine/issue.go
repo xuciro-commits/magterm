@@ -241,13 +241,15 @@ func (s *Store) applyIssuePatch(ctx context.Context, p Principal, m *Memo, base 
 		setStatus("triaged")
 		appendEvent("claimed", actor)
 	case "assign":
+		who := strings.TrimSpace(a.Assignee)
 		if !p.IsOwner() {
-			return WithEffect(ErrDenied, EffectNone)
+			if who != "owner" || closed || (meta.Assignee != "" && meta.Assignee != actor) {
+				return WithEffect(ErrDenied, EffectNone)
+			}
 		}
 		if closed {
 			return issueError("已关闭的 Issue 不能指派")
 		}
-		who := strings.TrimSpace(a.Assignee)
 		if who != "" && who != "owner" {
 			var client string
 			if err := s.DB.QueryRowContext(ctx, "SELECT actor FROM collab_workers WHERE id=? AND dismissed_at=0", who).Scan(&client); err != nil {
