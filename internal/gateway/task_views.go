@@ -125,6 +125,9 @@ func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node st
 	}
 	state := ""
 	exit := ""
+	if !t.Active() && worker.ID != "" {
+		s.ClearTrackedBgJob(worker.ID, t.ID())
+	}
 	if t.Process != nil {
 		state = t.Process.State
 		if t.Process.ExitCode != nil {

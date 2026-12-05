@@ -360,6 +360,7 @@ type CollabRuntime struct {
 	controlSent   map[string]int64
 	axEdgeSent    map[string]int64
 	lastHUD       map[string]string
+	bgTracked     map[string]map[string]struct{}
 	causalSeq     atomic.Uint64
 	nextWaiterSeq uint64
 	boardSeq      uint64
@@ -394,6 +395,7 @@ func (r *CollabRuntime) initLocked() {
 		r.controlSent = map[string]int64{}
 		r.axEdgeSent = map[string]int64{}
 		r.lastHUD = map[string]string{}
+		r.bgTracked = map[string]map[string]struct{}{}
 		r.boardWake = make(chan struct{})
 	}
 }
@@ -1126,9 +1128,29 @@ func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string
 			w.ActiveJob = taskID
 			w.DoneAt = 0
 			w.DoneSummary = ""
-		} else if w.ActiveJob == taskID {
-			w.ActiveJob = ""
-			w.State = "active"
+			tracked := s.Collab.bgTracked[workerID]
+			if tracked == nil {
+				tracked = map[string]struct{}{}
+				s.Collab.bgTracked[workerID] = tracked
+			}
+			if len(tracked) >= 64 {
+				for old := range tracked {
+					delete(tracked, old)
+					break
+				}
+			}
+			tracked[taskID] = struct{}{}
+		} else {
+			if tracked := s.Collab.bgTracked[workerID]; tracked != nil {
+				delete(tracked, taskID)
+				if len(tracked) == 0 {
+					delete(s.Collab.bgTracked, workerID)
+				}
+			}
+			if w.ActiveJob == taskID {
+				w.ActiveJob = ""
+				w.State = "active"
+			}
 		}
 		w.DisplayTitle = formatWorkerTitle(*w)
 		cp := *w
@@ -1138,6 +1160,22 @@ func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string
 	s.Collab.mu.Unlock()
 	if toSave != nil {
 		s.saveCollabWorker(*toSave)
+	}
+}
+
+func (s *Store) ClearTrackedBgJob(workerID, taskID string) {
+	workerID = strings.TrimSpace(workerID)
+	taskID = strings.TrimSpace(taskID)
+	if s == nil || workerID == "" || taskID == "" {
+		return
+	}
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	if tracked := s.Collab.bgTracked[workerID]; tracked != nil {
+		delete(tracked, taskID)
+		if len(tracked) == 0 {
+			delete(s.Collab.bgTracked, workerID)
+		}
 	}
 }
 
@@ -1319,6 +1357,8 @@ func (s *Store) ResetCollabState() error {
 	s.Collab.listenIntent = map[string]int64{}
 	s.Collab.controlSent = map[string]int64{}
 	s.Collab.axEdgeSent = map[string]int64{}
+	s.Collab.lastHUD = map[string]string{}
+	s.Collab.bgTracked = map[string]map[string]struct{}{}
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
 

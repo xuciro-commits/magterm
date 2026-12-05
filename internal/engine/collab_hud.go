@@ -2,28 +2,47 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 )
 
+type CompletedJobHUD struct {
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+}
+
 type CollabWorkerHUD struct {
-	Unread              int      `json:"unread,omitempty"`
-	FirstUnreadID       string   `json:"first_unread_id,omitempty"`
-	OwnerUnacked        int      `json:"owner_unacked,omitempty"`
-	FirstOwnerUnackedID string   `json:"first_owner_unacked_id,omitempty"`
-	OwnerAckIDs         []string `json:"owner_ack_ids,omitempty"`
-	AwaitingReply       int      `json:"awaiting_reply,omitempty"`
-	FirstReplyID        string   `json:"first_reply_id,omitempty"`
-	BgJobs              int      `json:"bg_jobs,omitempty"`
-	FirstBgJobID        string   `json:"first_bg_job_id,omitempty"`
-	AssignedIssues      []int64  `json:"assigned_issues,omitempty"`
+	Unread              int               `json:"unread,omitempty"`
+	FirstUnreadID       string            `json:"first_unread_id,omitempty"`
+	OwnerUnacked        int               `json:"owner_unacked,omitempty"`
+	FirstOwnerUnackedID string            `json:"first_owner_unacked_id,omitempty"`
+	OwnerAckIDs         []string          `json:"owner_ack_ids,omitempty"`
+	AwaitingReply       int               `json:"awaiting_reply,omitempty"`
+	FirstReplyID        string            `json:"first_reply_id,omitempty"`
+	BgJobs              int               `json:"bg_jobs,omitempty"`
+	FirstBgJobID        string            `json:"first_bg_job_id,omitempty"`
+	CompletedJobs       []CompletedJobHUD `json:"completed_jobs,omitempty"`
+	AssignedIssues      []int64           `json:"assigned_issues,omitempty"`
 }
 
 func (h CollabWorkerHUD) Empty() bool {
-	return h.Unread == 0 && h.OwnerUnacked == 0 && h.AwaitingReply == 0 && h.BgJobs == 0 && len(h.AssignedIssues) == 0
+	return h.Unread == 0 && h.OwnerUnacked == 0 && h.AwaitingReply == 0 && h.BgJobs == 0 && len(h.CompletedJobs) == 0 && len(h.AssignedIssues) == 0
+}
+
+func formatCompletedJobRef(j CompletedJobHUD) string {
+	if j.ExitCode != nil {
+		return fmt.Sprintf("%s,exit=%d", j.ID, *j.ExitCode)
+	}
+	if j.State != "" {
+		return fmt.Sprintf("%s,%s", j.ID, j.State)
+	}
+	return j.ID
 }
 
 func (h CollabWorkerHUD) Format() string {
@@ -67,6 +86,11 @@ func (h CollabWorkerHUD) Format() string {
 		} else {
 			parts = append(parts, fmt.Sprintf("bg_jobs=%d", h.BgJobs))
 		}
+	}
+	if len(h.CompletedJobs) == 1 {
+		parts = append(parts, fmt.Sprintf("completed=1(%s)", formatCompletedJobRef(h.CompletedJobs[0])))
+	} else if len(h.CompletedJobs) > 1 {
+		parts = append(parts, fmt.Sprintf("completed=%d(%s+)", len(h.CompletedJobs), formatCompletedJobRef(h.CompletedJobs[0])))
 	}
 	if len(h.AssignedIssues) > 0 {
 		refs := make([]string, 0, min(len(h.AssignedIssues), 3))
@@ -193,6 +217,64 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 		jRows.Close()
 	}
 
+	// One-shot completion glint for previously yielded background jobs.
+	var trackedIDs []string
+	s.Collab.mu.Lock()
+	if tracked := s.Collab.bgTracked[worker.ID]; len(tracked) > 0 {
+		trackedIDs = make([]string, 0, len(tracked))
+		for id := range tracked {
+			if id != "" && id != excludeJobID {
+				trackedIDs = append(trackedIDs, id)
+			}
+		}
+	}
+	s.Collab.mu.Unlock()
+	if len(trackedIDs) > 0 {
+		sort.Strings(trackedIDs)
+		var toClear []string
+		for _, id := range trackedIDs {
+			var state string
+			var exitCode sql.NullInt64
+			err := s.DB.QueryRow(`SELECT state, exit_code FROM jobs WHERE id = ? AND persistent = 0`, id).Scan(&state, &exitCode)
+			if err == nil {
+				if state == "starting" || state == "running" || state == "waiting_for_human" {
+					continue
+				}
+				item := CompletedJobHUD{ID: id, State: state}
+				if exitCode.Valid {
+					v := int(exitCode.Int64)
+					item.ExitCode = &v
+				}
+				hud.CompletedJobs = append(hud.CompletedJobs, item)
+				toClear = append(toClear, id)
+				continue
+			}
+			var mcpState string
+			if mErr := s.DB.QueryRow(`SELECT state FROM mcp_jobs WHERE id = ?`, id).Scan(&mcpState); mErr == nil {
+				if mcpState == "starting" || mcpState == "running" || mcpState == "waiting_for_human" {
+					continue
+				}
+				hud.CompletedJobs = append(hud.CompletedJobs, CompletedJobHUD{ID: id, State: mcpState})
+				toClear = append(toClear, id)
+				continue
+			}
+			// Job row no longer exists or is a persistent PTY session; stop tracking.
+			toClear = append(toClear, id)
+		}
+		if len(toClear) > 0 {
+			s.Collab.mu.Lock()
+			if tracked := s.Collab.bgTracked[worker.ID]; tracked != nil {
+				for _, id := range toClear {
+					delete(tracked, id)
+				}
+				if len(tracked) == 0 {
+					delete(s.Collab.bgTracked, worker.ID)
+				}
+			}
+			s.Collab.mu.Unlock()
+		}
+	}
+
 	// Only expose assigned issue numbers within the current grants. Use the
 	// partial index so a normal tool call does not scan all historical Issues.
 	if fresh, e := s.CurrentPrincipalContext(context.Background(), p); e == nil {
@@ -269,7 +351,7 @@ func (s *Store) FilterWorkerHUDText(workerID string, hud CollabWorkerHUD) string
 		}
 	}
 	s.Collab.lastHUD[workerID] = full
-	if full != prev {
+	if full != prev || len(hud.CompletedJobs) > 0 {
 		return full
 	}
 	if hud.OwnerUnacked > 0 || hud.Unread > 0 {
