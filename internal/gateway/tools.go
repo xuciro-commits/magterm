@@ -246,6 +246,71 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 	return func(ctx context.Context, name string, raw json.RawMessage) (reply ToolReply, retErr error) {
 		p := p
 		dispatchStart := time.Now()
+		traceRaw := raw
+		envelope := readRouteEnvelope(raw)
+		node := strings.TrimSpace(envelope.Node)
+		if node == "" {
+			node = "local"
+		}
+		var traceID uint64
+		var isCatalog, catalogControl bool
+		traceAuthorized := false
+		callerCtxForTrace := ctx
+		switch name {
+		case "exec", "session", "io", "jobs", "nodes":
+			traceID = s.Routes.Begin(p.Name, node, name)
+		}
+		if traceID != 0 {
+			defer func() {
+				if failure := recover(); failure != nil {
+					s.Routes.Finish(traceID, engine.RouteCompletion{Failed: true, ArgumentBytes: len(traceRaw), Kind: routeKind(name, envelope), ErrClass: "internal", MeasurementIncomplete: true})
+					panic(failure)
+				}
+				if traceAuthorized {
+					identity := bindAXTrace(callerCtxForTrace, s, p, traceID, envelope)
+					if isCatalog && !catalogControl {
+						if retErr == nil && !reply.IsError && identity.Confirmed && s.OwnerMailboxPending(ctx, identity.Worker) {
+							hint := "\n[magterm.control] owner_mail_pending=true action=exec(capability=\"collab\",operation=\"inbox\")"
+							if len(reply.Text)+len(hint) <= catalogPageBudget {
+								reply.Text += hint
+							} else {
+								if reply.Structured == nil {
+									reply.Structured = map[string]any{}
+								}
+								reply.Structured["owner_mail_pending"] = true
+							}
+						}
+
+					}
+				}
+				c := measureRouteCompletion(reply, retErr, len(traceRaw), isCatalog)
+				c.Kind = routeKind(name, envelope)
+				c.Discovery = c.Kind == "discover" || c.Kind == "inspect"
+				c.ErrClass = axErrorClass(retErr, reply, name)
+				if row, detail, ok := s.Routes.Detail(traceID); ok && row.Routed {
+					if detail.Request == nil {
+						s.Routes.Request(traceID, traceRaw)
+					}
+					if row.Handle == "" && retErr == nil {
+						c.Handle = traceReplyHandle(name, traceRaw, reply)
+					}
+					response := reply.Text
+					if retErr != nil {
+						response = retErr.Error()
+					}
+					if envelope.Encoding == "base64" || typedEncoding(envelope.Encoding) || len(reply.Contents) > 0 || reply.Native != nil {
+						response, _, _ = strings.Cut(response, "\n")
+						response += "\n[非文本内容未记录]"
+					}
+					c.Response = response
+					c.CaptureResponse = true
+					if retErr == nil {
+						c.ReturnState, c.ExitCode = traceReplyOutcome(name, reply)
+					}
+				}
+				s.Routes.Finish(traceID, c)
+			}()
+		}
 		if !p.Admin {
 			fresh, e := s.CurrentPrincipal(p)
 			if e != nil {
@@ -253,6 +318,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			p = fresh
 		}
+		traceAuthorized = true
 		if handled, rep, err := memoDispatch(ctx, s, p, name, raw); handled {
 			return rep, err
 		}
@@ -282,28 +348,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if node == "" {
 				node = "local"
 			}
-			id := s.Routes.Begin(p.Name, node, name)
-			defer func() {
-				identity := bindAXTrace(ctx, s, p, id, name, raw)
-				if retErr == nil && !reply.IsError && identity.Confirmed && s.OwnerMailboxPending(ctx, identity.Worker) {
-					hint := "\n[magterm.control] owner_mail_pending=true action=exec(capability=\"collab\",operation=\"inbox\")"
-					if len(reply.Text)+len(hint) <= catalogPageBudget {
-						reply.Text += hint
-					} else {
-						if reply.Structured == nil {
-							reply.Structured = map[string]any{}
-						}
-						reply.Structured["owner_mail_pending"] = true
-					}
-				}
-				size := len(reply.Text)
-				if retErr != nil {
-					size = len(retErr.Error())
-				}
-				s.Routes.ObserveSizes(id, len(raw), size, true)
-				s.Routes.SetAXErrClass(id, axErrorClass(retErr, reply, name))
-				s.Routes.End(id, retErr != nil || reply.IsError)
-			}()
+
 			if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 				return ToolReply{}, err
 			}
@@ -347,15 +392,14 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}()
 
 		targetNode, cleanedRaw := stripNodeField(raw)
+		node = targetNode
+		if node == "" {
+			node = "local"
+		}
 		friction := readAXFriction(name, raw)
 		if friction.Present {
 			cleanedRaw = stripAXFriction(cleanedRaw)
 		}
-		node := targetNode
-		if node == "" {
-			node = "local"
-		}
-		traceRaw := raw
 		if friction.Present {
 			frictionCtx := ctx
 			defer func() {
@@ -370,51 +414,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				attachAXFrictionReceipt(&reply, receipt)
 			}()
 		}
-		var traceID uint64
-		callerCtxForTrace := ctx
-		switch name {
-		case "exec", "session", "io", "jobs", "nodes":
-			traceID = s.Routes.Begin(p.Name, node, name)
-		}
 		var collabWorker engine.CollabWorker
 		var collabAllowPiggyback, collabIncludeRadar bool
 		var collabReplyBanner string
 		finishCollabInvocation := func() {}
-		if traceID != 0 {
-			defer func() {
-				if row, _, ok := s.Routes.Detail(traceID); ok && row.Routed {
-					s.Routes.Request(traceID, traceRaw)
-					if row.Handle == "" && retErr == nil {
-						s.Routes.Bind(traceID, traceReplyHandle(name, traceRaw, reply))
-					}
-					response := reply.Text
-					if retErr != nil {
-						response = retErr.Error()
-					}
-					var args map[string]json.RawMessage
-					_ = json.Unmarshal(raw, &args)
-					var encoding string
-					_ = json.Unmarshal(args["encoding"], &encoding)
-					if encoding == "base64" || typedEncoding(encoding) || len(reply.Contents) > 0 || reply.Native != nil {
-						response, _, _ = strings.Cut(response, "\n")
-						response += "\n[非文本内容未记录]"
-					}
-					s.Routes.Response(traceID, response)
-					if retErr == nil {
-						state, exit := traceReplyOutcome(name, reply)
-						s.Routes.Outcome(traceID, state, exit)
-					}
-				}
-				size := len(reply.Text)
-				if retErr != nil {
-					size = len(retErr.Error())
-				}
-				s.Routes.ObserveSizes(traceID, len(raw), size, isCatalog)
-				bindAXTrace(callerCtxForTrace, s, p, traceID, name, traceRaw)
-				s.Routes.SetAXErrClass(traceID, axErrorClass(retErr, reply, name))
-				s.Routes.End(traceID, retErr != nil || reply.IsError)
-			}()
-		}
+
 		callerCtx := ctx
 		defer func() { finishCollabInvocation() }()
 		defer func() {
@@ -1197,7 +1201,7 @@ func traceReplyOutcome(tool string, rep ToolReply) (string, *int) {
 		}
 		if k == "state" && state == "" {
 			switch v {
-			case "starting", "running", "waiting_for_human", "succeeded", "failed", "cancelled", "lost", "timed_out":
+			case "starting", "running", "waiting_for_human", "succeeded", "failed", "cancelled", "lost", "timed_out", "interrupted":
 				state = v
 			}
 		}

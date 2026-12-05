@@ -1,0 +1,60 @@
+package engine
+
+import (
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestRouteTraceActiveSurvivesHistoryAndFinishOnce(t *testing.T) {
+	var tr RouteTrace
+	id := tr.Begin("alice", "local", "exec")
+	tr.Bind(id, "job-1")
+	tr.Route(id, "local")
+	for i := 0; i < 300; i++ {
+		n := tr.Begin("alice", "local", "nodes")
+		tr.Finish(n, RouteCompletion{Kind: "discover", Discovery: true, ArgumentBytes: 10, TextBytes: 20})
+	}
+	if r, _, ok := tr.Detail(id); !ok || r.Ended != 0 {
+		t.Fatalf("lost active invocation: %+v", r)
+	}
+	if v := tr.Coverage(); v.Started != 301 || v.Active != 1 || v.Completed != 300 || v.EvictedCompleted != 44 {
+		t.Fatal(v)
+	}
+	rev, wake := tr.Watch()
+	c := RouteCompletion{Kind: "execute", ArgumentBytes: 30, TextBytes: 40, StructuredBytes: 12, BinaryBytes: 50, ReturnState: "succeeded", CaptureResponse: true, Response: "fixture"}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); tr.Finish(id, c) }()
+	}
+	wg.Wait()
+	select {
+	case <-wake:
+	case <-time.After(time.Second):
+		t.Fatal("terminal revision not published")
+	}
+	if next, _ := tr.Watch(); next != rev+1 {
+		t.Fatalf("multiple finish revisions: %d -> %d", rev, next)
+	}
+	r, d, ok := tr.Detail(id)
+	if !ok || r.Phase != "returned" || r.Ended == 0 || r.ResponseStructuredBytes != 12 || r.ResponseBinaryBytes != 50 || d.Response != "fixture" {
+		t.Fatalf("incomplete terminal projection: %+v %+v", r, d)
+	}
+	v := tr.Metrics()
+	if v.Metrics.Calls != 301 || v.Metrics.Discover != 300 || v.Metrics.Execute != 1 || v.Active != 0 || v.EvictedCompleted != 45 || v.Metrics.ArgumentBytes != 3030 || v.Metrics.TextBytes != 6040 {
+		t.Fatalf("aggregate not exact: %+v", v)
+	}
+	if rows := tr.SnapshotTask("alice", "local", "job-1"); len(rows) != 1 || rows[0].ID != id {
+		t.Fatal(rows)
+	}
+	if rows := tr.SnapshotTask("bob", "local", "job-1"); len(rows) != 0 {
+		t.Fatal("wrong actor")
+	}
+	if rows := tr.SnapshotTask("alice", "remote", "job-1"); len(rows) != 0 {
+		t.Fatal("wrong node")
+	}
+	if m := tr.TaskMetrics("alice", "local", "job-1"); m.Metrics.Calls != 1 || m.Scope != "retained_task_calls" {
+		t.Fatal(m)
+	}
+}

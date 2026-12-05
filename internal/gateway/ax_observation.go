@@ -238,44 +238,81 @@ func axSubmitContext(ctx context.Context, s *engine.Store, p engine.Principal, h
 	return engine.AXSubmitInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: handle, Node: "local", ProtocolVersion: st.ProtocolVersion, ExpectedCatalogHash: st.ExpectedCatalogHash, CatalogState: st.CatalogState, ObservedCatalogHash: st.ObservedCatalogHash, ToolsListedAt: st.ToolsListedAt}
 }
 
-func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id uint64, tool string, raw json.RawMessage) engine.CollabResolvedIdentity {
+type routeEnvelope struct {
+	Node       string `json:"node"`
+	Handle     string `json:"handle"`
+	Capability string `json:"capability"`
+	Operation  string `json:"operation"`
+	Action     string `json:"action"`
+	Encoding   string `json:"encoding"`
+	Arguments  struct {
+		Handle string `json:"handle"`
+		Node   string `json:"node"`
+	} `json:"arguments"`
+}
+
+func readRouteEnvelope(raw json.RawMessage) routeEnvelope {
+	var v routeEnvelope
+	// The real dispatch validates its own arguments; observation is best effort.
+	_ = json.Unmarshal(raw, &v)
+	if v.Handle == "" {
+		v.Handle = v.Arguments.Handle
+	}
+	if v.Capability == "catalog" && v.Node == "" {
+		v.Node = v.Arguments.Node
+	}
+	return v
+}
+func bindAXTrace(ctx context.Context, s *engine.Store, p engine.Principal, id uint64, v routeEnvelope) engine.CollabResolvedIdentity {
 	if id == 0 || p.Admin || p.Delegated {
 		return engine.CollabResolvedIdentity{}
-	}
-	var v struct {
-		Handle     string         `json:"handle"`
-		Capability string         `json:"capability"`
-		Operation  string         `json:"operation"`
-		Action     string         `json:"action"`
-		Arguments  map[string]any `json:"arguments"`
-	}
-	if json.Unmarshal(raw, &v) != nil {
-		return engine.CollabResolvedIdentity{}
-	}
-	if v.Handle == "" {
-		v.Handle, _ = v.Arguments["handle"].(string)
 	}
 	in := engine.CollabReadOnlyIdentityInput{SessionKey: engine.CollabSessionFromContext(ctx), CallMeta: engine.CollabCallMetaFromContext(ctx), ConvHandle: v.Handle}
 	res, e := s.ResolveCollabIdentityReadOnly(p, in)
 	if e != nil || res.State != "resolved" {
 		return engine.CollabResolvedIdentity{}
 	}
-	capability, op := v.Capability, v.Operation
-	switch capability {
-	case "", "collab", "catalog", "feedback", "human", "glass", "cua-driver", "agent-browser":
-	default:
-		capability = "unknown"
-	}
+	op := v.Operation
 	if op == "" {
 		op = v.Action
 	}
-	switch op {
-	case "", "board", "checkin", "self", "continuity", "done", "send", "reply", "withdraw", "ack", "inbox", "wait", "wake", "search", "inspect", "submit", "open", "exec", "close", "list", "resize", "protocol", "discover", "describe", "status", "ask", "confirm", "handoff", "mcp/list", "mcp/describe", "skills/list", "skills/read":
-	default:
-		op = "other"
-	}
-	s.Routes.BindAXScope(id, res.Worker.ID, in.SessionKey, res.Confirmed, capability, op)
+	s.Routes.BindAXScope(id, res.Worker.ID, in.SessionKey, res.Confirmed, v.Capability, op)
 	return res
+}
+func routeKind(tool string, v routeEnvelope) string {
+	if v.Capability == "catalog" || tool == "nodes" {
+		op := v.Operation
+		if tool == "nodes" {
+			op = v.Action
+		}
+		switch op {
+		case "search", "discover", "mcp/list", "mcp/tools", "skills/list":
+			return "discover"
+		case "inspect", "describe", "mcp/describe", "skills/get", "skills/read":
+			return "inspect"
+		}
+	}
+	switch tool {
+	case "io":
+		return "resume"
+	case "jobs", "nodes":
+		return "query"
+	case "exec":
+		switch v.Capability {
+		case "", "cua-driver", "agent-browser":
+			return "execute"
+		case "memo", "collab", "catalog", "feedback", "human", "glass":
+			return "control"
+		default:
+			return "execute"
+		}
+	case "session":
+		if v.Action == "list" {
+			return "query"
+		}
+		return "execute"
+	}
+	return "other"
 }
 
 func axErrorClass(err error, rep ToolReply, tool string) string {

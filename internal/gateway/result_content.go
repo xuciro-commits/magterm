@@ -104,6 +104,60 @@ func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encod
 	}
 	return rep, nil
 }
+
+// Count the content presented at the MCP result boundary, not model token
+// usage or transport framing. Binary payloads are counted without base64 copies.
+func measureRouteCompletion(rep ToolReply, err error, args int, discovery bool) engine.RouteCompletion {
+	c := engine.RouteCompletion{ArgumentBytes: args, Discovery: discovery, Failed: err != nil || rep.IsError}
+	if err != nil {
+		ef := engine.ErrorEffect(err)
+		if ef == "" {
+			c.RPCErrorBytes = len(err.Error())
+			return c
+		}
+		rep = ToolReply{Text: err.Error(), IsError: true, Effect: ef}
+	}
+	result := rep.MCPResult()
+	c.Failed = c.Failed || result.IsError
+	for _, part := range result.Content {
+		switch x := part.(type) {
+		case *mcp.TextContent:
+			if x != nil {
+				c.TextBytes += len(x.Text)
+			}
+		case *mcp.ImageContent:
+			if x != nil {
+				c.BinaryBytes += len(x.Data)
+			}
+		case *mcp.AudioContent:
+			if x != nil {
+				c.BinaryBytes += len(x.Data)
+			}
+		case *mcp.EmbeddedResource:
+			if x != nil && x.Resource != nil {
+				c.TextBytes += len(x.Resource.Text)
+				c.BinaryBytes += len(x.Resource.Blob)
+				c.LinkBytes += len(x.Resource.URI)
+			}
+		case *mcp.ResourceLink:
+			if x != nil {
+				c.LinkBytes += len(x.URI) + len(x.Name) + len(x.Title) + len(x.Description) + len(x.MIMEType)
+			}
+		default:
+			c.MeasurementIncomplete = true
+		}
+	}
+	if result.StructuredContent != nil {
+		b, e := json.Marshal(result.StructuredContent)
+		if e != nil {
+			c.MeasurementIncomplete = true
+		} else {
+			c.StructuredBytes = len(b)
+		}
+	}
+	return c
+}
+
 func (r ToolReply) MCPResult() *mcp.CallToolResult {
 	if r.Native != nil {
 		return r.Native

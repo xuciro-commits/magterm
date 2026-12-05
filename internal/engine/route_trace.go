@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -9,11 +10,15 @@ import (
 )
 
 type RouteTrace struct {
-	mu       sync.Mutex
-	next     uint64
-	rows     []RouteCall
-	revision uint64
-	changed  chan struct{}
+	mu        sync.Mutex
+	next      uint64
+	active    map[uint64]*RouteCall
+	completed []RouteCall
+	nextSlot  int
+	finished  uint64
+	totals    RouteMetrics
+	revision  uint64
+	changed   chan struct{}
 }
 
 func (t *RouteTrace) Watch() (uint64, <-chan struct{}) {
@@ -33,30 +38,38 @@ func (t *RouteTrace) bumpLocked() {
 }
 
 type RouteCall struct {
-	ID                uint64   `json:"id"`
-	Actor             string   `json:"actor"`
-	Node              string   `json:"node"`
-	Tool              string   `json:"tool"`
-	Phase             string   `json:"phase"`
-	Routed            bool     `json:"routed"`
-	Hops              []string `json:"hops,omitempty"`
-	Started           int64    `json:"started"`
-	RoutedAt          int64    `json:"routed_at,omitempty"`
-	Ended             int64    `json:"ended,omitempty"`
-	Handle            string   `json:"handle,omitempty"`
-	ReturnState       string   `json:"return_state,omitempty"`
-	ExitCode          *int     `json:"exit_code,omitempty"`
-	WaitedMs          *int64   `json:"waited_ms,omitempty"`
-	ArgumentBytes     int      `json:"argument_bytes,omitempty"`
-	ResponseTextBytes int      `json:"response_text_bytes,omitempty"`
-	Discovery         bool     `json:"discovery,omitempty"`
-	workerID          string
-	connScope         string
-	identityConfirmed bool
-	capability        string
-	operation         string
-	errClass          string
-	detail            RouteDetail
+	ID                      uint64   `json:"id"`
+	Actor                   string   `json:"actor"`
+	Node                    string   `json:"node"`
+	Tool                    string   `json:"tool"`
+	Phase                   string   `json:"phase"`
+	Routed                  bool     `json:"routed"`
+	Hops                    []string `json:"hops,omitempty"`
+	Started                 int64    `json:"started"`
+	RoutedAt                int64    `json:"routed_at,omitempty"`
+	Ended                   int64    `json:"ended,omitempty"`
+	Handle                  string   `json:"handle,omitempty"`
+	ReturnState             string   `json:"return_state,omitempty"`
+	ExitCode                *int     `json:"exit_code,omitempty"`
+	WaitedMs                *int64   `json:"waited_ms,omitempty"`
+	ArgumentBytes           int      `json:"argument_bytes,omitempty"`
+	ResponseTextBytes       int      `json:"response_text_bytes,omitempty"`
+	Discovery               bool     `json:"discovery,omitempty"`
+	ResponseStructuredBytes int      `json:"response_structured_bytes,omitempty"`
+	ResponseBinaryBytes     int      `json:"response_binary_bytes,omitempty"`
+	ResponseLinkBytes       int      `json:"response_link_bytes,omitempty"`
+	RPCErrorBytes           int      `json:"rpc_error_bytes,omitempty"`
+	MeasurementIncomplete   bool     `json:"measurement_incomplete,omitempty"`
+	DurationUs              int64    `json:"duration_us"`
+	Kind                    string   `json:"kind,omitempty"`
+	startedAt               time.Time
+	workerID                string
+	connScope               string
+	identityConfirmed       bool
+	capability              string
+	operation               string
+	errClass                string
+	detail                  RouteDetail
 }
 
 func validTraceNode(node string) bool {
@@ -74,6 +87,10 @@ func validTraceNode(node string) bool {
 	}
 	return true
 }
+
+const routeHistoryLimit = 256
+
+// Active invocations are never evicted by the bounded completed history.
 func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -81,63 +98,222 @@ func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
 		node = "(invalid)"
 	}
 	t.next++
-	if len(t.rows) >= 256 {
-		copy(t.rows, t.rows[1:])
-		t.rows = t.rows[:255]
+	if t.active == nil {
+		t.active = make(map[uint64]*RouteCall)
 	}
-	t.rows = append(t.rows, RouteCall{ID: t.next, Actor: actor, Node: node, Tool: tool, Phase: "received", Started: time.Now().UnixMilli()})
+	now := time.Now()
+	t.active[t.next] = &RouteCall{ID: t.next, Actor: actor, Node: node, Tool: tool, Phase: "received", Started: now.UnixMilli(), startedAt: now}
 	t.bumpLocked()
 	return t.next
 }
 func (t *RouteTrace) Route(id uint64, hops ...string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].Routed = true
-			t.rows[i].Hops = append([]string(nil), hops...)
-			t.rows[i].RoutedAt = time.Now().UnixMilli()
-			t.rows[i].Phase = "routed"
-			t.bumpLocked()
-			return
-		}
+	if r := t.active[id]; r != nil {
+		r.Routed = true
+		r.Hops = append([]string(nil), hops...)
+		r.RoutedAt = time.Now().UnixMilli()
+		r.Phase = "routed"
+		t.bumpLocked()
 	}
-}
-func (t *RouteTrace) End(id uint64, failed bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].Ended = time.Now().UnixMilli()
-			t.rows[i].Phase = "returned"
-			if failed {
-				t.rows[i].Phase = "failed"
-			}
-			t.bumpLocked()
-			return
-		}
-	}
-}
-func (t *RouteTrace) Snapshot() []RouteCall {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return append([]RouteCall{}, t.rows...)
 }
 
-// The snapshot row carries immutable detail references from the same lock.
-func (r RouteCall) Detail() RouteDetail { return r.detail }
-func (t *RouteTrace) ObserveSizes(id uint64, requestBytes, textBytes int, discovery bool) {
+type RouteCompletion struct {
+	Failed                                                                           bool
+	ArgumentBytes, TextBytes, StructuredBytes, BinaryBytes, LinkBytes, RPCErrorBytes int
+	Discovery, MeasurementIncomplete                                                 bool
+	Kind, Handle, ReturnState, ErrClass                                              string
+	ExitCode                                                                         *int
+	Response                                                                         string
+	CaptureResponse                                                                  bool
+}
+
+// Finish publishes final sizes, outcome and phase in one revision, exactly once.
+func (t *RouteTrace) Finish(id uint64, c RouteCompletion) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].ArgumentBytes = requestBytes
-			t.rows[i].ResponseTextBytes = textBytes
-			t.rows[i].Discovery = discovery
-			return
-		}
+	r := t.active[id]
+	if r == nil {
+		return
+	}
+	r.ArgumentBytes = c.ArgumentBytes
+	r.ResponseTextBytes = c.TextBytes
+	r.ResponseStructuredBytes = c.StructuredBytes
+	r.ResponseBinaryBytes = c.BinaryBytes
+	r.ResponseLinkBytes = c.LinkBytes
+	r.RPCErrorBytes = c.RPCErrorBytes
+	r.Discovery = c.Discovery
+	r.Kind = c.Kind
+	r.MeasurementIncomplete = c.MeasurementIncomplete
+	if r.Handle == "" {
+		r.Handle = c.Handle
+	}
+	if c.ReturnState != "" {
+		r.ReturnState = c.ReturnState
+	}
+	if c.ExitCode != nil {
+		v := *c.ExitCode
+		r.ExitCode = &v
+	}
+	if c.ErrClass != "" {
+		r.errClass = NormalizeAXErrClass(c.ErrClass)
+	}
+	if c.CaptureResponse {
+		r.detail.Response, r.detail.ResponseTruncated = tracePreview(c.Response, 16384)
+	}
+	r.Ended = time.Now().UnixMilli()
+	r.DurationUs = time.Since(r.startedAt).Microseconds()
+	r.startedAt = time.Time{}
+	r.Phase = "returned"
+	if c.Failed {
+		r.Phase = "failed"
+	}
+	delete(t.active, id)
+	t.finished++
+	t.totals.add(*r)
+	if len(t.completed) < routeHistoryLimit {
+		t.completed = append(t.completed, *r)
+	} else {
+		t.completed[t.nextSlot] = *r
+		t.nextSlot = (t.nextSlot + 1) % routeHistoryLimit
+	}
+	t.bumpLocked()
+}
+func (t *RouteTrace) End(id uint64, failed bool) { t.Finish(id, RouteCompletion{Failed: failed}) }
+
+// Metrics describe completed gateway invocations, not model reasoning or
+// business-task success. Task metrics use the retained invocation window.
+type RouteMetrics struct {
+	Calls           uint64 `json:"calls"`
+	Failed          uint64 `json:"failed"`
+	Discover        uint64 `json:"discover"`
+	Inspect         uint64 `json:"inspect"`
+	Execute         uint64 `json:"execute"`
+	Resume          uint64 `json:"resume"`
+	Query           uint64 `json:"query"`
+	Control         uint64 `json:"control"`
+	Other           uint64 `json:"other"`
+	ArgumentBytes   uint64 `json:"argument_bytes"`
+	TextBytes       uint64 `json:"text_bytes"`
+	StructuredBytes uint64 `json:"structured_bytes"`
+	BinaryBytes     uint64 `json:"binary_bytes"`
+	LinkBytes       uint64 `json:"link_bytes"`
+	RPCErrorBytes   uint64 `json:"rpc_error_bytes"`
+	DurationUs      uint64 `json:"duration_us"`
+	WaitedMs        uint64 `json:"waited_ms"`
+	Incomplete      uint64 `json:"incomplete"`
+}
+
+func (m *RouteMetrics) add(r RouteCall) {
+	m.Calls++
+	if r.Phase == "failed" {
+		m.Failed++
+	}
+	switch r.Kind {
+	case "discover":
+		m.Discover++
+	case "inspect":
+		m.Inspect++
+	case "execute":
+		m.Execute++
+	case "resume":
+		m.Resume++
+	case "query":
+		m.Query++
+	case "control":
+		m.Control++
+	default:
+		m.Other++
+	}
+	m.ArgumentBytes += uint64(max(0, r.ArgumentBytes))
+	m.TextBytes += uint64(max(0, r.ResponseTextBytes))
+	m.StructuredBytes += uint64(max(0, r.ResponseStructuredBytes))
+	m.BinaryBytes += uint64(max(0, r.ResponseBinaryBytes))
+	m.LinkBytes += uint64(max(0, r.ResponseLinkBytes))
+	m.RPCErrorBytes += uint64(max(0, r.RPCErrorBytes))
+	m.DurationUs += uint64(max(0, r.DurationUs))
+	if r.WaitedMs != nil {
+		m.WaitedMs += uint64(max(0, *r.WaitedMs))
+	}
+	if r.MeasurementIncomplete {
+		m.Incomplete++
 	}
 }
+
+type RouteMetricsView struct {
+	Scope string `json:"scope"`
+	RouteCoverage
+	Metrics RouteMetrics `json:"metrics"`
+}
+
+func (t *RouteTrace) Metrics() RouteMetricsView {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return RouteMetricsView{Scope: "gateway_process_lifetime", RouteCoverage: t.coverageLocked(), Metrics: t.totals}
+}
+func (t *RouteTrace) TaskMetrics(actor, node, handle string) RouteMetricsView {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v := RouteMetricsView{Scope: "retained_task_calls", RouteCoverage: t.coverageLocked()}
+	if actor == "" || node == "" || handle == "" {
+		return v
+	}
+	for _, r := range t.completed {
+		if r.Actor == actor && r.Node == node && r.Handle == handle {
+			v.Metrics.add(r)
+		}
+	}
+	return v
+}
+
+type RouteCoverage struct {
+	Started           uint64 `json:"started"`
+	Completed         uint64 `json:"completed"`
+	Active            int    `json:"active"`
+	RetainedCompleted int    `json:"retained_completed"`
+	EvictedCompleted  uint64 `json:"evicted_completed"`
+}
+
+func (t *RouteTrace) Coverage() RouteCoverage {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.coverageLocked()
+}
+func (t *RouteTrace) coverageLocked() RouteCoverage {
+	return RouteCoverage{Started: t.next, Completed: t.finished, Active: len(t.active), RetainedCompleted: len(t.completed), EvictedCompleted: t.finished - uint64(len(t.completed))}
+}
+func (t *RouteTrace) snapshot(actor, node, handle string) []RouteCall {
+	t.mu.Lock()
+	size := 0
+	if handle == "" {
+		size = len(t.completed) + len(t.active)
+	}
+	out := make([]RouteCall, 0, size)
+	matches := func(r RouteCall) bool {
+		return (actor == "" || r.Actor == actor) && (node == "" || r.Node == node) && (handle == "" || r.Handle == handle)
+	}
+	for _, r := range t.completed {
+		if matches(r) {
+			out = append(out, r)
+		}
+	}
+	for _, r := range t.active {
+		if matches(*r) {
+			out = append(out, *r)
+		}
+	}
+	t.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+func (t *RouteTrace) Snapshot() []RouteCall { return t.snapshot("", "", "") }
+func (t *RouteTrace) SnapshotTask(actor, node, handle string) []RouteCall {
+	if actor == "" || node == "" || handle == "" {
+		return []RouteCall{}
+	}
+	return t.snapshot(actor, node, handle)
+}
+func (r RouteCall) Detail() RouteDetail { return r.detail }
 
 type RouteDetail struct {
 	Request           map[string]json.RawMessage `json:"request,omitempty"`
@@ -161,12 +337,10 @@ func (t *RouteTrace) Bind(id uint64, handle string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].Handle = handle
-			t.bumpLocked()
-			return
-		}
+	if r := t.active[id]; r != nil {
+		r.Handle = handle
+		t.bumpLocked()
+		return
 	}
 }
 func (t *RouteTrace) Request(id uint64, raw json.RawMessage) {
@@ -214,33 +388,31 @@ func (t *RouteTrace) Request(id uint64, raw json.RawMessage) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].detail.Request = dst
-			t.bumpLocked()
-			return
-		}
+	if r := t.active[id]; r != nil {
+		r.detail.Request = dst
+		t.bumpLocked()
+		return
 	}
 }
 func (t *RouteTrace) Response(id uint64, response string) {
 	v, truncated := tracePreview(response, 16384)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].detail.Response = v
-			t.rows[i].detail.ResponseTruncated = truncated
-			t.bumpLocked()
-			return
-		}
+	if r := t.active[id]; r != nil {
+		r.detail.Response = v
+		r.detail.ResponseTruncated = truncated
+		t.bumpLocked()
+		return
 	}
 }
 func (t *RouteTrace) Detail(id uint64) (RouteCall, RouteDetail, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			r := t.rows[i]
+	if r := t.active[id]; r != nil {
+		return *r, r.detail, true
+	}
+	for _, r := range t.completed {
+		if r.ID == id {
 			return r, r.detail, true
 		}
 	}
@@ -253,25 +425,21 @@ func (t *RouteTrace) Waited(id uint64, ms int64) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			if t.rows[i].WaitedMs != nil {
-				ms += *t.rows[i].WaitedMs
-			}
-			t.rows[i].WaitedMs = &ms
-			return
+	if r := t.active[id]; r != nil {
+		if r.WaitedMs != nil {
+			ms += *r.WaitedMs
 		}
+		r.WaitedMs = &ms
+		return
 	}
 }
 func (t *RouteTrace) Outcome(id uint64, state string, exit *int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].ReturnState = state
-			t.rows[i].ExitCode = exit
-			return
-		}
+	if r := t.active[id]; r != nil {
+		r.ReturnState = state
+		r.ExitCode = exit
+		return
 	}
 }
 
@@ -290,7 +458,7 @@ func normalizeAXCapability(capName string) string {
 		return ""
 	}
 	switch c {
-	case "collab", "catalog", "feedback", "human", "glass", "cua-driver", "agent-browser":
+	case "memo", "collab", "catalog", "feedback", "human", "glass", "cua-driver", "agent-browser":
 		return c
 	}
 	if strings.HasPrefix(c, "mcp-") && len(c) <= 64 && validName.MatchString(strings.TrimPrefix(c, "mcp-")) {
@@ -309,8 +477,8 @@ func normalizeAXOperation(op string) string {
 		"discover", "search", "inspect", "describe", "help",
 		"mcp/list", "mcp/tools", "mcp/describe",
 		"skills/list", "skills/get", "skills/read",
-		"checkin", "board", "send", "reply", "ack", "inbox", "wait", "wake", "withdraw", "done", "self",
-		"submit", "ask", "status", "cancel":
+		"checkin", "board", "send", "reply", "ack", "inbox", "wait", "wake", "withdraw", "done", "self", "continuity", "add", "get", "update",
+		"submit", "ask", "confirm", "handoff", "status", "cancel", "protocol":
 		return v
 	default:
 		return "other"
@@ -336,15 +504,13 @@ func (t *RouteTrace) BindAXScope(id uint64, workerID, connScope string, confirme
 	opClean := normalizeAXOperation(operation)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].workerID = wID
-			t.rows[i].connScope = cScope
-			t.rows[i].identityConfirmed = confirmed
-			t.rows[i].capability = capClean
-			t.rows[i].operation = opClean
-			return
-		}
+	if r := t.active[id]; r != nil {
+		r.workerID = wID
+		r.connScope = cScope
+		r.identityConfirmed = confirmed
+		r.capability = capClean
+		r.operation = opClean
+		return
 	}
 }
 
@@ -355,10 +521,8 @@ func (t *RouteTrace) SetAXErrClass(id uint64, errClass string) {
 	clean := NormalizeAXErrClass(errClass)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i := len(t.rows) - 1; i >= 0; i-- {
-		if t.rows[i].ID == id {
-			t.rows[i].errClass = clean
-			return
-		}
+	if r := t.active[id]; r != nil {
+		r.errClass = clean
+		return
 	}
 }
