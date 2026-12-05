@@ -444,8 +444,10 @@ try {
   console.log("✔ Native Issues actual browser: legacy identity, mobile create, desktop edit/label/comment, MCP claim, AX review and promotion, cross-client close/reopen");
   await page.locator('.nav[data-panel="collab"]').click();
   await page.locator('#collab-board-card:not([hidden])').waitFor();
-  const workerComposer = wChip1.locator(".collab-composer input");
-  await workerComposer.fill("来自电脑面板的顺风口信");
+  const workerComposer = wChip1.locator(".collab-composer textarea");
+  const desktopLongMail = "  来自电脑面板的顺风口信\n第二行代码 🧪\n  ";
+  await workerComposer.fill(desktopLongMail);
+  assert.equal(await workerComposer.inputValue(),desktopLongMail,"desktop multiline input must preserve bytes");
   await workerComposer.evaluate(e => { e.dataset.focusRegression = "retained"; });
   await wChip1.getByRole("button", { name: "捎句话", exact: true }).click();
   await page.locator(".collab-msg-row", { hasText: "来自电脑面板的顺风口信" }).waitFor();
@@ -463,7 +465,9 @@ try {
   const mPill1 = mobPage.locator(".worker-pill", { hasText: "remote-mcp#1 · 前端联调" });
   await mPill1.waitFor();
   await mPill1.click();
-  await mobPage.locator("#collab-input").fill("来自手机遥控的顺风口信");
+  const mobileLongMail = "  来自手机遥控的顺风口信\n第二行 🧪\n  ";
+  await mobPage.locator("#collab-input").fill(mobileLongMail);
+  assert.equal(await mobPage.locator("#collab-input").inputValue(),mobileLongMail,"mobile multiline input must preserve bytes");
   await mobPage.locator("#collab-submit").click();
   const mobSentItem = mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" });
   await mobSentItem.waitFor();

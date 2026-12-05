@@ -61,7 +61,7 @@ export function applySafePatch({
     err.code = "EINVALID_UTF8";
     throw err;
   }
-  if (newText.includes("\u0000")) {
+  if (oldText.includes("\u0000") || newText.includes("\u0000")) {
     const err = new Error("binary_nul_refused: replacement text contains NUL byte");
     err.code = "EBINARY";
     throw err;
@@ -159,7 +159,7 @@ export function applySafePatch({
     chmodSync(tmp, stBefore.mode);
     // Re-check target identity & hash immediately before rename to catch concurrent edits.
     const stNow = lstatSync(abs);
-    if (stNow.isSymbolicLink() || stNow.ino !== stBefore.ino || stNow.size !== stBefore.size || stNow.mtimeMs !== stBefore.mtimeMs) {
+    if (stNow.isSymbolicLink() || stNow.ino !== stBefore.ino || stNow.size !== stBefore.size || stNow.mtimeMs !== stBefore.mtimeMs || sha256(readFileSync(abs)) !== hashBefore) {
       const err = new Error("concurrent_modification_detected: target changed during patch");
       err.code = "ECONFLICT";
       throw err;
