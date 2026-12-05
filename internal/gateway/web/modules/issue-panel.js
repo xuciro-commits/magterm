@@ -11,6 +11,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
  const kindLabel=k=>types.find(x=>x[0]===k)?.[1]||k;
  const closed=m=>["done","archived"].includes(m.status);
  const labels=m=>[...new Set([kindLabel(m.kind),...(m.issue?.labels||[])])].filter(Boolean);
+ const assigneeName=id=>!id?"未领取":id==="owner"?"我":id;
  const stateText=m=>closed(m)?"Closed":m.issue?.fix_commit?"待发版":m.issue?.assignee?"处理中":"Open";
  const uuid=()=>globalThis.crypto?.randomUUID?.()||Date.now()+"-"+Math.random().toString(36).slice(2);
  const heading=el("div",undefined,"issue-heading");
@@ -41,8 +42,8 @@ export function createIssuePanel({root,request,notify=()=>{}}){
   const body=el("div",undefined,"issue-row-body"),line=el("div",undefined,"issue-row-title");
   line.append(btn(m.title,()=>showDetail(m.id),"issue-title-link"));for(const x of labels(m))line.append(badge(x));
   if(!closed(m)&&m.issue?.fix_commit)line.append(badge("待发版","issue-label ready"));
-  const meta=el("div","#"+m.seq+" · "+(m.source_worker||m.author_actor||"owner")+" · "+fmt(m.created_at),"issue-meta");
-  body.append(line,meta);const who=el("span",m.issue?.assignee||"","issue-assignee");who.title=m.issue?.assignee||"未领取";
+  const meta=el("div","#"+m.seq+" · "+assigneeName(m.source_worker||m.author_actor||"owner")+" · "+fmt(m.created_at),"issue-meta");
+  body.append(line,meta);const who=el("span",m.issue?.assignee?assigneeName(m.issue.assignee):"","issue-assignee");who.title=assigneeName(m.issue?.assignee);
   row.append(icon,body,who);return row;
  }
  const source=o=>o.gateway_context?.identity_kind==="auto_andon"?"自动安灯":"AI 反馈";
@@ -51,6 +52,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
   const row=el("article",undefined,"issue-row review");row.dataset.observationId=o.id;
   const body=el("div",undefined,"issue-row-body"),line=el("div",undefined,"issue-row-title");
   line.append(btn(obsTitle(o),()=>showReview(o.id),"issue-title-link"),badge("待审"),badge(source(o)));
+  if(o.owner_triage?.regressed_from_ref)line.append(badge("复发","issue-label ready"));
   if(["dismissed","verified"].includes(o.owner_triage?.status))line.replaceChildren(btn(obsTitle(o),()=>showReview(o.id),"issue-title-link"),badge("已归档反馈"),badge(source(o)));
   body.append(line,el("div",o.id+" · "+(o.gateway_context?.worker_id||o.gateway_context?.actor||"")+" · "+fmt(o.created_at),"issue-meta"));
   row.append(el("span",["dismissed","verified"].includes(o.owner_triage?.status)?"✓":"○","issue-icon review"),body);return row;
@@ -110,17 +112,27 @@ export function createIssuePanel({root,request,notify=()=>{}}){
   const cwd=input("Issue 目录","工作目录（可选）",m.cwd||"");
   const when=input("Issue 处理时机","可选",m.when_hint||"");
   const optional=el("details",undefined,"issue-extra");optional.append(el("summary","关联工作区、节点与处理时机"),field("工作区",ws),field("节点",node),field("目录",cwd),field("处理时机",when));
+  let assignMe=null;
+  if(!m.id){
+   assignMe=el("input");assignMe.type="checkbox";assignMe.setAttribute("aria-label","创建后挂给我");
+   const wrap=el("label",undefined,"issue-check");wrap.append(assignMe,el("span"," 创建后直接挂给我"));
+   f.append(field("Title",title),field("Description",body),field("Type",kind),field("Labels",tags),wrap,optional);
+  }else{
+   f.append(field("Title",title),field("Description",body),field("Type",kind),field("Labels",tags),optional);
+  }
   const go=el("button",m.id?"保存":"Create issue","primary");go.type="submit";
-  f.append(field("Title",title),field("Description",body),field("Type",kind),field("Labels",tags),optional,go);
+  f.append(go);
   let requestID=uuid();f.addEventListener("input",()=>{requestID=uuid();});
   f.onsubmit=async e=>{e.preventDefault();if(go.disabled||!title.value.trim())return;go.disabled=true;
-   try{await submit({title:title.value.trim(),body:body.value,kind:kind.value,labels:tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),workspace:ws.value.trim(),node:node.value.trim(),cwd:cwd.value.trim(),when_hint:when.value.trim()},requestID);}catch(err){fail(err);}finally{go.disabled=false;}
+   try{await submit({title:title.value.trim(),body:body.value,kind:kind.value,labels:tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),workspace:ws.value.trim(),node:node.value.trim(),cwd:cwd.value.trim(),when_hint:when.value.trim(),assign_owner:!!assignMe?.checked},requestID);}catch(err){fail(err);}finally{go.disabled=false;}
   };return f;
  }
  function showCreate(){
   beginDetail("new");
-  detail.append(btn("← Issues",goBack),el("h2","New issue"),formIssue({},async(payload,id)=>{
-   const r=await request("/issues","POST",{...payload,request_id:"issue-ui-"+id});notify("已创建 #"+r.issue.seq);await showDetail(r.issue.id);
+  detail.append(btn("← Issues",goBack),el("h2","New issue"),formIssue({},async({assign_owner,...payload},id)=>{
+   const r=await request("/issues","POST",{...payload,request_id:"issue-ui-"+id});
+   if(assign_owner)await request("/issues/"+encodeURIComponent(r.issue.id),"PATCH",{action:"assign",assignee:"owner"});
+   notify("已创建 #"+r.issue.seq);await showDetail(r.issue.id);
   }));
  }
  function evidenceCard(o){
@@ -145,7 +157,8 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    const o=await request("/issues/observations/"+encodeURIComponent(id));if(g!==epoch||t!==revision)return;
    detail.append(btn("← Issues",goBack),el("h2",obsTitle(o)),el("p",source(o)+" · "+o.id+" · 原始证据仅主人可见","issue-meta"));
    const card=evidenceCard(o);card.open=true;detail.append(card);
-   const st=o.owner_triage?.status,ref=o.owner_triage?.resolution_ref;
+   const st=o.owner_triage?.status,ref=o.owner_triage?.resolution_ref,regRef=o.owner_triage?.regressed_from_ref;
+   if(regRef)detail.append(btn("查看原已关闭 Issue（复发来源）",()=>showDetail(regRef),"quiet"));
    if(ref){detail.append(btn("查看关联 Issue",()=>showDetail(ref),"primary"));return;}
    if(["dismissed","verified"].includes(st)){
     detail.append(btn("重新打开",async()=>{await request("/issues/observations/"+encodeURIComponent(id),"PATCH",{status:"captured"});await showReview(id);},"primary"));return;
@@ -184,7 +197,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    const edit=el("details",undefined,"issue-extra");edit.append(el("summary","Edit issue"),formIssue(m,async(payload)=>update({action:"edit",...payload})));description.append(edit);main.append(description);
    if(data.observations?.length){const group=el("section",undefined,"issue-evidence-group");group.append(el("h3","关联证据 · "+data.observations.length));for(const o of data.observations)group.append(evidenceCard(o));main.append(group);}
    const timeline=el("div",undefined,"issue-timeline");
-   const eventNode=e=>{const row=el("article",undefined,"issue-event");row.append(el("div",e.actor+" · "+(actionText[e.action]||e.action)+" · "+fmt(e.at),"issue-comment-head"));if(e.body)row.append(el("p",e.body,"issue-body"));return row;};
+   const eventNode=e=>{const row=el("article",undefined,"issue-event");row.append(el("div",assigneeName(e.actor)+" · "+(actionText[e.action]||e.action)+" · "+fmt(e.at),"issue-comment-head"));if(e.body)row.append(el("p",e.body,"issue-body"));return row;};
    timeline.append(...[...(data.events||[])].reverse().map(eventNode));
    if(data.next_before){
     let cursor=data.next_before;const older=btn("加载较早记录",async()=>{
@@ -194,17 +207,22 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    }
    main.append(timeline);
    const comment=input("Issue 评论","Leave a comment","","textarea");comment.maxLength=4000;comment.required=true;
-   const cf=el("form",undefined,"issue-form"),cb=el("button","Comment","primary");cb.type="submit";cf.append(comment,cb);
+   const cf=el("form",undefined,"issue-form"),cb=el("button","Comment","primary");cb.type="submit";
+   const cfBtns=el("div",undefined,"issue-actions");cfBtns.append(cb);
+   if(!closed(m)&&!meta.fix_commit){
+    cfBtns.append(btn("完成并关闭",()=>update({action:"close",reason:"completed",evidence:comment.value.trim()}),"quiet"));
+   }
+   cf.append(comment,cfBtns);
    cf.onsubmit=async e=>{e.preventDefault();if(cb.disabled||!comment.value.trim())return;cb.disabled=true;try{await update({action:"comment",comment:comment.value});}catch(err){fail(err);}finally{cb.disabled=false;}};
    main.append(cf);
-   side.append(el("h3","Assignees"),el("p",meta.assignee||"未领取","issue-meta"));
+   side.append(el("h3","Assignees"),el("p",assigneeName(meta.assignee),"issue-meta"));
    if(!closed(m)){
     const candidates=select("指派领取人",[["","未领取"],...workers.map(x=>[x.id,x.title===x.id?x.id:x.title+" · "+x.id])],meta.assignee||"");
-    if(meta.assignee&&!workers.some(x=>x.id===meta.assignee)){candidates.append(new Option(meta.assignee,meta.assignee));candidates.value=meta.assignee;}
+    if(meta.assignee&&!workers.some(x=>x.id===meta.assignee)){candidates.append(new Option(assigneeName(meta.assignee),meta.assignee));candidates.value=meta.assignee;}
     side.append(candidates,btn("指派",()=>update({action:"assign",assignee:candidates.value})));
-    if(!meta.assignee)side.append(btn("领取",()=>update({action:"claim"})));
-    else side.append(btn("取消领取",()=>update({action:"unclaim"})));
-    if(!workers.length)refreshWorkers().then(()=>{if(g!==epoch||t!==revision)return;const val=candidates.value;candidates.replaceChildren(new Option("未领取",""),...workers.map(x=>new Option(x.title===x.id?x.id:x.title+" · "+x.id,x.id)));if(val&&!workers.some(x=>x.id===val))candidates.append(new Option(val,val));candidates.value=val;}).catch(fail);
+    if(meta.assignee!=="owner")side.append(btn("挂给我",()=>update({action:"assign",assignee:"owner"}),"primary"));
+    if(meta.assignee)side.append(btn("取消领取",()=>update({action:"unclaim"})));
+    if(!workers.length)refreshWorkers().then(()=>{if(g!==epoch||t!==revision)return;const val=candidates.value;candidates.replaceChildren(new Option("未领取",""),...workers.map(x=>new Option(x.title===x.id?x.id:x.title+" · "+x.id,x.id)));if(val&&!workers.some(x=>x.id===val))candidates.append(new Option(assigneeName(val),val));candidates.value=val;}).catch(fail);
    }
    side.append(el("h3","Labels"));const pills=el("div",undefined,"issue-labels");for(const l of labels(m))pills.append(badge(l));side.append(pills);
    side.append(el("h3","Release"),el("p",meta.release_tag|| (meta.fix_commit?"待正式发布":"未关联版本"),"issue-meta"));
@@ -213,6 +231,9 @@ export function createIssuePanel({root,request,notify=()=>{}}){
    if(meta.close_reason)side.append(el("p","关闭原因："+meta.close_reason,"issue-meta"));
    if(closed(m))side.append(btn("Reopen issue",()=>update({action:"reopen"}),"primary"));
    else{
+    if(!meta.fix_commit){
+     side.append(btn("完成并关闭",()=>update({action:"close",reason:"completed",evidence:comment.value.trim()}),"primary"));
+    }
     if(meta.assignee){
      const rf=el("form",undefined,"issue-form"),sha=input("修复提交 SHA","40 位 commit SHA",meta.fix_commit||""),ev=input("验收证据","测试、复验结果",meta.evidence||"","textarea");
      sha.required=ev.required=true;sha.pattern="[0-9a-f]{40}";sha.maxLength=40;ev.maxLength=4000;
@@ -220,10 +241,10 @@ export function createIssuePanel({root,request,notify=()=>{}}){
      rf.onsubmit=async e=>{e.preventDefault();if(go.disabled)return;go.disabled=true;try{await update({action:"ready",fix_commit:sha.value.trim(),evidence:ev.value});}catch(err){fail(err);}finally{go.disabled=false;}};
      const det=el("details",undefined,"issue-extra");det.append(el("summary","关联修复提交"),rf);side.append(det);
     }
-    const cf=el("form",undefined,"issue-form"),reason=select("关闭原因",meta.fix_commit?[["duplicate","重复"],["not_planned","不做"]]:[["completed","已完成（非代码事项）"],["duplicate","重复"],["not_planned","不做"]]),ev=input("关闭依据","填写验收结果或关联 #编号","","textarea");ev.required=true;ev.maxLength=4000;
-    const go=el("button","Close issue","quiet");go.type="submit";cf.append(reason,ev,go);
-    cf.onsubmit=async e=>{e.preventDefault();if(go.disabled)return;go.disabled=true;try{await update({action:"close",reason:reason.value,evidence:ev.value});}catch(err){fail(err);}finally{go.disabled=false;}};
-    const det=el("details",undefined,"issue-extra");det.append(el("summary","Close issue"),cf);side.append(det);
+    const closeForm=el("form",undefined,"issue-form"),reason=select("关闭原因",meta.fix_commit?[["duplicate","重复"],["not_planned","不做"]]:[["completed","已完成（非代码事项）"],["duplicate","重复"],["not_planned","不做"]]),ev=input("关闭依据","填写验收结果或关联 #编号（已完成可留空）","","textarea");ev.maxLength=4000;
+    const go=el("button","Close issue","quiet");go.type="submit";closeForm.append(reason,ev,go);
+    closeForm.onsubmit=async e=>{e.preventDefault();if(go.disabled)return;go.disabled=true;try{await update({action:"close",reason:reason.value,evidence:ev.value});}catch(err){fail(err);}finally{go.disabled=false;}};
+    const det=el("details",undefined,"issue-extra");det.append(el("summary","Close issue"),closeForm);side.append(det);
    }
    content.append(main,side);detail.append(btn("← Issues",goBack),head,strip,content);
   }catch(e){if(g===epoch&&t===revision)fail(e);}
