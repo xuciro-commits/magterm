@@ -522,6 +522,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if collabAllowPiggyback {
 			finishCollabInvocation = s.BeginCollabInvocation(collabWorker.ID)
 		}
+		ctx = withRPCWorker(ctx, collabWorker)
 		var finishInFlight func()
 		ctx, finishInFlight = RegisterInFlightDispatch(ctx, s)
 		defer finishInFlight()

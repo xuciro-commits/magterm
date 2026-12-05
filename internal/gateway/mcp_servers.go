@@ -243,7 +243,7 @@ func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, 
 	}
 	fingerprint := engine.InvocationFingerprint([]any{cfg.ID, cfg.Revision, node, v.Operation, v.Arguments, timeout})
 	started := time.Now()
-	j, _, e := s.StartMCPJob(p, cfg, v.Operation, v.RequestID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
+	j, reused, e := s.StartMCPJob(p, cfg, v.Operation, v.RequestID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
 		var raw []byte
 		var failed bool
 		e := withMCPServer(c, s, p, v.Capability, func(c context.Context, cs *mcp.ClientSession) error {
@@ -275,6 +275,7 @@ func invokeLibraryMCP(ctx context.Context, s *engine.Store, p engine.Principal, 
 	if e != nil {
 		return ToolReply{}, e
 	}
+	bindLaunchedRPC(ctx, s, p, j, reused)
 	wait := 0
 	if !v.Background {
 		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
@@ -530,6 +531,7 @@ func awaitRPCReceipt(ctx context.Context, s *engine.Store, p engine.Principal, j
 		if replyErr != nil {
 			return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", replyErr, j.ID))
 		}
+		refreshRPCWorker(ctx, s, p, cur)
 		if j.Capability == "human" {
 			return rep, nil
 		}
@@ -543,5 +545,6 @@ func awaitRPCReceipt(ctx context.Context, s *engine.Store, p engine.Principal, j
 	if e != nil {
 		return ToolReply{}, engine.AfterDispatchError(fmt.Errorf("%w (job=%s)", e, j.ID))
 	}
+	refreshRPCWorker(ctx, s, p, *task.RPC)
 	return rep, nil
 }

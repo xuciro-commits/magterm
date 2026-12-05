@@ -913,6 +913,7 @@ func runHumanAsk(ctx context.Context, s *engine.Store, p engine.Principal, node 
 	if err != nil {
 		return ToolReply{}, err
 	}
+	bindLaunchedRPC(ctx, s, p, j, reused)
 	if !reused {
 		notifyHumanAskCreated(s, rec)
 	}
@@ -1020,7 +1021,7 @@ func runCuaCapability(c executionCall, v ExecArgs) (ToolReply, error) {
 		}
 	}
 	fingerprint := engine.InvocationFingerprint([]any{"cua-driver", node, v.Operation, cleanArgs, timeout})
-	j, _, e := s.StartMCPJob(p, cfg, v.Operation, reqID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
+	j, reused, e := s.StartMCPJob(p, cfg, v.Operation, reqID, fingerprint, timeout, authorize, func(c context.Context) ([]byte, bool, error) {
 		if remoteDaemon {
 			if err := authorize(); err != nil {
 				return nil, true, err
@@ -1162,6 +1163,7 @@ func runCuaCapability(c executionCall, v ExecArgs) (ToolReply, error) {
 		}
 		return ToolReply{}, e
 	}
+	bindLaunchedRPC(ctx, s, p, j, reused)
 	wait := 0
 	if !v.Background {
 		wait = resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)

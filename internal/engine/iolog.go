@@ -369,6 +369,9 @@ func readFramedFileBounded(path string, cursor int64, maxPayload int, streamFilt
 		if collected > 0 && collected+plen > maxPayload {
 			break
 		}
+		if maxFileBytes > 0 && plen > maxPayload {
+			return StreamSlice{}, errPreviewScanLimit
+		}
 		if plen > 4<<20 {
 			return out, fmt.Errorf("日志流帧过大: %d", plen)
 		}

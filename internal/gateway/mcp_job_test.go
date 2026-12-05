@@ -77,6 +77,10 @@ func TestLibraryMCPJobs(t *testing.T) {
 		t.Fatal(r, e)
 	}
 	id := r.Structured["job"].(string)
+	var bound string
+	if e = s.DB.QueryRow("SELECT worker_id FROM collab_task_bindings WHERE task_id=?", id).Scan(&bound); e != nil || bound == "" {
+		t.Fatal("RPC task missing worker", bound, e)
+	}
 	r, e = call(d, "exec", req)
 	if e != nil || r.Structured["job"] != id {
 		t.Fatal(r, e)

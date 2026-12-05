@@ -582,6 +582,7 @@ func runGlassTakeover(ctx context.Context, s *engine.Store, p engine.Principal, 
 	if err != nil {
 		return ToolReply{}, err
 	}
+	bindLaunchedRPC(ctx, s, p, j, reused)
 	leaseOK := false
 	if !reused {
 		if _, lErr := CreateGlassTakeoverLink(ctx, s, node, j.ID, dur, anywhere, viewOnly); lErr == nil {
