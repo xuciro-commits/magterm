@@ -59,6 +59,14 @@ Magterm 是个人 AI 执行网关，不是通用业务平台。始终围绕 Agen
 - `23bcff9`（合入 `4ef67aa`、`cdcb7af`、`b81e9d3`）：五域自动安灯、真实次数增量聚合、有界队列/在途桶、写失败回队、同事务撤权、HUD SQL 降载及主人待审归并 UI；专项联合 race 及本机完整 verify 通过。合成五域 5/5 命中、0/11 误报仅为有限夹具证据，真实归并复验闭环及联合性能仍列 Plan。
 - CLI 续接零模型轮次探针：本机 Codex CLI 0.174.0 的 app-server 生成 Schema 支持 thread/read、thread/resume、turn/start、turn/interrupt。独立无凭据临时 HOME 实测 initialize、未知 UUID read/resume 拒绝、受控空会话 thread/read 精确 ID/CWD 与 idle；`experiments/cli-wake/wire_probe.py` 与日志可复跑。不是实际模型 ACK 或生产适配器验收，正式唤醒仍在 Plan。
 
+### MCP 新版互通与第二波收口（2026-12-05，本地未发布）
+
+- `4f254ae`：DeepSeek DSH 报告的现代 MCP `tools/list` 缺 discriminator 和 typed nil `structuredContent:null` 均红绿复现修复。在公共 wire 边界补齐现代成功响应 resultType、保守缓存、服务端身份元数据；保持旧版兼容与五原语。原装 DSH SDK 2.2.0 无 bundle 直连隔离 Scoped HTTP，auto 协商 2026-07-28，五工具、纯文本、结构化、错误回执通过；专项 race 和该提交完整 make verify 全绿。非完整 MCP 新版一致性认证；生产 v1.2.20 暂保留 DSH 转接头，正式新版后实机复验再撤。
+- `3c57881`：Linux 礼让测试冷启噪声与礼让语义分离，预热 mock sidecar，不放宽 5000/500ms 阈值；Gemini 定向 race 10/10，Linux CI 待验。
+- `7efb964` / `1cae8e8`：编辑短路径实验 **NO-GO 结项**。归档 1,400 次机械任务/故障/复用和 30 次真实模型生成对照，六份机械证据 SHA256 校验通过，详见 `experiments/edit-bench/REPORT.md`。同样 6/6 成功，Snapshot 对 Replace 部分 wire 字节仅降 5.8%，总 Token 增 2.61%；样本与隔离限制明确，不进入内核，默认禁用未隔离宿主脚本路径。未来新证据再重新评审。
+- `f1a02b6`：主人 HTTP 与同伴 MCP 唤醒共用紧急停止保护，已停止不进入适配器，在途校验可取消、保留队列，专项 race 通过。不是实际宿主停止/模型 ACK 验收。
+- Gemini 独立复核 `82c78d2` 认可规范操作/组合动作及动态信封边界，专项 race 通过。
+
 ## 下一阶段：架构降熵与性能收敛
 
 功能扩展结束后，主线从增加能力转为共享底座。冻结非必要新功能，先测量、再消除重复和浪费，不推倒重写。
