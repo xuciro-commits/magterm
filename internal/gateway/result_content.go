@@ -55,7 +55,7 @@ func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encod
 		return rep, errors.New("typed output has empty stdout")
 	}
 	if len(sl.Stderr) > 0 {
-		rep.Text += "\n[stderr]\n" + safeUTF8Window(sl.Stderr, j.ID)
+		rep.Text += "\n[stderr]\n" + safeUTF8Window(sl.Stderr, j, sl.Cursor)
 	}
 	data := sl.Stdout
 	mime := http.DetectContentType(data)
@@ -163,9 +163,14 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 		return r.Native
 	}
 	if r.Effect == engine.EffectNone || r.Effect == engine.EffectUnknown {
-		r.Text += "\neffect=" + string(r.Effect)
-		if r.Effect == engine.EffectUnknown {
-			r.Text += " — inspect jobs/io before retrying; do not replay blindly"
+		// Effect describes possible external changes, not whether a known
+		// execution result was returned. Preserve it for machine readers;
+		// only failed calls need the textual retry warning.
+		if r.IsError {
+			r.Text += "\neffect=" + string(r.Effect)
+			if r.Effect == engine.EffectUnknown {
+				r.Text += " — inspect jobs/io before retrying; do not replay blindly"
+			}
 		}
 		st := map[string]any{}
 		for k, v := range r.Structured {

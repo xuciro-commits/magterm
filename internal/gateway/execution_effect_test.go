@@ -48,3 +48,20 @@ func TestRemoteEffectBoundary(t *testing.T) {
 		t.Fatal("missing MCP effect")
 	}
 }
+
+func TestSuccessfulEffectProjectionIsQuiet(t *testing.T) {
+	for _, text := range []string{"exit=0 job=fixture", "state=running job=fixture", "state=failed exit=1 id=fixture"} {
+		r := (ToolReply{Text: text, Effect: engine.EffectUnknown}).MCPResult()
+		if r.IsError || r.Content[0].(*mcp.TextContent).Text != text {
+			t.Fatal("known result acquired an unnecessary retry warning", r)
+		}
+		st, ok := r.StructuredContent.(map[string]any)
+		if !ok || st["effect"] != "unknown" {
+			t.Fatal("effect evidence was lost", r)
+		}
+	}
+	r := (ToolReply{Text: "dispatch failed", Effect: engine.EffectUnknown, IsError: true}).MCPResult()
+	if !r.IsError || !strings.Contains(r.Content[0].(*mcp.TextContent).Text, "do not replay blindly") {
+		t.Fatal("uncertain failure lost its retry warning", r)
+	}
+}

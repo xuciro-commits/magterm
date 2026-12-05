@@ -172,28 +172,55 @@ func formatElapsed(ms int64) string {
 	return fmt.Sprintf("%dm%.1fs", ms/60000, float64(ms%60000)/1000.0)
 }
 
-func safeUTF8Window(raw []byte, jobID string) string {
+const (
+	streamPreviewHead  = 16384
+	streamPreviewTail  = 32768
+	streamPreviewLimit = streamPreviewHead + streamPreviewTail
+)
+
+func streamRecoveryCall(j engine.Job, cursor int64) string {
+	node := ""
+	if !isLocalNode(j.Node) {
+		node = fmt.Sprintf("node=%q,", j.Node)
+	}
+	call := fmt.Sprintf("io(%sid=%q,cursor=%d,encoding=\"base64\")", node, j.ID, cursor)
+	// A forwarded gateway may know itself as local. The outer response header
+	// supplies the caller-visible node; retain that route on recovery.
+	if node == "" {
+		call += " (reuse header node if present)"
+	}
+	return call
+}
+
+func safeUTF8Window(raw []byte, j engine.Job, cursor int64) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	const headKeep = 16384
-	const tailKeep = 32768
-	const limit = headKeep + tailKeep
 	toText := func(b []byte) string {
 		if utf8.Valid(b) {
 			return string(b)
 		}
 		return strings.ToValidUTF8(string(b), "\ufffd")
 	}
-	if len(raw) <= limit {
+	if len(raw) <= streamPreviewLimit {
 		return toText(raw)
 	}
-	omitted := len(raw) - limit
-	return fmt.Sprintf("%s\n... [omitted %d bytes; call io(id=%q, cursor=...) for lossless slices] ...\n%s",
-		toText(raw[:headKeep]), omitted, jobID, toText(raw[len(raw)-tailKeep:]))
+	omitted := len(raw) - streamPreviewLimit
+	return fmt.Sprintf("%s\n... [omitted %d preview bytes; read retained bytes with %s] ...\n%s",
+		toText(raw[:streamPreviewHead]), omitted, streamRecoveryCall(j, cursor), toText(raw[len(raw)-streamPreviewTail:]))
 }
 
-func formatStreamBody(sl engine.StreamSlice, mode, encoding, id string) string {
+func streamPreviewOmitted(sl engine.StreamSlice, j engine.Job, encoding string) bool {
+	if strings.EqualFold(encoding, "base64") || typedEncoding(encoding) {
+		return false
+	}
+	if j.Mode == "pty" {
+		return len(sl.Merged) > streamPreviewLimit
+	}
+	return len(sl.Stdout) > streamPreviewLimit || len(sl.Stderr) > streamPreviewLimit
+}
+
+func formatStreamBody(sl engine.StreamSlice, j engine.Job, encoding string) string {
 	if strings.EqualFold(encoding, "base64") {
 		var lines []string
 		lines = append(lines, fmt.Sprintf("stdout_bytes=%d stderr_bytes=%d cursor=%d next_cursor=%d more=%t",
@@ -206,11 +233,11 @@ func formatStreamBody(sl engine.StreamSlice, mode, encoding, id string) string {
 		}
 		return strings.Join(lines, "\n")
 	}
-	if mode == "pty" {
-		return safeUTF8Window(sl.Merged, id)
+	if j.Mode == "pty" {
+		return safeUTF8Window(sl.Merged, j, sl.Cursor)
 	}
-	outText := safeUTF8Window(sl.Stdout, id)
-	errText := safeUTF8Window(sl.Stderr, id)
+	outText := safeUTF8Window(sl.Stdout, j, sl.Cursor)
+	errText := safeUTF8Window(sl.Stderr, j, sl.Cursor)
 	if outText != "" && errText != "" {
 		sep := "\n"
 		if strings.HasSuffix(outText, "\n") {
@@ -743,10 +770,24 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					hdr += " error=" + strconvQuote(j.Error)
 				}
 			}
+			// A completed process may still have unread output. Preserve the raw
+			// stream cursor independently of the short text preview.
+			previewOmitted := streamPreviewOmitted(sl, j, v.Encoding)
+			if j.Active() {
+				hdr += fmt.Sprintf(" more=%t", sl.More)
+			} else if sl.More || previewOmitted {
+				hdr += fmt.Sprintf(" cursor=%d next_cursor=%d more=%t", sl.Cursor, sl.NextCursor, sl.More)
+			}
+			if previewOmitted {
+				hdr += " preview=truncated"
+			}
+			if j.Truncated {
+				hdr += " log_truncated=true"
+			}
 			if typedEncoding(v.Encoding) {
 				return typedReply(s, p, j, attachNodeHeader(hdr, j.Node), v.Encoding)
 			}
-			body := formatStreamBody(sl, j.Mode, v.Encoding, j.ID)
+			body := formatStreamBody(sl, j, v.Encoding)
 			txt := hdr
 			if body != "" {
 				txt += "\n" + body
@@ -822,7 +863,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 				hdr := fmt.Sprintf("session=%s state=%s mode=%s pid=%d cols=%d rows=%d cwd=%s%s",
 					j.ID, j.State, j.Mode, j.PID, j.Cols, j.Rows, j.Cwd, reusedPart)
-				body := formatStreamBody(sl, j.Mode, "utf8", j.ID)
+				body := formatStreamBody(sl, j, "utf8")
 				if strings.TrimSpace(body) != "" {
 					hdr += "\n" + body
 				}
@@ -1020,11 +1061,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				"cwd="+j.Cwd,
 				"id="+j.ID,
 			)
+			if streamPreviewOmitted(sl, j, v.Encoding) {
+				parts = append(parts, "preview=truncated")
+			}
+			if j.Truncated {
+				parts = append(parts, "log_truncated=true")
+			}
 			hdr := strings.Join(parts, " ")
 			if typedEncoding(v.Encoding) {
 				return typedReply(s, p, j, attachNodeHeader(hdr, j.Node), v.Encoding)
 			}
-			body := formatStreamBody(sl, j.Mode, v.Encoding, j.ID)
+			body := formatStreamBody(sl, j, v.Encoding)
 			if body != "" {
 				hdr += "\n" + body
 			}
@@ -1081,7 +1128,7 @@ func buildSessionExecReply(j engine.Job, sl engine.StreamSlice, elapsedMs int64)
 		hdr = fmt.Sprintf("state=%s exit=%d elapsed=%s cwd=%s session=%s", j.State, code, formatElapsed(elapsedMs), j.Cwd, j.ID)
 		isErr = code != 0
 	}
-	body := formatStreamBody(sl, j.Mode, "utf8", j.ID)
+	body := formatStreamBody(sl, j, "utf8")
 	if body != "" {
 		hdr += "\n" + body
 	}
