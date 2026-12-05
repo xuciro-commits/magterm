@@ -814,7 +814,12 @@ func (r *Runner) WaitCompletion(ctx context.Context, j *ManagedJob, waitMs int) 
 	deadline := time.Now().Add(time.Duration(clampedMs) * time.Millisecond)
 	for {
 		done, ch, unreg := j.buf.subscribeDone()
-		if done || !j.Active() {
+		// Process exit and a published terminal receipt are distinct: the
+		// output reader may still be draining after exited becomes true.
+		j.mu.Lock()
+		terminal := j.State != "running"
+		j.mu.Unlock()
+		if done || terminal {
 			if unreg != nil {
 				unreg()
 			}

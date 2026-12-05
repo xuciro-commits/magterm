@@ -163,6 +163,12 @@ func TestAsyncMCPObserverStockCatalogAndCancellation(t *testing.T) {
 			w.Write([]byte("{}"))
 			return
 		}
+		if p.Method != "tools/call" {
+			// Modern MCP performs server/discover before tools/list. Only the
+			// explicitly injected tools/call observation should block.
+			w.Write([]byte("{}"))
+			return
+		}
 		close(entered)
 		<-r.Context().Done()
 		close(exited)
