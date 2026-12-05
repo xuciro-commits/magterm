@@ -21,7 +21,10 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabDetailOpen = new Set();
   let collabFocusKey = "";
   let pendingBoardRender = false;
-  let collabMsgLimit = 60;
+  const collabMsgLimit = 60;
+  let olderCollabMsgs = [];
+  let olderHasMore = true;
+  let loadingOlderMsgs = false;
   let draggingWorkerId = "";
   const WORKER_ORDER_KEY = "magterm.collab.workerOrder.v1";
   const loadWorkerOrder = () => {
@@ -209,7 +212,9 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     }
     pendingBoardRender=false;
     const workers = collabBoard.workers || [];
-    const messages = collabBoard.messages || [];
+    const liveMessages = collabBoard.messages || [];
+    const seenMsgIds = new Set(liveMessages.map(m => m.id));
+    const messages = [...liveMessages, ...olderCollabMsgs.filter(m => !seenMsgIds.has(m.id))].sort((a, b) => (b.created_at - a.created_at) || String(b.id).localeCompare(String(a.id)));
     renderCollabContinuity(workers,collabBoard.continuity_links||[]);
     const budgetBox=$("collab-budgets-list");
     if(budgetBox){
@@ -525,13 +530,25 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       for (const m of settledMsgs) fold.append(buildMsgRow(m));
       mBox.append(fold);
     }
-    if (messages.length >= collabMsgLimit && collabMsgLimit < 200) {
-      const moreBtn = node("button", "加载更多历史（当前 " + messages.length + " 条）", "quiet collab-load-more");
+    if (olderHasMore && messages.length >= collabMsgLimit) {
+      const moreBtn = node("button", loadingOlderMsgs ? "正在加载更早历史…" : ("加载更早历史（已显示 " + messages.length + " 条）"), "quiet collab-load-more");
       moreBtn.type = "button";
+      moreBtn.disabled = loadingOlderMsgs;
       moreBtn.onclick = async () => {
-        collabMsgLimit = Math.min(200, collabMsgLimit + 60);
+        const oldest = messages.at(-1);
+        if (!oldest || loadingOlderMsgs) return;
+        loadingOlderMsgs = true;
         moreBtn.disabled = true;
-        try { await refreshCollabBoard(); } catch (e) { showError(e); }
+        try {
+          const q = new URLSearchParams({ limit: String(collabMsgLimit), before_ts: String(oldest.created_at || 0), before_id: String(oldest.id || "") });
+          const r = await api("/collab/messages?" + q.toString());
+          const batch = Array.isArray(r?.messages) ? r.messages : [];
+          if (batch.length) olderCollabMsgs = [...olderCollabMsgs, ...batch];
+          olderHasMore = Boolean(r?.has_more) && batch.length > 0;
+        } catch (e) { showError(e); } finally {
+          loadingOlderMsgs = false;
+          renderCollabBoard();
+        }
       };
       mBox.append(moreBtn);
     }
@@ -705,6 +722,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     if($("collab-send-body"))$("collab-send-body").value="";
     renderCollabMentionChips();closeCollabMention();
     lastCollabSeq = null;
+    olderCollabMsgs = []; olderHasMore = true; loadingOlderMsgs = false;
     collabBoard = { workers: [], messages: [] };
     for (const id of ["collab-workers-list", "collab-messages-list"]) $(id)?.replaceChildren();
     if ($("collab-board-card")) $("collab-board-card").hidden = true;

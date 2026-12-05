@@ -2631,3 +2631,48 @@ func (s *Store) BackdateWorkerSeenForTest(workerID string, age time.Duration) {
 		s.saveCollabWorker(*toSave)
 	}
 }
+
+func (s *Store) ListCollabMessages(viewer Principal, limit int, beforeCreatedAt int64, beforeID string) ([]CollabMessage, bool, error) {
+	if !viewer.Admin {
+		return nil, false, ErrDenied
+	}
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	s.maintainCollabMessages(time.Now().UnixMilli())
+	const cols = `id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
+		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen`
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if beforeCreatedAt > 0 && strings.TrimSpace(beforeID) != "" {
+		rows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages WHERE (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`, beforeCreatedAt, beforeCreatedAt, strings.TrimSpace(beforeID), limit+1)
+	} else {
+		rows, err = s.DB.Query(`SELECT `+cols+` FROM collab_messages ORDER BY created_at DESC, id DESC LIMIT ?`, limit+1)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	msgs := make([]CollabMessage, 0, limit)
+	for rows.Next() {
+		var m CollabMessage
+		var ackReq, transportSeen int
+		if rows.Scan(&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
+			&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
+			&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &ackReq, &transportSeen) == nil {
+			m.AckRequired = ackReq != 0
+			m.TransportSeen = transportSeen != 0
+			msgs = append(msgs, m)
+		}
+	}
+	hasMore := len(msgs) > limit
+	if hasMore {
+		msgs = msgs[:limit]
+	}
+	return msgs, hasMore, nil
+}

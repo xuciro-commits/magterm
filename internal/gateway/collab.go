@@ -1126,6 +1126,17 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 	ownerInbox := admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) { ownerInboxHTTP(s.Store, w, r, p) })
 	mux.HandleFunc("GET /api/v1/collab/owner-inbox", ownerInbox)
 	mux.HandleFunc("POST /api/v1/collab/owner-inbox/{action}", ownerInbox)
+	mux.HandleFunc("GET /api/v1/collab/messages", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		beforeTS, _ := strconv.ParseInt(r.URL.Query().Get("before_ts"), 10, 64)
+		beforeID := strings.TrimSpace(r.URL.Query().Get("before_id"))
+		msgs, hasMore, err := s.Store.ListCollabMessages(p, limit, beforeTS, beforeID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		respond(w, map[string]any{"messages": msgs, "has_more": hasMore}, nil)
+	}))
 	mux.HandleFunc("GET /api/v1/collab/board", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		includeIdle := r.URL.Query().Get("include_idle") != "0"
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
