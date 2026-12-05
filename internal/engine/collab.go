@@ -2779,3 +2779,32 @@ func (s *Store) ClaimOrInspectCollabMessageByID(p Principal, worker CollabWorker
 		return CollabMessage{}, false, false, "", nil
 	}
 }
+
+func (s *Store) GetCollabMessageByIDAdmin(p Principal, messageID string) (CollabMessage, bool, error) {
+	if !p.Admin || p.Delegated {
+		return CollabMessage{}, false, ErrDenied
+	}
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return CollabMessage{}, false, nil
+	}
+	s.maintainCollabMessages(time.Now().UnixMilli())
+	var m CollabMessage
+	var ackReq, transportSeen int
+	err := s.DB.QueryRow(`SELECT id, thread_id, reply_to_id, replied_by_id, hop, from_kind, from_actor, from_worker, from_role,
+		to_actor, to_worker, to_cwd, kind, body, created_at, expires_at, state, inflight_worker, delivered_worker, delivered_at, replied_at, acknowledged_at, ack_required, transport_seen
+		FROM collab_messages WHERE id = ?`, messageID).Scan(
+		&m.ID, &m.ThreadID, &m.ReplyToID, &m.RepliedByID, &m.Hop, &m.FromKind, &m.FromActor, &m.FromWorker, &m.FromRole,
+		&m.ToActor, &m.ToWorker, &m.ToCwd, &m.Kind, &m.Body, &m.CreatedAt, &m.ExpiresAt,
+		&m.State, &m.InflightWorker, &m.DeliveredWorker, &m.DeliveredAt, &m.RepliedAt, &m.AcknowledgedAt, &ackReq, &transportSeen,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return CollabMessage{}, false, nil
+		}
+		return CollabMessage{}, false, err
+	}
+	m.AckRequired = ackReq != 0
+	m.TransportSeen = transportSeen != 0
+	return m, true, nil
+}

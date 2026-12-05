@@ -1,9 +1,13 @@
 package gateway
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"magterm/internal/engine"
 )
@@ -176,5 +180,123 @@ func TestCollabReceiptDistinguishesTransportOnlyVsAckRequired(t *testing.T) {
 	rOwn := reliabilityCall(t, db, cb, "exec", map[string]any{"capability": "collab", "operation": "inbox"})
 	if !strings.Contains(rOwn.Text, "receipt=ack_required") || !strings.Contains(rOwn.Text, "next_call_ack_ids=[\""+mOwn.ID+"\"]") {
 		t.Fatalf("owner message missing ack_required receipt:\n%s", rOwn.Text)
+	}
+}
+
+func TestCollabInboxMessageIDStrictValidationAdminAndEdgeCases(t *testing.T) {
+	st, wsDir := openCollabTestEnv(t)
+	pa := reliabilityClient(t, st, "alice")
+	da := Local(st, pa)
+	c1, c2 := v2Context("alice-conv-1"), v2Context("alice-conv-2")
+
+	w1 := extractHeaderToken(reliabilityCall(t, da, c1, "exec", map[string]any{"cwd": wsDir, "task": "会话1", "command": "true"}).Text, "worker=")
+	w2 := extractHeaderToken(reliabilityCall(t, da, c2, "exec", map[string]any{"cwd": wsDir, "task": "会话2", "command": "true"}).Text, "worker=")
+	if w1 == w2 {
+		t.Fatalf("expected two distinct sessions for same actor, got %s", w1)
+	}
+
+	m1, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: w1, Kind: "steer", Body: "发给会话1的消息"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: w2, Kind: "steer", Body: "发给会话2的私密消息"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Blank or non-string message_id must return EffectNone error and NOT claim queued messages.
+	for _, bad := range []any{"", "   ", 123, true, nil} {
+		raw, _ := json.Marshal(map[string]any{
+			"capability": "collab",
+			"operation":  "inbox",
+			"arguments":  map[string]any{"message_id": bad},
+		})
+		_, err := da(c1, "exec", raw)
+		if err == nil || engine.ErrorEffect(err) != engine.EffectNone {
+			t.Fatalf("bad message_id=%#v expected EffectNone error, got %v (effect=%s)", bad, err, engine.ErrorEffect(err))
+		}
+	}
+	if got1 := reliabilityState(t, st, m1.ID); got1.State != "queued" {
+		t.Fatalf("invalid message_id unexpectedly claimed m1: %+v", got1)
+	}
+
+	// 2. Same actor, different conversation isolation: w1 cannot see or claim w2's message.
+	rCross := reliabilityCall(t, da, c1, "exec", map[string]any{
+		"capability": "collab",
+		"operation":  "inbox",
+		"arguments":  map[string]any{"message_id": m2.ID},
+	})
+	if !strings.Contains(rCross.Text, "state=not_found") || strings.Contains(rCross.Text, m2.Body) {
+		t.Fatalf("same-actor sibling conversation leaked m2:\n%s", rCross.Text)
+	}
+	if got2 := reliabilityState(t, st, m2.ID); got2.State != "queued" {
+		t.Fatalf("sibling lookup mutated m2: %+v", got2)
+	}
+
+	// 3. Admin exact lookup returns ONLY that single message (and not_found for unknown), never broad 20-item list.
+	dAdmin := Local(st, engine.Admin)
+	rAdm := reliabilityCall(t, dAdmin, context.Background(), "exec", map[string]any{
+		"capability": "collab",
+		"operation":  "inbox",
+		"arguments":  map[string]any{"message_id": m2.ID},
+	})
+	if !strings.Contains(rAdm.Text, "messages=1 message_id="+m2.ID) || !strings.Contains(rAdm.Text, m2.Body) || strings.Contains(rAdm.Text, m1.Body) {
+		t.Fatalf("admin exact inbox returned wrong scope:\n%s", rAdm.Text)
+	}
+	rAdmMiss := reliabilityCall(t, dAdmin, context.Background(), "exec", map[string]any{
+		"capability": "collab",
+		"operation":  "inbox",
+		"arguments":  map[string]any{"message_id": "cm_missing_admin"},
+	})
+	if !strings.Contains(rAdmMiss.Text, "state=not_found") {
+		t.Fatalf("admin missing id expected not_found:\n%s", rAdmMiss.Text)
+	}
+
+	// 4. Acked message read-only recovery must NOT re-emit receipt=ack_required or mutate state.
+	reliabilityCall(t, da, c1, "exec", map[string]any{"capability": "collab", "operation": "inbox", "arguments": map[string]any{"message_id": m1.ID}})
+	reliabilityCall(t, da, c1, "exec", map[string]any{"capability": "collab", "operation": "ack", "arguments": map[string]any{"message_ids": []string{m1.ID}}})
+	rAckRec := reliabilityCall(t, da, c1, "exec", map[string]any{"capability": "collab", "operation": "inbox", "arguments": map[string]any{"message_id": m1.ID}})
+	if !strings.Contains(rAckRec.Text, "recovered=true") || !strings.Contains(rAckRec.Text, m1.Body) || strings.Contains(rAckRec.Text, "receipt=ack_required") {
+		t.Fatalf("acked recovery should be read-only without re-prompting ack:\n%s", rAckRec.Text)
+	}
+	if got1 := reliabilityState(t, st, m1.ID); got1.State != "acknowledged" {
+		t.Fatalf("acked recovery mutated state: %+v", got1)
+	}
+
+	// 5. Expired message returns non-leaking state=not_found.
+	mExp, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: w1, Kind: "steer", Body: "即将过期"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.DB.Exec("UPDATE collab_messages SET expires_at=? WHERE id=?", time.Now().Add(-time.Minute).UnixMilli(), mExp.ID)
+	rExp := reliabilityCall(t, da, c1, "exec", map[string]any{"capability": "collab", "operation": "inbox", "arguments": map[string]any{"message_id": mExp.ID}})
+	if !strings.Contains(rExp.Text, "state=not_found") || strings.Contains(rExp.Text, mExp.Body) {
+		t.Fatalf("expired message leaked:\n%s", rExp.Text)
+	}
+
+	// 6. Concurrent exact claim on same queued message_id: exactly one wins non-recovered claim.
+	mRace, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: w2, Kind: "steer", Body: "并发争抢同一ID"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 6
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	freshWins := 0
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := reliabilityCall(t, da, c2, "exec", map[string]any{"capability": "collab", "operation": "inbox", "arguments": map[string]any{"message_id": mRace.ID}})
+			if strings.Contains(r.Text, mRace.Body) && !strings.Contains(r.Text, "recovered=true") {
+				mu.Lock()
+				freshWins++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if freshWins != 1 {
+		t.Fatalf("expected exactly 1 fresh claim winner under concurrency, got %d", freshWins)
 	}
 }

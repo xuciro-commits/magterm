@@ -911,7 +911,31 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		return ToolReply{Text: attachWorkerIdentityHeader(fmt.Sprintf("state=ok op=ack count=%d", len(ids)), self), Structured: map[string]any{"acknowledged_ids": ids, "worker": self.ID}}, nil
 
 	case "inbox":
+		var reqMsgID string
+		if rawVal, exists := args["message_id"]; exists {
+			sVal, ok := rawVal.(string)
+			if !ok || strings.TrimSpace(sVal) == "" {
+				return ToolReply{}, engine.WithEffect(errors.New("message_id 必须为非空字符串"), engine.EffectNone)
+			}
+			reqMsgID = strings.TrimSpace(sVal)
+		}
 		if p.Admin && !p.Delegated {
+			if reqMsgID != "" {
+				msg, found, err := s.GetCollabMessageByIDAdmin(p, reqMsgID)
+				if err != nil {
+					return ToolReply{}, err
+				}
+				if !found {
+					return ToolReply{
+						Text:       fmt.Sprintf("state=not_found op=inbox message_id=%s", reqMsgID),
+						Structured: map[string]any{"found": false, "message_id": reqMsgID, "messages": []engine.CollabMessage{}},
+					}, nil
+				}
+				return ToolReply{
+					Text:       fmt.Sprintf("state=ok op=inbox messages=1 message_id=%s\n%s", msg.ID, engine.FormatCollabMailBlock(msg, msg.ToWorker)),
+					Structured: map[string]any{"found": true, "message_id": msg.ID, "messages": []engine.CollabMessage{msg}},
+				}, nil
+			}
 			board, err := s.CollabBoard(p, true, 20)
 			if err != nil {
 				return ToolReply{}, err
@@ -936,8 +960,6 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		if e := ackReceipt(self); e != nil {
 			return ToolReply{}, e
 		}
-		rawMsgID, _ := args["message_id"].(string)
-		reqMsgID := strings.TrimSpace(rawMsgID)
 		if reqMsgID != "" {
 			msg, found, recovered, banner, err := s.ClaimOrInspectCollabMessageByID(p, self, reqMsgID)
 			if err != nil {
@@ -970,7 +992,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 			}
 			if banner != "" {
 				hdr += "\n" + banner
-				if !recovered || (msg.State == "delivered" && msg.AckRequired) {
+				if !recovered || (msg.State == "delivered" && (msg.AckRequired || msg.FromKind == "owner")) {
 					if mailCtrl := formatMailEdgeControl(claimed); mailCtrl != "" {
 						hdr += "\n" + mailCtrl
 					}
