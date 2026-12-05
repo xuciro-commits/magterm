@@ -33,7 +33,7 @@ func typedEncoding(s string) bool {
 	return false
 }
 func typedReply(s *engine.Store, p engine.Principal, j engine.Job, header, encoding string) (ToolReply, error) {
-	rep := ToolReply{Text: header, Effect: j.Effect, IsError: !j.Active() && j.State != "succeeded"}
+	rep := ToolReply{Text: header, Effect: j.Effect, IsError: !j.Active() && j.State != "succeeded", ProcessExit: j.ExitCode}
 	if j.Persistent || j.Mode != "exec" {
 		return rep, errors.New("typed output requires a non-PTY exec job")
 	}
@@ -169,7 +169,11 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 		if r.IsError {
 			r.Text += "\neffect=" + string(r.Effect)
 			if r.Effect == engine.EffectUnknown {
-				r.Text += " — inspect jobs/io before retrying; do not replay blindly"
+				if r.ProcessExit != nil && *r.ProcessExit >= 0 {
+					r.Text += " — process exit is known; verify external effects before replaying"
+				} else {
+					r.Text += " — inspect jobs/io before retrying; do not replay blindly"
+				}
 			}
 		}
 		st := map[string]any{}
@@ -177,6 +181,9 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 			st[k] = v
 		}
 		st["effect"] = string(r.Effect)
+		if r.IsError && r.ProcessExit != nil && *r.ProcessExit >= 0 {
+			st["process_exit"] = *r.ProcessExit
+		}
 		r.Structured = st
 	}
 	out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: r.Text}}, IsError: r.IsError, StructuredContent: r.Structured}

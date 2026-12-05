@@ -2,12 +2,15 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,5 +66,47 @@ func TestSuccessfulEffectProjectionIsQuiet(t *testing.T) {
 	r := (ToolReply{Text: "dispatch failed", Effect: engine.EffectUnknown, IsError: true}).MCPResult()
 	if !r.IsError || !strings.Contains(r.Content[0].(*mcp.TextContent).Text, "do not replay blindly") {
 		t.Fatal("uncertain failure lost its retry warning", r)
+	}
+}
+
+func TestProcessExitKnownSeparatesEffect(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	root := t.TempDir()
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "work", Root: root}); e != nil {
+		t.Fatal(e)
+	}
+	d := Local(s, engine.Admin)
+	for _, cmd := range []string{"grep -q AX_MISSING /dev/null", "printf changed > ax-effect-fixture; exit 1"} {
+		raw, _ := json.Marshal(map[string]any{"workspace": "work", "command": cmd})
+		rep, e := d(context.Background(), "exec", raw)
+		if e != nil || !rep.IsError || rep.ProcessExit == nil || *rep.ProcessExit != 1 || rep.Effect != engine.EffectUnknown {
+			t.Fatalf("known exit misclassified: %v %+v", e, rep)
+		}
+		r := rep.MCPResult()
+		text := r.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, "process exit is known") || strings.Contains(text, "inspect jobs/io") {
+			t.Fatal(text)
+		}
+		if st := r.StructuredContent.(map[string]any); st["effect"] != "unknown" || st["process_exit"] != 1 {
+			t.Fatal(st)
+		}
+	}
+	if b, e := os.ReadFile(filepath.Join(root, "ax-effect-fixture")); e != nil || string(b) != "changed" {
+		t.Fatal("must not infer no effects from exit 1", e, string(b))
+	}
+	for _, kind := range []string{"python_cmd", "node_cmd"} {
+		t.Run(kind, func(t *testing.T) {
+			s, node, cleanup := startMutualPolyAgent(t, kind)
+			defer cleanup()
+			raw, _ := json.Marshal(map[string]any{"node": node, "workspace": "remote", "command": "exit 1"})
+			rep, e := Local(s, engine.Admin)(context.Background(), "exec", raw)
+			if e != nil || !rep.IsError || rep.ProcessExit == nil || *rep.ProcessExit != 1 || rep.Effect != engine.EffectUnknown {
+				t.Fatal(rep, e)
+			}
+		})
 	}
 }

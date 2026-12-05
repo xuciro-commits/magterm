@@ -120,7 +120,7 @@ async function handleTool(t,a,actor="owner",allowPTY=true){
   const ms=a.background?0:waitBudget(a,15000),j=startOnce(a,false,actor),end=performance.now()+ms;
   while(j.state==="running"&&performance.now()<end)await waitChange(j,end-performance.now());
   const raw=j.buf.subarray(0,524288),out=raw.toString("utf8"),tail=" next_cursor="+raw.length+" more="+(j.buf.length>raw.length)+"\n"+out;
-  return j.state==="running"?{text:"state=running job="+j.id+tail}:{text:"exit="+j.code+" state="+j.state+" job="+j.id+tail,is_error:j.state!=="succeeded",...(j.state!=="succeeded"?{effect:j.effect||"unknown"}:{})};
+  return j.state==="running"?{text:"state=running job="+j.id+tail}:{text:"exit="+j.code+" state="+j.state+" job="+j.id+tail,is_error:j.state!=="succeeded",process_exit:j.code,...(j.state!=="succeeded"?{effect:j.effect||"unknown"}:{})};
  }
  if(t==="session"){
   const act=a.action||"open";

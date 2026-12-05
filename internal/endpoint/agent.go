@@ -150,9 +150,10 @@ type notifyCloseConn struct {
 func (c *notifyCloseConn) Close() error { return c.closeFn() }
 
 type ToolReply struct {
-	Text    string `json:"text"`
-	Effect  string `json:"effect,omitempty"`
-	IsError bool   `json:"is_error,omitempty"`
+	Text        string `json:"text"`
+	Effect      string `json:"effect,omitempty"`
+	IsError     bool   `json:"is_error,omitempty"`
+	ProcessExit *int   `json:"process_exit,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -523,7 +524,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 		if len(data) > 0 {
 			txt += "\n" + string(data)
 		}
-		writeJSON(w, 200, ToolReply{Text: txt, IsError: v.State != "running" && v.State != "succeeded", Effect: v.Effect})
+		writeJSON(w, 200, ToolReply{Text: txt, IsError: v.State != "running" && v.State != "succeeded", Effect: v.Effect, ProcessExit: v.ExitCode})
 
 	case "session":
 		var in struct {

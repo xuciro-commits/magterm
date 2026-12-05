@@ -20,12 +20,13 @@ import (
 )
 
 type ToolReply struct {
-	Text       string              `json:"text"`
-	Effect     engine.Effect       `json:"effect,omitempty"`
-	IsError    bool                `json:"is_error,omitempty"`
-	Contents   []ReplyContent      `json:"contents,omitempty"`
-	Structured map[string]any      `json:"structured,omitempty"`
-	Native     *mcp.CallToolResult `json:"native,omitempty"`
+	Text        string              `json:"text"`
+	Effect      engine.Effect       `json:"effect,omitempty"`
+	IsError     bool                `json:"is_error,omitempty"`
+	ProcessExit *int                `json:"process_exit,omitempty"` // authoritative process exit, not inferred from stdout
+	Contents    []ReplyContent      `json:"contents,omitempty"`
+	Structured  map[string]any      `json:"structured,omitempty"`
+	Native      *mcp.CallToolResult `json:"native,omitempty"`
 }
 
 type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
@@ -797,7 +798,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			txt = attachNodeHeader(txt, j.Node)
 			failed := !j.Active() && j.State != "succeeded"
-			return ToolReply{Text: txt, IsError: failed, Effect: j.Effect}, nil
+			return ToolReply{Text: txt, IsError: failed, Effect: j.Effect, ProcessExit: j.ExitCode}, nil
 
 		case "session":
 			var v SessionArgs
@@ -1142,7 +1143,11 @@ func buildSessionExecReply(j engine.Job, sl engine.StreamSlice, elapsedMs int64)
 	if isErr && ef == "" {
 		ef = engine.EffectUnknown
 	}
-	return ToolReply{Text: hdr, IsError: isErr, Effect: ef}
+	processExit := j.ExitCode
+	if j.Active() {
+		processExit = j.LastExit
+	}
+	return ToolReply{Text: hdr, IsError: isErr, Effect: ef, ProcessExit: processExit}
 }
 
 func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, readOnly bool, confirmBeforeExec bool) {

@@ -236,7 +236,7 @@ def handle_tool(tool,args,actor="owner",allow_pty=True):
    raw=bytes(j.buf[:524288]); state,code,more=j.state,j.exit_code,len(j.buf)>len(raw)
   if state=="running":
    return {"text":f"state=running job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace")}
-  return {"text":f"exit={code} state={state} job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace"),"is_error":state!="succeeded",**({"effect":"unknown"} if state!="succeeded" else {})}
+  return {"text":f"exit={code} state={state} job={j.id} next_cursor={len(raw)} more={str(more).lower()}\n"+raw.decode("utf-8","replace"), "is_error":state!="succeeded","process_exit":code,**({"effect":"unknown"} if state!="succeeded" else {})}
  if tool=="session":
   act=args.get("action") or "open"
   if act=="open":
