@@ -106,6 +106,20 @@ func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
 	t.bumpLocked()
 	return t.next
 }
+
+// SetNode corrects the initial request hint when the dispatch resolves its scope.
+func (t *RouteTrace) SetNode(id uint64, node string) {
+	if !validTraceNode(node) {
+		node = "(invalid)"
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r := t.active[id]; r != nil && r.Node != node {
+		r.Node = node
+		t.bumpLocked()
+	}
+}
+
 func (t *RouteTrace) Route(id uint64, hops ...string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

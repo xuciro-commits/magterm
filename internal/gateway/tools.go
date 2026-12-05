@@ -311,6 +311,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				s.Routes.Finish(traceID, c)
 			}()
 		}
+		traceNode := node
+		setTraceNode := func(resolved string) {
+			resolved = strings.TrimSpace(resolved)
+			if resolved == "" {
+				resolved = "local"
+			}
+			if traceID != 0 && traceNode != resolved {
+				s.Routes.SetNode(traceID, resolved)
+				traceNode = resolved
+			}
+		}
 		if !p.Admin {
 			fresh, e := s.CurrentPrincipal(p)
 			if e != nil {
@@ -320,12 +331,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 		traceAuthorized = true
 		if handled, rep, err := memoDispatch(ctx, s, p, name, raw); handled {
+			setTraceNode("local")
 			return rep, err
 		}
 		if handled, rep, err := axSelfDispatch(ctx, s, p, name, raw); handled {
+			setTraceNode("local")
 			return rep, err
 		}
 		if handled, rep, err := axFeedbackDispatch(ctx, s, p, name, raw); handled {
+			setTraceNode("local")
 			return rep, err
 		}
 		if name == "jobs" {
@@ -342,6 +356,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		catalogReq, isCatalog, catalogControl, err := catalogCallRequest(name, raw)
 		if err != nil {
 			return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+		}
+		if isCatalog {
+			setTraceNode(catalogReq.Node)
 		}
 		if isCatalog && !catalogControl {
 			node := catalogReq.Node
@@ -395,6 +412,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		node = targetNode
 		if node == "" {
 			node = "local"
+		}
+		if !isCatalog {
+			setTraceNode(node)
 		}
 		friction := readAXFriction(name, raw)
 		if friction.Present {

@@ -58,3 +58,18 @@ func TestRouteTraceActiveSurvivesHistoryAndFinishOnce(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+func TestRouteTraceResolvedNode(t *testing.T) {
+	var tr RouteTrace
+	id := tr.Begin("alice", "hint", "exec")
+	tr.SetNode(id, "resolved")
+	tr.Bind(id, "job")
+	tr.Finish(id, RouteCompletion{Kind: "execute"})
+	tr.SetNode(id, "other")
+	if rows := tr.SnapshotTask("alice", "resolved", "job"); len(rows) != 1 {
+		t.Fatal(rows)
+	}
+	if rows := tr.SnapshotTask("alice", "hint", "job"); len(rows) != 0 {
+		t.Fatal(rows)
+	}
+}
