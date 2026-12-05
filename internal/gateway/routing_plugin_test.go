@@ -184,3 +184,76 @@ func TestExecutionTimelineUsesRealHandleAndLifecycle(t *testing.T) {
 		t.Fatalf("stale detail status %d", code)
 	}
 }
+
+func TestRoutingJobCallsLightweightProjection(t *testing.T) {
+	s, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "demo", Root: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := s.AdminToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := s.NewClientWithGrants(engine.Admin, "proj-agent", "demo", engine.DefaultClientGrants())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Auth(client, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Local(s, p)
+	var targetID string
+	for i := 0; i < 20; i++ {
+		rep, err := d(context.Background(), "exec", json.RawMessage(fmt.Sprintf(`{"workspace":"demo","command":"printf item-%02d-payload-padding-for-size-check","wait_ms":2000}`, i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 7 {
+			targetID = traceReplyHandle("exec", nil, rep)
+		}
+	}
+	if targetID == "" {
+		t.Fatal("missing target job handle")
+	}
+	h := Server{Store: s, AdminToken: admin}.Handler()
+	get := func(path, auth string) (int, string) {
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18780"+path, nil)
+		r.Header.Set("Authorization", "Bearer "+auth)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	path := "/api/v1/plugins/routing/job-calls/" + targetID + "?node=local&actor=proj-agent"
+	if code, _ := get(path, client); code != 403 {
+		t.Fatalf("non-admin status %d", code)
+	}
+	codeFull, bodyFull := get("/api/v1/plugins/routing/activity", admin)
+	if codeFull != 200 {
+		t.Fatalf("activity status %d", codeFull)
+	}
+	codeOne, bodyOne := get(path, admin)
+	if codeOne != 200 {
+		t.Fatalf("job-calls status %d: %s", codeOne, bodyOne)
+	}
+	var res struct {
+		Calls []struct {
+			Handle  string `json:"handle"`
+			Command string `json:"command"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal([]byte(bodyOne), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Calls) != 1 || res.Calls[0].Handle != targetID || !strings.Contains(res.Calls[0].Command, "item-07") {
+		t.Fatalf("unexpected job-calls payload: %+v", res.Calls)
+	}
+	if len(bodyOne)*10 > len(bodyFull) {
+		t.Fatalf("expected >=90%% byte reduction: single=%d full=%d", len(bodyOne), len(bodyFull))
+	}
+	t.Logf("single-job calls bytes=%d vs full activity bytes=%d (reduction=%.1f%%)", len(bodyOne), len(bodyFull), 100.0*(1.0-float64(len(bodyOne))/float64(len(bodyFull))))
+}

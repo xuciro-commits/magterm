@@ -24,6 +24,7 @@ func init() {
 func mount(mux *http.ServeMux, store *engine.Store, admin func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/v1/plugins/routing/activity", admin(func(w http.ResponseWriter, r *http.Request) { activity(store, w, r) }))
 	mux.HandleFunc("GET /api/v1/plugins/routing/calls/{id}", admin(func(w http.ResponseWriter, r *http.Request) { callDetail(store, w, r) }))
+	mux.HandleFunc("GET /api/v1/plugins/routing/job-calls/{id}", admin(func(w http.ResponseWriter, r *http.Request) { jobCalls(store, w, r) }))
 	mux.HandleFunc("GET /api/v1/plugins/routing/output/{id}", admin(func(w http.ResponseWriter, r *http.Request) { jobOutput(store, w, r) }))
 	mux.HandleFunc("GET /api/v1/plugins/routing/trace", admin(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
