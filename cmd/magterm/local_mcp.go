@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -21,27 +22,32 @@ import (
 )
 
 const (
-	localBridgeHTTPTimeout = 22 * time.Second
+	localBridgeCallTimeout = 22 * time.Second
 	slowBridgeLogThreshold = 2 * time.Second
 	asyncObserveQueueCap   = 16
+	asyncObserveTimeout    = time.Second
+	asyncObserveDrainWait  = 2 * time.Second
 )
 
 type asyncObserveItem struct {
-	ctx    context.Context
 	method string
 	failed bool
 }
 
 type asyncMCPObserver struct {
+	life    context.Context
+	errOut  io.Writer
 	ch      chan asyncObserveItem
 	done    chan struct{}
 	dropped atomic.Uint64
 }
 
-func newAsyncMCPObserver(life context.Context, fn gateway.MCPObserver) *asyncMCPObserver {
+func newAsyncMCPObserver(life context.Context, errOut io.Writer, fn gateway.MCPObserver) *asyncMCPObserver {
 	o := &asyncMCPObserver{
-		ch:   make(chan asyncObserveItem, asyncObserveQueueCap),
-		done: make(chan struct{}),
+		life:   life,
+		errOut: errOut,
+		ch:     make(chan asyncObserveItem, asyncObserveQueueCap),
+		done:   make(chan struct{}),
 	}
 	go func() {
 		defer close(o.done)
@@ -51,7 +57,9 @@ func newAsyncMCPObserver(life context.Context, fn gateway.MCPObserver) *asyncMCP
 				return
 			case it := <-o.ch:
 				if fn != nil {
-					fn(it.ctx, it.method, it.failed)
+					obsCtx, cancel := context.WithTimeout(life, asyncObserveTimeout)
+					fn(obsCtx, it.method, it.failed)
+					cancel()
 				}
 			}
 		}
@@ -60,20 +68,36 @@ func newAsyncMCPObserver(life context.Context, fn gateway.MCPObserver) *asyncMCP
 }
 
 // Enqueue never blocks the MCP tool-call reply hot path.
-func (o *asyncMCPObserver) Enqueue(ctx context.Context, method string, failed bool) {
+// Dropped observations are counted and surfaced explicitly on stderr.
+func (o *asyncMCPObserver) Enqueue(_ context.Context, method string, failed bool) {
 	if o == nil {
 		return
 	}
 	select {
-	case o.ch <- asyncObserveItem{ctx: context.WithoutCancel(ctx), method: method, failed: failed}:
+	case o.ch <- asyncObserveItem{method: method, failed: failed}:
 	default:
-		o.dropped.Add(1)
+		n := o.dropped.Add(1)
+		if o.errOut != nil && (n == 1 || n%16 == 0) {
+			_, _ = fmt.Fprintf(o.errOut, "[magterm.bridge.observe] dropped=%d\n", n)
+		}
 	}
 }
 
-func (o *asyncMCPObserver) Wait() {
-	if o != nil {
-		<-o.done
+func (o *asyncMCPObserver) Wait(timeout time.Duration) {
+	if o == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = asyncObserveDrainWait
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-o.done:
+	case <-timer.C:
+	}
+	if n := o.dropped.Load(); n > 0 && o.errOut != nil {
+		_, _ = fmt.Fprintf(o.errOut, "[magterm.bridge.observe] shutdown dropped=%d\n", n)
 	}
 }
 
@@ -109,7 +133,25 @@ func logSlowBridgeCall(w io.Writer, tool string, total, dispatch, heal, retry ti
 }
 
 func isLoopbackBase(base string) bool {
-	return strings.Contains(base, "127.0.0.1") || strings.Contains(base, "localhost") || strings.Contains(base, "[::1]")
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || u == nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// shouldAutoHealRetry returns true ONLY when the target is loopback AND the
+// failed call is provably side-effect-free (EffectNone, e.g. connection refused
+// before TCP connect). Never auto-replay EOF/EffectUnknown after connection.
+func shouldAutoHealRetry(base string, err error) bool {
+	if err == nil || !isLoopbackBase(base) {
+		return false
+	}
+	if engine.ErrorEffect(err) != engine.EffectNone {
+		return false
+	}
+	return isLocalUnavailable(base, err)
 }
 
 func namedMCP(args []string) error {
@@ -132,15 +174,14 @@ func namedMCP(args []string) error {
 		return e
 	}
 	remote := gateway.NewRemote(u, token)
-	if isLoopbackBase(u) && remote.HTTP != nil {
-		// Keep local loopback HTTP timeout strictly below common 25s host
-		// CLIENT_TIMEOUT ceilings (MaxMCPYieldMs is 15s, leaving 7s headroom).
-		remote.HTTP.Timeout = localBridgeHTTPTimeout
+	loopback := isLoopbackBase(u)
+	if loopback && remote.HTTP != nil {
+		remote.HTTP.Timeout = localBridgeCallTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	raw, e := remote.Request(ctx, http.MethodGet, "/api/v1/me", nil)
 	cancel()
-	if e != nil && isLocalUnavailable(u, e) {
+	if shouldAutoHealRetry(u, e) {
 		hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
 		healErr := ensureLocalDaemon(hctx, u)
 		hcancel()
@@ -199,10 +240,10 @@ func namedMCP(args []string) error {
 			}
 		}
 	}()
-	obsQueue := newAsyncMCPObserver(life, remote.ObserveMCP)
+	obsQueue := newAsyncMCPObserver(life, os.Stderr, remote.ObserveMCP)
 	defer func() {
 		stop()
-		obsQueue.Wait()
+		obsQueue.Wait(asyncObserveDrainWait)
 		<-done
 		select {
 		case <-activated:
@@ -211,19 +252,27 @@ func namedMCP(args []string) error {
 		}
 	}()
 	srv := gateway.NewMCPWithWall(func(ctx context.Context, name string, raw json.RawMessage) (gateway.ToolReply, error) {
+		callCtx := ctx
+		var callCancel context.CancelFunc
+		if loopback {
+			// Enforce one whole-call deadline covering dispatch + heal + retry
+			// so total bridge wall-time stays strictly under 25s host CLIENT_TIMEOUT.
+			callCtx, callCancel = context.WithTimeout(ctx, localBridgeCallTimeout)
+			defer callCancel()
+		}
 		tStart := time.Now()
-		v, e := remote.Dispatch(ctx, name, raw)
+		v, e := remote.Dispatch(callCtx, name, raw)
 		dispatchDur := time.Since(tStart)
 		var healDur, retryDur time.Duration
-		if e != nil && isLocalUnavailable(u, e) {
+		if shouldAutoHealRetry(u, e) && callCtx.Err() == nil {
 			tHeal := time.Now()
-			hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
+			hctx, hcancel := context.WithTimeout(callCtx, 5*time.Second)
 			healErr := ensureLocalDaemon(hctx, u)
 			hcancel()
 			healDur = time.Since(tHeal)
-			if healErr == nil {
+			if healErr == nil && callCtx.Err() == nil {
 				tRetry := time.Now()
-				v, e = remote.Dispatch(ctx, name, raw)
+				v, e = remote.Dispatch(callCtx, name, raw)
 				retryDur = time.Since(tRetry)
 			}
 		}
@@ -240,10 +289,7 @@ func namedMCP(args []string) error {
 }
 
 func isLocalUnavailable(base string, err error) bool {
-	if err == nil {
-		return false
-	}
-	if !isLoopbackBase(base) {
+	if err == nil || !isLoopbackBase(base) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
