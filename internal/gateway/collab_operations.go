@@ -98,6 +98,10 @@ type CollabSelfArgs struct {
 	Handle string `json:"handle,omitempty"`
 	Worker string `json:"worker,omitempty"`
 }
+type collabSelfQueryArgs struct {
+	CollabSelfArgs
+	IncludeTaskDetails bool `json:"include_task_details,omitempty"`
+}
 type collabContinuityArgs struct {
 	CollabSelfArgs
 	Predecessor string `json:"predecessor,omitempty"`
@@ -120,7 +124,7 @@ var collabOperations = []collabOperation{
 	defineCollabOperation(operationSpec{"collab.withdraw", "Withdraw a queued message / 撤回消息", "withdraw recall 撤回 消息", `exec(capability="collab",operation="withdraw",arguments={"message_id":"MESSAGE_ID"})`}, runCollabWithdraw),
 	defineCollabOperation(operationSpec{"collab.wait", "Wait for a message / 等待消息", "wait listen standby 监听 等待 回信", `exec(capability="collab",operation="wait",arguments={},yield_ms=12000) — bounded; renew only if the host can receive independent tool results and you still want to listen.`}, runCollabWait),
 	defineCollabOperation(operationSpec{"collab.wake", "Request wake / 请求唤醒", "wake activate 唤醒 激活", `exec(capability="collab",operation="wake",arguments={"worker":"WORKER_ID","message_id":"MESSAGE_ID"}) — request only; not proof that the host resumed.`}, runCollabWake),
-	defineCollabReadOnly(operationSpec{"collab.self", "Recover own context / 查询自身状态", "self context identity recover recovery continuity branch compaction completed receipts 自身 恢复 状态 连续性 分支 压缩 已完成", `exec(capability="collab",operation="self") — read-only, no mail consumption. Shows active work and up to five recent terminal execution receipts; verify external state before repeating actions.`}, runCollabSelf),
+	defineCollabReadOnly(operationSpec{"collab.self", "Recover own context / 查询自身状态", "self context identity recover recovery continuity branch compaction completed receipts 自身 恢复 状态 连续性 分支 压缩 已完成", `exec(capability="collab",operation="self") — read-only, no mail consumption. Shows active work and up to five recent terminal execution receipts. arguments={"include_task_details":true} adds bounded own process metadata and short log previews; large/binary logs omitted. Verify external state before repeating actions.`}, runCollabSelf),
 	defineCollabReadOnly(operationSpec{"collab.continuity", "Recover predecessor work / 接续前任工作", "continuity predecessor successor branch recover handoff 连续性 接续 前任 分支 回退", `exec(capability="collab",operation="continuity") — owner-bound read-only evidence; no identity, mailbox or permission transfer.`}, runCollabContinuity),
 }
 

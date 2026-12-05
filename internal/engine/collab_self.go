@@ -74,6 +74,7 @@ type CollabSelfSnapshot struct {
 	ExplicitCwd          string                    `json:"cwd,omitempty"`
 	Claims               []string                  `json:"claims,omitempty"`
 	TotalClaims          int                       `json:"total_claims,omitempty"`
+	TaskDetails          []SelfTaskDetail          `json:"task_details,omitempty"`
 	ActiveJobs           []SelfJobSummary          `json:"active_jobs,omitempty"`
 	TotalActiveJobs      int                       `json:"total_active_jobs,omitempty"`
 	RecentTerminal       []SelfTerminalReceipt     `json:"recent_terminal,omitempty"`
@@ -205,6 +206,10 @@ func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnl
 }
 
 func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) (CollabSelfSnapshot, error) {
+	return s.InspectSelfContextDetails(p, in, false)
+}
+
+func (s *Store) InspectSelfContextDetails(p Principal, in CollabReadOnlyIdentityInput, details bool) (CollabSelfSnapshot, error) {
 	if s == nil || s.DB == nil {
 		return CollabSelfSnapshot{}, WithEffect(errors.New("store unavailable"), EffectNone)
 	}
@@ -305,6 +310,20 @@ func (s *Store) InspectSelfContext(p Principal, in CollabReadOnlyIdentityInput) 
 		return CollabSelfSnapshot{}, err
 	}
 	out.RecentTerminal, out.MoreTerminal = terminal, more
+	if details {
+		ids := make([]string, 0, len(out.ActiveJobs)+len(out.RecentTerminal))
+		for _, j := range out.ActiveJobs {
+			if j.Kind == "exec" {
+				ids = append(ids, j.ID)
+			}
+		}
+		for _, j := range out.RecentTerminal {
+			if j.Kind == "exec" {
+				ids = append(ids, j.ID)
+			}
+		}
+		out.TaskDetails = s.selfTaskDetails(fresh, w.ID, ids, now)
+	}
 
 	s.Collab.mu.Lock()
 	activeWaiter := false

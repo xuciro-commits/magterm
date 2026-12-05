@@ -127,6 +127,8 @@ CREATE INDEX IF NOT EXISTS ax_obs_sig ON ax_observations(signature_hint, created
 1. `nodes(action="inspect", id="self", handle?="ch_...")`
 2. `exec(capability="collab", operation="self", handle?="ch_...")`
 
+显式恢复任务细节时使用 `exec(capability="collab",operation="self",handle="ch_...",arguments={"include_task_details":true})`。仅对已绑定自身且仍获授权的进程任务返回目录、耗时、退出码、最多120字符命令预览和最近3行文本；单任务预览读取2KiB，帧文件扫描上限256KiB，过大/二进制/不可用回执明确省略并引导 io。已知敏感模式过滤但不承诺穷尽秘密；默认 self/jobs 不读取输出。原始 cursor=0 续读语义不变。
+
 ### 4.2 逐对象实时权限重检与 `cursor=0` 诚实续读
 1. **实时权限重检（Fail-Closed）**：
    - 先执行 `fresh, err := s.CurrentPrincipal(p)`；若客户端已吊销或数据库查询出错，直接返回错误（绝不伪装成空列表成功）。

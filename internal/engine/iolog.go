@@ -297,6 +297,13 @@ func tailFrameCursor(f *os.File, total int64, maxPayload int) (int64, bool) {
 }
 
 func readFramedFile(path string, cursor int64, maxPayload int, streamFilter string) (StreamSlice, error) {
+	return readFramedFileBounded(path, cursor, maxPayload, streamFilter, 0)
+}
+
+var errPreviewScanLimit = errors.New("task preview scan limit exceeded")
+
+// maxFileBytes is checked on the same open file used for reading.
+func readFramedFileBounded(path string, cursor int64, maxPayload int, streamFilter string, maxFileBytes int64) (StreamSlice, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return StreamSlice{}, nil
@@ -310,6 +317,9 @@ func readFramedFile(path string, cursor int64, maxPayload int, streamFilter stri
 		return StreamSlice{}, err
 	}
 	total := st.Size()
+	if maxFileBytes > 0 && total > maxFileBytes {
+		return StreamSlice{}, errPreviewScanLimit
+	}
 	if total == 0 {
 		return StreamSlice{TotalSize: 0}, nil
 	}

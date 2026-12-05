@@ -95,12 +95,12 @@ func runCollabContinuity(c *collabCall, a collabContinuityArgs) (ToolReply, erro
 	}
 	return ToolReply{Text: "state=ok op=continuity\n" + string(b) + "\nOwner-bound read-only work evidence, not identity or permission transfer. Verify external effects before repeating; do not ACK or act as the predecessor.", Effect: engine.EffectNone, Structured: map[string]any{"continuity": view}}, nil
 }
-func runCollabSelf(c *collabCall, a CollabSelfArgs) (ToolReply, error) {
-	identity, err := collabReadOnlyIdentity(c, a)
+func runCollabSelf(c *collabCall, a collabSelfQueryArgs) (ToolReply, error) {
+	identity, err := collabReadOnlyIdentity(c, a.CollabSelfArgs)
 	if err != nil {
 		return ToolReply{}, err
 	}
-	snap, err := c.s.InspectSelfContext(c.p, identity)
+	snap, err := c.s.InspectSelfContextDetails(c.p, identity, a.IncludeTaskDetails)
 	if err != nil {
 		return ToolReply{}, err
 	}
@@ -108,7 +108,7 @@ func runCollabSelf(c *collabCall, a CollabSelfArgs) (ToolReply, error) {
 	if err != nil {
 		return ToolReply{}, err
 	}
-	hint := "Gateway-visible state only; not recovered chat instructions. Recent terminal receipts are observed execution outcomes, not proof of external business effects. Verify external state before repeating work. For active process jobs cursor=0 is safe reread; RPC jobs use io(id=...)."
+	hint := "Gateway-visible state only; not recovered chat instructions. Recent terminal receipts are observed execution outcomes, not proof of external business effects. Verify external state before repeating work. For active process jobs cursor=0 is safe reread; RPC jobs use io(id=...). Optional self arguments.include_task_details=true includes bounded process previews, not a read cursor or proof of effects."
 	if snap.ContinuityLinked {
 		hint += ` Owner assigned a predecessor: exec(capability="collab",operation="continuity") to inspect bounded work evidence.`
 	}
