@@ -393,20 +393,34 @@ func TestCollabMessagesCursorPaginationPreservesExpiredHistory(t *testing.T) {
 	if w == "" {
 		t.Fatal("missing worker")
 	}
+	fixedTS := time.Now().UnixMilli() - 5000
 	for i := 0; i < 75; i++ {
 		m, _, err := st.SendCollabMessage(engine.Admin, "owner", engine.CollabSendSpec{To: w, Kind: "note", Body: fmt.Sprintf("history-msg-%03d", i)})
 		if err != nil {
 			t.Fatal(err)
 		}
+		if i >= 20 && i < 40 {
+			_, _ = st.DB.Exec("UPDATE collab_messages SET created_at=? WHERE id=?", fixedTS, m.ID)
+		}
 		if i < 10 {
 			_, _ = st.DB.Exec("UPDATE collab_messages SET state='expired' WHERE id=?", m.ID)
 		}
 	}
+	boardPage1, err := st.CollabBoard(engine.Admin, true, 30)
+	if err != nil || len(boardPage1.Messages) != 30 {
+		t.Fatalf("board page1: len=%d err=%v", len(boardPage1.Messages), err)
+	}
 	seen := map[string]bool{}
 	expiredSeen := 0
-	var beforeTS int64
-	var beforeID string
-	pages := 0
+	for _, m := range boardPage1.Messages {
+		seen[m.ID] = true
+		if m.State == "expired" {
+			expiredSeen++
+		}
+	}
+	lastP1 := boardPage1.Messages[len(boardPage1.Messages)-1]
+	beforeTS, beforeID := lastP1.CreatedAt, lastP1.ID
+	pages := 1
 	for {
 		msgs, hasMore, err := st.ListCollabMessages(engine.Admin, 30, beforeTS, beforeID)
 		if err != nil {

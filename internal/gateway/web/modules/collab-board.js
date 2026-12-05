@@ -35,6 +35,11 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   };
   let workerOrder = loadWorkerOrder();
 
+  function cardContains(el) {
+    const c = $("collab-board-card");
+    return Boolean(c && el && el.isConnected && c.contains(el));
+  }
+
   function collabFocusWorker(id) {
     collabFocusKey = "w:" + id;
     renderCollabBoard();
@@ -48,10 +53,21 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     inp.dataset.composerKey = key;
     inp.value = collabDrafts.get(key) || "";
     inp.oninput = () => collabDrafts.set(key, inp.value);
-    inp.onblur = () => { if(pendingBoardRender) requestAnimationFrame(()=>renderCollabBoard()); };
+    inp.addEventListener("compositionstart", () => { inp.dataset.composing = "1"; });
+    inp.addEventListener("compositionend", () => { inp.dataset.composing = ""; collabDrafts.set(key, inp.value); });
+    inp.onblur = e => {
+      if (inp.dataset.composing === "1") return;
+      if (e.relatedTarget && form.contains(e.relatedTarget)) return;
+      if (pendingBoardRender) requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active?.dataset?.composerKey && cardContains(active)) return;
+        renderCollabBoard();
+      });
+    };
     const btn = node("button", label, "primary");
     btn.type = "submit";
-    btn.disabled=sending.has(key);
+    btn.disabled = sending.has(key);
+    btn.onmousedown = e => e.preventDefault();
     form.append(inp, btn);
     if (onClose) {
       const cancel = node("button", "取消", "quiet");
@@ -205,9 +221,11 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const onActivityPage = getCurrentPanel() === "collab";
     if (!getMe()?.admin || !onActivityPage) { card.hidden = true; return; }
     const focused = document.activeElement;
-    // Do not detach a composer during typing or IME composition.
-    if (focused?.dataset?.composerKey && focused.isConnected && card.contains(focused) && !collabFocusKey) {
-      pendingBoardRender=true;
+    // Do not detach a composer during typing, IME/voice composition, or while submitting inside the card.
+    const typingInCard = Boolean(focused?.dataset?.composerKey && focused.isConnected && card.contains(focused));
+    if (typingInCard && (!collabFocusKey || collabFocusKey === focused.dataset.composerKey)) {
+      collabFocusKey = "";
+      pendingBoardRender = true;
       return;
     }
     pendingBoardRender=false;
@@ -537,17 +555,22 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       moreBtn.onclick = async () => {
         const oldest = messages.at(-1);
         if (!oldest || loadingOlderMsgs) return;
+        const sessionToken = getToken(), session = api.stamp();
         loadingOlderMsgs = true;
         moreBtn.disabled = true;
         try {
           const q = new URLSearchParams({ limit: String(collabMsgLimit), before_ts: String(oldest.created_at || 0), before_id: String(oldest.id || "") });
           const r = await api("/collab/messages?" + q.toString());
+          if (getToken() !== sessionToken || api.stamp() !== session || !getMe()?.admin) return;
           const batch = Array.isArray(r?.messages) ? r.messages : [];
-          if (batch.length) olderCollabMsgs = [...olderCollabMsgs, ...batch];
+          if (batch.length) {
+            const seen = new Set(olderCollabMsgs.map(x => x.id));
+            olderCollabMsgs = [...olderCollabMsgs, ...batch.filter(x => !seen.has(x.id))];
+          }
           olderHasMore = Boolean(r?.has_more) && batch.length > 0;
         } catch (e) { showError(e); } finally {
           loadingOlderMsgs = false;
-          renderCollabBoard();
+          if (getToken() === sessionToken && api.stamp() === session && getMe()?.admin) renderCollabBoard();
         }
       };
       mBox.append(moreBtn);
@@ -572,6 +595,14 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const sessionToken = getToken(), session = api.stamp();
     const snap = await api("/collab/board?include_idle=1&limit=" + collabMsgLimit);
     if (getToken() !== sessionToken || api.stamp() !== session || !getMe()?.admin) return;
+    const prevLive = collabBoard.messages || [];
+    const nextLive = snap?.messages || [];
+    if (prevLive.length) {
+      const nextIds = new Set(nextLive.map(m => m.id));
+      const olderIds = new Set(olderCollabMsgs.map(m => m.id));
+      const rolledOut = prevLive.filter(m => !nextIds.has(m.id) && !olderIds.has(m.id));
+      if (rolledOut.length) olderCollabMsgs = [...rolledOut, ...olderCollabMsgs];
+    }
     collabBoard = snap || { workers: [], messages: [], observed_meta: [] };
     const collabBadge = $("badge-collab");
     if (collabBadge) collabBadge.textContent = String(collabPartitionWorkers(collabBoard.workers || []).primary.length);
