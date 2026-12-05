@@ -55,6 +55,10 @@ Magterm 是个人 AI 执行网关，不是通用业务平台。始终围绕 Agen
 
 - 本地代码提交 `7545efe` 的完整 `MAGTERM_PLAYWRIGHT="$HOME/Developer/miosa-docs/package.json" make verify` 已通过（全仓 Go、44 项 JS、五原语 Golden、CGO=0 制品、真实 PTY、无损二进制、中继 + 原生/Python/Node 端点、实际浏览器 0 JS 错误）。这是当前 GPT 切片的本机全量回归，不是尚未合入的自动安灯联合验收，不等于跨平台 CI、真实宿主唤醒或物理设备通过。
 
+- `37b097d` / `4adaa5d` / `82c78d2`：补齐节点/技能/共享 MCP、session、feedback、process/IO/jobs 以及动态 CUA 信封；46 个规范操作 + 8 个帮助变体（54 项帮助），同源契约索引/执行处理器/Schema 投影/发现哈希，专项 race 全绿，五原语 Golden 未变。完整 `make verify` 在 `82c78d2` 通过（全仓 Go、44 项 JS、CGO=0、真实 PTY/二进制流/E2EE/native/Python/Node、浏览器 0 JS 错误）。跨端契约与最短路径计量仍留 Plan。
+- `23bcff9`（合入 `4ef67aa`、`cdcb7af`、`b81e9d3`）：五域自动安灯、真实次数增量聚合、有界队列/在途桶、写失败回队、同事务撤权、HUD SQL 降载及主人待审归并 UI；专项联合 race 及本机完整 verify 通过。合成五域 5/5 命中、0/11 误报仅为有限夹具证据，真实归并复验闭环及联合性能仍列 Plan。
+- CLI 续接零模型轮次探针：本机 Codex CLI 0.174.0 的 app-server 生成 Schema 支持 thread/read、thread/resume、turn/start、turn/interrupt。独立无凭据临时 HOME 实测 initialize、未知 UUID read/resume 拒绝、受控空会话 thread/read 精确 ID/CWD 与 idle；`experiments/cli-wake/wire_probe.py` 与日志可复跑。不是实际模型 ACK 或生产适配器验收，正式唤醒仍在 Plan。
+
 ## 下一阶段：架构降熵与性能收敛
 
 功能扩展结束后，主线从增加能力转为共享底座。冻结非必要新功能，先测量、再消除重复和浪费，不推倒重写。

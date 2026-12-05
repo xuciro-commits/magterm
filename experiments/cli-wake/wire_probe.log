@@ -1,0 +1,7 @@
+codex-cli 0.174.0
+initialize: OK
+thread/read unknown UUID: rejected; code=-32600
+thread/resume unknown UUID: rejected; code=-32600
+controlled thread/read: exact identity and cwd; status=idle
+fixture turn count=0
+model turns=0; no authenticated host or production adapter tested
