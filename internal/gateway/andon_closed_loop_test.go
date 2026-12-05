@@ -77,30 +77,25 @@ func TestAutoAndonClosedLoopAndOwnerOneClickClose(t *testing.T) {
 		t.Fatalf("expected done with default evidence, got %+v", closedIssue)
 	}
 
-	// Linked Auto-Andon observation must automatically transition to verified!
+	// Closing an Issue MUST NOT fabricate field verification: linked observation
+	// stays "accepted" until explicit owner re-test marks it "verified".
 	obsAfterClose, err := st.GetIssueObservation(ctx, engine.Admin, obs.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if obsAfterClose.OwnerTriage.Status != "verified" || obsAfterClose.OwnerTriage.VerifiedRelease != "completed" {
-		t.Fatalf("expected observation auto-verified after close, got %+v", obsAfterClose.OwnerTriage)
+	if obsAfterClose.OwnerTriage.Status != "accepted" {
+		t.Fatalf("closing Issue must NOT auto-verify observation without real re-test evidence, got %+v", obsAfterClose.OwnerTriage)
 	}
 
-	// 4. Reopening the Issue restores the linked observation back to accepted.
-	if _, err := st.UpdateIssue(ctx, engine.Admin, issue.ID, engine.IssuePatch{Action: "reopen"}, engine.CollabReadOnlyIdentityInput{}); err != nil {
-		t.Fatal(err)
-	}
-	obsReopened, err := st.GetIssueObservation(ctx, engine.Admin, obs.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if obsReopened.OwnerTriage.Status != "accepted" {
-		t.Fatalf("expected observation restored to accepted on reopen, got %+v", obsReopened.OwnerTriage)
-	}
-
-	// Close again -> verified again.
-	if _, err := st.UpdateIssue(ctx, engine.Admin, issue.ID, engine.IssuePatch{Action: "close", Reason: "completed"}, engine.CollabReadOnlyIdentityInput{}); err != nil {
-		t.Fatal(err)
+	// 4. Explicit owner verification after real re-test transitions observation to verified.
+	verifiedStatus := "verified"
+	verifiedNotes := "同场景复测通过，无断连"
+	obsVerified, err := st.UpdateAXObservationTriage(engine.Admin, obs.ID, engine.AXTriagePatch{
+		Status: &verifiedStatus,
+		Notes:  &verifiedNotes,
+	})
+	if err != nil || obsVerified.OwnerTriage.Status != "verified" {
+		t.Fatalf("explicit owner verification failed: %+v err=%v", obsVerified, err)
 	}
 
 	// 5. Same friction recurs AFTER verification -> auto-reopens to captured, unlinks resolution_ref,

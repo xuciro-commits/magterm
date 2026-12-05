@@ -1085,10 +1085,11 @@ func (s *Store) PromoteAXObservation(ctx context.Context, viewer Principal, id s
 	return updated, m, reused, nil
 }
 
-// SyncIssueAXObservations closes the Auto-Andon verification loop when a linked
-// Issue is closed, released, or reopened: closing/releasing marks linked
-// observations verified (or dismissed on not_planned) with a baseline snapshot;
-// reopening restores them to accepted.
+// SyncIssueAXObservations keeps linked ax_observations aligned with Issue
+// lifecycle WITHOUT fabricating verification: closing/releasing an Issue marks
+// linked observations as awaiting_verification (staying "accepted" until real
+// re-test evidence explicitly sets status="verified"); only not_planned marks
+// them "dismissed", and reopening restores dismissed observations to "accepted".
 func (s *Store) SyncIssueAXObservations(ctx context.Context, issue Memo) {
 	if s == nil || s.DB == nil || strings.TrimSpace(issue.ID) == "" {
 		return
@@ -1126,35 +1127,31 @@ func (s *Store) SyncIssueAXObservations(ctx context.Context, issue Memo) {
 	now := time.Now().UnixMilli()
 	isClosed := issue.Status == "done" || issue.Status == "archived"
 	for _, it := range targets {
-		var nextStatus string
+		nextStatus := it.status
+		triageMap := map[string]any{}
+		_ = json.Unmarshal([]byte(it.triageJSON), &triageMap)
 		if isClosed {
 			if it.status == "verified" || it.status == "dismissed" {
 				continue
 			}
 			if issue.Issue.CloseReason == "not_planned" {
 				nextStatus = "dismissed"
+				delete(triageMap, "awaiting_verification")
 			} else {
-				nextStatus = "verified"
+				// Do NOT auto-verify on Issue close/release: Plan requires real
+				// re-test evidence before marking an observation verified.
+				triageMap["awaiting_verification"] = true
+				triageMap["issue_closed_at"] = now
+				if issue.Issue.ReleaseTag != "" {
+					triageMap["issue_release_tag"] = issue.Issue.ReleaseTag
+				} else if issue.Issue.CloseReason != "" {
+					triageMap["issue_release_tag"] = issue.Issue.CloseReason
+				}
 			}
 		} else {
-			if it.status != "verified" && it.status != "dismissed" {
-				continue
-			}
-			nextStatus = "accepted"
-		}
-		triageMap := map[string]any{}
-		_ = json.Unmarshal([]byte(it.triageJSON), &triageMap)
-		if nextStatus == "verified" {
-			triageMap["verified_at"] = now
-			if issue.Issue.ReleaseTag != "" {
-				triageMap["verified_release"] = issue.Issue.ReleaseTag
-			} else if issue.Issue.CloseReason != "" {
-				triageMap["verified_release"] = issue.Issue.CloseReason
-			}
-			if rawStats, ok := triageMap["andon_stats"].(map[string]any); ok {
-				if cnt, ok := rawStats["count"]; ok {
-					triageMap["verified_baseline_count"] = cnt
-				}
+			delete(triageMap, "awaiting_verification")
+			if it.status == "dismissed" {
+				nextStatus = "accepted"
 			}
 		}
 		triageRaw, _ := json.Marshal(triageMap)
