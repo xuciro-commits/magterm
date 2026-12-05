@@ -87,45 +87,50 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 	}
 
 	var hud CollabWorkerHUD
+	var firstUnreadOwnerID, firstUnreadPeerID string
 
-	uRows, err := s.DB.Query(`SELECT id FROM collab_messages
-		WHERE state='queued' AND expires_at>?
+	mRows, err := s.DB.Query(`SELECT id, state, from_kind, ack_required, kind, replied_by_id
+		FROM collab_messages
+		WHERE expires_at > ?
 		AND (? = 1 OR from_kind = 'owner')
 		AND (
-			to_worker = ?
-			OR (to_worker = '' AND to_actor = ?)
-			OR (? = 1 AND to_actor = '*' AND from_worker <> ? AND (delivered_worker='' OR delivered_worker=?) AND (to_cwd = '' OR (? <> '' AND to_cwd = ?)))
+			(state = 'queued' AND (
+				to_worker = ?
+				OR (to_worker = '' AND to_actor = ?)
+				OR (? = 1 AND to_actor = '*' AND from_worker <> ? AND (delivered_worker='' OR delivered_worker=?) AND (to_cwd = '' OR (? <> '' AND to_cwd = ?)))
+			))
+			OR (delivered_worker = ? AND replied_by_id = '' AND (
+				(from_kind = 'owner' AND state = 'delivered' AND ack_required = 1)
+				OR (state IN ('delivered', 'acknowledged') AND kind IN ('question', 'task', 'review'))
+			))
 		)
-		ORDER BY (from_kind = 'owner') DESC, created_at ASC, rowid ASC`,
-		now, allowPeer, worker.ID, worker.Actor, allowBcast, worker.ID, worker.ID, normCwd, normCwd,
+		ORDER BY created_at ASC, rowid ASC`,
+		now, allowPeer,
+		worker.ID, worker.Actor, allowBcast, worker.ID, worker.ID, normCwd, normCwd,
+		worker.ID,
 	)
 	if err == nil {
-		for uRows.Next() {
-			var id string
-			if uRows.Scan(&id) == nil && !slices.Contains(excludeMsgIDs, id) {
-				if hud.Unread == 0 {
-					hud.FirstUnreadID = id
+		for mRows.Next() {
+			var id, state, fromKind, kind, repliedByID string
+			var ackRequired int
+			if mRows.Scan(&id, &state, &fromKind, &ackRequired, &kind, &repliedByID) != nil || slices.Contains(excludeMsgIDs, id) {
+				continue
+			}
+			if state == "queued" {
+				if fromKind == "owner" {
+					if firstUnreadOwnerID == "" {
+						firstUnreadOwnerID = id
+					}
+				} else if firstUnreadPeerID == "" {
+					firstUnreadPeerID = id
 				}
 				hud.Unread++
+				continue
 			}
-		}
-		uRows.Close()
-	}
-
-	oRows, err := s.DB.Query(`SELECT id FROM collab_messages
-		WHERE delivered_worker = ?
-		AND from_kind = 'owner'
-		AND state = 'delivered'
-		AND ack_required = 1
-		AND replied_by_id = ''
-		AND expires_at > ?
-		ORDER BY created_at ASC, rowid ASC`,
-		worker.ID, now,
-	)
-	if err == nil {
-		for oRows.Next() {
-			var id string
-			if oRows.Scan(&id) == nil && !slices.Contains(excludeMsgIDs, id) {
+			if repliedByID != "" {
+				continue
+			}
+			if fromKind == "owner" && state == "delivered" && ackRequired == 1 {
 				if hud.OwnerUnacked == 0 {
 					hud.FirstOwnerUnackedID = id
 				}
@@ -134,31 +139,19 @@ func (s *Store) ComputeWorkerHUD(p Principal, worker CollabWorker, excludeMsgIDs
 					hud.OwnerAckIDs = append(hud.OwnerAckIDs, id)
 				}
 			}
-		}
-		oRows.Close()
-	}
-
-	rRows, err := s.DB.Query(`SELECT id FROM collab_messages
-		WHERE delivered_worker = ?
-		AND state IN ('delivered', 'acknowledged')
-		AND replied_by_id = ''
-		AND expires_at > ?
-		AND kind IN ('question', 'task', 'review')
-		AND (? = 1 OR from_kind = 'owner')
-		ORDER BY created_at ASC, rowid ASC`,
-		worker.ID, now, allowPeer,
-	)
-	if err == nil {
-		for rRows.Next() {
-			var id string
-			if rRows.Scan(&id) == nil && !slices.Contains(excludeMsgIDs, id) {
+			if (state == "delivered" || state == "acknowledged") && (kind == "question" || kind == "task" || kind == "review") {
 				if hud.AwaitingReply == 0 {
 					hud.FirstReplyID = id
 				}
 				hud.AwaitingReply++
 			}
 		}
-		rRows.Close()
+		mRows.Close()
+	}
+	if firstUnreadOwnerID != "" {
+		hud.FirstUnreadID = firstUnreadOwnerID
+	} else {
+		hud.FirstUnreadID = firstUnreadPeerID
 	}
 
 	excludeJobID = strings.TrimSpace(excludeJobID)

@@ -227,6 +227,7 @@ func (j Job) Active() bool { return j.State == "starting" || j.State == "running
 
 type Store struct {
 	Routes                  RouteTrace
+	Andon                   *AutoAndon
 	Paths                   relay.PathDialer
 	relayConnections        relayConnections
 	nodeObservations        observationCache[Node, NodeView]
@@ -459,6 +460,9 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.Andon = NewAutoAndon(s, AutoAndonConfig{})
+	s.Andon.Start()
+	s.Routes.SetFinishHook(s.Andon.Observe)
 	return s, nil
 }
 
@@ -488,6 +492,10 @@ func OpenWorker(dir string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.Routes.SetFinishHook(nil)
+	if s.Andon != nil {
+		s.Andon.Close()
+	}
 	s.ConsoleEvents.close()
 	s.RelayEvents.close()
 	s.telemetryObservations.invalidate("", true)

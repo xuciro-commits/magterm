@@ -975,11 +975,18 @@ func (s *Store) updateAXObservationTriageLocked(seq int64, patch AXTriagePatch) 
 	}
 
 	now := time.Now().UnixMilli()
-	extraRaw, _ := json.Marshal(map[string]any{
-		"scores":         scores,
-		"notes":          notes,
-		"resolution_ref": resRef,
-	})
+	var existingExtra map[string]any
+	var rawTriage string
+	if s.DB.QueryRow(`SELECT triage_json FROM ax_observations WHERE seq=?`, seq).Scan(&rawTriage) == nil {
+		_ = json.Unmarshal([]byte(rawTriage), &existingExtra)
+	}
+	if existingExtra == nil {
+		existingExtra = map[string]any{}
+	}
+	existingExtra["scores"] = scores
+	existingExtra["notes"] = notes
+	existingExtra["resolution_ref"] = resRef
+	extraRaw, _ := json.Marshal(existingExtra)
 	if _, err := s.DB.Exec(`UPDATE ax_observations SET status=?, cluster_key=?, loop_level=?, triage_json=?, updated_at=? WHERE seq=?`,
 		status, clusterKey, loopLevel, string(extraRaw), now, seq); err != nil {
 		return AXObservation{}, err
