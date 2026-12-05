@@ -161,6 +161,21 @@ func (s Server) registerAXRoutes(mux *http.ServeMux) {
 		obs, e := s.Store.UpdateAXObservationTriage(p, r.PathValue("id"), engine.AXTriagePatch{Status: in.Status, ClusterKey: in.ClusterKey, LoopLevel: in.LoopLevel, Scores: in.Scores, Notes: in.Notes, ResolutionRef: in.ResolutionRef})
 		respond(w, obs, e)
 	}))
+	mux.HandleFunc("POST /api/v1/ax/observations/{id}/memo", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		var in struct {
+			Title     string `json:"title"`
+			Body      string `json:"body,omitempty"`
+			Workspace string `json:"workspace,omitempty"`
+			Node      string `json:"node,omitempty"`
+			Cwd       string `json:"cwd,omitempty"`
+		}
+		if e := decode(w, r, &in); e != nil {
+			fail(w, e)
+			return
+		}
+		obs, memo, reused, e := s.Store.PromoteAXObservation(r.Context(), p, r.PathValue("id"), engine.MemoAddInput{Title: in.Title, Body: in.Body, Workspace: in.Workspace, Node: in.Node, Cwd: in.Cwd})
+		respond(w, map[string]any{"observation": obs, "memo": memo, "reused": reused}, e)
+	}))
 	mux.HandleFunc("GET /api/v1/ax/observations/export", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		if f := r.URL.Query().Get("format"); f != "" && f != "markdown" {
 			fail(w, fmt.Errorf("unsupported export format"))

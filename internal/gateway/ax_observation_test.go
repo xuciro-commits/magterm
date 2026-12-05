@@ -179,6 +179,35 @@ func TestAXGatewayFeedbackScopeIdempotencyAndAdmin(t *testing.T) {
 	if w := call("GET", path+"/export", admin, ""); w.Code != 200 || !strings.Contains(w.Body.String(), obs.ID) {
 		t.Fatalf("export %d %s", w.Code, w.Body.String())
 	}
+	promote := path + "/" + obs.ID + "/memo"
+	body := `{"title":"Reviewed AX requirement","body":"Validate tool recovery","workspace":"main"}`
+	if w := call("POST", promote, tok, body); w.Code != http.StatusForbidden {
+		t.Fatalf("non-owner promote %d", w.Code)
+	}
+	var first struct {
+		Observation engine.AXObservation `json:"observation"`
+		Memo        engine.Memo          `json:"memo"`
+		Reused      bool                 `json:"reused"`
+	}
+	w := call("POST", promote, admin, body)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &first) != nil || first.Reused || first.Memo.ID == "" || first.Observation.OwnerTriage.ResolutionRef != first.Memo.ID {
+		t.Fatalf("promote %d %s", w.Code, w.Body.String())
+	}
+	if first.Memo.Body != "AX: "+obs.ID+"\nValidate tool recovery" || first.Memo.Workspace != "main" {
+		t.Fatalf("unexpected requirement scope or raw feedback leak: %+v", first.Memo)
+	}
+	w = call("POST", promote, admin, body)
+	var again struct {
+		Memo   engine.Memo `json:"memo"`
+		Reused bool        `json:"reused"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &again) != nil || !again.Reused || again.Memo.ID != first.Memo.ID {
+		t.Fatalf("repeat promote %d %s", w.Code, w.Body.String())
+	}
+	memos, e := s.ListMemos(engine.Admin, engine.MemoListFilter{Query: "Reviewed AX requirement"})
+	if e != nil || len(memos.Items) != 1 {
+		t.Fatalf("duplicate requirement: %+v %v", memos, e)
+	}
 }
 
 func TestAXGatewayFrictionAndExactJobs(t *testing.T) {

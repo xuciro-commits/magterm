@@ -916,7 +916,10 @@ func (s *Store) UpdateAXObservationTriage(viewer Principal, id string, patch AXT
 		return AXObservation{}, err
 	}
 	defer unlock()
+	return s.updateAXObservationTriageLocked(seq, patch)
+}
 
+func (s *Store) updateAXObservationTriageLocked(seq int64, patch AXTriagePatch) (AXObservation, error) {
 	cur, err := scanAXObservation(s.DB.QueryRow(`SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
 	if errors.Is(err, sql.ErrNoRows) {
 		return AXObservation{}, ErrNotFound
@@ -982,6 +985,62 @@ func (s *Store) UpdateAXObservationTriage(viewer Principal, id string, patch AXT
 		return AXObservation{}, err
 	}
 	return scanAXObservation(s.DB.QueryRow(`SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
+}
+
+// PromoteAXObservation links an owner-reviewed requirement to the existing memo
+// store. Raw feedback and traces remain owner-only; only explicit reviewed
+// title/body are copied. The stable request key permits recovery after a
+// successful memo insert but a failed observation update.
+func (s *Store) PromoteAXObservation(ctx context.Context, viewer Principal, id string, in MemoAddInput) (AXObservation, Memo, bool, error) {
+	if s == nil || s.DB == nil || !viewer.IsOwner() {
+		return AXObservation{}, Memo{}, false, WithEffect(ErrDenied, EffectNone)
+	}
+	seq, err := ParseAXObservationID(id)
+	if err != nil {
+		return AXObservation{}, Memo{}, false, WithEffect(err, EffectNone)
+	}
+	unlock, err := s.lockAX(ctx)
+	if err != nil {
+		return AXObservation{}, Memo{}, false, err
+	}
+	defer unlock()
+	cur, err := scanAXObservation(s.DB.QueryRowContext(ctx, `SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AXObservation{}, Memo{}, false, WithEffect(ErrNotFound, EffectNone)
+	}
+	if err != nil {
+		return AXObservation{}, Memo{}, false, err
+	}
+	if ref := cur.OwnerTriage.ResolutionRef; ref != "" {
+		if !strings.HasPrefix(ref, "mm_") {
+			return cur, Memo{}, false, WithEffect(errors.New("observation already has a resolution reference"), EffectNone)
+		}
+		m, err := s.GetMemoContext(ctx, viewer, ref)
+		return cur, m, true, err
+	}
+	switch cur.OwnerTriage.Status {
+	case "dismissed", "verified":
+		return cur, Memo{}, false, WithEffect(errors.New("reopen observation before promoting"), EffectNone)
+	}
+	// Do not carry author identity, raw observation content or device scope
+	// into the requirement implicitly. The owner selects its scope.
+	m, reused, err := s.AddMemoContext(ctx, viewer, MemoAddInput{
+		RequestID: "ax-promote:" + cur.ID,
+		Kind:      "followup", Title: in.Title,
+		Body:      "AX: " + cur.ID + "\n" + in.Body,
+		Workspace: in.Workspace, Node: in.Node, Cwd: in.Cwd,
+	})
+	if err != nil {
+		return cur, Memo{}, false, err
+	}
+	status, ref := "accepted", m.ID
+	updated, err := s.updateAXObservationTriageLocked(seq, AXTriagePatch{Status: &status, ResolutionRef: &ref})
+	if err != nil {
+		// A memo may already exist. Retry the same reviewed input; do not
+		// assert no effect after a successful insert.
+		return cur, m, reused, WithEffect(err, EffectUnknown)
+	}
+	return updated, m, reused, nil
 }
 
 func (s *Store) ExportAXObservationsMarkdown(viewer Principal, f AXQueryFilter) (string, error) {
