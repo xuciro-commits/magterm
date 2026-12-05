@@ -372,3 +372,94 @@ func TestProductionReadOnlySnapshotGate(t *testing.T) {
 	}
 	t.Logf("\n%s", FormatMarkdown(rep))
 }
+
+func TestA15PythonHeredocStratifiedAudit(t *testing.T) {
+	prodDB := os.Getenv("MAGTERM_PROD_DB")
+	if prodDB == "" || os.Getenv("MAGTERM_A15_AUDIT") != "1" {
+		t.Skip("MAGTERM_PROD_DB and MAGTERM_A15_AUDIT=1 required")
+	}
+	db, err := openReadOnlySQLite(prodDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT id, COALESCE(workspace,''), COALESCE(actor,''), COALESCE(node,'local'), COALESCE(state,'unknown'), exit_code, created, updated, COALESCE(spec,'{}') FROM jobs ORDER BY created ASC, id ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	type sampleRow struct {
+		shortID string
+		state   string
+		exit    int
+		class   string
+		outcome string
+		cmd     string
+	}
+	buckets := map[string][]sampleRow{}
+	key := make([]byte, 32)
+	for rows.Next() {
+		var id, ws, actor, node, state, specRaw string
+		var exitNull sql.NullInt64
+		var created, updated int64
+		if err := rows.Scan(&id, &ws, &actor, &node, &state, &exitNull, &created, &updated, &specRaw); err != nil {
+			t.Fatal(err)
+		}
+		var exitPtr *int
+		exitVal := 0
+		if exitNull.Valid {
+			v := int(exitNull.Int64)
+			exitPtr = &v
+			exitVal = v
+		}
+		nj := NormalizeJob(id, ws, actor, node, state, exitPtr, created, updated, specRaw, "", key)
+		if nj.ParseKind != "multiline_heredoc" || (nj.PythonClass != "py.inspect_ro" && nj.PythonClass != "py.patch_write") {
+			continue
+		}
+		var sp struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal([]byte(specRaw), &sp)
+		bucket := nj.PythonClass
+		if nj.PythonClass == "py.patch_write" {
+			bucket += "/" + nj.PythonOutcome
+		}
+		cmd := strings.ReplaceAll(sp.Command, "\n", " ↵ ")
+		if len(cmd) > 260 {
+			cmd = cmd[:260] + "..."
+		}
+		buckets[bucket] = append(buckets[bucket], sampleRow{
+			shortID: nj.ShortID,
+			state:   state,
+			exit:    exitVal,
+			class:   nj.PythonClass,
+			outcome: nj.PythonOutcome,
+			cmd:     cmd,
+		})
+	}
+	// Deterministic stratified 20-sample selection across all 4 buckets: 6 ro, 6 patch/ok, 4 patch/err, 4 patch/ambig
+	quotas := []struct {
+		name string
+		n    int
+	}{
+		{"py.inspect_ro", 6},
+		{"py.patch_write/succeeded", 6},
+		{"py.patch_write/patch_error", 4},
+		{"py.patch_write/ambiguous_with_test", 4},
+	}
+	idx := 0
+	for _, q := range quotas {
+		list := buckets[q.name]
+		t.Logf("=== BUCKET %s (total=%d, sample=%d) ===", q.name, len(list), q.n)
+		if len(list) == 0 {
+			continue
+		}
+		for i := 0; i < q.n && i < len(list); i++ {
+			pos := (i * len(list)) / q.n
+			s := list[pos]
+			idx++
+			t.Logf("[%02d] id=%s state=%s exit=%d class=%s outcome=%s | %s", idx, s.shortID, s.state, s.exit, s.class, s.outcome, s.cmd)
+		}
+	}
+}
