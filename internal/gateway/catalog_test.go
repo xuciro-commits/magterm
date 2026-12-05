@@ -704,3 +704,70 @@ func TestCatalogIndexedTopPageAndCursor(t *testing.T) {
 		t.Fatal("stale cursor after metadata change")
 	}
 }
+
+func TestCatalogSkillIndexTracksGrantAndRevision(t *testing.T) {
+	s, e := engine.Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if _, e = s.AddWorkspace(engine.Admin, engine.Workspace{Name: "work", Root: t.TempDir()}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.NewClient(engine.Admin, "alice", "work"); e != nil {
+		t.Fatal(e)
+	}
+	p := engine.Principal{Name: "alice", Workspace: "work"}
+	fixture := func(desc string) engine.SkillImport {
+		return engine.SkillImport{Folder: "fixture", Files: map[string][]byte{"SKILL.md": []byte("---\nname: fixture\ndescription: " + desc + "\n---\nbody\n")}}
+	}
+	id, e := s.ImportSkill(engine.Admin, fixture("olduniquemarker"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SetSkillEnabled(engine.Admin, id, true); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SetSkillGrant(engine.Admin, id, p.Name, true); e != nil {
+		t.Fatal(e)
+	}
+	source := engine.SkillSource{Package: "fixture", Path: "fixture", Hash: "first"}
+	if _, e = s.SyncSkillSource(engine.Admin, id, fixture("olduniquemarker"), source); e != nil {
+		t.Fatal(e)
+	}
+	search := func(q string) catalogPage {
+		rep, e := catalogDispatch(context.Background(), s, p, catalogRequest{Action: "search", Kind: "skill", Query: q})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return decodeCatalogPage(t, rep)
+	}
+	if len(search("olduniquemarker").Items) != 1 || len(search("olduniquemarker").Items) != 1 {
+		t.Fatal("warm index missing")
+	}
+	source.Hash = "second"
+	if changed, e := s.SyncSkillSource(engine.Admin, id, fixture("newunrelatedtoken"), source); e != nil || !changed {
+		t.Fatal(changed, e)
+	}
+	if len(search("olduniquemarker").Items) != 0 || len(search("newunrelatedtoken").Items) != 1 {
+		t.Fatal("revision not reflected")
+	}
+	if e = s.SetSkillGrant(engine.Admin, id, p.Name, false); e != nil {
+		t.Fatal(e)
+	}
+	if len(search("newunrelatedtoken").Items) != 0 {
+		t.Fatal("revoked skill in index")
+	}
+	if e = s.SetSkillGrant(engine.Admin, id, p.Name, true); e != nil {
+		t.Fatal(e)
+	}
+	if len(search("newunrelatedtoken").Items) != 1 {
+		t.Fatal("grant not reflected")
+	}
+	if e = s.SetSkillEnabled(engine.Admin, id, false); e != nil {
+		t.Fatal(e)
+	}
+	if len(search("newunrelatedtoken").Items) != 0 {
+		t.Fatal("disabled skill in index")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"magterm/internal/capability"
 	"magterm/internal/engine"
 )
 
@@ -84,11 +85,16 @@ func helpVisible(s *engine.Store, p, fresh engine.Principal, key string) bool {
 	}
 }
 
-func helpItem(i int) catalogItem {
-	h := catalogHelp[i]
-	call, _, _ := strings.Cut(h.example, " — ")
-	return catalogItem{Kind: "help", ID: h.key, Title: h.title, Call: call, Terms: h.terms}
-}
+var helpProjection = sync.OnceValue(func() []catalogItem {
+	out := make([]catalogItem, len(catalogHelp))
+	for i, h := range catalogHelp {
+		call, _, _ := strings.Cut(h.example, " — ")
+		out[i] = capability.PrepareCatalogItem(catalogItem{Kind: "help", ID: h.key, Title: h.title, Call: call, Terms: h.terms})
+	}
+	return out
+})
+
+func helpItem(i int) catalogItem { return helpProjection()[i] }
 
 func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolReply, bool, error) {
 	if r.Node != "" || (r.Kind != "" && r.Kind != "help") {

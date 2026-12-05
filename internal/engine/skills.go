@@ -235,7 +235,7 @@ func (s *Store) ensureBuiltinSkillEntry(id string, in SkillImport) error {
 		return e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec("UPDATE skill_entries SET uri=?, manifest=? WHERE id=? AND builtin=1", entry.URI, string(raw), id); e != nil {
+	if _, e = tx.Exec("UPDATE skill_entries SET uri=?, revision=revision+CASE WHEN manifest<>? THEN 1 ELSE 0 END, manifest=? WHERE id=? AND builtin=1", entry.URI, string(raw), string(raw), id); e != nil {
 		return e
 	}
 	if _, e = tx.Exec("DELETE FROM skill_files WHERE skill_id=?", id); e != nil {
@@ -268,6 +268,36 @@ func PreviewSkill(in SkillImport) (SkillEntry, error) {
 
 type SkillCatalogEntry struct {
 	URI, Name, Description string
+}
+
+// SkillCatalogStamp rechecks the live visible set without decoding manifests.
+// It is a cache key, not an authorization token; enabled/grant changes alter
+// membership immediately, and metadata edits alter the revision.
+func (s *Store) SkillCatalogStamp(p Principal) (string, int, error) {
+	if !p.Admin {
+		fresh, e := s.CurrentPrincipal(p)
+		if e != nil {
+			return "", 0, e
+		}
+		p = fresh
+	}
+	q := "SELECT id,revision FROM skill_entries WHERE enabled=1"
+	var args []any
+	if !p.Admin {
+		q += " AND EXISTS(SELECT 1 FROM skill_grants g WHERE g.skill_id=skill_entries.id AND g.actor=?)"
+		args = append(args, p.Name)
+	}
+	var raw string
+	var count int
+	e := s.DB.QueryRow("SELECT coalesce(group_concat(id||':'||revision,','),''),count(*) FROM ("+q+" ORDER BY id LIMIT 2049)", args...).Scan(&raw, &count)
+	if e != nil {
+		return "", 0, e
+	}
+	if count > 2048 {
+		return "", count, nil
+	}
+	h := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(h[:]), count, nil
 }
 
 func (s *Store) SkillCatalog(p Principal, uri string) ([]SkillCatalogEntry, error) {

@@ -129,6 +129,9 @@ func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, han
 }
 
 func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogItem, error) {
+	return catalogLocalBase(s, p, node, true)
+}
+func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeSkills bool) ([]catalogItem, error) {
 	if p.Delegated {
 		return nil, engine.ErrDenied
 	}
@@ -137,7 +140,7 @@ func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogIt
 		return nil, e
 	}
 	allowed := func(n string) bool { return (node == "" || node == n) && p.AllowsNode(n) && fresh.AllowsNode(n) }
-	out := []catalogItem{}
+	out := make([]catalogItem, 0, len(catalogHelp)+12)
 	caps, e := capabilityViews(s, fresh)
 	if e != nil {
 		return nil, e
@@ -175,12 +178,14 @@ func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogIt
 		out = append(out, catalogItem{Kind: "mcp", ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", Call: fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("mcp", v.ID)), Terms: v.ID + " " + v.Name, Revision: v.Revision})
 	}
 	if node == "" {
-		skills, e := s.SkillCatalog(fresh, "")
-		if e != nil {
-			return nil, e
-		}
-		for _, v := range skills {
-			out = append(out, catalogItem{Kind: "skill", ID: catalogID("skill", v.URI), Title: catalogShort(v.Name, 80), Summary: catalogShort(v.Description, 120), Call: fmt.Sprintf("nodes(action=%q,uri=%q)", "skills/read", v.URI), Terms: v.Description})
+		if includeSkills {
+			skills, e := s.SkillCatalog(fresh, "")
+			if e != nil {
+				return nil, e
+			}
+			for _, v := range skills {
+				out = append(out, skillCatalogItem(v))
+			}
 		}
 		human := helpVisible(s, p, fresh, "human.ask")
 		for i, v := range catalogHelp {
@@ -191,6 +196,48 @@ func catalogLocal(s *engine.Store, p engine.Principal, node string) ([]catalogIt
 		}
 	}
 	return out, nil
+}
+
+func skillCatalogItem(v engine.SkillCatalogEntry) catalogItem {
+	return catalogItem{Kind: "skill", ID: catalogID("skill", v.URI), Title: catalogShort(v.Name, 80), Summary: catalogShort(v.Description, 120), Call: fmt.Sprintf("nodes(action=%q,uri=%q)", "skills/read", v.URI), Terms: v.Description}
+}
+func catalogSkillIndex(s *engine.Store, p engine.Principal) (*capability.CatalogIndex, []catalogItem, error) {
+	for i := 0; i < 2; i++ {
+		stamp, n, e := s.SkillCatalogStamp(p)
+		if e != nil {
+			return nil, nil, e
+		}
+		key := capability.Identity{Actor: p.Name, Resource: "@skills", Node: "local", Revision: stamp}
+		if stamp != "" {
+			if index, _, ok := s.CapabilityRuntime.Catalog(key); ok && index.Len() == n {
+				return index, nil, nil
+			}
+		}
+		skills, e := s.SkillCatalog(p, "")
+		if e != nil {
+			return nil, nil, e
+		}
+		items := make([]catalogItem, 0, len(skills))
+		for _, v := range skills {
+			items = append(items, skillCatalogItem(v))
+		}
+		if stamp == "" {
+			return nil, items, nil
+		}
+		next, count, e := s.SkillCatalogStamp(p)
+		if e != nil {
+			return nil, nil, e
+		}
+		if next != stamp || count != len(items) {
+			continue
+		}
+		s.CapabilityRuntime.RememberCatalog(key, items, true)
+		if index, _, ok := s.CapabilityRuntime.Catalog(key); ok {
+			return index, nil, nil
+		}
+		return nil, items, nil
+	}
+	return nil, nil, errors.New("skill catalog changed during discovery; repeat search")
 }
 
 type catalogQuery struct {
@@ -354,14 +401,37 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 		return rep, err
 	}
 
-	items, e := catalogLocal(s, p, r.Node)
+	items, e := catalogLocalBase(s, p, r.Node, false)
 	if e != nil {
 		return ToolReply{}, e
 	}
 	query := compileCatalogQuery(r.Query)
+	var skillIndex *capability.CatalogIndex
+	var skillRaw []catalogItem
+	if r.Node == "" {
+		skillIndex, skillRaw, e = catalogSkillIndex(s, p)
+		if e != nil {
+			return ToolReply{}, e
+		}
+	}
 	expand := query.text != "" && (r.Kind == "" || r.Kind == "tool")
 	var cold []catalogItem
 	localMatch := false
+	if expand && r.Kind == "" {
+		if skillIndex != nil {
+			skillIndex.VisitMatches(query.text, query.terms, func(m capability.CatalogMatch) {
+				if m.Score >= 60 {
+					localMatch = true
+				}
+			})
+		}
+		for i := range skillRaw {
+			if skillRaw[i].Score(query.text, query.terms) >= 60 {
+				localMatch = true
+				break
+			}
+		}
+	}
 	if expand {
 		for _, v := range items {
 			if v.Kind == "mcp" {
@@ -413,14 +483,29 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 		wg.Wait()
 		cancel()
 		// Never retain an earlier authorized server set after downstream I/O.
-		items, e = catalogLocal(s, p, r.Node)
+		items, e = catalogLocalBase(s, p, r.Node, false)
 		if e != nil {
 			return ToolReply{}, e
+		}
+		if r.Node == "" {
+			skillIndex, skillRaw, e = catalogSkillIndex(s, p)
+			if e != nil {
+				return ToolReply{}, e
+			}
 		}
 	}
 	var indexes []*capability.CatalogIndex
 	var unsearched []string
 	counts := map[string]int{}
+	if skillIndex != nil {
+		counts["skill"] = skillIndex.Len()
+		if r.Kind == "" || r.Kind == "skill" {
+			indexes = append(indexes, skillIndex)
+		}
+	} else {
+		items = append(items, skillRaw...)
+	}
+
 	seen := map[string]bool{}
 	var matches, exact []capability.CatalogMatch
 	for i := range items {

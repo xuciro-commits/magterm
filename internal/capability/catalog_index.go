@@ -28,11 +28,13 @@ type CatalogItem struct {
 	prepared                                bool
 }
 
-func (v *CatalogItem) prepare() {
+func (v *CatalogItem) prepare(w *CatalogHashWriter) {
 	v.titleLower, v.idLower = strings.ToLower(v.Title), strings.ToLower(v.ID)
 	v.headline = v.titleLower + " " + v.idLower
 	v.haystack = v.headline + " " + strings.ToLower(v.Summary+" "+v.Terms)
-	v.fingerprint = v.computeFingerprint()
+	w.h.Reset()
+	w.rawItem(v)
+	v.fingerprint = w.Sum()
 	v.prepared = true
 }
 
@@ -80,11 +82,13 @@ func (w *CatalogHashWriter) rawItem(v *CatalogItem) {
 	w.bytes(v.Schema)
 }
 func (w *CatalogHashWriter) Sum() [32]byte { var out [32]byte; w.h.Sum(out[:0]); return out }
-func (v *CatalogItem) computeFingerprint() [32]byte {
-	w := NewCatalogHashWriter()
-	w.rawItem(v)
-	return w.Sum()
+
+// PrepareCatalogItem derives immutable fields for static, trusted help.
+func PrepareCatalogItem(v CatalogItem) CatalogItem {
+	v.prepare(NewCatalogHashWriter())
+	return v
 }
+
 func (v *CatalogItem) Exact(q string) bool {
 	if v.prepared {
 		return q == v.titleLower || q == v.idLower
@@ -152,10 +156,11 @@ func NewCatalogIndex(items []CatalogItem) *CatalogIndex {
 	postingBytes := 0
 
 	slices.SortFunc(x.items, func(a, b CatalogItem) int { return strings.Compare(a.ID, b.ID) })
+	w := NewCatalogHashWriter()
 	for i := range x.items {
 		v := &x.items[i]
 		v.Schema = slices.Clone(v.Schema)
-		v.prepare()
+		v.prepare(w)
 		// Account for owned projection strings, struct, map entries and backing
 		// slices conservatively; the limit is an estimate, not an RSS claim.
 		x.bytes += 320 + len(v.Kind) + len(v.ID) + len(v.Title) + len(v.Summary) + len(v.Node) + len(v.State) + len(v.Call) + len(v.Schema) + len(v.Terms) + len(v.titleLower) + len(v.idLower) + len(v.headline) + len(v.haystack)
@@ -192,7 +197,7 @@ func NewCatalogIndex(items []CatalogItem) *CatalogIndex {
 		x.bytes += 64 + len(k) + 2*cap(p)
 	}
 	x.bytes += postingBytes
-	w := NewCatalogHashWriter()
+	w.h.Reset()
 	w.Int(int64(len(x.items)))
 	for i := range x.items {
 		w.Item(&x.items[i])
