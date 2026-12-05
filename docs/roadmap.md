@@ -353,3 +353,10 @@ M3 Pro 单次完整进程采样三轮中位数：44.106→14.803ms（-66.4%）�
 
 - 同机 Apple M3 Pro，完整 gateway dispatch，原有 BenchmarkCatalogDiscovery/gateway-broad，2s × 3：v1.2.22 基线 90923 / 90943 / 90992 B/op；共享不可变静态帮助投影后 70111 / 70091 / 70076 B/op（中位数 -22.9%）。相对历史 394114 B/op 为 -82.2%，越过 ≥80% 门槛；不是模型 Token 数据。新增 Issue 帮助条目使 v1.2.22 基线高于此前 84462 B/op。
 - 实时鉴权、动态目录、游标哈希及排序规则不变；TestCatalog 全量与 capability 包专项 race 均通过。模糊/CJK P95 ≤1ms 仍为争取目标，本轮不以分配降幅冒充时延成绩。
+
+### 2026-12-05：原会话唤醒、等待回执与日志上限
+
+- `691f3b9`：发现独立 app-server 读取既有会话为 notLoaded，不能等同 idle。改用已加载原会话的本地 Unix WebSocket 控制入口；精确 UUID/cwd/idle 检查、缺入口时排队、精确 turn 中断与完成事件对账；不启动任意宿主、不增加依赖。实际 Codex CLI 0.174.0 隔离宿主两次原会话显式 MCP ACK：`cm_33b2b2f73d91`（25.43s）、`cm_0b8708105c14`（24.12s）；各仅一个原工牌，数据库 acknowledged / confirmed。Codex adapter/socket、全局轮次熔断专项 race 通过；共享停止为协议夹具回归，不代表真实生产宿主停机。
+- `e38181d` 已保留原 SHA 合入 `b6341a6`：#9 超限等待活跃回执显式 yield_clamped=15000，待领邮件短命令礼让宽限 120→450ms；200ms 夹具从预计旧路径两跳变为实测一跳、同响应收件，专项 race 通过。尚未正式发版关单，现场前后真实字节成本未测。
+- 128MiB 硬上限真实写满，超限 stdout/stderr/PTY 不增大文件，截断标志及分页游标、每页≤1MiB、原始 payload SHA256 全通过 race。
+- O01 初始脚本的 v1.2.22 局部观测（Gemini）：空闲 CPU 0.00%、RSS 30.45MiB、FD 19；HTTP 并发结果不是业务终态通过证明，离线注册未证实，不作为完整 O01 门禁。保留真实 SSH、1/3 窗口、同机前版比较等未验收事项。
