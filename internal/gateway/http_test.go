@@ -223,3 +223,40 @@ func TestScopedMCPIngressAndRemoteEquivalence(t *testing.T) {
 	}
 	_, _ = callTool(fleetTok, "session", `{"node":"mac-mini","action":"close","id":"`+remSessID+`"}`)
 }
+
+func TestScopedMCPModernPreflight(t *testing.T) {
+	s, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := NewScopedMCPHandler(s, "")
+	req := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:18781/mcp", nil)
+	req.Header.Set("Origin", "https://client.example")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", "authorization,content-type,mcp-protocol-version,mcp-method,mcp-name")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	allowed := map[string]bool{}
+	for _, key := range strings.Split(w.Header().Get("Access-Control-Allow-Headers"), ",") {
+		allowed[strings.ToLower(strings.TrimSpace(key))] = true
+	}
+	for _, key := range strings.Split(req.Header.Get("Access-Control-Request-Headers"), ",") {
+		if !allowed[key] {
+			t.Fatalf("modern MCP browser header %q denied by preflight", key)
+		}
+	}
+	// Preflight permits headers, not unauthorized tool invocations.
+	post := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18781/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+	post.Header.Set("Origin", "https://client.example")
+	post.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	post.Header.Set("Mcp-Method", "tools/list")
+	denied := httptest.NewRecorder()
+	h.ServeHTTP(denied, post)
+	if denied.Code != http.StatusUnauthorized {
+		t.Fatal(denied.Code, denied.Body.String())
+	}
+}
