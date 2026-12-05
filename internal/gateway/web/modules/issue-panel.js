@@ -124,7 +124,7 @@ export function createIssuePanel({root,request,notify=()=>{}}){
   f.append(go);
   let requestID=uuid();f.addEventListener("input",()=>{requestID=uuid();});
   f.onsubmit=async e=>{e.preventDefault();if(go.disabled||!title.value.trim())return;go.disabled=true;
-   try{await submit({title:title.value.trim(),body:body.value,kind:kind.value,labels:tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),workspace:ws.value.trim(),node:node.value.trim(),cwd:cwd.value.trim(),when_hint:when.value.trim(),assign_owner:!!assignMe?.checked},requestID);}catch(err){fail(err);}finally{go.disabled=false;}
+   try{await submit({title:title.value.trim(),body:body.value,kind:kind.value,labels:tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),workspace:ws.value.trim(),node:node.value.trim(),cwd:cwd.value.trim(),when_hint:when.value.trim(),...(assignMe?{assign_owner:assignMe.checked}:{})},requestID);}catch(err){fail(err);}finally{go.disabled=false;}
   };return f;
  }
  function showCreate(){
