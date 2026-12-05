@@ -545,6 +545,20 @@ try {
   await ownerItem.waitFor({state:"detached"});
   const ownerReply=await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"inbox"});
   assert.match(ownerReply.text,/手机真实引用回复/);
+  // Native dialog is shared by desktop and paired mobile; cancel has no effect.
+  await agentTool("smoke_tab_1","exec",{capability:"collab",operation:"send",arguments:{to:"owner",kind:"question",body:"Native confirm fixture"}});
+  await mobPage.locator("#owner-inbox-panel").getByRole("combobox",{name:"消息待办筛选"}).selectOption("unacked");
+  await mobPage.locator("#owner-inbox-panel").getByRole("button",{name:"刷新",exact:true}).click();
+  const confirmItem=mobPage.locator("#owner-inbox-panel .memo-item",{hasText:"Native confirm fixture"});
+  await confirmItem.waitFor();
+  await confirmItem.getByRole("button",{name:"已线下处理",exact:true}).click();
+  const dialog=mobPage.locator("dialog[open]");
+  await dialog.getByRole("button",{name:"取消",exact:true}).click();
+  await confirmItem.waitFor();
+  await confirmItem.getByRole("button",{name:"已线下处理",exact:true}).click();
+  await dialog.getByRole("button",{name:"确定",exact:true}).click();
+  await confirmItem.waitFor({state:"detached"});
+  console.log("✔ Native confirmation: paired mobile module loading, cancel and confirm");
   await page.locator('#collab-msg-tabs button[data-tab="all"]').click();
   await mobPage.locator("#owner-inbox-card summary").first().click();
   console.log("✔ Owner inbox actual browser: explicit read, pending reply, paired mobile quote reply");

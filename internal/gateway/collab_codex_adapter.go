@@ -151,6 +151,7 @@ type codexRPCSession struct {
 	stdin  io.WriteCloser
 	msgs   chan codexRPCMsg
 	done   chan struct{}
+	stop   chan struct{}
 	seq    int64
 	stopMu sync.Mutex
 	closed bool
@@ -188,6 +189,7 @@ func (a *CodexCLIAdapter) startSession(procCtx context.Context, cwd string) (*co
 		stdin: stdin,
 		msgs:  make(chan codexRPCMsg, 32),
 		done:  make(chan struct{}),
+		stop:  make(chan struct{}),
 	}
 	go func() {
 		defer close(sess.done)
@@ -206,6 +208,8 @@ func (a *CodexCLIAdapter) startSession(procCtx context.Context, cwd string) (*co
 			select {
 			case sess.msgs <- msg:
 			case <-procCtx.Done():
+				return
+			case <-sess.stop:
 				return
 			}
 		}
@@ -260,6 +264,7 @@ func (s *codexRPCSession) terminate() {
 		return
 	}
 	s.closed = true
+	close(s.stop)
 	s.stopMu.Unlock()
 	_ = s.stdin.Close()
 	waitDone := make(chan struct{})
@@ -370,6 +375,8 @@ func (a *CodexCLIAdapter) Resume(ctx context.Context, target engine.CollabResume
 		return errors.New("codex thread already has an active wake turn")
 	}
 	a.active[target.Locator] = stopTurn
+	// Register before Close can start Wait; covers the entire handshake.
+	a.wg.Add(1)
 	a.mu.Unlock()
 
 	release := func() {
@@ -377,6 +384,7 @@ func (a *CodexCLIAdapter) Resume(ctx context.Context, target engine.CollabResume
 		delete(a.active, target.Locator)
 		a.mu.Unlock()
 		stopTurn()
+		a.wg.Done()
 	}
 
 	sess, err := a.startSession(turnCtx, target.Cwd)
@@ -401,12 +409,23 @@ func (a *CodexCLIAdapter) Resume(ctx context.Context, target engine.CollabResume
 		return err
 	}
 	// Strictly pass threadId only; never widen sandbox or approval policy.
-	if _, err := sess.call(handshakeCtx, "thread/resume", map[string]any{
+	resumeRaw, err := sess.call(handshakeCtx, "thread/resume", map[string]any{
 		"threadId": target.Locator,
-	}); err != nil {
+	})
+	if err != nil {
 		sess.terminate()
 		release()
 		return err
+	}
+	var resumed struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if err = json.Unmarshal(resumeRaw, &resumed); err != nil || resumed.Thread.ID != target.Locator {
+		sess.terminate()
+		release()
+		return errors.New("codex thread/resume identity mismatch")
 	}
 	startRaw, err := sess.call(handshakeCtx, "turn/start", map[string]any{
 		"threadId": target.Locator,
@@ -433,9 +452,7 @@ func (a *CodexCLIAdapter) Resume(ctx context.Context, target engine.CollabResume
 
 	// Keep the app-server process alive in the background until turn/completed,
 	// process exit, timeout, adapter Close(), or HumanGate emergency stop.
-	a.wg.Add(1)
 	go func() {
-		defer a.wg.Done()
 		defer release()
 		defer sess.terminate()
 		for {
@@ -459,7 +476,7 @@ func (a *CodexCLIAdapter) Resume(ctx context.Context, target engine.CollabResume
 
 func matchesCodexTurnCompleted(raw json.RawMessage, threadID, turnID string) bool {
 	if len(raw) == 0 {
-		return true
+		return false
 	}
 	var p struct {
 		ThreadID string `json:"threadId"`
@@ -469,14 +486,14 @@ func matchesCodexTurnCompleted(raw json.RawMessage, threadID, turnID string) boo
 		TurnID string `json:"turnId"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
-		return true
+		return false
 	}
-	if p.ThreadID != "" && p.ThreadID != threadID {
+	if p.ThreadID != threadID {
 		return false
 	}
 	gotTurn := p.Turn.ID
 	if gotTurn == "" {
 		gotTurn = p.TurnID
 	}
-	return gotTurn == "" || gotTurn == turnID
+	return gotTurn == turnID
 }

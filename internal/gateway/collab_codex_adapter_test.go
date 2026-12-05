@@ -93,7 +93,11 @@ func TestHelperProcessCodexAppServer(t *testing.T) {
 				_ = enc.Encode(map[string]any{"id": req.ID, "error": map[string]any{"code": -32602, "message": "unexpected approvalPolicy override"}})
 				continue
 			}
-			_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": wantThread}}})
+			resumeID := wantThread
+			if os.Getenv("FAKE_CODEX_WRONG_RESUME") == "1" {
+				resumeID = "99999999-abcd-1234-abcd-123456789abc"
+			}
+			_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": resumeID}}})
 		case "turn/start":
 			turnID := "turn_fake_001"
 			_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turnID}}})
@@ -107,6 +111,11 @@ func TestHelperProcessCodexAppServer(t *testing.T) {
 					"turn":     map[string]any{"id": turnID},
 				},
 			})
+			if os.Getenv("FAKE_CODEX_FLOOD") == "1" {
+				for i := 0; i < 128; i++ {
+					_ = enc.Encode(map[string]any{"method": "noise", "params": map[string]any{"n": i}})
+				}
+			}
 		}
 	}
 	os.Exit(0)
@@ -398,5 +407,57 @@ func TestCodexCLIAdapterRealBinaryZeroTurnVerify(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "-32600") {
 		t.Fatalf("expected codex thread/read -32600 error, got: %v", err)
+	}
+}
+
+func TestCodexCLIAdapterResumeIdentityAndFloodCleanup(t *testing.T) {
+	st, _, _, _, _ := lifecycleFixture(t)
+	thread := "44444444-abcd-1234-abcd-123456789abc"
+	target := engine.CollabResumeTarget{Kind: "codex-cli", Locator: thread}
+	logFile := filepath.Join(t.TempDir(), "rpc.log")
+	bad := newFakeCodexAdapter(t, st, thread, "idle", "", false, logFile)
+	bad.Env = append(bad.Env, "FAKE_CODEX_WRONG_RESUME=1")
+	defer bad.Close()
+	if err := bad.Resume(context.Background(), target, "test"); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(logFile)
+	if err != nil || strings.Contains(string(log), "turn/start:") {
+		t.Fatal(string(log), err)
+	}
+	a := newFakeCodexAdapter(t, st, thread, "idle", "", false, "")
+	a.Env = append(a.Env, "FAKE_CODEX_FLOOD=1")
+	defer a.Close()
+	if err := a.Resume(context.Background(), target, "test"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for a.hasActiveTurn(thread) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.hasActiveTurn(thread) {
+		t.Fatal("notification flood blocked shutdown")
+	}
+}
+func TestCodexCLIAdapterCloseDuringHandshake(t *testing.T) {
+	st, _, _, _, _ := lifecycleFixture(t)
+	thread := "55555555-abcd-1234-abcd-123456789abc"
+	a := newFakeCodexAdapter(t, st, thread, "idle", "", true, "")
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_ = a.Resume(context.Background(), engine.CollabResumeTarget{Kind: "codex-cli", Locator: thread}, "test")
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !a.hasActiveTurn(thread) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	a.Close()
+	if a.hasActiveTurn(thread) {
+		t.Fatal("close returned while handshake active")
+	}
+	<-finished
+	if err := a.Resume(context.Background(), engine.CollabResumeTarget{Kind: "codex-cli", Locator: thread}, "test"); err == nil {
+		t.Fatal("closed adapter resumed")
 	}
 }
