@@ -38,6 +38,21 @@ const (
 
 type collabSessionCtxKey struct{}
 type collabCallMetaCtxKey struct{}
+type collabStatelessHTTPCtxKey struct{}
+
+// Modern HTTP has no session identity contract. Do not reuse a legacy
+// transport header as a conversation locator even when a client sends one.
+func WithCollabStatelessHTTP(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, collabSessionCtxKey{}, "")
+	return context.WithValue(ctx, collabStatelessHTTPCtxKey{}, true)
+}
+func CollabStatelessHTTP(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(collabStatelessHTTPCtxKey{}).(bool)
+	return v
+}
 
 func WithCollabSession(ctx context.Context, sessionKey string) context.Context {
 	sessionKey = sanitizeSessionKey(sessionKey)
@@ -285,18 +300,20 @@ type CollabSendSpec struct {
 }
 
 type CollabCheckinSpec struct {
-	Worker      string
-	Handle      string
-	Role        string
-	Summary     string
-	Claims      []string
-	Cwd         string
-	ExplicitCwd bool
-	FallbackCwd string
-	Node        string
+	StatelessHTTP bool
+	Worker        string
+	Handle        string
+	Role          string
+	Summary       string
+	Claims        []string
+	Cwd           string
+	ExplicitCwd   bool
+	FallbackCwd   string
+	Node          string
 }
 
 type CollabTouchInput struct {
+	StatelessHTTP   bool
 	SessionKey      string
 	CallMeta        map[string]any
 	ConvHandle      string
@@ -864,6 +881,9 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 	}
 	now := time.Now().UnixMilli()
 	connID := sanitizeSessionKey(in.SessionKey)
+	if in.StatelessHTTP {
+		connID = ""
+	}
 	convHandle := sanitizeConvHandle(in.ConvHandle)
 	explicit := strings.TrimSpace(in.ExplicitWorker)
 	taskID := strings.TrimSpace(in.TaskID)
@@ -893,7 +913,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		}
 		if w == nil && convHandle != "" {
 			if wid, ok := s.Collab.byHandle[convHandle]; ok {
-				if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.NativeConvID == "" && (!NamedLocalTransport(connID) || cand.DismissedAt == 0) {
+				if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.NativeConvID == "" && (!(in.StatelessHTTP || NamedLocalTransport(connID)) || cand.DismissedAt == 0) {
 					w = cand
 					w.NativeConvID = nativeID
 					s.Collab.byNative[natKey] = w.ID
@@ -910,7 +930,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	if w == nil && convHandle != "" {
 		if wid, ok := s.Collab.byHandle[convHandle]; ok {
-			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && (!NamedLocalTransport(connID) || cand.DismissedAt == 0) {
+			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && (!(in.StatelessHTTP || NamedLocalTransport(connID)) || cand.DismissedAt == 0) {
 				w = cand
 				w.HandleConfirmed = true
 				if w.IdentityKind == "connection" {
@@ -931,7 +951,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 		}
 	}
 
-	transportOnly := NamedLocalTransport(connID)
+	transportOnly := in.StatelessHTTP || NamedLocalTransport(connID)
 	if transportOnly && w == nil {
 		if in.Tool != "collab/checkin" || strings.TrimSpace(in.ConvHandle) != "" || explicit != "" {
 			s.Collab.mu.Unlock()
@@ -1124,6 +1144,7 @@ func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[strin
 		return CollabWorker{}, WithEffect(errors.New("当前 AI 客户端已被关闭跨智能体协作权限"), EffectNone)
 	}
 	w := s.TouchWorker(p, CollabTouchInput{
+		StatelessHTTP:  spec.StatelessHTTP,
 		SessionKey:     sessionKey,
 		CallMeta:       callMeta,
 		ConvHandle:     spec.Handle,

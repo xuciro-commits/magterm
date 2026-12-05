@@ -91,6 +91,20 @@ func decodeMCPCallMetaFromHTTP(r *http.Request) map[string]any {
 	return out
 }
 
+// Called only at the HTTP ingress, after merging actual request metadata.
+// Preserve legacy behavior for older clients. New stateless requests use
+// explicit enrollment, a trusted native locator or a validated task/handle.
+func applyHTTPConversationTransport(ctx context.Context, revision string) context.Context {
+	v, _ := engine.CollabCallMetaFromContext(ctx)["io.modelcontextprotocol/protocolVersion"].(string)
+	if v == "" {
+		v = strings.TrimSpace(revision)
+	}
+	if v == "2026-07-28" {
+		return engine.WithCollabStatelessHTTP(ctx)
+	}
+	return ctx
+}
+
 func statusHeaderLine(text string) string {
 	rem := text
 	inMail := false
@@ -231,6 +245,7 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		(tool == "session" && (meta.Action == "exec" || (meta.Action == "open" && strings.TrimSpace(meta.Command) != "")))
 
 	w := s.TouchWorker(p, engine.CollabTouchInput{
+		StatelessHTTP:   engine.CollabStatelessHTTP(ctx),
 		SessionKey:      sessKey,
 		CallMeta:        callMeta,
 		ConvHandle:      convHandle,
@@ -244,9 +259,14 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		Tool:            toolLabel,
 		Command:         cmdSummary,
 	})
-	if w.ID == "" && engine.NamedLocalTransport(sessKey) {
+	if w.ID == "" && (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(sessKey)) {
 		if len(meta.AckIDs) > 0 || meta.ReplyTo != "" || meta.ReplyBody != "" || meta.Done != "" || convHandle != "" {
 			return w, false, false, "", engine.WithEffect(errors.New("会话身份未绑定；请携带有效 handle，或新会话先 collab/checkin"), engine.EffectNone)
+		}
+		// Ordinary stateless tool calls do not need a badge or a repeated
+		// enrollment reminder. Only an actual enrollment/task intent needs it.
+		if engine.CollabStatelessHTTP(ctx) && taskSummary == "" {
+			return w, false, false, "", nil
 		}
 		return w, false, false, localIdentityHint, nil
 	}
@@ -551,7 +571,7 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 		}
 	}
 
-	transportOnly := engine.NamedLocalTransport(sessKey) && !p.Admin && !p.Delegated
+	transportOnly := (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(sessKey)) && !p.Admin && !p.Delegated
 	if transportOnly && op != "checkin" && op != "board" && !engine.HasNativeConversation(p.Name, callMeta) {
 		res, e := s.ResolveCollabIdentityReadOnly(p, engine.CollabReadOnlyIdentityInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, ExplicitWorker: explicitWorker})
 		if e != nil || !res.Confirmed {
@@ -579,7 +599,7 @@ type collabCall struct {
 }
 
 func (c *collabCall) touch() engine.CollabWorker {
-	return c.s.TouchWorker(c.p, engine.CollabTouchInput{SessionKey: c.sessKey, CallMeta: c.callMeta, ConvHandle: c.convHandle, ExplicitWorker: c.explicitWorker, Node: c.node, Cwd: c.argCwd, ExplicitCwd: c.explicitCwd, FallbackCwd: c.fallbackCwd, Task: c.argTask, Tool: "collab/" + c.op})
+	return c.s.TouchWorker(c.p, engine.CollabTouchInput{StatelessHTTP: engine.CollabStatelessHTTP(c.ctx), SessionKey: c.sessKey, CallMeta: c.callMeta, ConvHandle: c.convHandle, ExplicitWorker: c.explicitWorker, Node: c.node, Cwd: c.argCwd, ExplicitCwd: c.explicitCwd, FallbackCwd: c.fallbackCwd, Task: c.argTask, Tool: "collab/" + c.op})
 }
 func (c *collabCall) ackReceipt(w engine.CollabWorker) error {
 	if w.ID == "" && len(c.v.AckIDs) > 0 {
@@ -622,15 +642,16 @@ func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
 	}
 	claims := cleanCollabStrings(a.Claims)
 	w, err := s.CheckinWorker(p, sessKey, callMeta, engine.CollabCheckinSpec{
-		Worker:      explicitWorker,
-		Handle:      convHandle,
-		Role:        role,
-		Summary:     summary,
-		Claims:      claims,
-		Cwd:         argCwd,
-		ExplicitCwd: explicitCwd,
-		FallbackCwd: fallbackCwd,
-		Node:        node,
+		StatelessHTTP: engine.CollabStatelessHTTP(ctx),
+		Worker:        explicitWorker,
+		Handle:        convHandle,
+		Role:          role,
+		Summary:       summary,
+		Claims:        claims,
+		Cwd:           argCwd,
+		ExplicitCwd:   explicitCwd,
+		FallbackCwd:   fallbackCwd,
+		Node:          node,
 	})
 	if err == nil {
 		if e := c.ackReceipt(w); e != nil {

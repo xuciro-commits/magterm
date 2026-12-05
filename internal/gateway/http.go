@@ -817,6 +817,7 @@ func (s Server) Handler() http.Handler {
 				}
 				ctx = engine.WithCollabCallMeta(ctx, merged)
 			}
+			ctx = applyHTTPConversationTransport(ctx, r.Header.Get("MCP-Protocol-Version"))
 			return disp(ctx, tool, raw)
 		})
 	}, &mcp.StreamableHTTPOptions{

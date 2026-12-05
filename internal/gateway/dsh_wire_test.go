@@ -55,6 +55,11 @@ try {
  const jobs=await c.callTool({name:"jobs",arguments:{}});
  assert.equal(jobs.isError??false,false);
  assert.equal(jobs.structuredContent,undefined);
+ for(let i=0;i<5;i++){
+  const r=await c.callTool({name:"jobs",arguments:{}});
+  assert.equal(r.isError??false,false);
+  assert.ok(!r.content.some(x=>x.type==="text"&&x.text.includes(" worker=")));
+ }
  assert.ok(jobs.content.some(x=>x.type==="text"&&x.text.includes("no matching jobs")));
  const nodes=await c.callTool({name:"nodes",arguments:{action:"protocol"}});
  assert.equal(nodes.isError??false,false);
@@ -72,6 +77,10 @@ try {
 	out, e := cmd.CombinedOutput()
 	if e != nil {
 		t.Fatalf("stock DSH SDK: %v\n%s", e, out)
+	}
+	var count int
+	if e = s.DB.QueryRow("SELECT count(*) FROM collab_workers WHERE actor='dsh-wire'").Scan(&count); e != nil || count != 0 {
+		t.Fatal("unbound DSH SDK created a conversation", count, e)
 	}
 	t.Log(string(out))
 }
