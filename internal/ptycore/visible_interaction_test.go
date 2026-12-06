@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInteractionContinuousInput(t *testing.T) {
@@ -38,5 +39,75 @@ func TestInteractionContinuousInput(t *testing.T) {
 func TestInteractionPromptRejectsControls(t *testing.T) {
 	if ValidateInteractionPrompt("normal\n中文") != nil || ValidateInteractionPrompt("bad\x1b[2J") == nil {
 		t.Fatal("prompt validation")
+	}
+}
+
+func TestInteractionClockHardCap(t *testing.T) {
+	now := time.Unix(100, 0)
+	p, e := ResolveInteractionPolicy(10, 23, 300)
+	if e != nil || p.InitialS != 10 || p.MaxS != 23 {
+		t.Fatal(p, e)
+	}
+	var c interactionClock
+	c.start(now, p)
+	if c.remaining(now) != 10 {
+		t.Fatal("initial")
+	}
+	for _, want := range []int{15, 20, 23} {
+		if !c.extend(now) || c.remaining(now) != want {
+			t.Fatalf("extend: want %d got %d", want, c.remaining(now))
+		}
+	}
+	if c.extend(now) || c.extend(now.Add(23*time.Second)) {
+		t.Fatal("exceeded hard cap")
+	}
+	c.complete()
+	if c.extend(now) {
+		t.Fatal("extended completed round")
+	}
+	p, e = ResolveInteractionPolicy(20, 500, 8)
+	if e != nil || p.InitialS != 8 || p.MaxS != 8 {
+		t.Fatal("user cap", p, e)
+	}
+}
+func TestInteractionCountdownAndIOPresence(t *testing.T) {
+	var events []InteractionEvent
+	v := newVisiblePTY(nil, nil, nil, nil, func(e InteractionEvent) { events = append(events, e) })
+	if _, e := v.ReplyInteraction("请输入", InteractionPolicy{InitialS: 10, MaxS: 20}); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(v.lastTitle, "后台接收") {
+		t.Fatal(v.lastTitle)
+	}
+	stop := v.BeginInteractionRead()
+	if !strings.Contains(v.lastTitle, "AI读取中") {
+		t.Fatal(v.lastTitle)
+	}
+	stop()
+	stop()
+	if v.readers != 0 || !strings.Contains(v.lastTitle, "AI未挂IO") {
+		t.Fatal(v.readers, v.lastTitle)
+	}
+	for _, key := range []string{"j\r", "j\r", "j\r"} {
+		if e := v.localInput([]byte(key)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if len(events) != 2 || events[0].State != "extended" || events[0].RemainingS != 15 || events[1].RemainingS != 20 {
+		t.Fatalf("%+v", events)
+	}
+	if e := v.localInput([]byte("中文草稿")); e != nil {
+		t.Fatal(e)
+	}
+	v.updateTitle(v.clock.deadline.Add(time.Second))
+	v.updateTitle(v.clock.deadline.Add(2 * time.Second))
+	if len(events) != 3 || events[2].State != "timed_out" || string(v.line.draft) != "中文草稿" {
+		t.Fatalf("events=%+v draft=%s", events, string(v.line.draft))
+	}
+	if e := v.localInput([]byte("\r")); e != nil {
+		t.Fatal(e)
+	}
+	if len(events) != 4 || events[3].Text != "中文草稿" {
+		t.Fatal(events)
 	}
 }

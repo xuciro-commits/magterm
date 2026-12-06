@@ -3,6 +3,7 @@ package ptycore
 import (
 	"errors"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -11,12 +12,15 @@ import (
 // It does not execute the user's text as shell commands. Only complete lines
 // are published to the caller. The next line is accepted immediately.
 type VisibleInteraction interface {
-	ReplyInteraction(string) (bool, error)
+	ReplyInteraction(string, ...InteractionPolicy) (bool, error)
+	BeginInteractionRead() func()
+	InteractionStarted() bool
 }
 
 type InteractionEvent struct {
-	State string `json:"state"`
-	Text  string `json:"text,omitempty"`
+	State      string `json:"state"`
+	Text       string `json:"text,omitempty"`
+	RemainingS int    `json:"remaining_s,omitempty"`
 }
 
 func ValidateInteractionPrompt(prompt string) error {
@@ -94,3 +98,51 @@ func (d *interactionInput) feed(p []byte, emit func(InteractionEvent), display f
 	}
 	return true
 }
+
+// Initial response window and hard per-round cap are independent of tool IO yield.
+type InteractionPolicy struct {
+	InitialS int `json:"initial_s"`
+	MaxS     int `json:"max_s"`
+}
+
+func DefaultInteractionPolicy() InteractionPolicy { return InteractionPolicy{InitialS: 60, MaxS: 300} }
+func ResolveInteractionPolicy(initial, aiMax, userMax int) (InteractionPolicy, error) {
+	if userMax < 1 || userMax > 3600 || initial < 0 || aiMax < 0 || aiMax > 3600 || initial > 3600 {
+		return InteractionPolicy{}, errors.New("现场等待时间须为1–3600秒")
+	}
+	cap := userMax
+	if aiMax > 0 {
+		cap = min(cap, aiMax)
+	}
+	if initial == 0 {
+		initial = 60
+	}
+	return InteractionPolicy{InitialS: min(initial, cap), MaxS: cap}, nil
+}
+
+type interactionClock struct {
+	deadline, limit             time.Time
+	started, running, completed bool
+}
+
+func (c *interactionClock) start(now time.Time, p InteractionPolicy) {
+	c.started = true
+	c.running = true
+	c.completed = false
+	c.deadline = now.Add(time.Duration(p.InitialS) * time.Second)
+	c.limit = now.Add(time.Duration(p.MaxS) * time.Second)
+}
+func (c *interactionClock) remaining(now time.Time) int {
+	return max(0, int((c.deadline.Sub(now)+time.Second-1)/time.Second))
+}
+func (c *interactionClock) extend(now time.Time) bool {
+	if !c.running || !now.Before(c.deadline) || !c.deadline.Before(c.limit) {
+		return false
+	}
+	c.deadline = c.deadline.Add(5 * time.Second)
+	if c.deadline.After(c.limit) {
+		c.deadline = c.limit
+	}
+	return true
+}
+func (c *interactionClock) complete() { c.running = false; c.completed = true }

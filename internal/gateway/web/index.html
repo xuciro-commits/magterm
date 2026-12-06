@@ -724,7 +724,11 @@
 
         <div class="editor-card admin-only">
           <div class="card-head"><h3>现场交互终端</h3></div>
-          <p class="cap-hint">持续交互：回车发送，自动续等，Ctrl+C 结束。单次读取超时不会关闭现场输入窗口。</p>
+          <p class="cap-hint">回车发送；j + 回车加时 5 秒，不超过本机设置与 AI 同意的上限。Ctrl+C 挂断。AI 没有挂 IO 时仅后台接收。</p>
+          <form id="terminal-wait-form">
+            <div class="form-row"><label for="terminal-wait-seconds">用户单轮等待上限（秒）</label><input id="terminal-wait-seconds" type="number" min="1" max="3600" value="300" required></div>
+            <button type="submit" class="btn">保存</button>
+          </form>
         </div>
 
         <div class="editor-card admin-only">

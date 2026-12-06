@@ -1,0 +1,6 @@
+package ptycore
+
+import "golang.org/x/sys/unix"
+
+const termiosGet = unix.TCGETS
+const termiosSet = unix.TCSETS

@@ -46,7 +46,7 @@ func run(args []string) error {
 	dir := ptycore.DefaultDir()
 	switch args[0] {
 	case "_terminal-view":
-		return ptycore.RunVisibleTerminalView()
+		return ptycore.RunVisibleTerminalView(args[1:]...)
 	case "_terminal-wait":
 		err := ptycore.RunTerminalWait(args[1:])
 		if err != nil && len(args) == 4 {

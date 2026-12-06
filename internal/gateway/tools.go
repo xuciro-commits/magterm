@@ -16,6 +16,7 @@ import (
 
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
+	"magterm/internal/ptycore"
 )
 
 type ToolReply struct {
@@ -489,6 +490,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}()
 		}
 		var collabWorker engine.CollabWorker
+		var liveIOIdentity string
 		var collabAllowPiggyback, collabIncludeRadar bool
 		var collabReplyBanner string
 		finishCollabInvocation := func() {}
@@ -504,6 +506,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				AnnotateAXToolReplyError(name, traceRaw, &reply)
 				return
 			}
+			observeLiveAssistance(s, p, liveIOIdentity, node, name, raw, &reply)
 			recordCollabExecutionProgress(s, p, collabWorker, name, raw, reply)
 			completeCollabDoneIfRequested(s, p, &collabWorker, name, traceRaw, &reply)
 			applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply, name == "exec" || name == "session" || name == "io")
@@ -516,6 +519,18 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return ToolReply{}, collabPrepErr
 		}
 		collabWorker = collabPlan.Worker
+		liveIOIdentity = collabWorker.ID
+		// Admin HTTP/CLI doesn't enter the AI worker registry. A supplied scoped
+		// transport session can still receive reminders without enrolling a worker.
+		if liveIOIdentity == "" && p.Admin && !p.Delegated {
+			if key := engine.CollabSessionFromContext(ctx); key != "" {
+				liveIOIdentity = "transport:" + engine.InvocationFingerprint(key)
+			}
+		}
+		if name == "io" && interactionOnly {
+			endRead := s.BeginLiveIO(p.Name, liveIOIdentity, node, parsedArgs.IO.ID)
+			defer endRead()
+		}
 		collabAllowPiggyback = collabPlan.AllowPiggyback
 		collabIncludeRadar = collabPlan.IncludeRadar
 		collabReplyBanner = collabPlan.ReplyBanner
@@ -543,24 +558,38 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 
 		visibleAction := ""
+		var visiblePolicy ptycore.InteractionPolicy
 		if name == "session" && parsedArgs.Err == nil {
 			act := strings.ToLower(strings.TrimSpace(parsedArgs.Session.Action))
-			if act == "wait-input-v2" {
+			if act == "wait-input-v2" || act == "wait-input-v3" {
 				act = "wait-input"
 			}
 			if act == "visible" || act == "wait-input" {
 				visibleAction = act
-				if isLocalNode(targetNode) {
-					return ToolReply{}, engine.WithEffect(errors.New("现场可见终端目前需要 Windows 纯受控端节点"), engine.EffectNone)
-				}
 				var args map[string]any
 				if e := json.Unmarshal(cleanedRaw, &args); e != nil {
 					return ToolReply{}, e
 				}
 				if act == "wait-input" {
-					// A versioned internal action prevents an old routed endpoint
-					// from silently starting a one-shot wait before rejecting its receipt.
-					args["action"] = "wait-input-v2"
+					policy, e := resolveVisiblePolicy(s, parsedArgs.Session)
+					if e != nil {
+						return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
+					}
+					// Nested gateways may narrow a policy, never enlarge the originating cap.
+					if inbound, ok := args["interaction_policy"]; ok {
+						raw, _ := json.Marshal(inbound)
+						var prior ptycore.InteractionPolicy
+						if json.Unmarshal(raw, &prior) == nil && prior.InitialS > 0 && prior.MaxS > 0 {
+							policy, e = ptycore.ResolveInteractionPolicy(min(policy.InitialS, prior.InitialS), min(policy.MaxS, prior.MaxS), s.TerminalWaitSeconds())
+							if e != nil {
+								return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
+							}
+						}
+					}
+					args["action"] = "wait-input-v3"
+					args["interaction_policy"] = policy
+					parsedArgs.Session.Action = "wait-input"
+					visiblePolicy = policy
 				}
 				cleanedRaw, _ = json.Marshal(args)
 			}
@@ -568,9 +597,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if strings.Contains(node, "/") {
 			rep, err := dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
 			if err == nil && visibleAction != "" {
+				if rep.Structured != nil {
+					rep.Structured["node"] = node
+				}
 				return verifyVisibleReceipt(rep, visibleAction)
 			}
 			if interactionOnly && err == nil {
+				if rep.Structured != nil {
+					rep.Structured["node"] = node
+				}
 				return verifyInteractionReceipt(rep)
 			}
 			if statusOnly && err == nil {
@@ -639,12 +674,13 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					var cap struct {
 						Visible     bool `json:"visible_terminal_v1"`
 						Interaction bool `json:"visible_interaction_v1"`
+						Timing      bool `json:"visible_interaction_timing_v1"`
 					}
 					if json.Unmarshal(health, &cap) != nil || !cap.Visible {
 						return ToolReply{}, engine.WithEffect(errors.New("远端未声明现场可见终端能力"), engine.EffectNone)
 					}
-					if visibleAction == "wait-input" && !cap.Interaction {
-						return ToolReply{}, engine.WithEffect(errors.New("远端仅支持旧版一次性输入；持续交互需要升级受控端"), engine.EffectNone)
+					if visibleAction == "wait-input" && (!cap.Interaction || !cap.Timing) {
+						return ToolReply{}, engine.WithEffect(errors.New("远端尚不支持新版持续交互计时；请升级受控端"), engine.EffectNone)
 					}
 				}
 				ctx = traceRemoteRoute(ctx, s, traceID, "")
@@ -670,9 +706,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				}
 				rep.Text = attachNodeHeader(rep.Text, targetNode)
 				if visibleAction != "" {
+					if rep.Structured != nil {
+						rep.Structured["node"] = targetNode
+					}
 					return verifyVisibleReceipt(rep, visibleAction)
 				}
 				if interactionOnly {
+					if rep.Structured != nil {
+						rep.Structured["node"] = targetNode
+					}
 					return verifyInteractionReceipt(rep)
 				}
 				if statusOnly {
@@ -681,10 +723,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return rep, nil
 			}
 			if interactionOnly {
-				return ToolReply{}, engine.WithEffect(errors.New("现场交互输出需要支持该能力的 Windows 受控端"), engine.EffectNone)
+				return ToolReply{}, engine.WithEffect(errors.New("现场交互输出需要已登录桌面的原生受控端"), engine.EffectNone)
 			}
 			if visibleAction != "" {
-				return ToolReply{}, engine.WithEffect(errors.New("SSH 节点不支持现场可见终端；需要 Windows 纯受控端"), engine.EffectNone)
+				return ToolReply{}, engine.WithEffect(errors.New("SSH 节点无法打开现场窗口；需要已登录桌面的原生受控端"), engine.EffectNone)
 			}
 			execNode = targetNode
 		}
@@ -741,12 +783,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if !ok {
 				return ToolReply{}, errors.New("未知 session 操作，支持 " + sessionActionNames())
 			}
-			return op.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}, v)
+			c := executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}
+			if act == "wait-input" && visiblePolicy.MaxS > 0 {
+				rep, e := runVisibleWaitLocalPolicy(c, v, visiblePolicy)
+				if e != nil {
+					return rep, e
+				}
+				return verifyVisibleReceipt(rep, "wait-input")
+			}
+			return op.run(c, v)
 
 		case "io":
-			if interactionOnly {
-				return ToolReply{}, engine.WithEffect(errors.New("现场交互输出需要 Windows 受控端"), engine.EffectNone)
-			}
 			if parsedArgs.Err != nil {
 				return ToolReply{}, parsedArgs.Err
 			}
@@ -754,6 +801,13 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			v.Node = ""
 			v.Friction = ""
 			c := executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}
+			if interactionOnly {
+				rep, e := runVisibleReadLocal(c, v)
+				if e != nil {
+					return rep, e
+				}
+				return verifyInteractionReceipt(rep)
+			}
 			if v.Stream == "status" {
 				return statusOperation.run(c, v)
 			}

@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	StreamStdout byte = 1
-	StreamStderr byte = 2
-	StreamPTY    byte = 3
+	StreamStdout      byte = 1
+	StreamStderr      byte = 2
+	StreamPTY         byte = 3
+	StreamInteraction byte = 4
 
 	frameHeaderLen = 5
 )
@@ -268,7 +269,7 @@ func tailFrameCursor(f *os.File, total int64, maxPayload int) (int64, bool) {
 			break
 		}
 		plen := int64(binary.BigEndian.Uint32(hdr[1:5]))
-		if hdr[0] < 1 || hdr[0] > 3 || plen > total-pos-frameHeaderLen {
+		if hdr[0] < 1 || hdr[0] > StreamInteraction || plen > total-pos-frameHeaderLen {
 			break
 		}
 		if plen > int64(maxPayload) {
@@ -359,7 +360,7 @@ func readFramedFileBounded(path string, cursor int64, maxPayload int, streamFilt
 		}
 		stype := hdr[0]
 		plen := int(binary.BigEndian.Uint32(hdr[1:5]))
-		if stype < 1 || stype > 3 || plen < 0 || int64(plen) > MaxLogBytes {
+		if stype < 1 || stype > StreamInteraction || plen < 0 || int64(plen) > MaxLogBytes {
 			return out, fmt.Errorf("日志流帧偏移 %d 无效（请从 cursor=0 或最新 next_cursor 读取）", pos)
 		}
 		if pos+frameHeaderLen+int64(plen) > total {
@@ -376,7 +377,7 @@ func readFramedFileBounded(path string, cursor int64, maxPayload int, streamFilt
 			return out, fmt.Errorf("日志流帧过大: %d", plen)
 		}
 		stdout := stype == StreamStdout || stype == StreamPTY
-		wanted := streamFilter == "" || streamFilter == "all" || (stdout && streamFilter == "stdout") || (!stdout && streamFilter == "stderr")
+		wanted := (stype == StreamInteraction && streamFilter == "interaction") || (stype != StreamInteraction && (streamFilter == "" || streamFilter == "all" || (stdout && streamFilter == "stdout") || (!stdout && streamFilter == "stderr")))
 		if wanted {
 			start := len(out.Merged)
 			if out.Merged == nil {

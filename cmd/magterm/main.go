@@ -22,6 +22,7 @@ import (
 	"magterm/internal/engine"
 	"magterm/internal/gateway"
 	"magterm/internal/mcp"
+	"magterm/internal/ptycore"
 	"magterm/internal/relay"
 	"magterm/internal/tunnel"
 	"magterm/internal/update"
@@ -189,6 +190,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "_terminal-view":
+		return ptycore.RunVisibleTerminalView(args[1:]...)
 	case "version", "--version":
 		fmt.Println(engine.Version)
 		return nil

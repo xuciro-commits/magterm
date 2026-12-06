@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"magterm/internal/engine"
 	"strings"
 	"testing"
 )
@@ -35,5 +36,49 @@ func TestContinuousInteractionReceipt(t *testing.T) {
 	}
 	if got := axResumeIO(v, "abc", 12, true); got != `io(node="win",id="abc",stream="interaction",cursor=12)` {
 		t.Fatal(got)
+	}
+}
+
+func TestLiveIOHintEveryRead(t *testing.T) {
+	for _, state := range []bool{true, false} {
+		r := ToolReply{Text: "state=running id=abc stream=interaction next_cursor=92 node=win", Structured: map[string]any{"visible_interaction_v1": true, "stream": "interaction", "wait_armed": state}}
+		got, e := verifyInteractionReceipt(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if state && (got.Structured["io_required"] != true || got.Structured["resume_io"] != `io(node="win",id="abc",stream="interaction",cursor=92,yield_ms=15000)` || !strings.Contains(got.Text, "No IO = background reception")) {
+			t.Fatal(got)
+		}
+		if !state && got.Structured["io_required"] == true {
+			t.Fatal("ended read asks to resume")
+		}
+	}
+}
+
+func TestLiveIOReminderAcrossOtherTools(t *testing.T) {
+	s := &engine.Store{}
+	p := engine.Principal{Name: "actor"}
+	opened := ToolReply{Text: "session=abc state=running", Structured: map[string]any{"visible_interaction_v1": true, "wait_armed": true, "session": "abc"}}
+	observeLiveAssistance(s, p, "worker", "win", "session", []byte(`{"action":"wait-input"}`), &opened)
+	run := func(worker string) ToolReply {
+		r := ToolReply{Text: "done"}
+		observeLiveAssistance(s, p, worker, "local", "exec", []byte(`{}`), &r)
+		return r
+	}
+	if !strings.Contains(run("worker").Text, "live assistance has no pending IO") || strings.Contains(run("other").Text, "live assistance") {
+		t.Fatal("scope or missing reminder")
+	}
+	done := s.BeginLiveIO("actor", "worker", "win", "abc")
+	if strings.Contains(run("worker").Text, "live assistance") {
+		t.Fatal("read already pending")
+	}
+	done()
+	if !strings.Contains(run("worker").Text, "live assistance") {
+		t.Fatal("reader ended without reminder")
+	}
+	closeRep := ToolReply{Text: "closed"}
+	observeLiveAssistance(s, p, "worker", "win", "session", []byte(`{"action":"close","id":"abc"}`), &closeRep)
+	if strings.Contains(run("worker").Text, "live assistance") {
+		t.Fatal("closed session reminder")
 	}
 }

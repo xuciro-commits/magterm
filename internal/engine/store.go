@@ -183,6 +183,7 @@ type Spec struct {
 	RequestID      string            `json:"request_id,omitempty"`
 	Mode           string            `json:"mode,omitempty"`
 	Persistent     bool              `json:"persistent,omitempty"`
+	Visible        bool              `json:"visible,omitempty"`
 	Cwd            string            `json:"cwd,omitempty"`
 	Command        string            `json:"command,omitempty"`
 	InitialCommand string            `json:"initial_command,omitempty"`

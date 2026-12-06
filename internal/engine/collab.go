@@ -379,6 +379,7 @@ type CollabRuntime struct {
 	listenIntent  map[string]int64
 	controlSent   map[string]int64
 	axEdgeSent    map[string]int64
+	liveIO        map[liveIOKey]liveIORef
 	lastHUD       map[string]string
 	bgTracked     map[string]map[string]struct{}
 	bgOrder       map[string][]string

@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"magterm/internal/ptycore"
 )
 
 var Admin = Principal{
@@ -266,6 +268,9 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, ret
 		targetNode = "local"
 	}
 	spec.Node = targetNode
+	if spec.Visible && (targetNode != "local" || !spec.Persistent || spec.Mode != "pty" || !ptycore.VisibleAvailable()) {
+		return Job{}, false, errors.New("现场可见终端需要已登录桌面和本地持久PTY")
+	}
 	if !p.AllowsNode(targetNode) {
 		return Job{}, false, ErrDenied
 	}
@@ -434,6 +439,13 @@ func (s *Store) StartWithIdempotency(p Principal, spec Spec) (_ Job, _ bool, ret
 		cmd := exec.Command(exe, "worker", "--home", s.Dir, id)
 		setDetachedSysProcAttr(cmd)
 		cmd.Env = cleanEnv()
+		if spec.Visible {
+			for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+				if value, ok := os.LookupEnv(key); ok {
+					cmd.Env = append(cmd.Env, key+"="+value)
+				}
+			}
+		}
 		err = cmd.Start()
 		if err == nil {
 			effect = EffectUnknown
@@ -582,6 +594,26 @@ func (s *Store) Worker(id string) error {
 		if ptySession == nil {
 			return s.finish(id, "cancelled", nil, "", "执行前已取消", false)
 		}
+		if j.Spec.Visible {
+			if sockLn == nil {
+				_ = ptySession.Signal("SIGKILL", false)
+				_, _, _ = ptySession.Wait()
+				return s.finishBeforeStart(id, "failed", "现场终端控制通道不可用")
+			}
+			basePTY := ptySession
+			view, e := ptycore.AttachVisiblePTY(basePTY, func(event ptycore.InteractionEvent) {
+				b, err := json.Marshal(event)
+				if err == nil {
+					_, _ = fw.WriteStream(StreamInteraction, append(b, '\n'))
+				}
+			})
+			if e != nil {
+				_ = basePTY.Signal("SIGKILL", false)
+				_, _, _ = basePTY.Wait()
+				return s.finishBeforeStart(id, "failed", e.Error())
+			}
+			ptySession = view
+		}
 		procPID = ptySession.PID()
 	} else {
 		if j.Persistent || j.Spec.Command != "" {
@@ -651,6 +683,9 @@ func (s *Store) Worker(id string) error {
 	if sockLn != nil {
 		mux := http.NewServeMux()
 		ws.registerWaitHandler(mux, id)
+		if view, ok := ptySession.(ptycore.VisibleInteraction); ok {
+			registerVisibleControl(mux, view, s.FrameLogPath(id), broker, id, fw)
+		}
 		mux.HandleFunc("POST /write", func(w http.ResponseWriter, r *http.Request) {
 			data, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 			closeEOF := r.URL.Query().Get("eof") == "1"

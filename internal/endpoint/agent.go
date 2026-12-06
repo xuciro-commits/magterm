@@ -200,7 +200,7 @@ type httpStartSpec struct {
 func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": runtime.GOOS == "windows", "visible_interaction_v1": runtime.GOOS == "windows"})
+		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": ptycore.VisibleAvailable(), "visible_interaction_v1": ptycore.VisibleAvailable(), "visible_interaction_timing_v1": ptycore.VisibleAvailable()})
 	})
 	mux.HandleFunc("GET /api/v1/runtime", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, runner.RuntimeInfo())
@@ -529,18 +529,19 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 
 	case "session":
 		var in struct {
-			Workspace string            `json:"workspace"`
-			RequestID string            `json:"request_id"`
-			Action    string            `json:"action"`
-			ID        string            `json:"id"`
-			Command   string            `json:"command"`
-			PTY       *bool             `json:"pty"`
-			Cwd       string            `json:"cwd"`
-			Env       map[string]string `json:"env"`
-			Cols      uint16            `json:"cols"`
-			Rows      uint16            `json:"rows"`
-			WaitMs    *int              `json:"wait_ms"`
-			YieldMs   *int              `json:"yield_ms"`
+			Workspace         string                     `json:"workspace"`
+			RequestID         string                     `json:"request_id"`
+			Action            string                     `json:"action"`
+			ID                string                     `json:"id"`
+			Command           string                     `json:"command"`
+			PTY               *bool                      `json:"pty"`
+			Cwd               string                     `json:"cwd"`
+			Env               map[string]string          `json:"env"`
+			Cols              uint16                     `json:"cols"`
+			Rows              uint16                     `json:"rows"`
+			InteractionPolicy *ptycore.InteractionPolicy `json:"interaction_policy"`
+			WaitMs            *int                       `json:"wait_ms"`
+			YieldMs           *int                       `json:"yield_ms"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeEndpointErr(w, err, "none")
@@ -600,7 +601,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 		case "wait-input":
 			writeEndpointErr(w, errors.New("持续交互需要新版主控，请升级后重试"), "none")
 			return
-		case "wait-input-v2":
+		case "wait-input-v2", "wait-input-v3":
 			j, e := runner.Get(actor, in.ID)
 			if e != nil {
 				writeEndpointErr(w, e, "none")
@@ -610,16 +611,58 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				writeEndpointErr(w, errors.New("需要已打开的现场可见 PTY"), "none")
 				return
 			}
-			started, e := runner.BeginVisibleWait(actor, in.ID, in.Command)
+			policy := ptycore.DefaultInteractionPolicy()
+			if act == "wait-input-v3" {
+				if in.InteractionPolicy == nil {
+					writeEndpointErr(w, errors.New("missing interaction policy"), "none")
+					return
+				}
+				policy, e = ptycore.ResolveInteractionPolicy(in.InteractionPolicy.InitialS, in.InteractionPolicy.MaxS, in.InteractionPolicy.MaxS)
+				if e != nil {
+					writeEndpointErr(w, e, "none")
+					return
+				}
+			}
+			started, e := runner.BeginVisibleWait(actor, in.ID, in.Command, policy)
 			if e != nil {
 				writeEndpointErr(w, e, "none")
 				return
 			}
-			st := map[string]any{"visible_interaction_v1": true, "session": in.ID, "stream": "interaction", "wait_armed": true, "started": started}
+			st := map[string]any{"visible_interaction_v1": true, "session": in.ID, "stream": "interaction", "wait_armed": true, "started": started, "interaction_policy": policy, "io_required": true}
 			note := "keep previous interaction cursor"
 			if started {
 				st["next_cursor"] = 0
 				note = "next_cursor=0"
+				if act == "wait-input-v3" {
+					wait := MaxYieldMs
+					if in.WaitMs == nil && in.YieldMs != nil {
+						wait = min(max(*in.YieldMs, 0), MaxYieldMs)
+					}
+					events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, 0, wait)
+					if e != nil {
+						writeEndpointErr(w, e, "unknown")
+						return
+					}
+					if events == nil {
+						events = []ptycore.InteractionEvent{}
+					}
+					state := "running"
+					if !active {
+						state = "ended"
+					}
+					st["state"] = state
+					st["id"] = in.ID
+					st["cursor"] = cur
+					st["next_cursor"] = next
+					st["more"] = more
+					st["gap"] = cur != 0
+					st["wait_armed"] = active
+					st["io_required"] = active
+					st["messages"] = events
+					raw, _ := json.Marshal(events)
+					writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t\n%s", state, in.ID, cur, next, more, active, cur != 0, raw), Structured: st})
+					return
+				}
 			}
 			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s state=running stream=interaction wait_armed=true %s; read io(stream=interaction,cursor=...); Enter continues, Ctrl+C ends", in.ID, note), Structured: st})
 			return
@@ -718,7 +761,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				state = "ended"
 			}
 			raw, _ := json.Marshal(events)
-			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t\n%s", state, in.ID, cur, next, more, active, cur != cursor, raw), Structured: map[string]any{"visible_interaction_v1": true, "state": state, "id": in.ID, "stream": "interaction", "cursor": cur, "next_cursor": next, "more": more, "wait_armed": active, "gap": cur != cursor, "messages": events}})
+			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t\n%s", state, in.ID, cur, next, more, active, cur != cursor, raw), Structured: map[string]any{"visible_interaction_v1": true, "state": state, "id": in.ID, "stream": "interaction", "cursor": cur, "next_cursor": next, "more": more, "wait_armed": active, "io_required": active, "gap": cur != cursor, "messages": events}})
 			return
 		}
 		if in.Stream == "status" {

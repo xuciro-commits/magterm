@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -37,8 +38,8 @@ func buildSessionOperations() []sessionOperation {
 		{action: "exec", help: operationSpec{"session.exec", "Execute in terminal / 终端执行", "pty session command 执行 交互", `session(action="exec",id="SESSION_ID",command="...")`}, readOnly: false, run: runSessionExec},
 		{action: "resize", help: operationSpec{"session.resize", "Resize terminal / 调整终端大小", "pty resize cols rows 终端 尺寸", `session(action="resize",id="SESSION_ID",cols=120,rows=36)`}, readOnly: false, run: runSessionResize},
 		{action: "list", help: operationSpec{"session.list", "List terminals / 查看终端", "pty session list 终端 列表", `session(action="list")`}, readOnly: true, run: runSessionList},
-		{action: "visible", help: operationSpec{"session.visible", "Open visible Windows terminal / 打开现场可见终端", "现场终端 可见 交互 同屏 Windows visible terminal", `session(node="WINDOWS_ENDPOINT",action="visible") — compatible logged-in Windows pure endpoint; does not silently downgrade.`}, run: unsupportedVisibleLocal},
-		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端持续交互", "终端 等用户输入 续挂 回复 stdin local input continuous interaction", `session(node="WINDOWS_ENDPOINT",action="wait-input",id="SESSION_ID",command="你的问题或回复") — starts or replies in the same visible console; Enter submits and immediately re-arms; Ctrl+C ends. Read io(stream="interaction",cursor=0,yield_ms=15000), then advance next_cursor. During live assistance, reply and immediately continue io; check input between separate exec calls. Empty/15s IO return is not hangup. AI chooses its own idle budget; coordinate with the user (user-side intended default 300s, not yet enforced). User Ctrl+C or AI session(action="close") ends the call. Do not end the host turn silently while assisting; no automatic host wake. 持续协助须主动续读、及时回复、协商等待时限；结束前明确告知用户。`}, run: unsupportedVisibleLocal},
+		{action: "visible", help: operationSpec{"session.visible", "Open visible desktop terminal / 打开现场可见终端", "现场终端 可见 交互 同屏 Windows macOS Linux visible terminal", `session(node="DESKTOP_NODE",action="visible") — Windows/macOS/Linux with a logged-in desktop; headless or plain SSH cannot silently downgrade.`}, run: runVisibleLocal},
+		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端持续交互", "终端 等用户输入 续挂 回复 stdin local input continuous interaction", `session(node="DESKTOP_NODE",action="wait-input",id="SESSION_ID",command="你的问题或回复") — live assistance automatically starts the first IO; process returned messages, then always resume io(stream="interaction",cursor=next_cursor,yield_ms=15000). Replies preserve the last cursor. Empty IO is not hangup. Default input window 60s, user hard cap 300s (configurable). For a shorter window with extensions, wait_ms=60000 (AI hard cap), yield_ms=10000 (initial window; wait-input only, when both given). User j + Enter adds 5s up to min(user cap, AI cap). Ctrl+C or session(close) hangs up. No pending IO = background reception, not real-time assistance. Continue IO after every reply; do not silently end host turn; no automatic wake.`}, run: runVisibleWaitLocal},
 		{action: "close", help: operationSpec{"session.close", "Close terminal / 关闭终端", "pty session close 终端 关闭", `session(action="close",id="SESSION_ID")`}, readOnly: false, run: runSessionClose},
 	}
 }
@@ -240,13 +241,9 @@ func verifyVisibleReceipt(rep ToolReply, action string) (ToolReply, error) {
 		return ToolReply{}, engine.WithEffect(errors.New("远端不支持现场终端协议，或未返回明确启动回执；没有将普通会话冒充现场会话"), engine.EffectUnknown)
 	}
 	if action == "wait-input" {
-		rep.Text += "\n[magterm.interaction] Live assistance: reply then continue io using next_cursor; empty reads are not hangup. AI chooses its own wait budget; coordinate with user. Explicitly notify before ending the host turn or close the session. No automatic host wake."
+		rep = withLiveIOHint(rep)
 	}
 	return rep, nil
-}
-
-func unsupportedVisibleLocal(c executionCall, v SessionArgs) (ToolReply, error) {
-	return ToolReply{}, engine.WithEffect(errors.New("现场可见终端目前仅支持 Windows 纯受控端"), engine.EffectNone)
 }
 
 func verifyInteractionReceipt(rep ToolReply) (ToolReply, error) {
@@ -256,5 +253,80 @@ func verifyInteractionReceipt(rep ToolReply) (ToolReply, error) {
 	if ok, _ := rep.Structured["visible_interaction_v1"].(bool); !ok {
 		return ToolReply{}, engine.WithEffect(errors.New("远端不支持持续交互输出，请升级受控端"), engine.EffectNone)
 	}
-	return rep, nil
+	return withLiveIOHint(rep), nil
+}
+
+// Not a one-time AX edge: live assistance must remind on every reply/empty read.
+func withLiveIOHint(rep ToolReply) ToolReply {
+	if rep.Structured == nil {
+		return rep
+	}
+	if armed, ok := rep.Structured["wait_armed"].(bool); ok && !armed {
+		return rep
+	}
+	rep.Structured["io_required"] = true
+	// Rebuild the continuation for the caller's original route; do not expose
+	// an inner gateway's local resume command or duplicate the reminder.
+	lines := strings.Split(rep.Text, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "[magterm.interaction] io_required=true") {
+			kept = append(kept, line)
+		}
+	}
+	rep.Text = strings.Join(kept, "\n")
+	delete(rep.Structured, "resume_io")
+	_, id, cursor, hasCursor, _ := parseStatusHeaderAX(rep)
+	if id == "" {
+		id, _ = rep.Structured["session"].(string)
+	}
+	if id != "" && hasCursor {
+		resume := strings.TrimSuffix(axResumeIO(rep, id, cursor, true), ")") + ",yield_ms=15000)"
+		rep.Structured["resume_io"] = resume
+		rep.Text += "\n[magterm.interaction] io_required=true resume=" + resume + "; live assistance: continue io using next_cursor; empty reads are not hangup. AI chooses its own wait budget; coordinate with user. No IO = background reception. Explicitly notify before ending the host turn. No automatic host wake."
+	} else {
+		rep.Text += "\n[magterm.interaction] io_required=true; continue io using next_cursor from the last read (do not reset cursor). AI chooses its own wait budget; coordinate with user. No IO = background reception. Explicitly notify before ending the host turn. No automatic host wake."
+	}
+	return rep
+}
+
+// An AI doing other work in the same conversation must not silently leave
+// a live assistance session without IO. Cursor remains caller-owned.
+func observeLiveAssistance(s *engine.Store, p engine.Principal, worker, node, tool string, raw json.RawMessage, rep *ToolReply) {
+	if worker == "" || rep == nil {
+		return
+	}
+	var request struct {
+		ID     string `json:"id"`
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal(raw, &request)
+	if tool == "session" && request.Action == "close" {
+		s.ObserveLiveIO(p.Name, worker, node, request.ID, false)
+		return
+	}
+	if enabled, _ := rep.Structured["visible_interaction_v1"].(bool); enabled {
+		_, id, _, _, _ := parseStatusHeaderAX(*rep)
+		if id == "" {
+			id, _ = rep.Structured["session"].(string)
+		}
+		if active, ok := rep.Structured["wait_armed"].(bool); ok {
+			s.ObserveLiveIO(p.Name, worker, node, id, active)
+		}
+		return // interaction receipts already carry an explicit continuation
+	}
+	refs := s.PendingLiveIO(p.Name, worker)
+	if len(refs) == 0 {
+		return
+	}
+	if rep.Structured == nil {
+		rep.Structured = map[string]any{}
+	}
+	rep.Structured["live_io_pending"] = refs
+	if rep.Native != nil || len(rep.Contents) > 0 {
+		return
+	}
+	for _, ref := range refs {
+		rep.Text += fmt.Sprintf("\n[magterm.interaction] io_required=true: live assistance has no pending IO; after this task resume io(node=%q,id=%q,stream=\"interaction\",cursor=last_received_next_cursor,yield_ms=15000), or explicitly hang up.", ref.Node, ref.ID)
+	}
 }

@@ -10,122 +10,22 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// The extra process only presents the existing ConPTY. Anonymous inherited
-// pipes carry bytes; there is no listener, second execution engine or relay API.
-type visiblePTY struct {
-	LocalPTY
-	input         *os.File
-	output        *os.File
-	cmd           *exec.Cmd
-	queue         chan []byte
-	done          chan struct{}
-	once          sync.Once
-	writeMu       sync.Mutex
-	interaction   bool
-	line          interactionInput
-	onInteraction func(InteractionEvent)
+func VisibleAvailable() bool {
+	var sid uint32
+	return windows.ProcessIdToSessionId(uint32(os.Getpid()), &sid) == nil && sid != 0
 }
-
-func (v *visiblePTY) stop() {
-	v.once.Do(func() {
-		close(v.done)
-		_ = v.input.Close()
-		_ = v.output.Close()
-		if v.cmd.Process != nil {
-			_ = v.cmd.Process.Kill()
-		}
-	})
-}
-func (v *visiblePTY) Read(b []byte) (int, error) {
-	n, err := v.LocalPTY.Read(b)
-	if n > 0 {
-		chunk := append([]byte(nil), b[:n]...)
-		select {
-		case v.queue <- chunk:
-		case <-v.done:
-		case <-time.After(2 * time.Second):
-			// A window that cannot show the stream must not silently become headless.
-			v.stop()
-			_ = v.LocalPTY.Signal("SIGKILL", false)
-		}
-	}
-	return n, err
-}
-func (v *visiblePTY) Write(b []byte) (int, error) {
-	v.writeMu.Lock()
-	defer v.writeMu.Unlock()
-	if v.interaction {
-		return 0, errors.New("现场正在持续对话；执行任务请使用独立 exec")
-	}
-	return v.LocalPTY.Write(b)
-}
-
-func (v *visiblePTY) display(s string) error {
-	select {
-	case v.queue <- []byte(s):
-		return nil
-	case <-v.done:
-		return io.ErrClosedPipe
-	case <-time.After(2 * time.Second):
-		return errors.New("现场窗口输出阻塞")
-	}
-}
-
-func (v *visiblePTY) ReplyInteraction(prompt string) (bool, error) {
-	if e := ValidateInteractionPrompt(prompt); e != nil {
-		return false, e
-	}
-	v.writeMu.Lock()
-	defer v.writeMu.Unlock()
-	started := !v.interaction
-	select {
-	case <-v.done:
-		return false, io.ErrClosedPipe
-	default:
-	}
-	text := "\r\n[Magterm] " + strings.ReplaceAll(prompt, "\n", "\r\n") + "\r\n"
-	if started {
-		text += "Enter 发送；可连续输入。Ctrl+C 结束交互。\r\n"
-	}
-	text += "> " + string(v.line.draft)
-	if e := v.display(text); e != nil {
-		return false, e
-	}
-	v.interaction = true
-	return started, nil
-}
-
-// Only bytes originating in the actual visible window enter this line editor.
-// Remote stdin continues to mean process input, and is refused during dialogue.
-func (v *visiblePTY) localInput(p []byte) error {
-	v.writeMu.Lock()
-	defer v.writeMu.Unlock()
-	if !v.interaction {
-		_, e := v.LocalPTY.Write(p)
-		return e
-	}
-	var out strings.Builder
-	alive := v.line.feed(p, v.onInteraction, func(s string) { out.WriteString(s) })
-	if !alive {
-		return io.EOF
-	}
-	if out.Len() > 0 {
-		return v.display(out.String())
-	}
-	return nil
-}
-func (v *visiblePTY) Close() error { v.stop(); return v.LocalPTY.Close() }
 
 func AttachVisiblePTY(lp LocalPTY, onInteraction func(InteractionEvent)) (LocalPTY, error) {
-	var sid uint32
-	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &sid); err != nil || sid == 0 {
+	if !VisibleAvailable() {
 		return nil, errors.New("可见终端需要已登录的 Windows 桌面会话")
 	}
 	exe, err := os.Executable()
@@ -159,7 +59,7 @@ func attachVisiblePTY(lp LocalPTY, onInteraction func(InteractionEvent), cmd *ex
 		parentRead.Close()
 		return nil, err
 	}
-	v := &visiblePTY{LocalPTY: lp, input: parentRead, output: parentWrite, cmd: cmd, queue: make(chan []byte, 32), done: make(chan struct{}), onInteraction: onInteraction}
+	v := newVisiblePTY(lp, parentRead, parentWrite, func() { _ = cmd.Process.Kill() }, onInteraction)
 	ready := make(chan error, 1)
 	go func() {
 		var b [1]byte
@@ -196,40 +96,12 @@ func attachVisiblePTY(lp LocalPTY, onInteraction func(InteractionEvent), cmd *ex
 	case <-time.After(5 * time.Second):
 		return nil, startupError(errors.New("现场终端窗口启动超时"))
 	}
-	go func() {
-		for {
-			select {
-			case <-v.done:
-				return
-			case b := <-v.queue:
-				if _, e := parentWrite.Write(b); e != nil {
-					v.stop()
-					_ = lp.Signal("SIGKILL", false)
-					return
-				}
-			}
-		}
-	}()
-	go func() {
-		defer func() { v.stop(); _ = lp.Signal("SIGKILL", false) }()
-		var b [4096]byte
-		for {
-			n, e := parentRead.Read(b[:])
-			if n > 0 {
-				if v.localInput(b[:n]) != nil {
-					return
-				}
-			}
-			if e != nil {
-				return
-			}
-		}
-	}()
+	v.runTransport()
 	return v, nil
 }
 
 // Invoked only in the spawned interactive console, never in the daemon.
-func RunVisibleTerminalView() error {
+func RunVisibleTerminalView(_ ...string) error {
 	// Both console handles need mode query/mutation as well as I/O.
 	in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
 	if err != nil {
@@ -255,7 +127,7 @@ func RunVisibleTerminalView() error {
 	if err = windows.GetConsoleMode(oh, &om); err != nil {
 		return fmt.Errorf("GetConsoleMode(CONOUT$): %w", err)
 	}
-	if err = windows.SetConsoleMode(ih, (im&^(windows.ENABLE_LINE_INPUT|windows.ENABLE_ECHO_INPUT|windows.ENABLE_PROCESSED_INPUT))|windows.ENABLE_VIRTUAL_TERMINAL_INPUT); err != nil {
+	if err = windows.SetConsoleMode(ih, (im&^(windows.ENABLE_LINE_INPUT|windows.ENABLE_ECHO_INPUT|windows.ENABLE_PROCESSED_INPUT|windows.ENABLE_QUICK_EDIT_MODE|windows.ENABLE_VIRTUAL_TERMINAL_INPUT))|windows.ENABLE_EXTENDED_FLAGS); err != nil {
 		return fmt.Errorf("SetConsoleMode(CONIN$): %w", err)
 	}
 	defer windows.SetConsoleMode(ih, im)
@@ -273,7 +145,63 @@ func RunVisibleTerminalView() error {
 	// This dedicated viewer exits after output EOF; the OS closes the input
 	// handle when the process exits. Do not wait for a physical keystroke.
 	inputReading = true
-	go func() { _, _ = io.Copy(os.Stdout, in) }()
+	go func() {
+		if e := forwardVisibleConsoleInput(ih, os.Stdout); e != nil {
+			fmt.Fprintln(os.Stderr, "visible keyboard:", e)
+			_ = os.Stdin.Close()
+		}
+	}()
 	_, err = io.Copy(out, os.Stdin)
 	return err
+}
+
+// Read native keyboard records instead of generic buffered console reads.
+// This is the same input API used by the original, working one-shot wait.
+func forwardVisibleConsoleInput(h windows.Handle, out io.Writer) error {
+	var high uint16
+	for {
+		var rec consoleInputRecord
+		var n uint32
+		ok, _, e := readConsoleInputW.Call(uintptr(h), uintptr(unsafe.Pointer(&rec)), 1, uintptr(unsafe.Pointer(&n)))
+		if ok == 0 {
+			return e
+		}
+		if n == 0 || rec.Kind != 1 || rec.Down == 0 {
+			continue
+		}
+		var b string
+		u := rec.Char
+		switch {
+		case u == 3 || rec.Key == 67 && rec.Control&0xC != 0:
+			b = "\x03"
+		case rec.Key == 13:
+			b = "\r"
+		case rec.Key == 8:
+			b = "\x7f"
+		case u != 0:
+			r := rune(u)
+			if high != 0 {
+				if u >= 0xDC00 && u <= 0xDFFF {
+					r = utf16.DecodeRune(rune(high), rune(u))
+				} else {
+					b = string(utf8.RuneError)
+				}
+				high = 0
+			}
+			if u >= 0xD800 && u <= 0xDBFF {
+				high = u
+				continue
+			}
+			b += string(r)
+		default:
+			b = map[uint16]string{33: "\x1b[5~", 34: "\x1b[6~", 35: "\x1b[F", 36: "\x1b[H", 37: "\x1b[D", 38: "\x1b[A", 39: "\x1b[C", 40: "\x1b[B", 45: "\x1b[2~", 46: "\x1b[3~", 112: "\x1bOP", 113: "\x1bOQ", 114: "\x1bOR", 115: "\x1bOS", 116: "\x1b[15~", 117: "\x1b[17~", 118: "\x1b[18~", 119: "\x1b[19~", 120: "\x1b[20~", 121: "\x1b[21~", 122: "\x1b[23~", 123: "\x1b[24~"}[rec.Key]
+		}
+		if b == "" {
+			continue
+		}
+		repeat := max(int(rec.Repeat), 1)
+		if _, err := io.WriteString(out, strings.Repeat(b, repeat)); err != nil {
+			return err
+		}
+	}
 }

@@ -481,8 +481,8 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		actor = "owner"
 	}
 	usePTY := sp.PTY || strings.EqualFold(sp.Mode, "pty")
-	if sp.Visible && (!sp.Persistent || !usePTY || runtime.GOOS != "windows" || !strings.Contains(strings.ToLower(ptycore.UserShell()), "powershell") && !strings.Contains(strings.ToLower(ptycore.UserShell()), "pwsh")) {
-		return nil, false, errors.New("现场可见终端需要 Windows PowerShell 持久 PTY")
+	if sp.Visible && (!sp.Persistent || !usePTY || !ptycore.VisibleAvailable()) {
+		return nil, false, errors.New("现场可见终端需要已登录桌面及持久 PTY")
 	}
 	mode := sp.Mode
 	if mode == "" {
@@ -1037,7 +1037,7 @@ func (j *ManagedJob) publishInteraction(event ptycore.InteractionEvent) {
 		j.interactionBuf.notifyDone()
 	}
 }
-func (r *Runner) BeginVisibleWait(actor, id, prompt string) (bool, error) {
+func (r *Runner) BeginVisibleWait(actor, id, prompt string, policy ...ptycore.InteractionPolicy) (bool, error) {
 	j, e := r.getAuthorized(actor, id)
 	if e != nil {
 		return false, e
@@ -1051,7 +1051,7 @@ func (r *Runner) BeginVisibleWait(actor, id, prompt string) (bool, error) {
 	if !ok || !active {
 		return false, errors.New("现场终端不可用")
 	}
-	started, e := lp.ReplyInteraction(prompt)
+	started, e := lp.ReplyInteraction(prompt, policy...)
 	if e != nil {
 		return false, e
 	}
@@ -1067,6 +1067,12 @@ func (r *Runner) WaitInteraction(ctx context.Context, actor, id string, cursor i
 	if cursor < 0 || !j.HasVisibleWait() || j.interactionBuf == nil {
 		err = errors.New("需要有效的现场交互游标及已开启的输入等待")
 		return
+	}
+	j.mu.Lock()
+	lp, _ := j.pty.(ptycore.VisibleInteraction)
+	j.mu.Unlock()
+	if lp != nil {
+		defer lp.BeginInteractionRead()()
 	}
 	var data []byte
 	var done bool
