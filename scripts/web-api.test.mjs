@@ -216,3 +216,14 @@ test("worker card ordering stays pinned by saved drag order without jumping on a
   assert.deepEqual(collabOrderWorkers(workers, []).map(w => w.id), ["chatgpt#7", "gemini#21", "claude-desktop#23"]);
   assert.deepEqual(collabOrderWorkers(workers, ["claude-desktop#23", "gemini#21"]).map(w => w.id), ["claude-desktop#23", "gemini#21", "chatgpt#7"]);
 });
+
+test("desktop and mobile destructive actions use the shared in-page confirmation, not WKWebView window.confirm",()=>{
+  for(const file of ["app.js","mobile.js",...readdirSync(new URL("modules/",web)).filter(x=>x.endsWith(".js")).map(x=>"modules/"+x)]){
+    const js=readFileSync(new URL(file,web),"utf8");
+    assert.doesNotMatch(js,/\b(?:window\.)?confirm\s*\(\s*(?:["']|promptText)/,file);
+  }
+  const topology=readFileSync(new URL("modules/topology.js",web),"utf8");
+  assert.match(topology,/await confirmDialog\(promptText/);
+  assert.match(topology,/await confirmDialog\("确定从服务器/);
+  assert.match(topology,/正在移除/);
+});

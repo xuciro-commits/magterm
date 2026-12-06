@@ -1,4 +1,4 @@
-import {active, brandIcon, formatDuration, node, stateLabel} from "./dom.js";
+import {active, brandIcon, formatDuration, node, stateLabel, confirmDialog} from "./dom.js";
 import {eventFrames} from "./events.js";
 
 export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, nodePath, panel, refresh, showError, toast, getMe, getToken, getActiveNode, getCurrentPanel, getJobs, getWorkspaces}) {
@@ -54,7 +54,7 @@ export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, 
         delBtn.type = "button";
         delBtn.style.color = "var(--red)";
         delBtn.onclick = async () => {
-          if (!confirm("确定移除工作区「" + w.name + "」吗？")) return;
+          if (!await confirmDialog("确定移除工作区「" + w.name + "」吗？")) return;
           try {
             await api(nodePath("/workspaces/" + encodeURIComponent(w.name)), "DELETE");
             toast("已移除工作区：" + w.name);

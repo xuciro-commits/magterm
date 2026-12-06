@@ -1,3 +1,4 @@
+import {confirmDialog} from "./modules/dom.js";
 import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
 import {createIssuePanel} from "./modules/issue-panel.js";
 import {
@@ -2137,7 +2138,7 @@ $("gate-pause-btn").onclick = async () => {
 };
 
 $("gate-stop-btn").onclick = async () => {
-  if (!confirm("确定立即停止所有正在运行的任务并锁定吗？")) return;
+  if (!await confirmDialog("确定立即停止所有正在运行的任务并锁定吗？")) return;
   try {
     gateState = await mapi("/gate", "POST", { op: "stop" });
     toast("已停止所有任务");

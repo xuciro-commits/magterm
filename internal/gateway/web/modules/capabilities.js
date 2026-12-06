@@ -1,5 +1,5 @@
 import {agentPresets} from "./agents.js";
-import {active, brandIcon, node} from "./dom.js";
+import {active, brandIcon, node, confirmDialog} from "./dom.js";
 import {skillDisplayInfo} from "./library.js";
 
 export function createCapabilities({api, showError, storageView, syncNavigation, toast, getMe, getToken, getCurrentPanel, setCurrentView}) {
@@ -152,7 +152,7 @@ export function createCapabilities({api, showError, storageView, syncNavigation,
         if (count < members.length) actions.append(capButton("全部启用", () => setEnabled(true)));
         if (count > 0) actions.append(capButton("全部停用", () => setEnabled(false)));
         if (members.some(s=>s.source?.missing)) actions.append(capButton("清理已卸载副本", async () => {
-          if (!confirm("只清理原文件已移除的 Magterm 技能副本，不删除电脑文件。继续？")) return;
+          if (!await confirmDialog("只清理原文件已移除的 Magterm 技能副本，不删除电脑文件。继续？")) return;
           try { await api("/skills/package/remove-missing","POST",{package:key}); await refreshCapabilities(); } catch(e) {showError(e);}
         }));
         header.append(actions);
@@ -205,7 +205,7 @@ export function createCapabilities({api, showError, storageView, syncNavigation,
         if (s.source?.path && !s.source?.missing) {
           detail.append(node("div", "来源：" + s.source.path + " · 由安装器管理；可停用，不会删除原始文件。", "cap-muted"));
         } else if (!s.builtin) {
-          detail.append(capButton("移除技能", async () => { if (!confirm("移除此技能？")) return; await api("/skills/" + s.id, "DELETE"); await refreshCapabilities(); }));
+          detail.append(capButton("移除技能", async () => { if (!await confirmDialog("移除此技能？")) return; await api("/skills/" + s.id, "DELETE"); await refreshCapabilities(); }));
         }
         group.append(detail);
       }
@@ -298,7 +298,7 @@ export function createCapabilities({api, showError, storageView, syncNavigation,
         });
         probe.disabled = !s.enabled;
         const edit = capButton("编辑", async () => openMCPForm(s)); edit.disabled = s.enabled || !!s.oauth_status;
-        buttons.append(probe, edit, capButton("移除", async () => { if (!confirm("移除此服务器？")) return; await api("/mcp-servers/" + s.id, "DELETE"); mcpProbes.delete(s.id); await refreshCapabilities(); }));
+        buttons.append(probe, edit, capButton("移除", async () => { if (!await confirmDialog("移除此服务器？")) return; await api("/mcp-servers/" + s.id, "DELETE"); mcpProbes.delete(s.id); await refreshCapabilities(); }));
         detail.append(buttons, resourceRuntimeDetail(s.id, s.node || "local"));
         if (s.transport === "http") detail.append(oauthPanel(s));
         const result = mcpProbes.get(s.id);

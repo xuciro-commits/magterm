@@ -1,6 +1,6 @@
 import {isLocal} from "./agents.js";
 import {fmtCompactDisk, fmtCompactSize, fmtNetRate, fmtSampleAge, makeInlineMetric, makeInlineStat, shortCPUName, shortOSName} from "./device-metrics.js";
-import {node} from "./dom.js";
+import {node, confirmDialog} from "./dom.js";
 import {deviceProjection} from "./projection.js";
 
 export function createTopology({api, friendlyNodeName, paints, panel, refresh, resetTaskView, showError, switchActiveNode, syncActiveNodeChrome, toast, connectionsCtl, humanGate, mobileRemote, taskView, getMe, getToken, getActiveNode, getCurrentPanel, getCurrentView, getWorkspaces, setActiveNode}) {
@@ -401,14 +401,17 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
       const delBtn = node("button", "移除子设备", "quiet");
       delBtn.type = "button"; delBtn.style.color = "var(--red)";
       delBtn.onclick = async () => {
-        if (!confirm("确定从服务器「" + (g.label || g.name) + "」移除下属电脑「" + (n.label || n.name) + "」吗？\n\n若为跨网代理节点，将同步触发对方电脑上的自动卸载清理。")) return;
+        if (delBtn.disabled) return;
+        delBtn.disabled = true;
         try {
+          if (!await confirmDialog("确定从服务器「" + (g.label || g.name) + "」移除下属电脑「" + (n.label || n.name) + "」吗？\n\n若为跨网代理节点，将同步触发对方电脑上的自动卸载清理。", {confirmText:"确认移除",danger:true})) return;
+          delBtn.textContent = "正在移除…";
           const res = await api("/nodes/" + encodeURIComponent(g.name) + "/nodes/" + encodeURIComponent(n.name), "DELETE");
           deviceSelection = g.name;
           await refreshFleet(false);
           const st = res?.remote_uninstall;
           toast(st === "started" ? ("已移除并触发远端自动卸载：" + (n.label || n.name)) : st === "queued_on_relay" ? ("已移除并登记网关吊销（对方下次联网自动卸载）：" + (n.label || n.name)) : ("已移除下属电脑：" + (n.label || n.name)));
-        } catch (e) { showError(e); }
+        } catch (e) { showError(e); } finally { delBtn.disabled = false; delBtn.textContent = "移除子设备"; }
       };
       acts.append(delBtn);
     }
@@ -578,8 +581,11 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
             : n.mode === "relay"
             ? ("确定移除电脑「" + (n.label || n.name) + "」吗？\n\n若对方在线，将立即在对方电脑启动卸载程序（停止进程、清除自启动并删除受控端文件）；若当前离线，网关将在其下次联网时自动触发卸载。")
             : ("确定移除电脑「" + (n.label || n.name) + "」吗？（SSH 零安装节点，断开后对端无残留）");
-          if (!confirm(promptText)) return;
+          if (delBtn.disabled) return;
+          delBtn.disabled = true;
           try {
+            if (!await confirmDialog(promptText, {confirmText:"确认移除", danger:true})) return;
+            delBtn.textContent = "正在移除…";
             const res = await api("/nodes/" + encodeURIComponent(n.name), "DELETE");
             if (getActiveNode() === n.name || getActiveNode().startsWith(n.name + "/")) await switchActiveNode("local");
             deviceSelection = "local";
@@ -593,7 +599,7 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
               ? ("已解除并网关系（保留对方独立主控）：" + (n.label || n.name))
               : ("已断开并移除：" + (n.label || n.name));
             toast(msg);
-          } catch (e) { showError(e); }
+          } catch (e) { showError(e); } finally { delBtn.disabled = false; delBtn.textContent = isGw ? "移除服务器" : "移除电脑"; }
         };
         acts.append(delBtn);
       }
