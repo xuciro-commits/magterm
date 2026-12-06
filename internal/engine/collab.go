@@ -28,12 +28,31 @@ const (
 	CollabRadarCooldown      = 60 * time.Minute
 	CollabInflightTimeout    = 30 * time.Second
 	CollabDefaultTTL         = 30 * time.Minute
+	CollabHandoffTTL         = 24 * time.Hour
 	CollabMaxPeerHops        = 16
 	CollabPiggybackBytes     = 32 << 10
 	CollabInboxBatchBytes    = 512 << 10
 	CollabMaxBatchDeliver    = 8
 	CollabMaxExplicitDeliver = 20
 )
+
+// resolveCollabMessageTTLMs assigns a 24h default TTL to owner directives and
+// structured cross-session handoff/reply kinds when ttl_s is omitted, while
+// keeping ephemeral peer notes/questions at CollabDefaultTTL (30m).
+func resolveCollabMessageTTLMs(isOwner bool, kind string, explicitTTLS int) int64 {
+	if explicitTTLS > 0 {
+		return int64(min(max(explicitTTLS, 15), 86400)) * 1000
+	}
+	if isOwner {
+		return CollabHandoffTTL.Milliseconds()
+	}
+	switch kind {
+	case "steer", "task", "review", "contract", "reply":
+		return CollabHandoffTTL.Milliseconds()
+	default:
+		return CollabDefaultTTL.Milliseconds()
+	}
+}
 
 type collabSessionCtxKey struct{}
 type collabCallMetaCtxKey struct{}

@@ -406,6 +406,11 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 	}
 	callStartSeq := s.NextCollabCausalSeq()
 	explicitWorker, _ := args["worker"].(string)
+	if op == "wake" {
+		// In collab/wake, arguments.worker names the dormant target worker to wake,
+		// never the caller's own session identity.
+		explicitWorker = ""
+	}
 	argCwd := strings.TrimSpace(v.Cwd)
 	if argCwd == "" && args != nil {
 		argCwd, _ = args["cwd"].(string)

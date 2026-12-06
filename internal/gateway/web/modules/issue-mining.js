@@ -42,6 +42,12 @@ function buildCandidateBody(c) {
 export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
   let workspace = "";
   let resolvedWorkspace = "";
+  let loadedAssets = [];
+  let assetsHasMore = false;
+  let nextAssetsAfterId = "";
+  let metaMap = new Map();
+  let regSourceInput = null;
+
   const element = el("section", "im-drawer");
   element.hidden = true;
 
@@ -69,9 +75,18 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
       labels: ["capability-mining", String(c.recommended_tier || "l1_discovery").toLowerCase()],
       workspace: workspace || resolvedWorkspace, review_state, candidate_fingerprint: c.fingerprint,
     });
-    const id = r?.issue?.id ?? r?.id;
+    const issue = r?.issue || r;
+    const id = issue?.id;
     if (!id) throw new Error("创建候选 Issue 失败：未返回 ID");
-    return id;
+    const curState = issue?.issue?.review_state ?? "";
+    const wasClosed = issue?.status === "done" || issue?.status === "archived";
+    if (review_state === "approved" && ((curState !== "" && curState !== "approved") || (r?.reused && wasClosed))) {
+      const patched = await request(`/issues/${encodeURIComponent(id)}`, "PATCH", {
+        action: "review", review_state: "approved", evidence: "控制台能力挖掘审阅：准入立项",
+      });
+      return patched?.issue || patched || issue;
+    }
+    return issue;
   }
 
   function renderCandidate(c) {
@@ -97,22 +112,25 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
     const ctrls = [approveBtn, seqInput, mergeBtn, rejectBtn];
 
     approveBtn.onclick = () => withBusy(ctrls, async () => {
-      const id = await ensureCandidateIssue(c, "approved");
+      const issue = await ensureCandidateIssue(c, "approved");
+      if (regSourceInput && !regSourceInput.value.trim()) {
+        regSourceInput.value = issue.seq ? `#${issue.seq}` : issue.id;
+      }
       notify?.("已准入立项");
-      onOpenIssue?.(id);
+      onOpenIssue?.(issue.id);
       await refresh();
     });
     mergeBtn.onclick = () => withBusy(ctrls, async () => {
       const targetSeqInput = seqInput.value.trim();
       if (!targetSeqInput) return notify?.("请输入目标 #编号");
-      const id = await ensureCandidateIssue(c, "approved");
-      await request(`/issues/${encodeURIComponent(id)}`, "PATCH", { action: "link", relation_kind: "batch", target_id: targetSeqInput });
+      const issue = await ensureCandidateIssue(c, "approved");
+      await request(`/issues/${encodeURIComponent(issue.id)}`, "PATCH", { action: "link", relation_kind: "batch", target_id: targetSeqInput });
       notify?.(`已并入 ${targetSeqInput}`);
       await refresh();
     });
     rejectBtn.onclick = () => withBusy(ctrls, async () => {
-      const id = await ensureCandidateIssue(c, "pending");
-      await request(`/issues/${encodeURIComponent(id)}`, "PATCH", {
+      const issue = await ensureCandidateIssue(c, "pending");
+      await request(`/issues/${encodeURIComponent(issue.id)}`, "PATCH", {
         action: "review", review_state: "rejected", evidence: "控制台能力挖掘审阅：拒绝并抑制重复上报",
       });
       notify?.("已拒绝并按工作区抑制重复上报");
@@ -127,9 +145,12 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
   function renderAsset(a, meta) {
     const row = el("div", `im-asset${a.enabled ? "" : " is-off"}`);
     const [hLabel, hCls] = (meta && HEALTH_META[meta.status]) || ["未统计", "is-muted"];
+    const e3Ok = a.verification_state === "e3_verified";
+    const vBadge = el("span", `im-badge ${e3Ok ? "is-healthy" : "is-warning"}`, e3Ok ? "已实测E3" : "未完成E3实测");
+    const srcTag = a.source_issue_seq ? ` · 源 #${a.source_issue_seq}` : a.source_issue_id ? ` · 源 ${a.source_issue_id}` : "";
     const left = el("div", "im-asset-main");
     const head = el("div", "im-row im-wrap");
-    head.append(el("span", `im-badge ${hCls}`, hLabel), el("strong", "", a.title || a.id), el("code", "im-code", `${a.tier || "-"} · ${a.id}`));
+    head.append(el("span", `im-badge ${hCls}`, hLabel), vBadge, el("strong", "", a.title || a.id), el("code", "im-code", `${a.tier || "-"} · ${a.id}${srcTag}`));
     left.append(head);
     if (a.call_template) left.append(el("code", "im-tpl", a.call_template));
     if (meta) {
@@ -147,11 +168,32 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
     return row;
   }
 
+  function renderAssetsSection() {
+    const nodes = [
+      el("h4", "im-sub", `已登记资产与代谢 (${loadedAssets.length}${assetsHasMore ? "+" : ""})`),
+      ...(loadedAssets.length ? loadedAssets.map((a) => renderAsset(a, metaMap.get(a.id))) : [el("div", "im-empty", "暂无已登记沉淀资产")]),
+    ];
+    if (assetsHasMore && nextAssetsAfterId) {
+      const moreBtn = el("button", "im-btn", "加载更多资产");
+      moreBtn.onclick = () => withBusy([moreBtn], async () => {
+        const q = `workspace=${encodeURIComponent(workspace)}&after_id=${encodeURIComponent(nextAssetsAfterId)}`;
+        const page = await request(`/issues/assets?${q}`);
+        loadedAssets = loadedAssets.concat(page?.assets || []);
+        assetsHasMore = Boolean(page?.has_more);
+        nextAssetsAfterId = page?.next_after_id || "";
+        renderAssetsSection();
+      });
+      nodes.push(moreBtn);
+    }
+    assetBox.replaceChildren(...nodes);
+  }
+
   function buildRegForm() {
     const details = el("details", "im-reg");
-    details.append(el("summary", "im-reg-sum", "登记沉淀资产入库（自动投影至 Catalog 供 AI 发现）"));
+    details.append(el("summary", "im-reg-sum", "登记沉淀资产入库（须绑定已准入源 Issue，自动投影至 Catalog）"));
     const form = el("form", "im-form");
     const specs = [
+      ["source_issue_id", "源 Issue *", "必填，如 #42（须已准入立项）", true],
       ["id", "资产 ID *", "如 verified-transfer", true], ["tier", "层级 *", "L1_discovery / L3_script / L4_skill", true],
       ["workspace", "工作区", "留空为全局资产", false], ["title", "标题 *", "简明能力名称", true],
       ["summary", "摘要", "适用场景与边界", false], ["call_template", "调用模板 *", 'exec(argv=["node","scripts/..."])', true],
@@ -167,6 +209,7 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
       wrap.append(el("span", "", label), inp);
       form.append(wrap);
     }
+    regSourceInput = inputs.source_issue_id;
     const submitBtn = el("button", "im-btn is-primary", "入库并启用");
     submitBtn.type = "submit";
     form.append(submitBtn);
@@ -174,7 +217,9 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
       e.preventDefault();
       const v = (k) => inputs[k].value.trim();
       withBusy([submitBtn], async () => {
+        if (!v("source_issue_id")) throw new Error("请填写已准入立项的源 Issue（如 #42）");
         await request("/issues/assets", "POST", {
+          source_issue_id: v("source_issue_id"),
           id: v("id"), workspace: v("workspace"), tier: v("tier"), title: v("title"),
           summary: v("summary"), call_template: v("call_template"),
           terms: splitList(v("terms")), match_substrings: splitList(v("match_substrings")),
@@ -203,9 +248,11 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
       );
       const cands = rep.candidates || [];
       candBox.replaceChildren(el("h4", "im-sub", `沉淀候选 (${cands.length})`), ...(cands.length ? cands.map(renderCandidate) : [el("div", "im-empty", "当前无待审阅沉淀候选")]));
-      const metaMap = new Map((rep.asset_metabolism || []).map((m) => [m.asset_id, m]));
-      const assets = data?.assets || [];
-      assetBox.replaceChildren(el("h4", "im-sub", `已登记资产与代谢 (${assets.length})`), ...(assets.length ? assets.map((a) => renderAsset(a, metaMap.get(a.id))) : [el("div", "im-empty", "暂无已登记沉淀资产")]));
+      metaMap = new Map((rep.asset_metabolism || []).map((m) => [m.asset_id, m]));
+      loadedAssets = data?.assets || [];
+      assetsHasMore = Boolean(data?.assets_has_more);
+      nextAssetsAfterId = data?.next_after_id || "";
+      renderAssetsSection();
     });
   }
 

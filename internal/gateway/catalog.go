@@ -787,10 +787,14 @@ func catalogInspect(ctx context.Context, s *engine.Store, p engine.Principal, r 
 			return ToolReply{}, engine.ErrNotFound
 		}
 		a, err := s.GetPrecipitatedAsset(ctx, fresh, parts[0])
-		if err != nil {
+		if err != nil || !a.Enabled {
 			return ToolReply{}, engine.ErrNotFound
 		}
-		return ToolReply{Text: fmt.Sprintf("[%s] %s\n%s\nInvoke: %s", a.Tier, a.Title, a.Summary, a.CallTemplate)}, nil
+		verLabel := "未完成E3留出集实测"
+		if a.VerificationState == "e3_verified" {
+			verLabel = "已完成E3留出集实测"
+		}
+		return ToolReply{Text: fmt.Sprintf("[%s] %s [verification=%s · %s]\n%s\nInvoke: %s", a.Tier, a.Title, a.VerificationState, verLabel, a.Summary, a.CallTemplate)}, nil
 	case "skill":
 		parts, err := catalogParts(r.ID, kind, 1)
 		if err != nil || r.Node != "" {

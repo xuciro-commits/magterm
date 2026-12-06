@@ -59,11 +59,14 @@ func (s *Store) RefreshTaskWorkerErr(taskID, workerID string, running bool, cwd 
 func (s *Store) verifyAndApplyTaskStateLocked(taskID, workerID string, running bool, cwd string) error {
 	var bound string
 	err := s.DB.QueryRow(`SELECT worker_id FROM collab_task_bindings WHERE task_id=?`, taskID).Scan(&bound)
-	if errors.Is(err, sql.ErrNoRows) || bound != workerID {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if bound != workerID {
+		return nil
 	}
 
 	var toSave *CollabWorker

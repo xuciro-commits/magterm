@@ -267,10 +267,7 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 		kind = "note"
 	}
 
-	ttlMs := int64(CollabDefaultTTL.Milliseconds())
-	if spec.TTLS > 0 {
-		ttlMs = int64(min(max(spec.TTLS, 15), 86400)) * 1000
-	}
+	ttlMs := resolveCollabMessageTTLMs(isOwner, kind, spec.TTLS)
 
 	fromKind := "peer"
 	fromActor := sender.Name

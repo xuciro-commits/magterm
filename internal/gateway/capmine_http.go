@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"magterm/internal/capmine"
@@ -83,16 +84,16 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 			return
 		}
 		ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
-		allAssets, err := s.ListPrecipitatedAssets(ctx, p, ws, false)
+		assetsLimit, _ := strconv.Atoi(r.URL.Query().Get("assets_limit"))
+		assetsAfterID := strings.TrimSpace(r.URL.Query().Get("assets_after_id"))
+
+		enabledAssets, err := s.ListPrecipitatedAssets(ctx, p, ws, true)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		known := make([]capmine.TrackedAsset, 0, len(allAssets))
-		for _, a := range allAssets {
-			if !a.Enabled {
-				continue
-			}
+		known := make([]capmine.TrackedAsset, 0, len(enabledAssets))
+		for _, a := range enabledAssets {
 			known = append(known, capmine.TrackedAsset{
 				ID:               a.ID,
 				Tier:             a.Tier,
@@ -100,6 +101,15 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 				ReplacesFamilies: a.ReplacesFamilies,
 				RegisteredAtMs:   a.CreatedAt,
 			})
+		}
+		assetPage, err := s.ListPrecipitatedAssetsPage(ctx, p, engine.PrecipitatedAssetFilter{
+			Workspace: ws,
+			Limit:     assetsLimit,
+			AfterID:   assetsAfterID,
+		})
+		if err != nil {
+			fail(w, err)
+			return
 		}
 		rep, err := capmine.Mine(ctx, capmine.ScanOptions{
 			DBPath:      filepath.Join(s.Dir, "magterm.db"),
@@ -112,9 +122,11 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 			return
 		}
 		respond(w, map[string]any{
-			"workspace": ws,
-			"report":    rep,
-			"assets":    allAssets,
+			"workspace":       ws,
+			"report":          rep,
+			"assets":          assetPage.Items,
+			"assets_has_more": assetPage.HasMore,
+			"next_after_id":   assetPage.NextAfterID,
 		}, nil)
 		return
 	}
@@ -123,8 +135,20 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 	switch r.Method {
 	case http.MethodGet:
 		ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
-		assets, err := s.ListPrecipitatedAssets(ctx, p, ws, false)
-		respond(w, map[string]any{"assets": assets}, err)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		afterID := strings.TrimSpace(r.URL.Query().Get("after_id"))
+		enabledOnly := r.URL.Query().Get("enabled_only") == "1"
+		page, err := s.ListPrecipitatedAssetsPage(ctx, p, engine.PrecipitatedAssetFilter{
+			Workspace:   ws,
+			EnabledOnly: enabledOnly,
+			Limit:       limit,
+			AfterID:     afterID,
+		})
+		respond(w, map[string]any{
+			"assets":        page.Items,
+			"has_more":      page.HasMore,
+			"next_after_id": page.NextAfterID,
+		}, err)
 	case http.MethodPost:
 		var req assetUpsertRequest
 		if err := decode(w, r, &req); err != nil {

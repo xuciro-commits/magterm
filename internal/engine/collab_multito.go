@@ -304,10 +304,7 @@ func (s *Store) SendCollabMessages(sender Principal, fromSource string, spec Col
 		kind = "note"
 	}
 
-	ttlMs := int64(CollabDefaultTTL.Milliseconds())
-	if spec.TTLS > 0 {
-		ttlMs = int64(min(max(spec.TTLS, 15), 86400)) * 1000
-	}
+	ttlMs := resolveCollabMessageTTLMs(isOwner, kind, spec.TTLS)
 
 	threadID := strings.TrimSpace(spec.ThreadID)
 	if threadID == "" {

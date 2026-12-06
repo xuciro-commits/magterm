@@ -10,20 +10,27 @@ import (
 	"time"
 )
 
+const (
+	DefaultPrecipitatedAssetPageLimit = 100
+	MaxPrecipitatedAssetPageLimit     = 500
+)
+
 type PrecipitatedAsset struct {
-	ID               string   `json:"id"`
-	Workspace        string   `json:"workspace,omitempty"`
-	Tier             string   `json:"tier"`
-	Title            string   `json:"title"`
-	Summary          string   `json:"summary"`
-	CallTemplate     string   `json:"call_template"`
-	Terms            string   `json:"terms,omitempty"`
-	MatchSubstrings  []string `json:"match_substrings,omitempty"`
-	ReplacesFamilies []string `json:"replaces_families,omitempty"`
-	SourceIssueID    string   `json:"source_issue_id,omitempty"`
-	Enabled          bool     `json:"enabled"`
-	CreatedAt        int64    `json:"created_at"`
-	UpdatedAt        int64    `json:"updated_at"`
+	ID                string   `json:"id"`
+	Workspace         string   `json:"workspace,omitempty"`
+	Tier              string   `json:"tier"`
+	Title             string   `json:"title"`
+	Summary           string   `json:"summary"`
+	CallTemplate      string   `json:"call_template"`
+	Terms             string   `json:"terms,omitempty"`
+	MatchSubstrings   []string `json:"match_substrings,omitempty"`
+	ReplacesFamilies  []string `json:"replaces_families,omitempty"`
+	SourceIssueID     string   `json:"source_issue_id,omitempty"`
+	SourceIssueSeq    int64    `json:"source_issue_seq,omitempty"`
+	VerificationState string   `json:"verification_state"`
+	Enabled           bool     `json:"enabled"`
+	CreatedAt         int64    `json:"created_at"`
+	UpdatedAt         int64    `json:"updated_at"`
 }
 
 type PrecipitatedAssetInput struct {
@@ -38,6 +45,19 @@ type PrecipitatedAssetInput struct {
 	ReplacesFamilies []string `json:"replaces_families,omitempty"`
 	SourceIssueID    string   `json:"source_issue_id,omitempty"`
 	Enabled          *bool    `json:"enabled,omitempty"`
+}
+
+type PrecipitatedAssetFilter struct {
+	Workspace   string
+	EnabledOnly bool
+	Limit       int
+	AfterID     string
+}
+
+type PrecipitatedAssetPage struct {
+	Items       []PrecipitatedAsset `json:"items"`
+	HasMore     bool                `json:"has_more"`
+	NextAfterID string              `json:"next_after_id,omitempty"`
 }
 
 var precipitatedAssetIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{2,96}$`)
@@ -91,6 +111,44 @@ func cleanAssetSlice(in []string, maxItems, maxLen int) []string {
 	return out
 }
 
+func computeAssetVerificationState(issueStatus, issueMetaRaw string) string {
+	if strings.TrimSpace(issueMetaRaw) == "" {
+		return "registered_unverified"
+	}
+	var meta IssueMeta
+	if json.Unmarshal([]byte(issueMetaRaw), &meta) != nil {
+		return "registered_unverified"
+	}
+	ev := strings.TrimSpace(meta.Evidence)
+	evLower := strings.ToLower(ev)
+	hasE3Proof := ev != "" && (strings.Contains(evLower, "e3") || strings.Contains(ev, "留出集") || strings.Contains(evLower, "holdout"))
+	if hasE3Proof && (meta.FixCommit != "" || (issueStatus == "done" && meta.CloseReason == "completed")) {
+		return "e3_verified"
+	}
+	return "registered_unverified"
+}
+
+func validateAssetSourceIssue(srcMemo Memo, assetWorkspace string) error {
+	if srcMemo.Status == "archived" {
+		return WithEffect(errors.New("沉淀资产关联的源 Issue 已归档，不可入库"), EffectNone)
+	}
+	if srcMemo.Issue.CloseReason == "not_planned" || srcMemo.Issue.CloseReason == "duplicate" {
+		return WithEffect(errors.New("沉淀资产关联的源 Issue 已按不纳入或重复关闭，不可入库"), EffectNone)
+	}
+	if !issueMatchesReviewState(srcMemo.Issue.ReviewState, "approved") {
+		return WithEffect(errors.New("沉淀资产关联的源 Issue 尚未通过准入审批（需先准入为 approved）"), EffectNone)
+	}
+	if srcMemo.Workspace != "" {
+		if assetWorkspace == "" {
+			return WithEffect(errors.New("全局沉淀资产不能绑定工作区私有 Issue，请保持工作区一致"), EffectNone)
+		}
+		if assetWorkspace != srcMemo.Workspace {
+			return WithEffect(errors.New("沉淀资产工作区与源 Issue 工作区不一致"), EffectNone)
+		}
+	}
+	return nil
+}
+
 func (s *Store) UpsertPrecipitatedAsset(ctx context.Context, p Principal, in PrecipitatedAssetInput) (PrecipitatedAsset, error) {
 	if s == nil || s.DB == nil {
 		return PrecipitatedAsset{}, WithEffect(errors.New("store unavailable"), EffectNone)
@@ -131,14 +189,22 @@ func (s *Store) UpsertPrecipitatedAsset(ctx context.Context, p Principal, in Pre
 			return PrecipitatedAsset{}, WithEffect(wErr, EffectNone)
 		}
 	}
-	srcIssue := strings.TrimSpace(in.SourceIssueID)
-	if srcIssue != "" {
-		resolved, rErr := s.resolveIssueID(ctx, srcIssue)
-		if rErr != nil {
-			return PrecipitatedAsset{}, rErr
-		}
-		srcIssue = resolved
+	srcIssueRaw := strings.TrimSpace(in.SourceIssueID)
+	if srcIssueRaw == "" {
+		return PrecipitatedAsset{}, WithEffect(errors.New("沉淀资产必须绑定已准入立项的 source_issue_id（如 #42）"), EffectNone)
 	}
+	srcIssue, err := s.resolveIssueID(ctx, srcIssueRaw)
+	if err != nil {
+		return PrecipitatedAsset{}, WithEffect(errors.New("未找到指定的源 Issue，请确认编号或先准入立项"), EffectNone)
+	}
+	srcMemo, err := s.GetMemoContext(ctx, p, srcIssue)
+	if err != nil {
+		return PrecipitatedAsset{}, err
+	}
+	if err := validateAssetSourceIssue(srcMemo, ws); err != nil {
+		return PrecipitatedAsset{}, err
+	}
+
 	matches := cleanAssetSlice(in.MatchSubstrings, 12, 160)
 	if len(matches) == 0 {
 		matches = []string{id}
@@ -167,7 +233,7 @@ func (s *Store) UpsertPrecipitatedAsset(ctx context.Context, p Principal, in Pre
 		terms=excluded.terms,
 		match_substrings=excluded.match_substrings,
 		replaces_families=excluded.replaces_families,
-		source_issue_id=CASE WHEN excluded.source_issue_id<>'' THEN excluded.source_issue_id ELSE precipitated_assets.source_issue_id END,
+		source_issue_id=excluded.source_issue_id,
 		enabled=excluded.enabled,
 		updated_at=excluded.updated_at`,
 		id, ws, tier, title, summary, callTpl, terms, string(matchRaw), string(repRaw), srcIssue, enInt, now, now,
@@ -203,24 +269,28 @@ func (s *Store) SetPrecipitatedAssetEnabled(ctx context.Context, p Principal, id
 	return s.GetPrecipitatedAsset(ctx, p, id)
 }
 
+const precipitatedAssetJoinedCols = `pa.id, pa.workspace, pa.tier, pa.title, pa.summary, pa.call_template, pa.terms,
+	pa.match_substrings, pa.replaces_families, pa.source_issue_id, pa.enabled, pa.created_at, pa.updated_at,
+	COALESCE(m.seq, 0), COALESCE(m.status, ''), COALESCE(m.issue_meta, '')`
+
 func scanPrecipitatedAsset(scanner interface{ Scan(...any) error }) (PrecipitatedAsset, error) {
 	var a PrecipitatedAsset
-	var matchRaw, repRaw string
+	var matchRaw, repRaw, issueStatus, issueMetaRaw string
 	var en int
 	err := scanner.Scan(
 		&a.ID, &a.Workspace, &a.Tier, &a.Title, &a.Summary, &a.CallTemplate, &a.Terms,
 		&matchRaw, &repRaw, &a.SourceIssueID, &en, &a.CreatedAt, &a.UpdatedAt,
+		&a.SourceIssueSeq, &issueStatus, &issueMetaRaw,
 	)
 	if err != nil {
 		return PrecipitatedAsset{}, err
 	}
 	a.Enabled = en != 0
+	a.VerificationState = computeAssetVerificationState(issueStatus, issueMetaRaw)
 	_ = json.Unmarshal([]byte(matchRaw), &a.MatchSubstrings)
 	_ = json.Unmarshal([]byte(repRaw), &a.ReplacesFamilies)
 	return a, nil
 }
-
-const precipitatedAssetCols = `id, workspace, tier, title, summary, call_template, terms, match_substrings, replaces_families, source_issue_id, enabled, created_at, updated_at`
 
 func assetVisibleTo(eff Principal, a PrecipitatedAsset) bool {
 	if eff.IsOwner() {
@@ -246,7 +316,11 @@ func (s *Store) GetPrecipitatedAsset(ctx context.Context, p Principal, id string
 	if err != nil {
 		return PrecipitatedAsset{}, err
 	}
-	a, err := scanPrecipitatedAsset(s.DB.QueryRowContext(ctx, `SELECT `+precipitatedAssetCols+` FROM precipitated_assets WHERE id=?`, strings.TrimSpace(id)))
+	a, err := scanPrecipitatedAsset(s.DB.QueryRowContext(
+		ctx,
+		`SELECT `+precipitatedAssetJoinedCols+` FROM precipitated_assets pa LEFT JOIN memos m ON m.id=pa.source_issue_id WHERE pa.id=?`,
+		strings.TrimSpace(id),
+	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return PrecipitatedAsset{}, WithEffect(ErrNotFound, EffectNone)
 	}
@@ -259,59 +333,106 @@ func (s *Store) GetPrecipitatedAsset(ctx context.Context, p Principal, id string
 	return a, nil
 }
 
-func (s *Store) ListPrecipitatedAssets(ctx context.Context, p Principal, workspace string, enabledOnly bool) ([]PrecipitatedAsset, error) {
+func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f PrecipitatedAssetFilter) (PrecipitatedAssetPage, error) {
 	if s == nil || s.DB == nil {
-		return nil, WithEffect(errors.New("store unavailable"), EffectNone)
+		return PrecipitatedAssetPage{}, WithEffect(errors.New("store unavailable"), EffectNone)
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	eff, err := s.resolveMemoCaller(ctx, p)
 	if err != nil {
-		return nil, err
+		return PrecipitatedAssetPage{}, err
 	}
+	enabledOnly := f.EnabledOnly
 	if !eff.IsOwner() {
 		enabledOnly = true
 		if !eff.AllowsNode("local") {
-			return []PrecipitatedAsset{}, nil
+			return PrecipitatedAssetPage{Items: []PrecipitatedAsset{}}, nil
 		}
 	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = DefaultPrecipitatedAssetPageLimit
+	} else if limit > MaxPrecipitatedAssetPageLimit {
+		limit = MaxPrecipitatedAssetPageLimit
+	}
+
 	var conds []string
 	var args []any
 	if enabledOnly {
-		conds = append(conds, "enabled=1")
+		conds = append(conds, "pa.enabled=1")
 	}
-	ws := strings.TrimSpace(workspace)
+	if after := strings.TrimSpace(f.AfterID); after != "" {
+		conds = append(conds, "pa.id>?")
+		args = append(args, after)
+	}
+	ws := strings.TrimSpace(f.Workspace)
 	if !eff.IsOwner() {
 		if eff.Workspace != "" {
-			conds = append(conds, "(workspace='' OR workspace=?)")
+			conds = append(conds, "(pa.workspace='' OR pa.workspace=?)")
 			args = append(args, eff.Workspace)
 		} else {
-			conds = append(conds, "workspace=''")
+			conds = append(conds, "pa.workspace=''")
 		}
 	} else if ws != "" {
-		conds = append(conds, "(workspace='' OR workspace=?)")
+		conds = append(conds, "(pa.workspace='' OR pa.workspace=?)")
 		args = append(args, ws)
 	}
-	q := `SELECT ` + precipitatedAssetCols + ` FROM precipitated_assets`
+
+	q := `SELECT ` + precipitatedAssetJoinedCols + ` FROM precipitated_assets pa LEFT JOIN memos m ON m.id=pa.source_issue_id`
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
 	}
-	q += " ORDER BY updated_at DESC, id ASC LIMIT 200"
+	q += " ORDER BY pa.id ASC LIMIT ?"
+	args = append(args, limit+1)
+
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return PrecipitatedAssetPage{}, err
 	}
 	defer rows.Close()
-	out := []PrecipitatedAsset{}
+
+	items := make([]PrecipitatedAsset, 0, min(limit+1, 64))
 	for rows.Next() {
 		a, sErr := scanPrecipitatedAsset(rows)
 		if sErr != nil {
-			return nil, sErr
+			return PrecipitatedAssetPage{}, sErr
 		}
 		if assetVisibleTo(eff, a) {
-			out = append(out, a)
+			items = append(items, a)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return PrecipitatedAssetPage{}, err
+	}
+	page := PrecipitatedAssetPage{Items: items}
+	if len(page.Items) > limit {
+		page.Items = page.Items[:limit]
+		page.HasMore = true
+		page.NextAfterID = page.Items[limit-1].ID
+	}
+	return page, nil
+}
+
+func (s *Store) ListPrecipitatedAssets(ctx context.Context, p Principal, workspace string, enabledOnly bool) ([]PrecipitatedAsset, error) {
+	all := []PrecipitatedAsset{}
+	afterID := ""
+	for {
+		page, err := s.ListPrecipitatedAssetsPage(ctx, p, PrecipitatedAssetFilter{
+			Workspace:   workspace,
+			EnabledOnly: enabledOnly,
+			Limit:       MaxPrecipitatedAssetPageLimit,
+			AfterID:     afterID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Items...)
+		if !page.HasMore || page.NextAfterID == "" || page.NextAfterID == afterID {
+			break
+		}
+		afterID = page.NextAfterID
+	}
+	return all, nil
 }

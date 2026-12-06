@@ -89,3 +89,32 @@ func TestTaskBindingSeparatesCreateRefreshAndDeterministicEviction(t *testing.T)
 		t.Fatalf("expected newest bg job %s to remain tracked", newest)
 	}
 }
+
+func TestTaskBindingPropagatesDatabaseErrors(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsRoot := t.TempDir()
+	if _, err := s.AddWorkspace(Admin, Workspace{Name: "ws", Root: wsRoot}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.NewClient(Admin, "agent", "ws"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.CheckinWorker(Principal{Name: "agent", Workspace: "ws"}, "", nil, CollabCheckinSpec{StatelessHTTP: true, Role: "worker", Cwd: wsRoot, ExplicitCwd: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindTaskWorkerErr("task-before-close", w.ID, true, wsRoot); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	if err := s.RefreshTaskWorkerErr("task-before-close", w.ID, false, wsRoot); err == nil {
+		t.Fatal("expected RefreshTaskWorkerErr to propagate closed DB error, got nil")
+	}
+	if err := s.BindTaskWorkerErr("task-after-close", w.ID, true, wsRoot); err == nil {
+		t.Fatal("expected BindTaskWorkerErr to propagate closed DB error, got nil")
+	}
+}
