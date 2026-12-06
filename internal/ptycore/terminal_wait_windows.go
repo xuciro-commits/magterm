@@ -39,7 +39,19 @@ func RunTerminalWait(args []string) error {
 	if err != nil || seconds < 1 || seconds > 3600 {
 		return errors.New("invalid terminal wait duration")
 	}
-	h := windows.Handle(os.Stdin.Fd())
+	// A ConPTY child can inherit redirected standard handles (e.g. a
+	// service or CI host). Address its actual attached console explicitly.
+	in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("open attached terminal input: %w", err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("open attached terminal output: %w", err)
+	}
+	defer out.Close()
+	h := windows.Handle(in.Fd())
 	var mode uint32
 	if err = windows.GetConsoleMode(h, &mode); err != nil {
 		return errors.New("terminal wait requires console stdin")
@@ -49,16 +61,25 @@ func RunTerminalWait(args []string) error {
 	}
 	defer windows.SetConsoleMode(h, mode)
 	defer windows.FlushConsoleInputBuffer(h)
-	fmt.Printf("\r\n[Magterm] %s\r\n输入后按 Enter 确认；Ctrl+C 取消。等待时间 %d 秒，倒计时见窗口标题。\r\n> ", prompt, seconds)
+	oh := windows.Handle(out.Fd())
+	var outputMode uint32
+	if err = windows.GetConsoleMode(oh, &outputMode); err != nil {
+		return err
+	}
+	if err = windows.SetConsoleMode(oh, outputMode|windows.ENABLE_PROCESSED_OUTPUT|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING); err != nil {
+		return err
+	}
+	defer windows.SetConsoleMode(oh, outputMode)
+	fmt.Fprintf(out, "\r\n[Magterm] %s\r\n输入后按 Enter 确认；Ctrl+C 取消。等待时间 %d 秒，倒计时见窗口标题。\r\n> ", prompt, seconds)
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	last := -1
 	var answer []uint16
 	finish := func(state string) {
-		fmt.Print("\x1b]0;Magterm - interactive terminal\x07\r\n")
+		fmt.Fprint(out, "\x1b]0;Magterm - interactive terminal\x07\r\n")
 		if state == "timed_out" {
-			fmt.Println("[Magterm] 等待输入超时，终端保持打开。")
+			fmt.Fprintln(out, "[Magterm] 等待输入超时，终端保持打开。")
 		}
-		fmt.Println(TerminalWaitResult(args[2], state, string(utf16.Decode(answer))))
+		fmt.Fprintln(out, TerminalWaitResult(args[2], state, string(utf16.Decode(answer))))
 	}
 	for {
 		left := int(time.Until(deadline).Seconds() + 0.999)
@@ -68,9 +89,9 @@ func RunTerminalWait(args []string) error {
 			return nil
 		}
 		if left != last {
-			fmt.Printf("\x1b]0;Magterm - 等待输入 %02d:%02d\x07", left/60, left%60)
+			fmt.Fprintf(out, "\x1b]0;Magterm - 等待输入 %02d:%02d\x07", left/60, left%60)
 			if left == 30 {
-				fmt.Print("\r\n[Magterm] 剩余30秒，请尽快确认。\r\n> " + string(utf16.Decode(answer)))
+				fmt.Fprint(out, "\r\n[Magterm] 剩余30秒，请尽快确认。\r\n> "+string(utf16.Decode(answer)))
 			}
 			last = left
 		}
@@ -106,7 +127,7 @@ func RunTerminalWait(args []string) error {
 				if len(answer) > 0 && answer[len(answer)-1] >= 0xD800 && answer[len(answer)-1] <= 0xDBFF {
 					answer = answer[:len(answer)-1]
 				}
-				fmt.Print("\b \b")
+				fmt.Fprint(out, "\b \b")
 			}
 			continue
 		}
@@ -118,9 +139,9 @@ func RunTerminalWait(args []string) error {
 			continue
 		}
 		if rec.Char >= 0xDC00 && rec.Char <= 0xDFFF && len(answer) > 1 {
-			fmt.Print(string(utf16.Decode(answer[len(answer)-2:])))
+			fmt.Fprint(out, string(utf16.Decode(answer[len(answer)-2:])))
 		} else {
-			fmt.Print(string(rune(rec.Char)))
+			fmt.Fprint(out, string(rune(rec.Char)))
 		}
 	}
 }
