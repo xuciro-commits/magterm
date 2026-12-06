@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,9 @@ import (
 const (
 	mcpMaxReqBytes  = 4 << 20
 	mcpMaxRespBytes = 16 << 20
+	mcpWarmSlots    = 2
+	mcpWarmIdle     = 30 * time.Second
+	mcpWarmRead     = 45 * time.Second
 )
 
 func MCPIngressID(ctrlPubHex string) string {
@@ -72,6 +76,8 @@ type liveMCPIngress struct {
 	conn      net.Conn
 	encMu     sync.Mutex
 	enc       *json.Encoder
+	warm      chan net.Conn // unbuffered ownership transfer; nil for legacy clients
+	done      <-chan struct{}
 }
 
 func (li *liveMCPIngress) send(msg mcpControlMsg) error {
@@ -88,8 +94,129 @@ func (h *Hub) ensureMCP() {
 		h.mcpIngresses = make(map[string][]*liveMCPIngress)
 	}
 	if h.mcpStreams == nil {
-		h.mcpStreams = make(map[string]chan net.Conn)
+		h.mcpStreams = make(map[string]*pendingMCPStream)
 	}
+}
+
+// A stream ticket is one-shot. Closing done on cancellation makes a late
+// upgrade close its connection instead of leaking into an abandoned buffer.
+type pendingMCPStream struct {
+	conn chan net.Conn
+	done chan struct{}
+}
+
+var errMCPStreamTimeout = errors.New("mcp ingress reverse stream timed out")
+
+func (h *Hub) requestMCPStream(ctx context.Context, candidates []*liveMCPIngress, kind string) (net.Conn, error) {
+	rh, err := randHex(12)
+	if err != nil {
+		return nil, err
+	}
+	sid := "mcps_" + rh
+	pending := &pendingMCPStream{conn: make(chan net.Conn), done: make(chan struct{})}
+	h.mu.Lock()
+	h.ensureMCP()
+	h.mcpStreams[sid] = pending
+	h.mu.Unlock()
+	defer func() {
+		close(pending.done)
+		h.mu.Lock()
+		delete(h.mcpStreams, sid)
+		h.mu.Unlock()
+	}()
+	dispatched := false
+	for i := len(candidates) - 1; i >= 0; i-- {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if candidates[i].send(mcpControlMsg{Type: kind, StreamID: sid}) == nil {
+			dispatched = true
+			break
+		}
+	}
+	if !dispatched {
+		return nil, errors.New("mcp ingress unavailable")
+	}
+	timer := time.NewTimer(6 * time.Second)
+	defer timer.Stop()
+	select {
+	case conn := <-pending.conn:
+		if ctx.Err() != nil {
+			conn.Close()
+			return nil, ctx.Err()
+		}
+		return conn, nil
+	case <-timer.C:
+		return nil, errMCPStreamTimeout
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Each negotiated ingress owns two independent one-use warm stream slots.
+// A ready connection carries no request data until it is handed to a single
+// HTTP request. Idle streams expire before the client's read deadline; on
+// saturation callers retain the legacy cold path, without retrying a request.
+func (h *Hub) warmMCPStreamSlot(ctx context.Context, entry *liveMCPIngress) {
+	for ctx.Err() == nil {
+		select {
+		case h.mcpWarmBudget <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		conn, err := h.requestMCPStream(ctx, []*liveMCPIngress{entry}, "open_mcp_warm")
+		if err != nil {
+			<-h.mcpWarmBudget
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
+		}
+		timer := time.NewTimer(mcpWarmIdle)
+		h.mcpWarmReady.Add(1)
+		select {
+		case entry.warm <- conn:
+			// HTTP request now owns the connection.
+		case <-timer.C:
+			conn.Close()
+		case <-ctx.Done():
+			conn.Close()
+		}
+		timer.Stop()
+		h.mcpWarmReady.Add(-1)
+		<-h.mcpWarmBudget
+	}
+}
+
+func (h *Hub) acquireMCPStream(ctx context.Context, candidates []*liveMCPIngress) (net.Conn, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	for i := len(candidates) - 1; i >= 0; i-- {
+		select {
+		case conn := <-candidates[i].warm:
+			select {
+			case <-candidates[i].done:
+				conn.Close()
+				continue
+			default:
+			}
+			if ctx.Err() != nil {
+				conn.Close()
+				return nil, false, ctx.Err()
+			}
+			h.mcpWarmHits.Add(1)
+			return conn, true, nil
+		default:
+		}
+	}
+	h.mcpColdDials.Add(1)
+	conn, err := h.requestMCPStream(ctx, candidates, "open_mcp")
+	return conn, false, err
 }
 
 func (h *Hub) OnlineMCPIngresses() int {
@@ -217,46 +344,24 @@ func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID
 		return
 	}
 
-	rh, _ := randHex(12)
-	sid := "mcps_" + rh
-	waitCh := make(chan net.Conn, 1)
-	h.mu.Lock()
-	h.mcpStreams[sid] = waitCh
-	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		delete(h.mcpStreams, sid)
-		h.mu.Unlock()
-	}()
-
-	dispatched := false
-	for i := len(candidates) - 1; i >= 0; i-- {
-		if err := candidates[i].send(mcpControlMsg{Type: "open_mcp", StreamID: sid}); err == nil {
-			dispatched = true
-			break
+	streamStarted := time.Now()
+	streamConn, warm, err := h.acquireMCPStream(r.Context(), candidates)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
 		}
-	}
-	if !dispatched {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "无法唤醒目标 Magterm 主控入口"})
+		if errors.Is(err, errMCPStreamTimeout) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "等待 Magterm 主控回连超时"})
+		} else {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "无法唤醒目标 Magterm 主控入口"})
+		}
 		return
 	}
-
-	var streamConn net.Conn
-	timer := time.NewTimer(6 * time.Second)
-	select {
-	case streamConn = <-waitCh:
-		timer.Stop()
-	case <-timer.C:
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusGatewayTimeout)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "等待 Magterm 主控回连超时"})
-		return
-	case <-r.Context().Done():
-		timer.Stop()
-		return
-	}
+	streamWait := time.Since(streamStarted)
+	rpcStarted := time.Now()
 	defer streamConn.Close()
 
 	h.activeSessions.Add(1)
@@ -314,6 +419,11 @@ func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID
 	if !isBrowserPage {
 		writeRelayMCPHeaders(w)
 	}
+	mode := "cold"
+	if warm {
+		mode = "warm"
+	}
+	w.Header().Set("Server-Timing", fmt.Sprintf("magterm_stream;dur=%.1f;desc=%s, magterm_rpc;dur=%.1f", float64(streamWait)/float64(time.Millisecond), mode, float64(time.Since(rpcStarted))/float64(time.Millisecond)))
 	status := reply.Status
 	if status < 100 || status > 599 {
 		status = http.StatusOK
@@ -344,10 +454,16 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 			conn:      conn,
 			enc:       json.NewEncoder(conn),
 		}
+		if r.Header.Get("X-Magterm-MCP-Warm") == "1" {
+			entry.warm = make(chan net.Conn)
+		}
 		if err := entry.send(mcpControlMsg{Type: "ack", IngressID: ingressID, Ts: time.Now().UnixMilli()}); err != nil {
 			return
 		}
 
+		entryCtx, entryCancel := context.WithCancel(r.Context())
+		defer entryCancel()
+		entry.done = entryCtx.Done()
 		h.mu.Lock()
 		h.ensureMCP()
 		h.mcpIngresses[ingressID] = append(h.mcpIngresses[ingressID], entry)
@@ -370,6 +486,11 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 			h.mu.Unlock()
 		}()
 
+		if entry.warm != nil && cap(h.mcpWarmBudget) > 0 {
+			for i := 0; i < mcpWarmSlots; i++ {
+				go h.warmMCPStreamSlot(entryCtx, entry)
+			}
+		}
 		sc := bufio.NewScanner(conn)
 		sc.Buffer(make([]byte, 4096), 64*1024)
 		for {
@@ -420,8 +541,8 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 			return
 		}
 		select {
-		case ch <- conn:
-		default:
+		case ch.conn <- conn:
+		case <-ch.done:
 			_ = conn.Close()
 		}
 	})
@@ -504,6 +625,7 @@ func RunMCPIngressClientWithSlots(ctx context.Context, relayAddr string, ctrlKey
 		}
 		dCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		hdrs := DualControllerHeaders(ctrlKey, "mcp-ingress", "", "")
+		hdrs["X-Magterm-MCP-Warm"] = "1"
 		conn, err := dialUpgradeWithHeaders(dCtx, relayAddr, "/v2/mcp-ingress", "magterm-mcp-ingress", hdrs)
 		cancel()
 		if err != nil {
@@ -618,8 +740,13 @@ func RunMCPIngressClientWithSlots(ctx context.Context, relayAddr string, ctrlKey
 			if json.Unmarshal(sc.Bytes(), &msg) != nil {
 				break
 			}
-			if msg.Type == "open_mcp" && msg.StreamID != "" {
-				go serveMCPStream(ctx, relayAddr, msg.StreamID, handler)
+			if msg.StreamID != "" {
+				switch msg.Type {
+				case "open_mcp":
+					go serveMCPStream(ctx, relayAddr, msg.StreamID, handler, 15*time.Second)
+				case "open_mcp_warm":
+					go serveMCPStream(ctx, relayAddr, msg.StreamID, handler, mcpWarmRead)
+				}
 			}
 		}
 		close(done)
@@ -630,7 +757,7 @@ func RunMCPIngressClientWithSlots(ctx context.Context, relayAddr string, ctrlKey
 	}
 }
 
-func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler http.Handler) {
+func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler http.Handler, idleTimeout time.Duration) {
 	sCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	streamConn, err := dialUpgradeWithHeaders(sCtx, relayAddr, "/v2/mcp-stream", "magterm-mcp-stream", map[string]string{
 		"X-Magterm-Stream":  streamID,
@@ -641,8 +768,10 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 		return
 	}
 	defer streamConn.Close()
+	stopStream := context.AfterFunc(ctx, func() { streamConn.Close() })
+	defer stopStream()
 
-	_ = streamConn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	_ = streamConn.SetReadDeadline(time.Now().Add(idleTimeout))
 	var fwd mcpForwardReq
 	if err := json.NewDecoder(io.LimitReader(streamConn, mcpMaxReqBytes+65536)).Decode(&fwd); err != nil {
 		return
@@ -663,6 +792,9 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 
 	reqCtx, reqCancel := context.WithCancel(ctx)
 	defer reqCancel()
+	// The one-shot protocol has no further bytes from the relay after
+	// fwd. A peer close cancels long polls/handlers promptly.
+	go func() { var b [1]byte; _, _ = streamConn.Read(b[:]); reqCancel() }()
 
 	httpReq, err := http.NewRequestWithContext(reqCtx, fwd.Method, targetURL, bytes.NewReader(fwd.Body))
 	if err != nil {

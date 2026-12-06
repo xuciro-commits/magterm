@@ -33,7 +33,11 @@ type Hub struct {
 	agents         map[string]map[string]*liveAgent
 	revoked        map[string]map[string]int64
 	mcpIngresses   map[string][]*liveMCPIngress
-	mcpStreams     map[string]chan net.Conn
+	mcpStreams     map[string]*pendingMCPStream
+	mcpWarmBudget  chan struct{} // idle/prewarming streams, at most 1/4 of admission capacity
+	mcpWarmReady   atomic.Int64
+	mcpWarmHits    atomic.Int64
+	mcpColdDials   atomic.Int64
 	joinSlots      map[string]joinSlotLease
 	v2Rev          uint64
 	v2Notify       chan struct{}
@@ -50,15 +54,16 @@ func NewHubWithCapacity(limit int) *Hub {
 		limit = DefaultConnectionLimit
 	}
 	return &Hub{
-		connections:  make(chan struct{}, limit),
-		waiting:      make(map[string]*pendingPeer),
-		agents:       make(map[string]map[string]*liveAgent),
-		revoked:      make(map[string]map[string]int64),
-		mcpIngresses: make(map[string][]*liveMCPIngress),
-		mcpStreams:   make(map[string]chan net.Conn),
-		joinSlots:    make(map[string]joinSlotLease),
-		v2Rev:        1,
-		v2Notify:     make(chan struct{}),
+		connections:   make(chan struct{}, limit),
+		waiting:       make(map[string]*pendingPeer),
+		agents:        make(map[string]map[string]*liveAgent),
+		revoked:       make(map[string]map[string]int64),
+		mcpIngresses:  make(map[string][]*liveMCPIngress),
+		mcpStreams:    make(map[string]*pendingMCPStream),
+		mcpWarmBudget: make(chan struct{}, limit/4),
+		joinSlots:     make(map[string]joinSlotLease),
+		v2Rev:         1,
+		v2Notify:      make(chan struct{}),
 	}
 }
 
@@ -172,6 +177,9 @@ func (h *Hub) HTTPHandlerWithStatic(version, dlDir string) http.Handler {
 			"active_sessions":  h.ActiveSessions(),
 			"online_agents":    h.TotalOnlineAgents(),
 			"mcp_ingresses":    h.OnlineMCPIngresses(),
+			"mcp_warm_ready":   h.mcpWarmReady.Load(),
+			"mcp_warm_hits":    h.mcpWarmHits.Load(),
+			"mcp_cold_dials":   h.mcpColdDials.Load(),
 			"connections":      h.ConnectionCount(),
 			"connection_limit": cap(h.connections),
 		})
