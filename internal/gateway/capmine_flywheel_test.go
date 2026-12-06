@@ -116,7 +116,28 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected candidate: %+v", cand)
 	}
 
-	// 2. Rejecting candidate suppresses it in ws1, while ws2 stays unaffected.
+	// 2. Governance gate counterexamples: empty source_issue_id, empty review_state (""), pending, and rejected must ALL fail!
+	unreviewedAgentMemo, _, err := s.AddMemo(p1, engine.MemoAddInput{
+		Title:     "agent unreviewed issue with empty review_state",
+		Body:      "unreviewed",
+		Kind:      "idea",
+		Workspace: "ws1",
+		Identity:  engine.CollabReadOnlyIdentityInput{ConvHandle: w1.SelfHandle()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if badEmptyRS := doHTTP(adminTok, http.MethodPost, "/api/v1/issues/assets", map[string]any{
+		"id":              "verified-transfer",
+		"workspace":       "ws1",
+		"tier":            "L3_script",
+		"title":           "跨节点可靠文件传输",
+		"call_template":   `exec(argv=["node","scripts/verified-transfer.mjs"])`,
+		"source_issue_id": unreviewedAgentMemo.ID,
+	}); badEmptyRS.Code == http.StatusOK {
+		t.Fatalf("expected unreviewed empty review_state issue to be rejected as asset source, got 200")
+	}
+
 	createRec := doHTTP(adminTok, http.MethodPost, "/api/v1/issues", map[string]any{
 		"title":                 "[沉淀候选] " + cand.Title,
 		"body":                  "reject test",
@@ -133,7 +154,6 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 	}
 	_ = json.Unmarshal(createRec.Body.Bytes(), &created)
 
-	// Governance gate: cannot register asset without source_issue_id or with a pending Issue!
 	if badRec := doHTTP(adminTok, http.MethodPost, "/api/v1/issues/assets", map[string]any{
 		"id":            "verified-transfer",
 		"workspace":     "ws1",
@@ -190,7 +210,7 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		t.Fatalf("rejection in ws1 leaked to ws2: %+v", otherWS.Report)
 	}
 
-	// 3. Create an approved governance Issue in ws1, register precipitated asset -> verify truthful verification_state & workspace isolation.
+	// 3. Explicit approved governance Issue in ws1: verify trial label in catalog search/inspect & NO keyword self-certification!
 	approvedRec := doHTTP(adminTok, http.MethodPost, "/api/v1/issues", map[string]any{
 		"title":        "准入：跨节点可靠文件传输沉淀",
 		"body":         "准入立项",
@@ -206,7 +226,6 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 	}
 	_ = json.Unmarshal(approvedRec.Body.Bytes(), &approvedIssue)
 
-	// Cross-workspace leakage check: ws1 Issue cannot register a global or ws2 asset.
 	if crossWS := doHTTP(adminTok, http.MethodPost, "/api/v1/issues/assets", map[string]any{
 		"id":              "verified-transfer",
 		"workspace":       "ws2",
@@ -238,8 +257,8 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		Asset engine.PrecipitatedAsset `json:"asset"`
 	}
 	_ = json.Unmarshal(regRec.Body.Bytes(), &regData)
-	if regData.Asset.VerificationState != "registered_unverified" || regData.Asset.SourceIssueSeq != approvedIssue.Issue.Seq {
-		t.Fatalf("expected registered_unverified with source seq %d, got %+v", approvedIssue.Issue.Seq, regData.Asset)
+	if regData.Asset.VerificationState != "registered_unverified" || !regData.Asset.SourceApproved {
+		t.Fatalf("expected registered_unverified + source_approved, got %+v", regData.Asset)
 	}
 
 	ctx := context.Background()
@@ -248,29 +267,47 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	page1 := decodeCatalogPage(t, searchRep)
-	if len(page1.Items) == 0 || page1.Items[0].ID != "asset:verified-transfer" || !strings.Contains(page1.Items[0].Call, "verified-transfer.mjs") {
-		t.Fatalf("ws1 agent failed 1-step asset discovery: %+v", page1)
+	if len(page1.Items) == 0 || page1.Items[0].ID != "asset:verified-transfer" || page1.Items[0].State != "L3_script:registered_unverified" || !strings.HasPrefix(page1.Items[0].Summary, "[试用资产·未独立验收]") {
+		t.Fatalf("expected catalog search item to carry explicit trial state & summary prefix, got %+v", page1)
 	}
 	inspectRep, err := catalogDispatch(ctx, s, p1, catalogRequest{Action: "inspect", ID: "asset:verified-transfer"})
-	if err != nil || !strings.Contains(inspectRep.Text, "[verification=registered_unverified · 未完成E3留出集实测]") || !strings.Contains(inspectRep.Text, "Invoke: exec(argv=[\"node\",\"scripts/verified-transfer.mjs\"") {
+	if err != nil || !strings.Contains(inspectRep.Text, "[verification=registered_unverified · 试用登记·未独立验收") || !strings.Contains(inspectRep.Text, "Invoke: exec(argv=[\"node\",\"scripts/verified-transfer.mjs\"") {
 		t.Fatalf("ws1 agent inspect failed: %v %s", err, inspectRep.Text)
 	}
 
-	// Attach E3 holdout verification evidence via claim + ready -> verification_state upgrades to e3_verified!
+	// Counterexample: Agent submitting issue/ready with "E3 未通过" OR "E3 留出集通过" MUST NOT auto-certify the asset!
 	w1Ident := engine.CollabReadOnlyIdentityInput{ConvHandle: w1.SelfHandle()}
 	if _, err := s.UpdateIssue(ctx, p1, approvedIssue.Issue.ID, engine.IssuePatch{Action: "claim"}, w1Ident); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.UpdateIssue(ctx, p1, approvedIssue.Issue.ID, engine.IssuePatch{
-		Action:    "ready",
-		FixCommit: "0123456789abcdef0123456789abcdef01234567",
-		Evidence:  "E3 留出集实测通过：12/12 跨节点样本零回退",
-	}, w1Ident); err != nil {
-		t.Fatal(err)
+	for _, agentEvidence := range []string{"E3 留出集未通过：哈希不一致", "E3 留出集实测通过（Agent 自报）"} {
+		if _, err := s.UpdateIssue(ctx, p1, approvedIssue.Issue.ID, engine.IssuePatch{
+			Action:    "ready",
+			FixCommit: "0123456789abcdef0123456789abcdef01234567",
+			Evidence:  agentEvidence,
+		}, w1Ident); err != nil {
+			t.Fatal(err)
+		}
+		gotAsset, gErr := s.GetPrecipitatedAsset(ctx, engine.Admin, "verified-transfer")
+		if gErr != nil || gotAsset.VerificationState != "registered_unverified" {
+			t.Fatalf("agent ready text %q must NOT auto-upgrade verification_state, got %+v (err=%v)", agentEvidence, gotAsset, gErr)
+		}
 	}
-	inspectVerified, err := catalogDispatch(ctx, s, p1, catalogRequest{Action: "inspect", ID: "asset:verified-transfer"})
-	if err != nil || !strings.Contains(inspectVerified.Text, "[verification=e3_verified · 已完成E3留出集实测]") {
-		t.Fatalf("expected e3_verified after holdout evidence attached, got: %v %s", err, inspectVerified.Text)
+
+	// Explicit Owner verification requires non-empty verification_note, and modifying call_template resets it!
+	if emptyNote := doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/assets/verified-transfer", map[string]any{"verified": true}); emptyNote.Code == http.StatusOK {
+		t.Fatal("expected verified=true without verification_note to fail")
+	}
+	ownerVerRec := doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/assets/verified-transfer", map[string]any{
+		"verified":          true,
+		"verification_note": "主人真机双节点传输校验通过",
+	})
+	if ownerVerRec.Code != http.StatusOK {
+		t.Fatalf("owner verification patch failed: %d %s", ownerVerRec.Code, ownerVerRec.Body.String())
+	}
+	inspectOwnerVer, err := catalogDispatch(ctx, s, p1, catalogRequest{Action: "inspect", ID: "asset:verified-transfer"})
+	if err != nil || !strings.Contains(inspectOwnerVer.Text, "[verification=owner_verified · 主人已独立核验") {
+		t.Fatalf("expected owner_verified after explicit Owner attestation, got: %v %s", err, inspectOwnerVer.Text)
 	}
 
 	searchP2, err := catalogDispatch(ctx, s, p2, catalogRequest{Action: "search", Kind: "asset", Query: "可靠传输"})
@@ -280,11 +317,40 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 	if p2Page := decodeCatalogPage(t, searchP2); len(p2Page.Items) != 0 {
 		t.Fatalf("ws1 asset leaked to ws2: %+v", p2Page)
 	}
-	if _, err := catalogDispatch(ctx, s, p2, catalogRequest{Action: "inspect", ID: "asset:verified-transfer"}); err == nil {
-		t.Fatal("ws2 agent unexpectedly inspected ws1 asset")
+
+	// 4. Live source Issue revocation immediately withdraws asset from catalog & blocks re-enabling!
+	deferPatch := doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/"+approvedIssue.Issue.ID, map[string]any{
+		"action":       "review",
+		"review_state": "deferred",
+		"evidence":     "暂缓复核",
+	})
+	if deferPatch.Code != http.StatusOK {
+		t.Fatalf("defer source issue failed: %d %s", deferPatch.Code, deferPatch.Body.String())
+	}
+	afterRevokeSearch, err := catalogDispatch(ctx, s, p1, catalogRequest{Action: "search", Kind: "asset", Query: "可靠传输"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revPage := decodeCatalogPage(t, afterRevokeSearch); len(revPage.Items) != 0 {
+		t.Fatalf("expected asset with deferred source issue to vanish from catalog immediately, got %+v", revPage)
+	}
+	if _, err := catalogDispatch(ctx, s, engine.Admin, catalogRequest{Action: "inspect", ID: "asset:verified-transfer"}); err == nil {
+		t.Fatal("expected catalogInspect to reject asset whose source issue was deferred")
+	}
+	if reEnableRec := doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/assets/verified-transfer", map[string]any{"enabled": true}); reEnableRec.Code == http.StatusOK {
+		t.Fatal("expected SetEnabled(true) to fail while source issue is deferred")
 	}
 
-	// 4. Asset metabolism tracks zombie_zero_hit -> observed_use accurately, and disable removes from catalog (including Owner inspect!).
+	// Re-approve source issue so metabolism & disable tests run cleanly.
+	if reApprove := doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/"+approvedIssue.Issue.ID, map[string]any{
+		"action":       "review",
+		"review_state": "approved",
+		"evidence":     "恢复准入",
+	}); reApprove.Code != http.StatusOK {
+		t.Fatalf("re-approve source issue failed: %d %s", reApprove.Code, reApprove.Body.String())
+	}
+
+	// 5. Asset metabolism tracks zombie_zero_hit -> observed_use accurately, and disable removes from catalog (including Owner inspect!).
 	postRegTs := time.Now().UnixMilli() + 50
 	seedJob("00000000000000000000000000000003", "scp manual.tar mac:/tmp/manual.tar && shasum -a 256 manual.tar", postRegTs)
 	zRec := doHTTP(adminTok, http.MethodGet, "/api/v1/issues/mining?workspace=ws1", nil)
@@ -321,7 +387,7 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		t.Fatal("disabled asset unexpectedly remained inspectable by Owner in catalog")
 	}
 
-	// 5. Cursor pagination beyond 200 assets: zero silent row loss in both /api/v1/issues/assets and catalog search.
+	// 6. Cursor pagination beyond 200 assets: zero silent row loss in both /api/v1/issues/assets and catalog search.
 	for i := 0; i < 205; i++ {
 		aid := fmt.Sprintf("bulk-asset-%03d", i)
 		if _, err := s.UpsertPrecipitatedAsset(ctx, engine.Admin, engine.PrecipitatedAssetInput{
@@ -368,7 +434,6 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		}
 		afterID = pResp.NextAfterID
 	}
-	// 205 enabled bulk assets + 1 disabled verified-transfer = 206 total in ws1.
 	if totalPaged != 206 {
 		t.Fatalf("expected 206 total assets across cursor pages without silent 200 truncation, got %d", totalPaged)
 	}

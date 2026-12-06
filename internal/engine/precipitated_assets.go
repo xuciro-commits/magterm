@@ -27,7 +27,9 @@ type PrecipitatedAsset struct {
 	ReplacesFamilies  []string `json:"replaces_families,omitempty"`
 	SourceIssueID     string   `json:"source_issue_id,omitempty"`
 	SourceIssueSeq    int64    `json:"source_issue_seq,omitempty"`
+	SourceApproved    bool     `json:"source_approved"`
 	VerificationState string   `json:"verification_state"`
+	VerificationNote  string   `json:"verification_note,omitempty"`
 	Enabled           bool     `json:"enabled"`
 	CreatedAt         int64    `json:"created_at"`
 	UpdatedAt         int64    `json:"updated_at"`
@@ -45,6 +47,12 @@ type PrecipitatedAssetInput struct {
 	ReplacesFamilies []string `json:"replaces_families,omitempty"`
 	SourceIssueID    string   `json:"source_issue_id,omitempty"`
 	Enabled          *bool    `json:"enabled,omitempty"`
+}
+
+type PrecipitatedAssetPatch struct {
+	Enabled          *bool   `json:"enabled,omitempty"`
+	Verified         *bool   `json:"verified,omitempty"`
+	VerificationNote *string `json:"verification_note,omitempty"`
 }
 
 type PrecipitatedAssetFilter struct {
@@ -74,12 +82,19 @@ func (s *Store) ensurePrecipitatedAssetsTable() error {
 		match_substrings TEXT NOT NULL DEFAULT '[]',
 		replaces_families TEXT NOT NULL DEFAULT '[]',
 		source_issue_id TEXT NOT NULL DEFAULT '',
+		owner_verified INTEGER NOT NULL DEFAULT 0,
+		verification_note TEXT NOT NULL DEFAULT '',
 		enabled INTEGER NOT NULL DEFAULT 1,
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS precipitated_assets_ws_enabled ON precipitated_assets(workspace, enabled, updated_at DESC);`)
-	return err
+	if err != nil {
+		return err
+	}
+	ensureColumn(s.DB, "precipitated_assets", "owner_verified INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "precipitated_assets", "verification_note TEXT NOT NULL DEFAULT ''")
+	return nil
 }
 
 func normalizeAssetTier(raw string) (string, error) {
@@ -111,19 +126,41 @@ func cleanAssetSlice(in []string, maxItems, maxLen int) []string {
 	return out
 }
 
-func computeAssetVerificationState(issueStatus, issueMetaRaw string) string {
-	if strings.TrimSpace(issueMetaRaw) == "" {
-		return "registered_unverified"
+// isAssetSourceIssueApprovedLive strictly verifies that the linked source Issue
+// still exists, carries an explicit Owner review_state == "approved" (never
+// treating legacy/agent empty "" as approved), is not archived or closed as
+// not_planned/duplicate, and remains workspace-compatible.
+func isAssetSourceIssueApprovedLive(memoID, memoWS, memoStatus, memoMetaRaw, assetWS string) bool {
+	if strings.TrimSpace(memoID) == "" || memoStatus == "archived" {
+		return false
+	}
+	if strings.TrimSpace(memoMetaRaw) == "" {
+		return false
 	}
 	var meta IssueMeta
-	if json.Unmarshal([]byte(issueMetaRaw), &meta) != nil {
-		return "registered_unverified"
+	if json.Unmarshal([]byte(memoMetaRaw), &meta) != nil {
+		return false
 	}
-	ev := strings.TrimSpace(meta.Evidence)
-	evLower := strings.ToLower(ev)
-	hasE3Proof := ev != "" && (strings.Contains(evLower, "e3") || strings.Contains(ev, "留出集") || strings.Contains(evLower, "holdout"))
-	if hasE3Proof && (meta.FixCommit != "" || (issueStatus == "done" && meta.CloseReason == "completed")) {
-		return "e3_verified"
+	if strings.ToLower(strings.TrimSpace(meta.ReviewState)) != "approved" {
+		return false
+	}
+	if meta.CloseReason == "not_planned" || meta.CloseReason == "duplicate" {
+		return false
+	}
+	if memoWS != "" && (assetWS == "" || assetWS != memoWS) {
+		return false
+	}
+	return true
+}
+
+// computeAssetVerificationState separates trial registration from explicit Owner
+// verification without keyword heuristics on agent-submitted Issue text.
+func computeAssetVerificationState(sourceApproved, ownerVerified bool, verificationNote string) string {
+	if !sourceApproved {
+		return "source_unapproved"
+	}
+	if ownerVerified && strings.TrimSpace(verificationNote) != "" {
+		return "owner_verified"
 	}
 	return "registered_unverified"
 }
@@ -135,8 +172,8 @@ func validateAssetSourceIssue(srcMemo Memo, assetWorkspace string) error {
 	if srcMemo.Issue.CloseReason == "not_planned" || srcMemo.Issue.CloseReason == "duplicate" {
 		return WithEffect(errors.New("沉淀资产关联的源 Issue 已按不纳入或重复关闭，不可入库"), EffectNone)
 	}
-	if !issueMatchesReviewState(srcMemo.Issue.ReviewState, "approved") {
-		return WithEffect(errors.New("沉淀资产关联的源 Issue 尚未通过准入审批（需先准入为 approved）"), EffectNone)
+	if strings.ToLower(strings.TrimSpace(srcMemo.Issue.ReviewState)) != "approved" {
+		return WithEffect(errors.New("沉淀资产关联的源 Issue 尚未显式通过主人准入审批（review_state 必须为 approved）"), EffectNone)
 	}
 	if srcMemo.Workspace != "" {
 		if assetWorkspace == "" {
@@ -221,10 +258,13 @@ func (s *Store) UpsertPrecipitatedAsset(ctx context.Context, p Principal, in Pre
 		enInt = 1
 	}
 	now := time.Now().UnixMilli()
+	// Updating call_template or source_issue_id resets owner_verified to 0 when changed so modified templates require fresh attestation.
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO precipitated_assets(
-		id, workspace, tier, title, summary, call_template, terms, match_substrings, replaces_families, source_issue_id, enabled, created_at, updated_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+		id, workspace, tier, title, summary, call_template, terms, match_substrings, replaces_families, source_issue_id, owner_verified, verification_note, enabled, created_at, updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,0,'',?,?,?)
 	ON CONFLICT(id) DO UPDATE SET
+		owner_verified=CASE WHEN precipitated_assets.call_template=excluded.call_template AND precipitated_assets.source_issue_id=excluded.source_issue_id AND precipitated_assets.workspace=excluded.workspace THEN precipitated_assets.owner_verified ELSE 0 END,
+		verification_note=CASE WHEN precipitated_assets.call_template=excluded.call_template AND precipitated_assets.source_issue_id=excluded.source_issue_id AND precipitated_assets.workspace=excluded.workspace THEN precipitated_assets.verification_note ELSE '' END,
 		workspace=excluded.workspace,
 		tier=excluded.tier,
 		title=excluded.title,
@@ -245,7 +285,7 @@ func (s *Store) UpsertPrecipitatedAsset(ctx context.Context, p Principal, in Pre
 	return s.GetPrecipitatedAsset(ctx, p, id)
 }
 
-func (s *Store) SetPrecipitatedAssetEnabled(ctx context.Context, p Principal, id string, enabled bool) (PrecipitatedAsset, error) {
+func (s *Store) PatchPrecipitatedAsset(ctx context.Context, p Principal, id string, patch PrecipitatedAssetPatch) (PrecipitatedAsset, error) {
 	if !p.IsOwner() {
 		return PrecipitatedAsset{}, WithEffect(ErrDenied, EffectNone)
 	}
@@ -253,11 +293,48 @@ func (s *Store) SetPrecipitatedAssetEnabled(ctx context.Context, p Principal, id
 		ctx = context.Background()
 	}
 	id = strings.TrimSpace(id)
-	enInt := 0
-	if enabled {
+	cur, err := s.GetPrecipitatedAsset(ctx, p, id)
+	if err != nil {
+		return PrecipitatedAsset{}, err
+	}
+	nextEnabled := cur.Enabled
+	if patch.Enabled != nil {
+		nextEnabled = *patch.Enabled
+	}
+	if nextEnabled && !cur.SourceApproved {
+		return PrecipitatedAsset{}, WithEffect(errors.New("沉淀资产关联的源 Issue 当前未处于显式 approved 准入态，无法启用"), EffectNone)
+	}
+	nextVerified := cur.VerificationState == "owner_verified"
+	nextNote := cur.VerificationNote
+	if patch.VerificationNote != nil {
+		cleanNote, _, nErr := scrubAXUserText(strings.TrimSpace(*patch.VerificationNote), 500)
+		if nErr != nil {
+			return PrecipitatedAsset{}, nErr
+		}
+		nextNote = cleanNote
+	}
+	if patch.Verified != nil {
+		nextVerified = *patch.Verified
+		if nextVerified {
+			if !cur.SourceApproved {
+				return PrecipitatedAsset{}, WithEffect(errors.New("源 Issue 未处于准入态，无法标记为已核验"), EffectNone)
+			}
+			if strings.TrimSpace(nextNote) == "" {
+				return PrecipitatedAsset{}, WithEffect(errors.New("标记主人已独立核验须填写非空 verification_note 核验依据"), EffectNone)
+			}
+		} else if patch.VerificationNote == nil {
+			nextNote = ""
+		}
+	}
+	enInt, verInt := 0, 0
+	if nextEnabled {
 		enInt = 1
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE precipitated_assets SET enabled=?, updated_at=? WHERE id=?`, enInt, time.Now().UnixMilli(), id)
+	if nextVerified {
+		verInt = 1
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE precipitated_assets SET enabled=?, owner_verified=?, verification_note=?, updated_at=? WHERE id=?`,
+		enInt, verInt, nextNote, time.Now().UnixMilli(), id)
 	if err != nil {
 		return PrecipitatedAsset{}, err
 	}
@@ -265,38 +342,47 @@ func (s *Store) SetPrecipitatedAssetEnabled(ctx context.Context, p Principal, id
 	if aff == 0 {
 		return PrecipitatedAsset{}, WithEffect(ErrNotFound, EffectNone)
 	}
-	_ = s.Audit(p.Name, "asset.toggle", id)
+	_ = s.Audit(p.Name, "asset.patch", id)
 	return s.GetPrecipitatedAsset(ctx, p, id)
 }
 
+func (s *Store) SetPrecipitatedAssetEnabled(ctx context.Context, p Principal, id string, enabled bool) (PrecipitatedAsset, error) {
+	return s.PatchPrecipitatedAsset(ctx, p, id, PrecipitatedAssetPatch{Enabled: &enabled})
+}
+
 const precipitatedAssetJoinedCols = `pa.id, pa.workspace, pa.tier, pa.title, pa.summary, pa.call_template, pa.terms,
-	pa.match_substrings, pa.replaces_families, pa.source_issue_id, pa.enabled, pa.created_at, pa.updated_at,
-	COALESCE(m.seq, 0), COALESCE(m.status, ''), COALESCE(m.issue_meta, '')`
+	pa.match_substrings, pa.replaces_families, pa.source_issue_id, pa.owner_verified, pa.verification_note, pa.enabled, pa.created_at, pa.updated_at,
+	COALESCE(m.id, ''), COALESCE(m.workspace, ''), COALESCE(m.seq, 0), COALESCE(m.status, ''), COALESCE(m.issue_meta, '')`
 
 func scanPrecipitatedAsset(scanner interface{ Scan(...any) error }) (PrecipitatedAsset, error) {
 	var a PrecipitatedAsset
-	var matchRaw, repRaw, issueStatus, issueMetaRaw string
-	var en int
+	var matchRaw, repRaw, memoID, memoWS, issueStatus, issueMetaRaw string
+	var en, ov int
 	err := scanner.Scan(
 		&a.ID, &a.Workspace, &a.Tier, &a.Title, &a.Summary, &a.CallTemplate, &a.Terms,
-		&matchRaw, &repRaw, &a.SourceIssueID, &en, &a.CreatedAt, &a.UpdatedAt,
-		&a.SourceIssueSeq, &issueStatus, &issueMetaRaw,
+		&matchRaw, &repRaw, &a.SourceIssueID, &ov, &a.VerificationNote, &en, &a.CreatedAt, &a.UpdatedAt,
+		&memoID, &memoWS, &a.SourceIssueSeq, &issueStatus, &issueMetaRaw,
 	)
 	if err != nil {
 		return PrecipitatedAsset{}, err
 	}
 	a.Enabled = en != 0
-	a.VerificationState = computeAssetVerificationState(issueStatus, issueMetaRaw)
+	a.SourceApproved = isAssetSourceIssueApprovedLive(memoID, memoWS, issueStatus, issueMetaRaw, a.Workspace)
+	a.VerificationState = computeAssetVerificationState(a.SourceApproved, ov != 0, a.VerificationNote)
 	_ = json.Unmarshal([]byte(matchRaw), &a.MatchSubstrings)
 	_ = json.Unmarshal([]byte(repRaw), &a.ReplacesFamilies)
 	return a, nil
+}
+
+func (a PrecipitatedAsset) ActiveForCatalog() bool {
+	return a.Enabled && a.SourceApproved
 }
 
 func assetVisibleTo(eff Principal, a PrecipitatedAsset) bool {
 	if eff.IsOwner() {
 		return true
 	}
-	if !a.Enabled || !eff.AllowsNode("local") {
+	if !a.ActiveForCatalog() || !eff.AllowsNode("local") {
 		return false
 	}
 	if a.Workspace == "" {
@@ -333,6 +419,11 @@ func (s *Store) GetPrecipitatedAsset(ctx context.Context, p Principal, id string
 	return a, nil
 }
 
+const liveApprovedSourceSQL = `(m.id IS NOT NULL AND m.status<>'archived'
+	AND LOWER(TRIM(COALESCE(json_extract(m.issue_meta,'$.review_state'),'')))='approved'
+	AND COALESCE(json_extract(m.issue_meta,'$.close_reason'),'') NOT IN ('not_planned','duplicate')
+	AND (m.workspace='' OR (pa.workspace<>'' AND pa.workspace=m.workspace)))`
+
 func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f PrecipitatedAssetFilter) (PrecipitatedAssetPage, error) {
 	if s == nil || s.DB == nil {
 		return PrecipitatedAssetPage{}, WithEffect(errors.New("store unavailable"), EffectNone)
@@ -361,7 +452,7 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 	var conds []string
 	var args []any
 	if enabledOnly {
-		conds = append(conds, "pa.enabled=1")
+		conds = append(conds, "pa.enabled=1", liveApprovedSourceSQL)
 	}
 	if after := strings.TrimSpace(f.AfterID); after != "" {
 		conds = append(conds, "pa.id>?")
@@ -399,7 +490,7 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 		if sErr != nil {
 			return PrecipitatedAssetPage{}, sErr
 		}
-		if assetVisibleTo(eff, a) {
+		if assetVisibleTo(eff, a) && (!enabledOnly || a.ActiveForCatalog()) {
 			items = append(items, a)
 		}
 	}

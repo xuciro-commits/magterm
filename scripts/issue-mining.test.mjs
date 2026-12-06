@@ -50,7 +50,7 @@ function makeMiniDOM() {
   return { createElement: (tag) => new MiniEl(tag) };
 }
 
-test("issue-mining drawer upgrades reused pending issues on approve/merge, enforces source_issue_id, and supports cursor pagination", async () => {
+test("issue-mining drawer upgrades reused pending/empty issues on approve/merge, renders honest trial/owner badges, and supports cursor pagination", async () => {
   const prevDoc = globalThis.document;
   globalThis.document = makeMiniDOM();
   try {
@@ -58,7 +58,7 @@ test("issue-mining drawer upgrades reused pending issues on approve/merge, enfor
     const opened = [];
     const notices = [];
     let suppressed = false;
-    let storedReviewState = "pending";
+    let storedReviewState = "";
 
     const request = async (path, method = "GET", body) => {
       calls.push({ path, method, body });
@@ -97,6 +97,7 @@ test("issue-mining drawer upgrades reused pending issues on approve/merge, enfor
               title: "跨节点传输",
               call_template: 'exec(argv=["node","scripts/verified-transfer.mjs"])',
               source_issue_seq: 42,
+              source_approved: true,
               verification_state: "registered_unverified",
               enabled: true,
             },
@@ -114,7 +115,8 @@ test("issue-mining drawer upgrades reused pending issues on approve/merge, enfor
               title: "第二页资产",
               call_template: 'exec(argv=["node","scripts/second.mjs"])',
               source_issue_seq: 43,
-              verification_state: "e3_verified",
+              source_approved: true,
+              verification_state: "owner_verified",
               enabled: true,
             },
           ],
@@ -123,7 +125,6 @@ test("issue-mining drawer upgrades reused pending issues on approve/merge, enfor
         };
       }
       if (path === "/issues" && method === "POST") {
-        // Simulate AddMemoContext reusing an existing pending Issue without mutating review_state.
         return {
           reused: true,
           issue: { id: "mm_cand1", seq: 42, status: "open", issue: { review_state: storedReviewState } },
@@ -153,17 +154,17 @@ test("issue-mining drawer upgrades reused pending issues on approve/merge, enfor
     const txt = drawer.element.allText();
     assert.match(txt, /9 支撑样本/);
     assert.match(txt, /已命中/);
-    assert.match(txt, /未完成E3实测/);
+    assert.match(txt, /试用·未独立验收/);
     assert.match(txt, /源 #42/);
 
-    // 1. Cursor pagination "加载更多资产" appends second page and renders e3_verified badge.
+    // 1. Cursor pagination "加载更多资产" appends second page and renders owner_verified badge.
     const moreBtn = drawer.element.findAll((n) => n.tagName === "BUTTON").find((b) => b.textContent === "加载更多资产");
     assert.ok(moreBtn, "expected load-more button when assets_has_more=true");
     await moreBtn.onclick();
     assert.match(drawer.element.allText(), /第二页资产/);
-    assert.match(drawer.element.allText(), /已实测E3/);
+    assert.match(drawer.element.allText(), /主人已核验/);
 
-    // 2. Approving a reused pending Issue MUST emit PATCH action=review review_state=approved and prefill source_issue_id.
+    // 2. Approving a reused empty/pending Issue MUST emit PATCH action=review review_state=approved and prefill source_issue_id.
     const approveBtn = drawer.element.findAll((n) => n.tagName === "BUTTON").find((b) => b.textContent === "准入立项");
     await approveBtn.onclick();
     assert.equal(storedReviewState, "approved");

@@ -226,13 +226,21 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 func assetCatalogItem(a engine.PrecipitatedAsset) catalogItem {
 	allTerms := append([]string{a.ID, a.Tier, a.Title, a.Terms}, a.MatchSubstrings...)
 	allTerms = append(allTerms, a.ReplacesFamilies...)
+	verState := a.VerificationState
+	if verState == "" {
+		verState = "registered_unverified"
+	}
+	verPrefix := "[试用资产·未独立验收] "
+	if verState == "owner_verified" {
+		verPrefix = "[主人已核验] "
+	}
 	return catalogItem{
 		Kind:     "asset",
 		ID:       catalogID("asset", a.ID),
 		Title:    catalogShort(a.Title, 80),
-		Summary:  catalogShort(a.Summary, 120),
+		Summary:  catalogShort(verPrefix+a.Summary, 120),
 		Node:     "local",
-		State:    a.Tier,
+		State:    a.Tier + ":" + verState,
 		Call:     a.CallTemplate,
 		Terms:    strings.Join(allTerms, " "),
 		Revision: a.UpdatedAt,
@@ -787,12 +795,12 @@ func catalogInspect(ctx context.Context, s *engine.Store, p engine.Principal, r 
 			return ToolReply{}, engine.ErrNotFound
 		}
 		a, err := s.GetPrecipitatedAsset(ctx, fresh, parts[0])
-		if err != nil || !a.Enabled {
+		if err != nil || !a.ActiveForCatalog() {
 			return ToolReply{}, engine.ErrNotFound
 		}
-		verLabel := "未完成E3留出集实测"
-		if a.VerificationState == "e3_verified" {
-			verLabel = "已完成E3留出集实测"
+		verLabel := "试用登记·未独立验收（调用前请核验命令模板与路径副作用边界）"
+		if a.VerificationState == "owner_verified" {
+			verLabel = "主人已独立核验（" + catalogShort(a.VerificationNote, 80) + "）"
 		}
 		return ToolReply{Text: fmt.Sprintf("[%s] %s [verification=%s · %s]\n%s\nInvoke: %s", a.Tier, a.Title, a.VerificationState, verLabel, a.Summary, a.CallTemplate)}, nil
 	case "skill":

@@ -179,14 +179,12 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 			fail(w, engine.ErrNotFound)
 			return
 		}
-		var req struct {
-			Enabled bool `json:"enabled"`
-		}
+		var req engine.PrecipitatedAssetPatch
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
 			return
 		}
-		asset, err := s.SetPrecipitatedAssetEnabled(ctx, p, assetID, req.Enabled)
+		asset, err := s.PatchPrecipitatedAsset(ctx, p, assetID, req)
 		respond(w, map[string]any{"asset": asset}, err)
 	default:
 		fail(w, errors.New("unsupported method"))

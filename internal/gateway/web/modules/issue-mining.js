@@ -7,6 +7,12 @@ const HEALTH_META = {
   observation_window_unknown: ["待观测", "is-muted"],
 };
 
+const VERIFY_META = {
+  owner_verified: ["主人已核验", "is-healthy"],
+  source_unapproved: ["源事项未准入", "is-danger"],
+  registered_unverified: ["试用·未独立验收", "is-warning"],
+};
+
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (tag === "button") node.type = "button";
@@ -80,7 +86,7 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
     if (!id) throw new Error("创建候选 Issue 失败：未返回 ID");
     const curState = issue?.issue?.review_state ?? "";
     const wasClosed = issue?.status === "done" || issue?.status === "archived";
-    if (review_state === "approved" && ((curState !== "" && curState !== "approved") || (r?.reused && wasClosed))) {
+    if (review_state === "approved" && (curState !== "approved" || wasClosed)) {
       const patched = await request(`/issues/${encodeURIComponent(id)}`, "PATCH", {
         action: "review", review_state: "approved", evidence: "控制台能力挖掘审阅：准入立项",
       });
@@ -143,10 +149,11 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
   }
 
   function renderAsset(a, meta) {
-    const row = el("div", `im-asset${a.enabled ? "" : " is-off"}`);
+    const active = Boolean(a.enabled) && a.source_approved !== false;
+    const row = el("div", `im-asset${active ? "" : " is-off"}`);
     const [hLabel, hCls] = (meta && HEALTH_META[meta.status]) || ["未统计", "is-muted"];
-    const e3Ok = a.verification_state === "e3_verified";
-    const vBadge = el("span", `im-badge ${e3Ok ? "is-healthy" : "is-warning"}`, e3Ok ? "已实测E3" : "未完成E3实测");
+    const [vLabel, vCls] = VERIFY_META[a.verification_state] || VERIFY_META.registered_unverified;
+    const vBadge = el("span", `im-badge ${vCls}`, vLabel);
     const srcTag = a.source_issue_seq ? ` · 源 #${a.source_issue_seq}` : a.source_issue_id ? ` · 源 ${a.source_issue_id}` : "";
     const left = el("div", "im-asset-main");
     const head = el("div", "im-row im-wrap");
@@ -190,10 +197,10 @@ export function createIssueMiningDrawer({ request, notify, onOpenIssue }) {
 
   function buildRegForm() {
     const details = el("details", "im-reg");
-    details.append(el("summary", "im-reg-sum", "登记沉淀资产入库（须绑定已准入源 Issue，自动投影至 Catalog）"));
+    details.append(el("summary", "im-reg-sum", "登记试用沉淀资产（须绑定已显式准入源 Issue，以试用边界投影至 Catalog）"));
     const form = el("form", "im-form");
     const specs = [
-      ["source_issue_id", "源 Issue *", "必填，如 #42（须已准入立项）", true],
+      ["source_issue_id", "源 Issue *", "必填，如 #42（须已准入 approved）", true],
       ["id", "资产 ID *", "如 verified-transfer", true], ["tier", "层级 *", "L1_discovery / L3_script / L4_skill", true],
       ["workspace", "工作区", "留空为全局资产", false], ["title", "标题 *", "简明能力名称", true],
       ["summary", "摘要", "适用场景与边界", false], ["call_template", "调用模板 *", 'exec(argv=["node","scripts/..."])', true],
