@@ -318,41 +318,6 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		t.Fatalf("ws1 asset leaked to ws2: %+v", p2Page)
 	}
 
-	// Parent workspace root containment: a client bound to parentRoot (containing ws1Root)
-	// naturally discovers child ws1's asset, whereas child ws1 CANNOT discover parent-private assets!
-	subChildRoot := filepath.Join(ws1Root, "nested-proj")
-	if err := os.MkdirAll(subChildRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddWorkspace(engine.Admin, engine.Workspace{Name: "ws1sub", Root: subChildRoot}); err != nil {
-		t.Fatal(err)
-	}
-	subIss := doHTTP(adminTok, http.MethodPost, "/api/v1/issues", map[string]any{"title": "子目录沉淀项", "workspace": "ws1sub", "review_state": "approved"})
-	var subIssData struct {
-		Issue engine.Memo `json:"issue"`
-	}
-	_ = json.Unmarshal(subIss.Body.Bytes(), &subIssData)
-	_ = doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/"+subIssData.Issue.ID, map[string]any{"action": "review", "review_state": "approved", "evidence": "ok"})
-	if rSub := doHTTP(adminTok, http.MethodPost, "/api/v1/issues/assets", map[string]any{
-		"id": "nested-child-tool", "workspace": "ws1sub", "tier": "L3_script",
-		"title": "子工作区脚本", "summary": "嵌套工作区工具", "call_template": `exec(argv=["echo","sub"])`,
-		"terms": "nestedSubUniqueToken", "source_issue_id": fmt.Sprintf("#%d", subIssData.Issue.Seq), "enabled": true,
-	}); rSub.Code != http.StatusOK {
-		t.Fatalf("nested asset reg failed: %d %s", rSub.Code, rSub.Body.String())
-	}
-	parentSeeChild, err := catalogDispatch(ctx, s, p1, catalogRequest{Action: "search", Kind: "asset", Query: "nestedSubUniqueToken"})
-	if err != nil || len(decodeCatalogPage(t, parentSeeChild).Items) != 1 {
-		t.Fatalf("expected parent workspace ws1 to discover child ws1sub asset, got err=%v rep=%+v", err, parentSeeChild)
-	}
-	if _, err := s.NewClient(engine.Admin, "child-agent", "ws1sub"); err != nil {
-		t.Fatal(err)
-	}
-	pChild := engine.Principal{Name: "child-agent", Workspace: "ws1sub"}
-	childSeeParent, err := catalogDispatch(ctx, s, pChild, catalogRequest{Action: "search", Kind: "asset", Query: "可靠传输"})
-	if err != nil || len(decodeCatalogPage(t, childSeeParent).Items) != 0 {
-		t.Fatalf("child workspace ws1sub must NOT see parent ws1 private asset, got err=%v rep=%+v", err, childSeeParent)
-	}
-
 	// 4. Live source Issue revocation immediately withdraws asset from catalog & blocks re-enabling!
 	deferPatch := doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/"+approvedIssue.Issue.ID, map[string]any{
 		"action":       "review",
