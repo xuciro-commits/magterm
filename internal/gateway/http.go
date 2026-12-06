@@ -654,7 +654,7 @@ func (s Server) Handler() http.Handler {
 
 		first := true
 		for r.Context().Err() == nil {
-			waitMs := 15000
+			waitMs := MaxMCPYieldMs
 			if first {
 				waitMs = 0
 			}

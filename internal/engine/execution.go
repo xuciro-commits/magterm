@@ -1040,8 +1040,8 @@ func (s *Store) ResizeSession(ctx context.Context, p Principal, id string, cols,
 }
 
 const (
-	DefaultYieldMs = 15000
-	MaxYieldMs     = 15000
+	DefaultYieldMs = ptycore.DefaultYieldMs
+	MaxYieldMs     = ptycore.MaxYieldMs
 )
 
 func (s *Store) Wait(ctx context.Context, p Principal, id string, waitMs int) (Job, error) {

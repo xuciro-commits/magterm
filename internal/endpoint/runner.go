@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	DefaultYieldMs    = 15000
-	MaxYieldMs        = 15000
+	DefaultYieldMs    = ptycore.DefaultYieldMs
+	MaxYieldMs        = ptycore.MaxYieldMs
 	MaxActiveJobs     = 32
 	maxRetainedJobs   = 256
 	maxJobBufferBytes = 4 << 20

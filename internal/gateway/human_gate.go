@@ -431,8 +431,8 @@ func holdBudgetFromRaw(raw json.RawMessage, started time.Time) time.Duration {
 	if ms <= 0 {
 		return 0
 	}
-	if ms > 15000 {
-		ms = 15000
+	if ms > MaxMCPYieldMs {
+		ms = MaxMCPYieldMs
 	}
 	return time.Duration(ms) * time.Millisecond
 }
@@ -553,8 +553,8 @@ func WaitCuaHumanGate(ctx context.Context, s *engine.Store, p engine.Principal, 
 	var maxHold time.Duration
 	if !v.Background {
 		ms := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, started)
-		if ms > 15000 {
-			ms = 15000
+		if ms > MaxMCPYieldMs {
+			ms = MaxMCPYieldMs
 		}
 		if ms > 0 {
 			maxHold = time.Duration(ms) * time.Millisecond

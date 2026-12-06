@@ -1033,7 +1033,7 @@ func runCuaCapability(c executionCall, v ExecArgs) (ToolReply, error) {
 			if err := s.Audit(p.Name, "capability.invoke", node+"/cua-driver/"+v.Operation); err != nil {
 				return nil, true, err
 			}
-			fwdWait := 15000
+			fwdWait := MaxMCPYieldMs
 			fwd := ExecArgs{
 				Capability: "cua-driver",
 				Operation:  v.Operation,
