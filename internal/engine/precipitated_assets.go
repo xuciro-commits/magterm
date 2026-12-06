@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -378,7 +379,47 @@ func (a PrecipitatedAsset) ActiveForCatalog() bool {
 	return a.Enabled && a.SourceApproved
 }
 
-func assetVisibleTo(eff Principal, a PrecipitatedAsset) bool {
+func (s *Store) workspaceRootContains(parentWS, childWS string) bool {
+	if parentWS == "" || childWS == "" {
+		return false
+	}
+	if parentWS == childWS {
+		return true
+	}
+	pw, err := s.Workspace(Admin, parentWS)
+	if err != nil || pw.Root == "" {
+		return false
+	}
+	cw, err := s.Workspace(Admin, childWS)
+	if err != nil || cw.Root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(pw.Root, cw.Root)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func (s *Store) containedWorkspacesFor(ws string) []string {
+	ws = strings.TrimSpace(ws)
+	if ws == "" {
+		return nil
+	}
+	out := []string{ws}
+	all, err := s.Workspaces(Admin)
+	if err != nil {
+		return out
+	}
+	for _, cand := range all {
+		if cand.Name != ws && s.workspaceRootContains(ws, cand.Name) {
+			out = append(out, cand.Name)
+		}
+	}
+	return out
+}
+
+func assetVisibleWithAllowedSet(eff Principal, a PrecipitatedAsset, allowedWS map[string]bool) bool {
 	if eff.IsOwner() {
 		return true
 	}
@@ -388,7 +429,16 @@ func assetVisibleTo(eff Principal, a PrecipitatedAsset) bool {
 	if a.Workspace == "" {
 		return true
 	}
-	return eff.Workspace != "" && eff.Workspace == a.Workspace
+	return eff.Workspace != "" && allowedWS[a.Workspace]
+}
+
+func (s *Store) allowedAssetWorkspaceSet(ws string) map[string]bool {
+	list := s.containedWorkspacesFor(ws)
+	out := make(map[string]bool, len(list))
+	for _, w := range list {
+		out[w] = true
+	}
+	return out
 }
 
 func (s *Store) GetPrecipitatedAsset(ctx context.Context, p Principal, id string) (PrecipitatedAsset, error) {
@@ -413,7 +463,7 @@ func (s *Store) GetPrecipitatedAsset(ctx context.Context, p Principal, id string
 	if err != nil {
 		return PrecipitatedAsset{}, err
 	}
-	if !assetVisibleTo(eff, a) {
+	if !assetVisibleWithAllowedSet(eff, a, s.allowedAssetWorkspaceSet(eff.Workspace)) {
 		return PrecipitatedAsset{}, WithEffect(ErrNotFound, EffectNone)
 	}
 	return a, nil
@@ -459,10 +509,18 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 		args = append(args, after)
 	}
 	ws := strings.TrimSpace(f.Workspace)
+	var allowedSet map[string]bool
 	if !eff.IsOwner() {
 		if eff.Workspace != "" {
-			conds = append(conds, "(pa.workspace='' OR pa.workspace=?)")
-			args = append(args, eff.Workspace)
+			allowedWS := s.containedWorkspacesFor(eff.Workspace)
+			allowedSet = make(map[string]bool, len(allowedWS))
+			holders := make([]string, len(allowedWS))
+			for i, wName := range allowedWS {
+				allowedSet[wName] = true
+				holders[i] = "?"
+				args = append(args, wName)
+			}
+			conds = append(conds, "(pa.workspace='' OR pa.workspace IN ("+strings.Join(holders, ",")+"))")
 		} else {
 			conds = append(conds, "pa.workspace=''")
 		}
@@ -490,7 +548,7 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 		if sErr != nil {
 			return PrecipitatedAssetPage{}, sErr
 		}
-		if assetVisibleTo(eff, a) && (!enabledOnly || a.ActiveForCatalog()) {
+		if assetVisibleWithAllowedSet(eff, a, allowedSet) && (!enabledOnly || a.ActiveForCatalog()) {
 			items = append(items, a)
 		}
 	}
