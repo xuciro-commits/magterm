@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+import test from "node:test";
+
+const source=readFileSync(new URL("../internal/gateway/web/sw.js",import.meta.url),"utf8");
+function fixture(scope,revision="fixture-1"){
+  const handlers=new Map(), stores=new Map(), fetches=[];
+  let servedRevision=revision, offline=false;
+  const caches={
+    async keys(){return [...stores.keys()]},
+    async delete(k){return stores.delete(k)},
+    async open(k){
+      if(!stores.has(k))stores.set(k,new Map());
+      const s=stores.get(k);
+      return {async match(k){return s.get(k)?.clone()},async put(k,v){s.set(k,v.clone())}};
+    }
+  };
+  const self={registration:{scope},location:{href:new URL("sw.js",scope).href},clients:{async claim(){}},addEventListener:(k,v)=>handlers.set(k,v)};
+  vm.runInNewContext(source,{self,URL,Response,caches,MOBILE_SHELL_REV:revision,fetch:async(url,opts)=>{
+    fetches.push({url,opts});
+    if(offline)throw new Error("offline");
+    return new Response("public-shell",{headers:{"X-Magterm-Shell-Revision":servedRevision}});
+  }});
+  function event(kind){const pending=[];handlers.get(kind)({waitUntil:p=>pending.push(p)});return Promise.all(pending)}
+  async function get(rel,method="GET"){let result;handlers.get("fetch")({request:{url:new URL(rel,scope).href,method},respondWith:p=>result=p});return result?await result:null}
+  return {event,get,stores,fetches,offline:()=>{offline=true},setRevision:r=>{servedRevision=r}};
+}
+for(const path of ["/m/","/m/in_fixture123/"]){
+ test("mobile shell cache cannot capture business data or cross scopes: "+path,async()=>{
+  const scope="https://fixture.invalid"+path,f=fixture(scope);
+  await f.event("install");
+  assert.ok(f.fetches.length>0);
+  assert.ok(f.fetches.every(x=>x.opts.credentials==="omit" && x.opts.redirect==="error"));
+  const foreign="magterm-mobile-shell-v3:https://fixture.invalid/m/in_other/:other";
+  f.stores.set(foreign,new Map());f.stores.set("magterm-mobile-shell-v2",new Map());
+  f.stores.set("magterm-mobile-shell-v3:"+scope+":old",new Map());
+  await f.event("activate");
+  assert.ok(f.stores.has(foreign));
+  assert.ok(!f.stores.has("magterm-mobile-shell-v2"));
+  assert.ok(!f.stores.has("magterm-mobile-shell-v3:"+scope+":old"));
+  f.offline();
+  assert.equal(await (await f.get("mobile.js")).text(),"public-shell");
+  for(const u of ["api/status","api/status?lite=1&nodes=0","api/notice-wait","api/asks","api/issues","api/boot","api/pair","manifest.webmanifest?b=fixture","?p=fixture","mobile.js?foo=1","/m/in_other/mobile.js","https://other.invalid/m/mobile.js","unknown.js"]){
+    assert.equal(await f.get(u),null,u);
+  }
+  assert.equal(await f.get("mobile.js","POST"),null);
+  for(const [key,cache] of f.stores)for(const url of cache.keys()){
+    assert.ok(!url.includes("/api/"),key);
+  }
+ });
+}
+test("inconsistent shell generation fails installation without a partial cache",async()=>{
+ const f=fixture("https://fixture.invalid/m/in_fixture/");
+ f.setRevision("different");
+ await assert.rejects(f.event("install"),/revision unavailable/);
+ assert.equal(f.stores.size,0);
+});

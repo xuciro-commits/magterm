@@ -140,6 +140,9 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 	if unauthResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 before pairing, got %d", unauthResp.StatusCode)
 	}
+	if unauthResp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("unauthenticated API must not be cached")
+	}
 
 	pairBody, _ := json.Marshal(map[string]string{"code": pairSecret})
 	pairReq, _ := http.NewRequest("POST", baseURL+"api/pair", bytes.NewReader(pairBody))
@@ -425,7 +428,13 @@ func TestMobileStatusLiteSkipsBootTicketAndNodes(t *testing.T) {
 		return out
 	}
 
+	if _, _, err := st.AddMemo(engine.Admin, engine.MemoAddInput{Title: "fixture open issue"}); err != nil {
+		t.Fatal(err)
+	}
 	liteResp := call("/m/api/status?lite=1&nodes=0")
+	if n, ok := liteResp["open_issues"].(float64); !ok || n != 1 {
+		t.Fatalf("lightweight status must include active issue count: %v", liteResp["open_issues"])
+	}
 	if _, hasNodes := liteResp["nodes"]; hasNodes {
 		t.Fatalf("lite=1&nodes=0 should omit nodes: %v", liteResp["nodes"])
 	}
