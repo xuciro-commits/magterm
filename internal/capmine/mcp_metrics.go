@@ -12,6 +12,8 @@ import (
 // RouteMetricsSummary aggregates gateway-observed route_task_metrics rows while
 // keeping unobserved host model token consumption explicitly marked "unknown".
 type RouteMetricsSummary struct {
+	CounterBasis    string `json:"counter_basis"`
+	WindowDelta     string `json:"window_delta"`
 	TaskHandles     int    `json:"task_handles"`
 	BoundHandles    int    `json:"bound_handles"`
 	TotalCalls      uint64 `json:"total_calls"`
@@ -33,6 +35,7 @@ type RouteMetricsSummary struct {
 // CandidateRouteMetrics attaches observed gateway call/retry accounting to a
 // candidate without conflating gateway frames with unobserved host LLM tokens.
 type CandidateRouteMetrics struct {
+	CounterBasis   string `json:"counter_basis"`
 	MatchedHandles int    `json:"matched_handles"`
 	Calls          uint64 `json:"calls"`
 	FailedCalls    uint64 `json:"failed_calls"`
@@ -140,7 +143,7 @@ func loadRouteTaskMetricsSource(ctx context.Context, tx *sql.Tx, opts ScanOption
 	}
 	defer rows.Close()
 
-	sum := &RouteMetricsSummary{ModelTokens: "unknown"}
+	sum := &RouteMetricsSummary{ModelTokens: "unknown", CounterBasis: "retained_handle_lifetime", WindowDelta: "unknown"}
 	var items []rawRouteTaskMetric
 	for rows.Next() {
 		var actor, node, handle, rawJSON string
@@ -166,7 +169,7 @@ func loadRouteTaskMetricsSource(ctx context.Context, tx *sql.Tx, opts ScanOption
 			return nil, nil, fmt.Errorf("decode route_task_metrics (%s/%s/%s): %w", actor, node, handle, err)
 		}
 		sum.TaskHandles++
-		if bindings[handle] != "" || strings.HasPrefix(handle, "ch_") {
+		if bindings[handle] != "" {
 			sum.BoundHandles++
 		}
 		sum.TotalCalls += payload.Calls
@@ -236,11 +239,9 @@ func tableHasColumns(ctx context.Context, tx *sql.Tx, table string, required ...
 	return true, nil
 }
 
-func normalizeMCPJob(r rawMCPJobRow, boundWorker, workerWorkspace string) NormalizedJob {
-	ws := workerWorkspace
-	if ws == "" {
-		ws = "mcp"
-	}
+func normalizeMCPJob(r rawMCPJobRow, boundWorker string) NormalizedJob {
+	// RPC rows have no recorded workspace; do not infer it from other jobs.
+	ws := "unknown"
 	actor := nonEmpty(r.actor, "unknown")
 	node := nonEmpty(r.node, "local")
 	scope := ws + "|" + actor + "|" + node
@@ -270,7 +271,7 @@ func normalizeMCPJob(r rawMCPJobRow, boundWorker, workerWorkspace string) Normal
 		Atoms: []ActionAtom{{
 			Family:    fam,
 			Domain:    "mcp",
-			ReadOnly:  isReadOnlyMCPOperation(r.operation),
+			ReadOnly:  false, // Historical rows lack an authoritative read-only annotation.
 			RawTarget: r.capability + "/" + r.operation,
 		}},
 	}
@@ -280,12 +281,11 @@ func mergeMCPJobsIntoTimeline(shellJobs []NormalizedJob, mcpRows []rawMCPJobRow,
 	if len(mcpRows) == 0 {
 		return shellJobs
 	}
-	workerWS := inferWorkerPrimaryWorkspace(shellJobs)
 	merged := make([]NormalizedJob, 0, len(shellJobs)+len(mcpRows))
 	merged = append(merged, shellJobs...)
 	for _, r := range mcpRows {
 		worker := bindings[r.id]
-		nj := normalizeMCPJob(r, worker, workerWS[worker+"|"+nonEmpty(r.node, "local")])
+		nj := normalizeMCPJob(r, worker)
 		snap.TotalJobs++
 		if worker != "" {
 			snap.BoundJobs++
@@ -311,33 +311,6 @@ func mergeMCPJobsIntoTimeline(shellJobs []NormalizedJob, mcpRows []rawMCPJobRow,
 	return merged
 }
 
-func inferWorkerPrimaryWorkspace(jobs []NormalizedJob) map[string]string {
-	counts := map[string]map[string]int{}
-	for _, j := range jobs {
-		if j.BoundWorker == "" || j.Workspace == "" || j.Workspace == "unknown" {
-			continue
-		}
-		key := j.BoundWorker + "|" + j.Node
-		if counts[key] == nil {
-			counts[key] = map[string]int{}
-		}
-		counts[key][j.Workspace]++
-	}
-	out := make(map[string]string, len(counts))
-	for key, wsMap := range counts {
-		bestWS, bestN := "", 0
-		for ws, n := range wsMap {
-			if n > bestN || (n == bestN && ws < bestWS) {
-				bestWS, bestN = ws, n
-			}
-		}
-		if bestWS != "" {
-			out[key] = bestWS
-		}
-	}
-	return out
-}
-
 func isHighRetryMetric(execute, resume, failed uint64) bool {
 	return failed >= 3 || (resume >= 6 && resume >= max(execute*3, 6))
 }
@@ -360,16 +333,6 @@ func sanitizeAtomToken(raw, fallback string) string {
 		return fallback
 	}
 	return b.String()
-}
-
-func isReadOnlyMCPOperation(op string) bool {
-	lower := strings.ToLower(strings.TrimSpace(op))
-	for _, kw := range []string{"list", "get", "read", "search", "describe", "inspect", "status", "inbox", "board", "self", "query"} {
-		if lower == kw || strings.HasPrefix(lower, kw+"_") || strings.HasSuffix(lower, "_"+kw) || strings.HasSuffix(lower, "/"+kw) {
-			return true
-		}
-	}
-	return false
 }
 
 func mineMCPAndRouteFriction(jobs []NormalizedJob, views Views, routeRows []rawRouteTaskMetric, bindings map[string]string) (CandidateCard, bool) {
@@ -405,6 +368,7 @@ func mineMCPAndRouteFriction(jobs []NormalizedJob, views Views, routeRows []rawR
 
 	var candRoute CandidateRouteMetrics
 	candRoute.ModelTokens = "unknown"
+	candRoute.CounterBasis = "retained_handle_lifetime"
 	scopes := map[string]bool{}
 	for k := range observed.scopes {
 		scopes[k] = true
@@ -452,7 +416,7 @@ func mineMCPAndRouteFriction(jobs []NormalizedJob, views Views, routeRows []rawR
 		Direction:           "negative_friction",
 		EvidenceGrade:       "E1",
 		RecommendedTier:     "L2_simplify",
-		TierRationale:       fmt.Sprintf("联合观测到 MCP 连跳突发 %d 段、MCP 失败任务 %d 次、高重试/轮询句柄 %d 个（resume=%d, failed=%d）；优先通过 yield_ms 终态等待与参数校验降噪，严禁扩充公共原语", mcpBursts, mcpFailed, candRoute.MatchedHandles, candRoute.ResumeCalls, candRoute.FailedCalls),
+		TierRationale:       fmt.Sprintf("联合观测到 MCP 连跳突发 %d 段、MCP 失败任务 %d 次、保留的生命周期高重试/轮询句柄 %d 个（累计 resume=%d, failed=%d，窗口增量未知）；优先通过 yield_ms 终态等待与参数校验降噪，严禁扩充公共原语", mcpBursts, mcpFailed, candRoute.MatchedHandles, candRoute.ResumeCalls, candRoute.FailedCalls),
 		SupportSamples:      max(observed.cost.ObservedJobs+candRoute.MatchedHandles, totalSignals),
 		DistinctScopes:      max(len(scopes), 1),
 		DistinctWorkers:     len(observed.workers),
@@ -469,7 +433,7 @@ func mineMCPAndRouteFriction(jobs []NormalizedJob, views Views, routeRows []rawR
 		Counterexamples: []CounterexampleNote{{
 			Rule:        "host_token_non_fabrication",
 			Disposition: "explicit_unknown",
-			Reason:      "route_task_metrics 仅记录网关实测帧数、重试与等待毫秒，宿主侧未暴露的模型 Token 消耗严格保持 unknown",
+			Reason:      "route_task_metrics 为保留句柄生命周期累计计数，按更新时间选入不等于窗口增量；历史 RPC 工作区、只读性质及宿主 Token 未记录时保持未知",
 		}},
 	}, true
 }

@@ -1,6 +1,7 @@
 // Native capability-mining & asset-metabolism drawer for the Owner Issues surface.
 const HEALTH_META = {
   observed_use: ["已命中", "is-healthy"],
+  insufficient_observation: ["观察不足", "is-muted"],
   healthy: ["健康", "is-healthy"],
   zombie_zero_hit: ["零命中", "is-warning"],
   degraded_high_fallback: ["高回退", "is-danger"],

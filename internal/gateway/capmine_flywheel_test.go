@@ -350,7 +350,7 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		t.Fatalf("re-approve source issue failed: %d %s", reApprove.Code, reApprove.Body.String())
 	}
 
-	// 5. Asset metabolism tracks zombie_zero_hit -> observed_use accurately, and disable removes from catalog (including Owner inspect!).
+	// 5. Asset metabolism tracks insufficient_observation -> observed_use accurately, and disable removes from catalog (including Owner inspect!).
 	postRegTs := time.Now().UnixMilli() + 50
 	seedJob("00000000000000000000000000000003", "scp manual.tar mac:/tmp/manual.tar && shasum -a 256 manual.tar", postRegTs)
 	zRec := doHTTP(adminTok, http.MethodGet, "/api/v1/issues/mining?workspace=ws1", nil)
@@ -358,8 +358,8 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 		Report capmine.Report `json:"report"`
 	}
 	_ = json.Unmarshal(zRec.Body.Bytes(), &zData)
-	if len(zData.Report.AssetMetabolism) != 1 || zData.Report.AssetMetabolism[0].Status != "zombie_zero_hit" || zData.Report.AssetMetabolism[0].ManualBypasses != 1 {
-		t.Fatalf("expected zombie_zero_hit with 1 bypass, got %+v", zData.Report.AssetMetabolism)
+	if len(zData.Report.AssetMetabolism) != 1 || zData.Report.AssetMetabolism[0].Status != "insufficient_observation" || zData.Report.AssetMetabolism[0].ManualBypasses != 1 {
+		t.Fatalf("expected insufficient_observation with 1 bypass, got %+v", zData.Report.AssetMetabolism)
 	}
 
 	seedJob("00000000000000000000000000000004", "node scripts/verified-transfer.mjs --src a --dst b", postRegTs+100)

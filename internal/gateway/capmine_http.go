@@ -96,6 +96,7 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 		for _, a := range enabledAssets {
 			known = append(known, capmine.TrackedAsset{
 				ID:               a.ID,
+				Workspace:        a.Workspace,
 				Tier:             a.Tier,
 				MatchSubstrings:  a.MatchSubstrings,
 				ReplacesFamilies: a.ReplacesFamilies,

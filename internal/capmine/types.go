@@ -17,6 +17,7 @@ type ScanOptions struct {
 // TrackedAsset describes a precipitated script, skill, or guidance entry so
 // incremental scans can verify real post-precipitation adoption vs zombie/fallback decay.
 type TrackedAsset struct {
+	Workspace        string   `json:"workspace,omitempty"`
 	ID               string   `json:"id"`
 	Tier             string   `json:"tier"`
 	MatchSubstrings  []string `json:"match_substrings"`

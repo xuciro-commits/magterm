@@ -114,13 +114,13 @@ func TestMCPJobsTimelineAndRouteTaskMetricsIntegration(t *testing.T) {
 	if rep.Views.Friction.BurstsByFamily["mcp.mcp-cloud.DescribeInstances"] != 1 {
 		t.Fatalf("expected 1 bound MCP burst, got %+v", rep.Views.Friction)
 	}
-	if !strings.HasPrefix(rep.Views.Friction.TopBursts[0].Scope, "magterm@local(gemini#21)") {
-		t.Fatalf("expected MCP burst to join worker magterm workspace timeline, got %q", rep.Views.Friction.TopBursts[0].Scope)
+	if !strings.HasPrefix(rep.Views.Friction.TopBursts[0].Scope, "unknown@local(gemini#21)") {
+		t.Fatalf("expected MCP burst to preserve worker but not guess workspace, got %q", rep.Views.Friction.TopBursts[0].Scope)
 	}
 
 	// Verify route_task_metrics summary & unknown model token discipline (A09).
 	rm := rep.Snapshot.RouteMetrics
-	if rm == nil || rm.TaskHandles != 3 || rm.TotalCalls != 21 || rm.ResumeCalls != 14 || rm.FailedCalls != 5 || rm.HighRetryTasks != 2 || rm.ModelTokens != "unknown" {
+	if rm == nil || rm.TaskHandles != 3 || rm.TotalCalls != 21 || rm.ResumeCalls != 14 || rm.FailedCalls != 5 || rm.HighRetryTasks != 2 || rm.ModelTokens != "unknown" || rm.CounterBasis != "retained_handle_lifetime" || rm.WindowDelta != "unknown" || rm.BoundHandles != 1 {
 		t.Fatalf("unexpected route_task_metrics summary: %+v", rm)
 	}
 

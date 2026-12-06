@@ -261,8 +261,8 @@ func TestCapabilityMiningGatesAndCounterexamples(t *testing.T) {
 		t.Fatalf("privacy leak in report output: %s", md)
 	}
 
-	// A16: Unused tracked asset with manual bypasses flagged as zombie_zero_hit!
-	if len(rep.AssetMetabolism) != 1 || rep.AssetMetabolism[0].Status != "zombie_zero_hit" || rep.AssetMetabolism[0].ManualBypasses == 0 {
+	// A16: New asset with sparse observations must not be classified as a zombie.
+	if len(rep.AssetMetabolism) != 1 || rep.AssetMetabolism[0].Status != "insufficient_observation" || rep.AssetMetabolism[0].ManualBypasses == 0 {
 		t.Fatalf("A16 asset metabolism mismatch: %+v", rep.AssetMetabolism)
 	}
 
@@ -461,5 +461,26 @@ func TestA15PythonHeredocStratifiedAudit(t *testing.T) {
 			idx++
 			t.Logf("[%02d] id=%s state=%s exit=%d class=%s outcome=%s | %s", idx, s.shortID, s.state, s.exit, s.class, s.outcome, s.cmd)
 		}
+	}
+}
+
+func TestAssetMetabolismObservationAndWorkspaceBoundary(t *testing.T) {
+	const day = int64(86400000)
+	asset := TrackedAsset{Workspace: "ws1", ID: "fixture", RegisteredAtMs: 100, MatchSubstrings: []string{"fixture.mjs"}, ReplacesFamilies: []string{"manual"}}
+	job := func(ws string, when int64, target string) NormalizedJob {
+		return NormalizedJob{Workspace: ws, CreatedMs: when, State: "succeeded", Atoms: []ActionAtom{{Family: "manual", RawTarget: target}}}
+	}
+	jobs := []NormalizedJob{job("ws2", 9*day, "fixture.mjs"), job("ws1", day, "other"), job("ws1", 2*day, "other")}
+	health := func() AssetHealth { return evaluateAssetMetabolism(jobs, []TrackedAsset{asset})[0] }
+	if h := health(); h.Hits != 0 || h.Status != "insufficient_observation" || h.ManualBypasses != 2 {
+		t.Fatal(h)
+	}
+	jobs = append(jobs, job("ws1", 8*day, "other"))
+	if h := health(); h.Status != "zombie_zero_hit" || h.ManualBypasses != 3 {
+		t.Fatal(h)
+	}
+	jobs = append(jobs, job("ws1", 9*day, "fixture.mjs"))
+	if h := health(); h.Hits != 1 || h.Status != "degraded_high_fallback" {
+		t.Fatal(h)
 	}
 }

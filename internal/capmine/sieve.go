@@ -1095,10 +1095,12 @@ func evaluateAssetMetabolism(jobs []NormalizedJob, assets []TrackedAsset) []Asse
 			out = append(out, ah)
 			continue
 		}
+		var lastObserved int64
 		for _, j := range jobs {
-			if j.CreatedMs < ka.RegisteredAtMs {
+			if j.CreatedMs < ka.RegisteredAtMs || (ka.Workspace != "" && j.Workspace != ka.Workspace) {
 				continue
 			}
+			lastObserved = max(lastObserved, j.CreatedMs)
 			used := false
 			for _, a := range j.Atoms {
 				for _, target := range ka.MatchSubstrings {
@@ -1125,9 +1127,12 @@ func evaluateAssetMetabolism(jobs []NormalizedJob, assets []TrackedAsset) []Asse
 			}
 		}
 		switch {
+		case ah.Hits == 0 && (lastObserved-ka.RegisteredAtMs < (7*24*time.Hour).Milliseconds() || ah.ManualBypasses < 3):
+			ah.Status = "insufficient_observation"
+			ah.Advice = "观察跨度不足7天或少于3个候选替代机会；不能判定资产失活"
 		case ah.Hits == 0:
 			ah.Status = "zombie_zero_hit"
-			ah.Advice = "窗口内未识别到该资产调用，需核查发现入口与实际需求"
+			ah.Advice = "观察跨度至少7天且有至少3个候选替代样本仍未命中；仅供复核，不证明实际需求或授权可见性，不自动淘汰"
 		case ah.Failures*2 >= ah.Hits || (ah.ManualBypasses > ah.Hits && ah.ManualBypasses >= 2):
 			ah.Status = "degraded_high_fallback"
 			ah.Advice = "观察到失败或手写替代较多，需进一步核查原因"
