@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -102,8 +102,17 @@ try {
   writeFileSync(serviceFile,foreign);
   const native=await api("/relay/join","POST",{name:"native-edge",label:"native-edge"});
   assert.equal(typeof native.bundle,"string");
-  const joined=execFileSync(agentBin,["join","--autostart",native.bundle],{env:agentEnv,encoding:"utf8",timeout:18000});
-  assert.match(joined,/已绑定并启动/);
+  // The transactional Unix installer now refuses foreign service ownership
+  // instead of silently falling back. Test both explicit modes on the
+  // real binary; spawnSync avoids putting the invite into exception logs.
+  const denied=spawnSync(agentBin,["join","--autostart",native.bundle],{env:agentEnv,encoding:"utf8",timeout:18000});
+  assert.equal(denied.status,1,"foreign service autostart must fail");
+  assert.match(denied.stderr,/已有其他服务配置/);
+  assert.equal(existsSync(join(epHome,"joined_relay.json")),false,"rejected join persisted binding");
+  assert.equal(readFileSync(serviceFile,"utf8"),foreign,"rejected join modified foreign service");
+  const joined=spawnSync(agentBin,["join","--background",native.bundle],{env:agentEnv,encoding:"utf8",timeout:30000});
+  assert.equal(joined.status,0,"explicit background join failed");
+  assert.match(joined.stdout,/已在后台启动/);
   assert.equal(readFileSync(serviceFile,"utf8"),foreign,"join overwrote foreign service");
   const online=async()=> (await api("/nodes")).some(n=>n.name==="native-edge"&&n.online);
   await waitFor(online,"standalone endpoint join");
@@ -121,9 +130,15 @@ try {
     try{return /NATIVE_RECONNECTED/.test((await api("/tools/exec","POST",{node:"native-edge",command:"printf NATIVE_RECONNECTED"})).text);}
     catch{return false;}
   },"real execution after reconnect");
+  const rejectedUninstall=spawnSync(agentBin,["uninstall"],{env:agentEnv,encoding:"utf8",timeout:8000});
+  assert.equal(rejectedUninstall.status,1,"foreign service uninstall must fail");
+  assert.equal(readFileSync(serviceFile,"utf8"),foreign,"uninstall modified foreign service");
+  assert.ok(existsSync(join(epHome,"joined_relay.json")),"rejected uninstall removed binding");
+  // Remove only the synthetic fixture, never a real installed service.
+  rmSync(serviceFile);
   await api("/nodes/native-edge","DELETE");
   await waitFor(()=>!existsSync(epHome),"remote self-uninstall removes endpoint runtime");
-  assert.equal(readFileSync(serviceFile,"utf8"),foreign,"uninstall modified foreign service");
+  assert.equal(existsSync(serviceFile),false,"background cleanup created a service");
   await waitHealth(baseUrl);
   console.log("✔ standalone endpoint smoke: real binary join, foreign service preserved, reconnect, remote uninstall, no gateway database or runtime residue");
   console.log("✔ smoke verification passed (local PTY, lossless binary, E2EE relay + native/Python/Node endpoints)");

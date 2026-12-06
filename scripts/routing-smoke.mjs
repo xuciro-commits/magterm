@@ -103,8 +103,11 @@ try {
   const scriptResponse=await winCtx.request.get(scriptURL.href,{headers:{"User-Agent":"PowerShell/7.5"}});
   assert.equal(scriptResponse.status(),200);
   const scriptBody=await scriptResponse.text();
-  assert.ok(scriptBody.length>100 && Buffer.byteLength(scriptBody)<8192, "script bytes="+Buffer.byteLength(scriptBody)+" type="+scriptResponse.headers()["content-type"]+" hasWindows="+/magterm-(?:agent-)?windows/i.test(scriptBody));
+  assert.ok(scriptBody.length>100 && Buffer.byteLength(scriptBody)<16384, "script bytes="+Buffer.byteLength(scriptBody)+" type="+scriptResponse.headers()["content-type"]+" hasWindows="+/magterm-(?:agent-)?windows/i.test(scriptBody));
   assert.match(scriptBody,/magterm-agent|magterm-windows/i);
+  assert.match(scriptBody,/VerifyData/);
+  assert.match(scriptBody,/Get-FileHash/);
+  assert.doesNotMatch(scriptBody,/zlib/);
   assert.equal((await winCtx.request.get(scriptURL.href)).status(),410);
   await winCtx.close();
   await page.locator("#poly-offline-details summary").click();
