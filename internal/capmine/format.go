@@ -17,6 +17,10 @@ func FormatMarkdown(r Report) string {
 		len(r.Candidates), len(r.VetoedCandidates), r.SuppressedCount)
 
 	fmt.Fprintf(&b, "- **范围**：全部工作区任务；审核抑制工作区 %q\n", r.Snapshot.ReviewWorkspace)
+	if rm := r.Snapshot.RouteMetrics; rm != nil {
+		fmt.Fprintf(&b, "- **路由与长任务观测**：句柄 `%d`（绑定 `%d` / 高重试 `%d`）· 总调用 `%d`（执行 `%d` / 续读 `%d` / 失败 `%d`）· 等待 `%dms` · 宿主 Token `%s`\n",
+			rm.TaskHandles, rm.BoundHandles, rm.HighRetryTasks, rm.TotalCalls, rm.ExecuteCalls, rm.ResumeCalls, rm.FailedCalls, rm.WaitedMs, rm.ModelTokens)
+	}
 	if len(r.Snapshot.UnavailableSources) > 0 {
 		fmt.Fprintf(&b, "- **不可用数据源**：%s\n", strings.Join(r.Snapshot.UnavailableSources, ", "))
 	}

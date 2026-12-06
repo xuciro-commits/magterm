@@ -12,10 +12,13 @@ import (
 )
 
 type observationSources struct {
-	catalog     dbCatalogSnapshot
-	bindings    map[string]string
-	mcpCount    *int
-	unavailable []string
+	catalog      dbCatalogSnapshot
+	bindings     map[string]string
+	mcpCount     *int
+	mcpJobs      []rawMCPJobRow
+	routeSummary *RouteMetricsSummary
+	routeRows    []rawRouteTaskMetric
+	unavailable  []string
 }
 
 // Missing tables are a legacy snapshot limitation, not a query failure.
@@ -48,21 +51,21 @@ func loadObservationSources(ctx context.Context, tx *sql.Tx, opts ScanOptions) (
 			return rows.Err()
 		}},
 		{"mcp_jobs", func() error {
-			q := "SELECT count(*) FROM mcp_jobs WHERE 1=1"
-			var args []any
-			if opts.SinceMs > 0 {
-				q += " AND created >= ?"
-				args = append(args, opts.SinceMs)
-			}
-			if opts.UntilMs > 0 {
-				q += " AND created < ?"
-				args = append(args, opts.UntilMs)
-			}
-			var n int
-			if err := tx.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+			cnt, items, err := loadMCPJobsSource(ctx, tx, opts)
+			if err != nil {
 				return err
 			}
-			out.mcpCount = &n
+			out.mcpCount = cnt
+			out.mcpJobs = items
+			return nil
+		}},
+		{"route_task_metrics", func() error {
+			sum, rows, err := loadRouteTaskMetricsSource(ctx, tx, opts, out.bindings)
+			if err != nil {
+				return err
+			}
+			out.routeSummary = sum
+			out.routeRows = rows
 			return nil
 		}},
 		{"memos", func() error { return loadSuppressions(ctx, tx, opts.Workspace, out.catalog.suppressed) }},

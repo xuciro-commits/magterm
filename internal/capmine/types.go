@@ -34,20 +34,21 @@ type ProposedAbstraction struct {
 }
 
 type SnapshotMeta struct {
-	TotalJobs          int            `json:"total_jobs"`
-	BoundJobs          int            `json:"bound_jobs"`
-	UnboundJobs        int            `json:"unbound_jobs"`
-	RecognizedJobs     int            `json:"recognized_jobs"`
-	MCPJobsCount       *int           `json:"mcp_jobs_count"`
-	ReviewWorkspace    string         `json:"review_workspace,omitempty"`
-	UnavailableSources []string       `json:"unavailable_sources,omitempty"`
-	ByState            map[string]int `json:"by_state"`
-	ByActor            map[string]int `json:"by_actor"`
-	ByWorkspace        map[string]int `json:"by_workspace"`
-	ByNode             map[string]int `json:"by_node"`
-	ByParseKind        map[string]int `json:"by_parse_kind"`
-	SinceMs            int64          `json:"since_ms,omitempty"`
-	UntilMs            int64          `json:"until_ms,omitempty"`
+	TotalJobs          int                  `json:"total_jobs"`
+	BoundJobs          int                  `json:"bound_jobs"`
+	UnboundJobs        int                  `json:"unbound_jobs"`
+	RecognizedJobs     int                  `json:"recognized_jobs"`
+	MCPJobsCount       *int                 `json:"mcp_jobs_count"`
+	RouteMetrics       *RouteMetricsSummary `json:"route_metrics,omitempty"`
+	ReviewWorkspace    string               `json:"review_workspace,omitempty"`
+	UnavailableSources []string             `json:"unavailable_sources,omitempty"`
+	ByState            map[string]int       `json:"by_state"`
+	ByActor            map[string]int       `json:"by_actor"`
+	ByWorkspace        map[string]int       `json:"by_workspace"`
+	ByNode             map[string]int       `json:"by_node"`
+	ByParseKind        map[string]int       `json:"by_parse_kind"`
+	SinceMs            int64                `json:"since_ms,omitempty"`
+	UntilMs            int64                `json:"until_ms,omitempty"`
 }
 
 type ActionAtom struct {
@@ -160,23 +161,24 @@ type CounterexampleNote struct {
 }
 
 type CandidateCard struct {
-	Fingerprint         string               `json:"fingerprint"`
-	BehaviorFamily      string               `json:"behavior_family"`
-	Title               string               `json:"title"`
-	Direction           string               `json:"direction"`
-	EvidenceGrade       string               `json:"evidence_grade"`
-	RecommendedTier     string               `json:"recommended_tier"`
-	TierRationale       string               `json:"tier_rationale"`
-	SupportSamples      int                  `json:"support_samples"`
-	DistinctScopes      int                  `json:"distinct_scopes"`
-	DistinctWorkers     int                  `json:"distinct_workers"`
-	RepresentativeSteps []string             `json:"representative_steps"`
-	EvidenceShortIDs    []string             `json:"evidence_short_ids"`
-	ReverseLookup       []ReverseLookupHit   `json:"reverse_lookup"`
-	Cost                CostVector           `json:"cost"`
-	Counterexamples     []CounterexampleNote `json:"counterexamples,omitempty"`
-	Vetoed              bool                 `json:"vetoed,omitempty"`
-	VetoReason          string               `json:"veto_reason,omitempty"`
+	Fingerprint         string                 `json:"fingerprint"`
+	BehaviorFamily      string                 `json:"behavior_family"`
+	Title               string                 `json:"title"`
+	Direction           string                 `json:"direction"`
+	EvidenceGrade       string                 `json:"evidence_grade"`
+	RecommendedTier     string                 `json:"recommended_tier"`
+	TierRationale       string                 `json:"tier_rationale"`
+	SupportSamples      int                    `json:"support_samples"`
+	DistinctScopes      int                    `json:"distinct_scopes"`
+	DistinctWorkers     int                    `json:"distinct_workers"`
+	RepresentativeSteps []string               `json:"representative_steps"`
+	EvidenceShortIDs    []string               `json:"evidence_short_ids"`
+	ReverseLookup       []ReverseLookupHit     `json:"reverse_lookup"`
+	Cost                CostVector             `json:"cost"`
+	RouteMetrics        *CandidateRouteMetrics `json:"route_metrics,omitempty"`
+	Counterexamples     []CounterexampleNote   `json:"counterexamples,omitempty"`
+	Vetoed              bool                   `json:"vetoed,omitempty"`
+	VetoReason          string                 `json:"veto_reason,omitempty"`
 }
 
 type AssetHealth struct {

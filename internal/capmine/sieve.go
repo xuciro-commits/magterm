@@ -128,6 +128,7 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 
 	snap := SnapshotMeta{
 		MCPJobsCount:       sources.mcpCount,
+		RouteMetrics:       sources.routeSummary,
 		UnavailableSources: sources.unavailable,
 		ReviewWorkspace:    opts.Workspace,
 		ByState:            map[string]int{},
@@ -179,8 +180,13 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 	}
 	rows.Close()
 
+	jobs = mergeMCPJobsIntoTimeline(jobs, sources.mcpJobs, bindings, &snap)
+
 	views, objIndex := buildViewsAndObjectIndex(jobs)
 	rawCands, vetoed := extractAndGradeCandidates(jobs, views, objIndex, cat, opts.Proposals)
+	if mcpCand, ok := mineMCPAndRouteFriction(jobs, views, sources.routeRows, bindings); ok {
+		rawCands = append(rawCands, mcpCand)
+	}
 
 	var kept []CandidateCard
 	var suppressedFPs []string
