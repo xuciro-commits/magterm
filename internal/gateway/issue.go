@@ -125,6 +125,10 @@ func issueHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine
 	ctx := r.Context()
 	id := r.PathValue("id")
 	obs := r.PathValue("observation")
+	if strings.HasSuffix(r.URL.Path, "/issues/mining") || strings.Contains(r.URL.Path, "/issues/assets") {
+		handleIssueMiningHTTP(s, w, r, p)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/issues/assignees") {
 		v, e := s.IssueAssignees(ctx, p)
 		respond(w, v, e)
@@ -268,7 +272,7 @@ func issueHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine
 	}
 }
 func issueRoutePatterns(prefix string) []string {
-	return []string{"GET " + prefix + "/issues", "POST " + prefix + "/issues", "GET " + prefix + "/issues/{id}", "PATCH " + prefix + "/issues/{id}", "GET " + prefix + "/issues/assignees", "GET " + prefix + "/issues/observations", "GET " + prefix + "/issues/observations/{observation}", "POST " + prefix + "/issues/observations/{observation}", "PATCH " + prefix + "/issues/observations/{observation}"}
+	return []string{"GET " + prefix + "/issues", "POST " + prefix + "/issues", "GET " + prefix + "/issues/{id}", "PATCH " + prefix + "/issues/{id}", "GET " + prefix + "/issues/assignees", "GET " + prefix + "/issues/mining", "GET " + prefix + "/issues/assets", "POST " + prefix + "/issues/assets", "PATCH " + prefix + "/issues/assets/{asset}", "GET " + prefix + "/issues/observations", "GET " + prefix + "/issues/observations/{observation}", "POST " + prefix + "/issues/observations/{observation}", "PATCH " + prefix + "/issues/observations/{observation}"}
 }
 func (s Server) registerIssueRoutes(mux *http.ServeMux) {
 	h := s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) { issueHTTP(s.Store, w, r, p, "owner") })

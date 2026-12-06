@@ -1,3 +1,4 @@
+import {createIssueMiningDrawer} from "./issue-mining.js";
 // One local Issues surface for desktop and mobile. Text from users, agents and
 // traces is always rendered as text; no report HTML is interpreted.
 export function createIssuePanel({root,request,notify=()=>{}}){
@@ -16,10 +17,12 @@ export function createIssuePanel({root,request,notify=()=>{}}){
  const assigneeName=id=>!id?"未领取":id==="owner"?"我":id;
  const stateText=m=>closed(m)?"Closed":m.issue?.review_state==="pending"?"待审核":m.issue?.review_state==="deferred"?"已暂缓":m.issue?.fix_commit?"待发版":m.issue?.assignee?"处理中":"Open";
  const uuid=()=>globalThis.crypto?.randomUUID?.()||Date.now()+"-"+Math.random().toString(36).slice(2);
- const heading=el("div",undefined,"issue-heading");
- heading.append(el("h2","Issues"));
+ const heading=el("div",undefined,"issue-heading"),headActions=el("div",undefined,"issue-heading-actions");
+ heading.append(el("h2","Issues"),headActions);
+ const mining=createIssueMiningDrawer({request,notify,onOpenIssue:id=>showDetail(id)});
+ const mineBtn=btn("能力挖掘",()=>{mining.toggle();},"quiet");
  const newBtn=btn("New issue",()=>showCreate(),"primary issue-new");
- heading.append(newBtn);
+ headActions.append(mineBtn,newBtn);
  const listView=el("div",undefined,"issue-list-view"),detail=el("div",undefined,"issue-detail");
  detail.hidden=true;
  const filters=el("form",undefined,"issue-filters");
@@ -34,10 +37,10 @@ export function createIssuePanel({root,request,notify=()=>{}}){
  const list=el("div",undefined,"issue-rows"),more=btn("加载更多 Issues",()=>load(true)),reviewMore=btn("加载更多待审",()=>loadReviewMore());
  more.hidden=reviewMore.hidden=true;box.append(bar,list,more,reviewMore);listView.append(filters,box);
  const info=el("div",undefined,"issue-info");info.setAttribute("role","status");
- root.append(heading,info,listView,detail);
+ root.append(heading,info,mining.element,listView,detail);
  let epoch=0,revision=0,state="open",next=0,reviewNext=0,selected="",loaded=false,workers=[];
  function fail(err){info.textContent=err.message||String(err);notify(info.textContent);}
- function reset(){epoch++;revision++;loaded=false;selected="";state="open";next=reviewNext=0;workers=[];search.value=label.value=reviewFilter.value="";assignee.replaceChildren(new Option("Assignee · 全部",""));list.replaceChildren();detail.replaceChildren();info.textContent="";more.hidden=reviewMore.hidden=true;detail.hidden=true;listView.hidden=false;newBtn.hidden=false;}
+ function reset(){epoch++;revision++;loaded=false;selected="";state="open";next=reviewNext=0;workers=[];search.value=label.value=reviewFilter.value="";assignee.replaceChildren(new Option("Assignee · 全部",""));list.replaceChildren();detail.replaceChildren();info.textContent="";more.hidden=reviewMore.hidden=true;detail.hidden=true;listView.hidden=false;mineBtn.hidden=newBtn.hidden=false;mining.toggle(false);}
  function badge(t,cls="issue-label"){return el("span",t,cls);}
  function location(m){return [m.workspace,m.node,m.cwd].filter(Boolean).join(" · ");}
  function renderIssue(m){
@@ -104,8 +107,8 @@ export function createIssuePanel({root,request,notify=()=>{}}){
   reviewNext=r.next_before||0;reviewMore.hidden=!reviewNext;
  }
  function changeState(v){state=v;return load();}
- function goBack(){selected="";revision++;detail.hidden=true;detail.replaceChildren();listView.hidden=false;newBtn.hidden=false;return load();}
- function beginDetail(id){selected=id;revision++;detail.hidden=false;listView.hidden=true;newBtn.hidden=true;detail.replaceChildren();info.textContent="";}
+ function goBack(){selected="";revision++;detail.hidden=true;detail.replaceChildren();listView.hidden=false;mineBtn.hidden=newBtn.hidden=false;return load();}
+ function beginDetail(id){selected=id;revision++;detail.hidden=false;listView.hidden=true;mineBtn.hidden=newBtn.hidden=true;mining.toggle(false);detail.replaceChildren();info.textContent="";}
  const field=(name,e)=>{const w=el("label",undefined,"issue-field");w.append(el("span",name),e);return w;};
  function formIssue(m={},submit){
   const f=el("form",undefined,"issue-form");

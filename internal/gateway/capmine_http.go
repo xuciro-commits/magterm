@@ -1,0 +1,170 @@
+package gateway
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"magterm/internal/capmine"
+	"magterm/internal/engine"
+)
+
+type assetUpsertRequest struct {
+	ID               string          `json:"id"`
+	Workspace        string          `json:"workspace,omitempty"`
+	Tier             string          `json:"tier"`
+	Title            string          `json:"title"`
+	Summary          string          `json:"summary,omitempty"`
+	CallTemplate     string          `json:"call_template"`
+	Terms            json.RawMessage `json:"terms,omitempty"`
+	MatchSubstrings  []string        `json:"match_substrings,omitempty"`
+	ReplacesFamilies []string        `json:"replaces_families,omitempty"`
+	SourceIssueID    string          `json:"source_issue_id,omitempty"`
+	Enabled          *bool           `json:"enabled,omitempty"`
+}
+
+func parseFlexibleTerms(raw json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		return strings.TrimSpace(single), nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil {
+		out := make([]string, 0, len(list))
+		for _, v := range list {
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+		}
+		return strings.Join(out, " "), nil
+	}
+	return "", errors.New("terms 必须为字符串或字符串数组")
+}
+
+func resolveMiningRepoRoot(s *engine.Store, p engine.Principal, workspace string) string {
+	if workspace != "" {
+		if ws, err := s.Workspace(p, workspace); err == nil && ws.Root != "" {
+			if st, sErr := os.Stat(filepath.Join(ws.Root, "scripts")); sErr == nil && st.IsDir() {
+				return ws.Root
+			}
+		}
+	}
+	if wss, err := s.Workspaces(p); err == nil {
+		for _, ws := range wss {
+			if st, sErr := os.Stat(filepath.Join(ws.Root, "scripts")); sErr == nil && st.IsDir() {
+				return ws.Root
+			}
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if st, sErr := os.Stat(filepath.Join(cwd, "scripts")); sErr == nil && st.IsDir() {
+			return cwd
+		}
+	}
+	return ""
+}
+
+func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine.Principal) {
+	if !p.IsOwner() {
+		fail(w, engine.ErrDenied)
+		return
+	}
+	ctx := r.Context()
+	if strings.HasSuffix(r.URL.Path, "/issues/mining") {
+		if r.Method != http.MethodGet {
+			fail(w, errors.New("unsupported method"))
+			return
+		}
+		ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
+		allAssets, err := s.ListPrecipitatedAssets(ctx, p, ws, false)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		known := make([]capmine.TrackedAsset, 0, len(allAssets))
+		for _, a := range allAssets {
+			if !a.Enabled {
+				continue
+			}
+			known = append(known, capmine.TrackedAsset{
+				ID:               a.ID,
+				Tier:             a.Tier,
+				MatchSubstrings:  a.MatchSubstrings,
+				ReplacesFamilies: a.ReplacesFamilies,
+				RegisteredAtMs:   a.CreatedAt,
+			})
+		}
+		rep, err := capmine.Mine(ctx, capmine.ScanOptions{
+			DBPath:      filepath.Join(s.Dir, "magterm.db"),
+			RepoRoot:    resolveMiningRepoRoot(s, p, ws),
+			Workspace:   ws,
+			KnownAssets: known,
+		})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		respond(w, map[string]any{
+			"workspace": ws,
+			"report":    rep,
+			"assets":    allAssets,
+		}, nil)
+		return
+	}
+
+	assetID := strings.TrimSpace(r.PathValue("asset"))
+	switch r.Method {
+	case http.MethodGet:
+		ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
+		assets, err := s.ListPrecipitatedAssets(ctx, p, ws, false)
+		respond(w, map[string]any{"assets": assets}, err)
+	case http.MethodPost:
+		var req assetUpsertRequest
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		terms, err := parseFlexibleTerms(req.Terms)
+		if err != nil {
+			fail(w, engine.WithEffect(err, engine.EffectNone))
+			return
+		}
+		asset, err := s.UpsertPrecipitatedAsset(ctx, p, engine.PrecipitatedAssetInput{
+			ID:               req.ID,
+			Workspace:        req.Workspace,
+			Tier:             req.Tier,
+			Title:            req.Title,
+			Summary:          req.Summary,
+			CallTemplate:     req.CallTemplate,
+			Terms:            terms,
+			MatchSubstrings:  req.MatchSubstrings,
+			ReplacesFamilies: req.ReplacesFamilies,
+			SourceIssueID:    req.SourceIssueID,
+			Enabled:          req.Enabled,
+		})
+		respond(w, map[string]any{"asset": asset}, err)
+	case http.MethodPatch:
+		if assetID == "" {
+			fail(w, engine.ErrNotFound)
+			return
+		}
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		asset, err := s.SetPrecipitatedAssetEnabled(ctx, p, assetID, req.Enabled)
+		respond(w, map[string]any{"asset": asset}, err)
+	default:
+		fail(w, errors.New("unsupported method"))
+	}
+}

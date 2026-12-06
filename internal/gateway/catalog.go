@@ -191,6 +191,16 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		}
 		out = append(out, &catalogItem{Kind: "mcp", ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", Call: fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("mcp", v.ID)), Terms: v.ID + " " + v.Name, Revision: v.Revision})
 	}
+	if allowed("local") {
+		assets, e := s.ListPrecipitatedAssets(context.Background(), fresh, fresh.Workspace, true)
+		if e != nil {
+			return nil, e
+		}
+		for _, a := range assets {
+			item := assetCatalogItem(a)
+			out = append(out, &item)
+		}
+	}
 	if node == "" {
 		if includeSkills {
 			skills, e := s.SkillCatalog(fresh, "")
@@ -211,6 +221,22 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		}
 	}
 	return out, nil
+}
+
+func assetCatalogItem(a engine.PrecipitatedAsset) catalogItem {
+	allTerms := append([]string{a.ID, a.Tier, a.Title, a.Terms}, a.MatchSubstrings...)
+	allTerms = append(allTerms, a.ReplacesFamilies...)
+	return catalogItem{
+		Kind:     "asset",
+		ID:       catalogID("asset", a.ID),
+		Title:    catalogShort(a.Title, 80),
+		Summary:  catalogShort(a.Summary, 120),
+		Node:     "local",
+		State:    a.Tier,
+		Call:     a.CallTemplate,
+		Terms:    strings.Join(allTerms, " "),
+		Revision: a.UpdatedAt,
+	}
 }
 
 func skillCatalogItem(v engine.SkillCatalogEntry) catalogItem {
@@ -408,7 +434,7 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 		return ToolReply{}, errors.New("invalid catalog query, limit or cursor")
 	}
 	switch r.Kind {
-	case "", "builtin", "mcp", "tool", "skill", "help":
+	case "", "builtin", "mcp", "tool", "skill", "help", "asset":
 	default:
 		return ToolReply{}, errors.New("unknown catalog kind")
 	}
@@ -630,7 +656,7 @@ func catalogCursorWriter(r catalogRequest, counts map[string]int, coverage strin
 	w.String(r.Node)
 	w.String(coverage)
 	w.Int(int64(unexpanded))
-	for _, k := range []string{"builtin", "mcp", "tool", "skill", "help"} {
+	for _, k := range []string{"builtin", "mcp", "tool", "skill", "help", "asset"} {
 		w.Int(int64(counts[k]))
 	}
 	return w
@@ -755,6 +781,16 @@ func catalogInspect(ctx context.Context, s *engine.Store, p engine.Principal, r 
 			return ToolReply{}, engine.ErrNotFound
 		}
 		return discoverCapabilities(ctx, s, fresh, NodesArgs{Action: "describe", Node: parts[0], Capability: parts[1], Operation: r.Operation})
+	case "asset":
+		parts, err := catalogParts(r.ID, kind, 1)
+		if err != nil || !allowed("local") {
+			return ToolReply{}, engine.ErrNotFound
+		}
+		a, err := s.GetPrecipitatedAsset(ctx, fresh, parts[0])
+		if err != nil {
+			return ToolReply{}, engine.ErrNotFound
+		}
+		return ToolReply{Text: fmt.Sprintf("[%s] %s\n%s\nInvoke: %s", a.Tier, a.Title, a.Summary, a.CallTemplate)}, nil
 	case "skill":
 		parts, err := catalogParts(r.ID, kind, 1)
 		if err != nil || r.Node != "" {
