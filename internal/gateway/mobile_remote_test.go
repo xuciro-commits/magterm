@@ -149,6 +149,32 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected HttpOnly session cookie to survive relay stream, got Set-Cookie=%q", pairResp.Header.Get("Set-Cookie"))
 	}
 
+	// Existing authenticated binding can enrich display metadata without re-pairing.
+	profile := func(tok, body string, want int) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", baseURL+"api/device-profile", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("profile status=%d want=%d", resp.StatusCode, want)
+		}
+	}
+	profile("", `{"model":"UNAUTHORIZED"}`, 401)
+	profile(pairData.Token, `{"model":"Fixture Phone","platform":"iOS"}`, 200)
+	profile(pairData.Token, `{"model":"","platform":""}`, 200)
+	profile(pairData.Token, `{"model":"bad\u000aentry"}`, 200)
+	views := listMobileDeviceViews(dir)
+	if len(views) != 1 || views[0].ID != pairData.DeviceID || views[0].Label != "iPhone" || views[0].Model != "Fixture Phone" || views[0].Platform != "iOS" {
+		t.Fatalf("unexpected profile projection: %+v", views)
+	}
+
 	replayResp, err := http.Post(baseURL+"api/pair", "application/json", bytes.NewReader(pairBody))
 	if err != nil {
 		t.Fatalf("replay pair: %v", err)

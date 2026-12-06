@@ -1685,6 +1685,37 @@ function clientPlatformHint() {
   return [p, mob].filter(Boolean).join(" ");
 }
 
+// Report optional browser-provided metadata once per authenticated device per
+// page lifetime. Never use it as identity or delay rendering for unavailable hints.
+let profileDevice = "";
+async function reportDeviceProfile(device) {
+  if (!device?.id || profileDevice === device.id) return;
+  const id = device.id;
+  const profileToken = token;
+  profileDevice = id;
+  try {
+    const ua = navigator.userAgent || "";
+    const hints = navigator.userAgentData;
+    let model = "";
+    let platform = isIOS() ? (/iPad/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ? "iPadOS" : "iOS") : (hints?.platform || (/Android/i.test(ua) ? "Android" : ""));
+    if (hints?.getHighEntropyValues) {
+      try {
+        const detail = await hints.getHighEntropyValues(["model"]);
+        model = detail.model || "";
+      } catch {}
+    }
+    // Legacy Android UA sometimes contains the actual model. Reject the
+    // reduced-UA placeholder "K"; never infer an iPhone generation.
+    if (!model && /Android/i.test(ua)) {
+      const m = ua.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?[;)]/i);
+      const candidate = m?.[1]?.trim() || "";
+      if (candidate && candidate !== "K" && !/^(?:[a-z]{2}[-_][a-z]{2}|wv|mobile|linux)$/i.test(candidate)) model = candidate;
+    }
+    if (profileDevice !== id || !profileToken || token !== profileToken) return;
+    if (model || platform) await mapi("/device-profile", "POST", {model, platform});
+  } catch { /* optional metadata; retry on the next page load, not the status poll */ }
+}
+
 let gateState = {};
 let lastFullStatusAt = 0;
 let statusReqSeq = 0;
@@ -1735,6 +1766,7 @@ async function refreshStatus(forceFull = false) {
     }
     startNoticeWatcher();
     renderPushSection(st.device || {});
+    reportDeviceProfile(st.device);
     renderAsks(st.asks || []);
     renderCollab(st.workers || [], st.collab_messages || []);
     ownerInboxPanel.setCounts(st.owner_inbox_counts);

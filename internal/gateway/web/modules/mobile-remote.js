@@ -61,8 +61,12 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
         const row = node("div", undefined, "cap-row");
         const who = node("div", undefined, "cap-who");
         const chNote = d.push_channel === "fcm" ? "（自有直连实时提醒已就绪；熄屏离线走 Google FCM）" : (d.push_channel === "apns" ? "（苹果 APNs 锁屏直推已就绪）" : "");
-        const statusText = (d.push_subscribed ? ("● 手机通知已开启" + chNote) : "● 已扫码连接（自有直连实时提醒已就绪）") + (d.last_seen_at ? (" · " + formatRelativeTime(d.last_seen_at)) : "");
-        who.append(node("strong", d.label || "手机设备"), node("div", statusText, "cap-muted"));
+        const age = d.last_seen_at ? Math.max(0, Date.now() - d.last_seen_at) : Infinity;
+        const activity = age < 60000 ? "最近在线" : "已绑定 · 非实时活跃";
+        const statusText = activity + (d.last_seen_at ? (" · " + formatRelativeTime(d.last_seen_at)) : "") + (d.push_subscribed ? (" · 手机通知已开启" + chNote) : " · 未开启锁屏通知");
+        const label = d.label || "手机设备";
+        const details = [d.model, d.platform].filter(Boolean).filter(x => x !== label);
+        who.append(node("strong", details.length ? label + " · " + details.join(" / ") : label), node("div", statusText, "cap-muted"));
         const del = node("button", "解除绑定", "quiet");
         del.type = "button";
         del.onclick = async () => {

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"magterm/internal/engine"
 	"magterm/internal/relay"
@@ -28,6 +30,8 @@ type MobileDevice struct {
 	CreatedAt    int64    `json:"created_at"`
 	LastSeenAt   int64    `json:"last_seen_at"`
 	PushSubID    string   `json:"push_sub_id,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Platform     string   `json:"platform,omitempty"`
 }
 
 type MobileDeviceView struct {
@@ -37,6 +41,8 @@ type MobileDeviceView struct {
 	LastSeenAt     int64  `json:"last_seen_at"`
 	PushSubscribed bool   `json:"push_subscribed"`
 	PushChannel    string `json:"push_channel,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Platform       string `json:"platform,omitempty"`
 }
 
 type mobileRemoteStateFile struct {
@@ -443,6 +449,51 @@ func authenticateMobileRequest(dir string, r *http.Request) (MobileDevice, bool)
 	return MobileDevice{}, false
 }
 
+// Device profile is browser-reported display metadata, not identity or authorization.
+func cleanMobileProfileValue(v string) string {
+	v = strings.TrimSpace(v)
+	if !utf8.ValidString(v) || len(v) > 128 {
+		return ""
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ""
+		}
+	}
+	return v
+}
+
+func updateMobileDeviceProfile(dir, deviceID, model, platform string) error {
+	model = cleanMobileProfileValue(model)
+	platform = cleanMobileProfileValue(platform)
+	mobileMu.Lock()
+	defer mobileMu.Unlock()
+	st := loadMobileStateLocked(dir)
+	if st.Enabled != nil && !*st.Enabled {
+		return engine.ErrDenied
+	}
+	for i := range st.Devices {
+		d := &st.Devices[i]
+		if d.ID != deviceID {
+			continue
+		}
+		changed := false
+		if model != "" && model != d.Model {
+			d.Model = model
+			changed = true
+		}
+		if platform != "" && platform != d.Platform {
+			d.Platform = platform
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		return saveMobileStateLocked(dir, st)
+	}
+	return engine.ErrNotFound
+}
+
 func linkMobileDevicePushSub(dir, deviceID, subID string) {
 	mobileMu.Lock()
 	defer mobileMu.Unlock()
@@ -500,6 +551,8 @@ func listMobileDeviceViews(dir string) []MobileDeviceView {
 			LastSeenAt:     d.LastSeenAt,
 			PushSubscribed: d.PushSubID != "" && subMap[d.PushSubID] != "",
 			PushChannel:    subMap[d.PushSubID],
+			Model:          d.Model,
+			Platform:       d.Platform,
 		})
 	}
 	return views
@@ -999,6 +1052,18 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			fn(w, r, dev)
 		}
 	}
+
+	mux.HandleFunc("POST /m/api/device-profile", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		var req struct {
+			Model    string `json:"model"`
+			Platform string `json:"platform"`
+		}
+		if err := decode(w, r, &req); err != nil {
+			fail(w, err)
+			return
+		}
+		respond(w, map[string]bool{"ok": true}, updateMobileDeviceProfile(store.Dir, dev.ID, req.Model, req.Platform))
+	}))
 
 	ownerInbox := withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
 		ownerInboxHTTP(store, w, r, engine.Admin)
