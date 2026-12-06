@@ -123,6 +123,17 @@ func TestOwnerIssueListSQLProjectionParity(t *testing.T) {
 			}
 		}
 	}
+	active, err := s.ListMemos(Admin, MemoListFilter{Status: "active", Limit: 2, IssueBrief: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := s.OwnerOpenIssueCount(ctx, Admin)
+	if err != nil || count != active.Counts["open"]+active.Counts["triaged"] {
+		t.Fatalf("open count=%d, list=%v, err=%v", count, active.Counts, err)
+	}
+	if _, err := s.OwnerOpenIssueCount(ctx, Principal{}); err == nil {
+		t.Fatal("unprivileged issue count accepted")
+	}
 	for _, st := range []string{"active", "closed", "all", "triaged"} {
 		for _, label := range []string{"", "enhancement", "性能", "absent"} {
 			for _, assignee := range []string{"", "owner"} {

@@ -1,29 +1,91 @@
 "use strict";
 
-self.addEventListener("install", () => {
-  self.skipWaiting();
+// Only public, immutable-version shell assets may enter CacheStorage.
+const MOBILE_PRECACHE_REL = [
+  "./", "./mobile.js",
+  "./modules/status.css", "./modules/memo-panel.css", "./modules/issue-panel.css",
+  "./modules/collab-state.js", "./modules/owner-inbox.js", "./modules/issue-panel.js",
+  "./modules/issue-mining.js", "./modules/dom.js"
+];
+const MOBILE_VISUAL_REL = [
+  "./icon-192.png", "./favicon.svg",
+  "./icons/card-gemini-1.jpg", "./icons/card-gemini-2.jpg",
+  "./icons/card-chatgpt-1.jpg", "./icons/card-chatgpt-2.jpg", "./icons/card-claude-1.jpg",
+  "./icons/gemini-color.svg", "./icons/openai.svg", "./icons/codex-color.svg",
+  "./icons/claude-color.svg", "./icons/antigravity-color.svg", "./icons/claudecode-color.svg",
+  "./icons/cursor.svg", "./icons/geminicli-color.svg", "./icons/opencode.svg",
+  "./icons/vscode.svg", "./icons/zed.svg"
+];
+
+function scopeURL(rel) {
+  return new URL(rel, self.registration.scope || self.location.href).href;
+}
+function isMobileScope() {
+  const p = new URL(scopeURL("./")).pathname;
+  return p === "/m/" || /^\/m\/in_[a-zA-Z0-9_-]+\/$/.test(p);
+}
+const mobileRevision = typeof MOBILE_SHELL_REV === "string" ? MOBILE_SHELL_REV : "";
+const mobileCachePrefix = "magterm-mobile-shell-v3:" + scopeURL("./") + ":";
+const mobileCacheName = mobileCachePrefix + mobileRevision;
+const shellURLs = new Set(MOBILE_PRECACHE_REL.map(scopeURL));
+const visualURLs = new Set(MOBILE_VISUAL_REL.map(scopeURL));
+
+async function fetchPublicAsset(url) {
+  const response = await fetch(url, {cache:"reload", credentials:"omit", redirect:"error"});
+  if (!response.ok || response.headers.get("X-Magterm-Shell-Revision") !== mobileRevision) {
+    throw new Error("mobile shell revision unavailable");
+  }
+  return response;
+}
+
+self.addEventListener("install", event => {
+  if (!isMobileScope() || !mobileRevision) return;
+  // Do not force activation over a previous live page: it owns its old bundle.
+  event.waitUntil((async () => {
+    const cache = await caches.open(mobileCacheName);
+    try {
+      await Promise.all(MOBILE_PRECACHE_REL.map(async rel => {
+        const url = scopeURL(rel);
+        await cache.put(url, await fetchPublicAsset(url));
+      }));
+    } catch (error) {
+      await caches.delete(mobileCacheName);
+      throw error;
+    }
+  })());
 });
 
 self.addEventListener("activate", event => {
-  event.waitUntil(self.clients.claim());
+  if (!isMobileScope() || !mobileRevision) return;
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k =>
+      k === "magterm-mobile-shell-v2" ||
+      (k.startsWith(mobileCachePrefix) && k !== mobileCacheName)
+    ).map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
-function scopeURL(rel) {
-  try {
-    return new URL(rel, self.registration.scope || self.location.href).href;
-  } catch {
-    return rel;
-  }
-}
-
-function isMobileScope() {
-  try {
-    const p = new URL(self.registration.scope || self.location.href).pathname;
-    return p === "/m/" || p.startsWith("/m/");
-  } catch {
-    return false;
-  }
-}
+self.addEventListener("fetch", event => {
+  if (!isMobileScope() || !mobileRevision || event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  // Exact scope-relative allowlist, including relay prefixes. Every API,
+  // manifest, pair/boot URL, or unknown resource stays network-only.
+  if (url.search || url.hash || (!shellURLs.has(url.href) && !visualURLs.has(url.href))) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(mobileCacheName);
+    const hit = await cache.match(url.href);
+    if (hit) return hit;
+    try {
+      const fresh = await fetchPublicAsset(url.href);
+      await cache.put(url.href, fresh.clone());
+      return fresh;
+    } catch {
+      return new Response("界面资源暂不可用，请重新连接", {status:503});
+    }
+  })());
+});
 
 self.addEventListener("push", event => {
   let data = {};

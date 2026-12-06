@@ -838,6 +838,17 @@ func (s *Store) IssueAssignees(ctx context.Context, p Principal) ([]IssueAssigne
 
 // Common owner list path: count filtered states in SQLite and fetch only one
 // page of metadata. No decoding of bodies or histories of off-page Issues.
+// OwnerOpenIssueCount is the same active-state count as the owner Issues
+// list, without decoding list items or returning any private issue body.
+func (s *Store) OwnerOpenIssueCount(ctx context.Context, p Principal) (int, error) {
+	if !p.IsOwner() {
+		return 0, ErrDenied
+	}
+	var count int
+	err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM memos WHERE status IN ('open','triaged')").Scan(&count)
+	return count, err
+}
+
 func (s *Store) listOwnerIssues(ctx context.Context, f MemoListFilter, status string, limit int, conditions []string, args []any) (MemoListResult, error) {
 	if f.Label != "" {
 		label := strings.ToLower(strings.TrimSpace(f.Label))
