@@ -110,6 +110,9 @@ func axResumeIO(rep ToolReply, jobID string, cursor int64, hasCursor bool) strin
 		args = fmt.Sprintf("node=%q,", node)
 	}
 	args += fmt.Sprintf("id=%q", jobID)
+	if stream, _ := rep.Structured["stream"].(string); stream == "interaction" {
+		args += `,stream="interaction"`
+	}
 	if hasCursor {
 		args += fmt.Sprintf(",cursor=%d", cursor)
 	}

@@ -21,13 +21,16 @@ import (
 // pipes carry bytes; there is no listener, second execution engine or relay API.
 type visiblePTY struct {
 	LocalPTY
-	input   *os.File
-	output  *os.File
-	cmd     *exec.Cmd
-	queue   chan []byte
-	done    chan struct{}
-	once    sync.Once
-	writeMu sync.Mutex
+	input         *os.File
+	output        *os.File
+	cmd           *exec.Cmd
+	queue         chan []byte
+	done          chan struct{}
+	once          sync.Once
+	writeMu       sync.Mutex
+	interaction   bool
+	line          interactionInput
+	onInteraction func(InteractionEvent)
 }
 
 func (v *visiblePTY) stop() {
@@ -58,11 +61,69 @@ func (v *visiblePTY) Read(b []byte) (int, error) {
 func (v *visiblePTY) Write(b []byte) (int, error) {
 	v.writeMu.Lock()
 	defer v.writeMu.Unlock()
+	if v.interaction {
+		return 0, errors.New("现场正在持续对话；执行任务请使用独立 exec")
+	}
 	return v.LocalPTY.Write(b)
+}
+
+func (v *visiblePTY) display(s string) error {
+	select {
+	case v.queue <- []byte(s):
+		return nil
+	case <-v.done:
+		return io.ErrClosedPipe
+	case <-time.After(2 * time.Second):
+		return errors.New("现场窗口输出阻塞")
+	}
+}
+
+func (v *visiblePTY) ReplyInteraction(prompt string) (bool, error) {
+	if e := ValidateInteractionPrompt(prompt); e != nil {
+		return false, e
+	}
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	started := !v.interaction
+	select {
+	case <-v.done:
+		return false, io.ErrClosedPipe
+	default:
+	}
+	text := "\r\n[Magterm] " + strings.ReplaceAll(prompt, "\n", "\r\n") + "\r\n"
+	if started {
+		text += "Enter 发送；可连续输入。Ctrl+C 结束交互。\r\n"
+	}
+	text += "> " + string(v.line.draft)
+	if e := v.display(text); e != nil {
+		return false, e
+	}
+	v.interaction = true
+	return started, nil
+}
+
+// Only bytes originating in the actual visible window enter this line editor.
+// Remote stdin continues to mean process input, and is refused during dialogue.
+func (v *visiblePTY) localInput(p []byte) error {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	if !v.interaction {
+		_, e := v.LocalPTY.Write(p)
+		return e
+	}
+	var out strings.Builder
+	alive := v.line.feed(p, v.onInteraction, func(s string) { out.WriteString(s) })
+	if !alive {
+		return io.EOF
+	}
+	if out.Len() > 0 {
+		return v.display(out.String())
+	}
+	return nil
 }
 func (v *visiblePTY) Close() error { v.stop(); return v.LocalPTY.Close() }
 
-func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
+func AttachVisiblePTY(lp LocalPTY, onInteraction func(InteractionEvent)) (LocalPTY, error) {
 	var sid uint32
 	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &sid); err != nil || sid == 0 {
 		return nil, errors.New("可见终端需要已登录的 Windows 桌面会话")
@@ -71,6 +132,10 @@ func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
 	if err != nil {
 		return nil, err
 	}
+	return attachVisiblePTY(lp, onInteraction, exec.Command(exe, "_terminal-view"))
+}
+
+func attachVisiblePTY(lp LocalPTY, onInteraction func(InteractionEvent), cmd *exec.Cmd) (LocalPTY, error) {
 	childRead, parentWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -81,7 +146,6 @@ func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
 		parentWrite.Close()
 		return nil, err
 	}
-	cmd := exec.Command(exe, "_terminal-view")
 	cmd.Stdin = childRead
 	cmd.Stdout = childWrite
 	var stderr bytes.Buffer
@@ -95,7 +159,7 @@ func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
 		parentRead.Close()
 		return nil, err
 	}
-	v := &visiblePTY{LocalPTY: lp, input: parentRead, output: parentWrite, cmd: cmd, queue: make(chan []byte, 32), done: make(chan struct{})}
+	v := &visiblePTY{LocalPTY: lp, input: parentRead, output: parentWrite, cmd: cmd, queue: make(chan []byte, 32), done: make(chan struct{}), onInteraction: onInteraction}
 	ready := make(chan error, 1)
 	go func() {
 		var b [1]byte
@@ -146,7 +210,21 @@ func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
 			}
 		}
 	}()
-	go func() { _, _ = io.Copy(v, parentRead); v.stop(); _ = lp.Signal("SIGKILL", false) }()
+	go func() {
+		defer func() { v.stop(); _ = lp.Signal("SIGKILL", false) }()
+		var b [4096]byte
+		for {
+			n, e := parentRead.Read(b[:])
+			if n > 0 {
+				if v.localInput(b[:n]) != nil {
+					return
+				}
+			}
+			if e != nil {
+				return
+			}
+		}
+	}()
 	return v, nil
 }
 

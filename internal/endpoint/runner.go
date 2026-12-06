@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -247,23 +248,24 @@ type ManagedJob struct {
 	Cwd        string
 	Created    int64
 
-	mu              sync.Mutex
-	waitID          string
-	waitTail        string
-	Updated         int64
-	State           string
-	ExitCode        *int
-	Signal          string
-	Effect          string
-	CancelRequested bool
-	exited          bool
-	PID             int
-	Cols            uint16
-	Rows            uint16
-	pty             ptycore.LocalPTY
-	stdinW          io.WriteCloser
-	cmd             *exec.Cmd
-	buf             *chunkBuf
+	mu                 sync.Mutex
+	interactionBuf     *chunkBuf
+	interactionStarted bool
+	interactionMu      sync.Mutex
+	Updated            int64
+	State              string
+	ExitCode           *int
+	Signal             string
+	Effect             string
+	CancelRequested    bool
+	exited             bool
+	PID                int
+	Cols               uint16
+	Rows               uint16
+	pty                ptycore.LocalPTY
+	stdinW             io.WriteCloser
+	cmd                *exec.Cmd
+	buf                *chunkBuf
 }
 
 func (j *ManagedJob) Active() bool {
@@ -609,7 +611,8 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 			return failSpawn(err)
 		}
 		if sp.Visible {
-			view, e := ptycore.AttachVisiblePTY(lp)
+			job.interactionBuf = newChunkBuf()
+			view, e := ptycore.AttachVisiblePTY(lp, job.publishInteraction)
 			if e != nil {
 				_ = lp.Signal("SIGKILL", false)
 				go func() { _, _, _ = lp.Wait(); _ = lp.Close() }()
@@ -630,7 +633,6 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 				n, rErr := lp.Read(tmp[:])
 				if n > 0 {
 					job.buf.appendBytes(tmp[:n])
-					job.observeVisibleWait(tmp[:n])
 				}
 				if rErr != nil {
 					break
@@ -661,6 +663,9 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 			}
 			job.mu.Unlock()
 			job.buf.notifyDone()
+			if job.interactionBuf != nil {
+				job.interactionBuf.notifyDone()
+			}
 		}()
 	} else {
 		var cmd *exec.Cmd
@@ -798,19 +803,24 @@ func (r *Runner) WaitOutput(ctx context.Context, actor, id string, cursor int64,
 	if err != nil {
 		return nil, nil, 0, 0, false, err
 	}
+	data, cur, next, more, _, err := waitChunkOutput(ctx, j.buf, cursor, waitMs, maxBytes)
+	return j, data, cur, next, more, err
+}
+
+func waitChunkOutput(ctx context.Context, buf *chunkBuf, cursor int64, waitMs, maxBytes int) ([]byte, int64, int64, bool, bool, error) {
 	clampedMs := min(max(waitMs, 0), MaxYieldMs)
 	deadline := time.Now().Add(time.Duration(clampedMs) * time.Millisecond)
 	for {
 		canWait := clampedMs > 0 && time.Now().Before(deadline)
-		data, cur, next, more, _, ch, unreg := j.buf.sliceOrSubscribe(cursor, maxBytes, canWait)
+		data, cur, next, more, done, ch, unreg := buf.sliceOrSubscribe(cursor, maxBytes, canWait)
 		if ch == nil {
-			return j, data, cur, next, more, nil
+			return data, cur, next, more, done, nil
 		}
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			unreg()
-			data, cur, next, more, _, _, _ = j.buf.sliceOrSubscribe(cursor, maxBytes, false)
-			return j, data, cur, next, more, nil
+			data, cur, next, more, done, _, _ = buf.sliceOrSubscribe(cursor, maxBytes, false)
+			return data, cur, next, more, done, nil
 		}
 		timer := time.NewTimer(rem)
 		select {
@@ -819,12 +829,12 @@ func (r *Runner) WaitOutput(ctx context.Context, actor, id string, cursor int64,
 			unreg()
 		case <-timer.C:
 			unreg()
-			data, cur, next, more, _, _, _ = j.buf.sliceOrSubscribe(cursor, maxBytes, false)
-			return j, data, cur, next, more, nil
+			data, cur, next, more, done, _, _ = buf.sliceOrSubscribe(cursor, maxBytes, false)
+			return data, cur, next, more, done, nil
 		case <-ctx.Done():
 			timer.Stop()
 			unreg()
-			return nil, nil, 0, 0, false, ctx.Err()
+			return nil, 0, 0, false, false, ctx.Err()
 		}
 	}
 }
@@ -1007,55 +1017,87 @@ func (r *Runner) List(actor string, sessionsOnly bool) []*ManagedJob {
 	return out
 }
 
-// A command-level wait is tracked on the same persistent PTY. The marker
-// includes a random per-wait ID; only the matching terminal result clears it.
+// Input is read continuously by the existing visible console. A reply does
+// not advance the read cursor; the next submission may already be buffered.
 func (j *ManagedJob) HasVisibleWait() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.waitID != ""
+	j.interactionMu.Lock()
+	defer j.interactionMu.Unlock()
+	return j.interactionStarted
 }
-func (j *ManagedJob) observeVisibleWait(b []byte) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.waitID == "" {
+func (j *ManagedJob) publishInteraction(event ptycore.InteractionEvent) {
+	if j.interactionBuf == nil {
 		return
 	}
-	j.waitTail += string(b)
-	marker := "MAGTERM_INPUT_RESULT " + j.waitID + " "
-	if i := strings.Index(j.waitTail, marker); i >= 0 {
-		rest := j.waitTail[i+len(marker):]
-		if strings.HasPrefix(rest, "answered ") || strings.HasPrefix(rest, "timed_out ") || strings.HasPrefix(rest, "canceled ") || strings.HasPrefix(rest, "failed ") {
-			j.waitID = ""
-			j.waitTail = ""
-			return
-		}
+	raw, err := json.Marshal(event)
+	if err != nil {
+		return
 	}
-	if len(j.waitTail) > 256 {
-		j.waitTail = j.waitTail[len(j.waitTail)-256:]
+	j.interactionBuf.appendBytes(append(raw, '\n'))
+	if event.State == "canceled" {
+		j.interactionBuf.notifyDone()
 	}
 }
-func (r *Runner) BeginVisibleWait(actor, id, waitID, command string) (int64, error) {
+func (r *Runner) BeginVisibleWait(actor, id, prompt string) (bool, error) {
 	j, e := r.getAuthorized(actor, id)
 	if e != nil {
-		return 0, e
+		return false, e
 	}
+	j.interactionMu.Lock()
+	defer j.interactionMu.Unlock()
 	j.mu.Lock()
-	if !j.Visible || j.waitID != "" || j.State != "running" || j.exited {
-		j.mu.Unlock()
-		return 0, errors.New("现场终端不可用或已有输入等待")
-	}
-	j.waitID = waitID
-	j.waitTail = ""
+	lp, ok := j.pty.(ptycore.VisibleInteraction)
+	active := j.Visible && j.State == "running" && !j.exited
 	j.mu.Unlock()
-	j.buf.mu.Lock()
-	cursor := j.buf.total
-	j.buf.mu.Unlock()
-	if e = r.WriteInput(actor, id, []byte(command+"\r"), false); e != nil {
-		j.mu.Lock()
-		j.waitID = ""
-		j.waitTail = ""
-		j.mu.Unlock()
-		return cursor, e
+	if !ok || !active {
+		return false, errors.New("现场终端不可用")
 	}
-	return cursor, nil
+	started, e := lp.ReplyInteraction(prompt)
+	if e != nil {
+		return false, e
+	}
+	j.interactionStarted = true
+	return started, nil
+}
+func (r *Runner) WaitInteraction(ctx context.Context, actor, id string, cursor int64, waitMs int) (events []ptycore.InteractionEvent, cur, next int64, more, active bool, err error) {
+	j, e := r.getAuthorized(actor, id)
+	if e != nil {
+		err = e
+		return
+	}
+	if cursor < 0 || !j.HasVisibleWait() || j.interactionBuf == nil {
+		err = errors.New("需要有效的现场交互游标及已开启的输入等待")
+		return
+	}
+	var data []byte
+	var done bool
+	data, cur, next, more, done, err = waitChunkOutput(ctx, j.interactionBuf, cursor, waitMs, 128<<10)
+	if err != nil {
+		return
+	}
+	// Events are appended as whole chunks; read pages only at complete line
+	// boundaries. If history was truncated, the returned cursor exposes the gap.
+	if len(data) > 0 {
+		n := bytes.LastIndexByte(data, '\n') + 1
+		if n == 0 {
+			err = errors.New("现场交互游标不是完整记录边界")
+			return
+		}
+		if n < len(data) {
+			next = cur + int64(n)
+			more = true
+		}
+		for _, line := range bytes.Split(data[:n], []byte{'\n'}) {
+			if len(line) == 0 {
+				continue
+			}
+			var event ptycore.InteractionEvent
+			if e = json.Unmarshal(line, &event); e != nil {
+				err = errors.New("现场交互游标不是完整记录边界")
+				return
+			}
+			events = append(events, event)
+		}
+	}
+	active = !done
+	return
 }

@@ -200,7 +200,7 @@ type httpStartSpec struct {
 func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": runtime.GOOS == "windows"})
+		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": runtime.GOOS == "windows", "visible_interaction_v1": runtime.GOOS == "windows"})
 	})
 	mux.HandleFunc("GET /api/v1/runtime", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, runner.RuntimeInfo())
@@ -529,19 +529,18 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 
 	case "session":
 		var in struct {
-			Workspace    string            `json:"workspace"`
-			RequestID    string            `json:"request_id"`
-			Action       string            `json:"action"`
-			ID           string            `json:"id"`
-			Command      string            `json:"command"`
-			PTY          *bool             `json:"pty"`
-			Cwd          string            `json:"cwd"`
-			Env          map[string]string `json:"env"`
-			Cols         uint16            `json:"cols"`
-			Rows         uint16            `json:"rows"`
-			WaitMs       *int              `json:"wait_ms"`
-			YieldMs      *int              `json:"yield_ms"`
-			WaitTimeoutS int               `json:"wait_timeout_s"`
+			Workspace string            `json:"workspace"`
+			RequestID string            `json:"request_id"`
+			Action    string            `json:"action"`
+			ID        string            `json:"id"`
+			Command   string            `json:"command"`
+			PTY       *bool             `json:"pty"`
+			Cwd       string            `json:"cwd"`
+			Env       map[string]string `json:"env"`
+			Cols      uint16            `json:"cols"`
+			Rows      uint16            `json:"rows"`
+			WaitMs    *int              `json:"wait_ms"`
+			YieldMs   *int              `json:"yield_ms"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeEndpointErr(w, err, "none")
@@ -599,6 +598,9 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			}
 			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s state=%s", j.ID, j.View().State)})
 		case "wait-input":
+			writeEndpointErr(w, errors.New("持续交互需要新版主控，请升级后重试"), "none")
+			return
+		case "wait-input-v2":
 			j, e := runner.Get(actor, in.ID)
 			if e != nil {
 				writeEndpointErr(w, e, "none")
@@ -608,32 +610,22 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				writeEndpointErr(w, errors.New("需要已打开的现场可见 PTY"), "none")
 				return
 			}
-			timeout := in.WaitTimeoutS
-			if timeout == 0 {
-				timeout = 300
-			}
-			exe, e := os.Executable()
+			started, e := runner.BeginVisibleWait(actor, in.ID, in.Command)
 			if e != nil {
 				writeEndpointErr(w, e, "none")
 				return
 			}
-			waitID := randJobID()
-			cmd, e := ptycore.TerminalWaitCommand(exe, in.Command, waitID, timeout)
-			if e != nil {
-				writeEndpointErr(w, e, "none")
-				return
+			st := map[string]any{"visible_interaction_v1": true, "session": in.ID, "stream": "interaction", "wait_armed": true, "started": started}
+			note := "keep previous interaction cursor"
+			if started {
+				st["next_cursor"] = 0
+				note = "next_cursor=0"
 			}
-			cursor, e := runner.BeginVisibleWait(actor, in.ID, waitID, cmd)
-			if e != nil {
-				writeEndpointErr(w, e, "none")
-				return
-			}
-
-			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s wait_id=%s state=running timeout_s=%d next_cursor=%d; use io(cursor=...) to read MAGTERM_INPUT_RESULT", in.ID, waitID, timeout, cursor), Structured: map[string]any{"visible_wait_v1": true, "session": in.ID, "wait_id": waitID, "timeout_s": timeout, "next_cursor": cursor}})
+			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s state=running stream=interaction wait_armed=true %s; read io(stream=interaction,cursor=...); Enter continues, Ctrl+C ends", in.ID, note), Structured: st})
 			return
 		case "exec":
 			if j, e := runner.Get(actor, in.ID); e == nil && j.Visible && j.HasVisibleWait() {
-				writeEndpointErr(w, errors.New("正在等待现场输入；先使用 io 读取等待结果"), "none")
+				writeEndpointErr(w, errors.New("现场正在持续交互；执行任务请使用独立 exec"), "none")
 				return
 			}
 			_, _, _, preEnd, _, err := runner.WaitOutput(r.Context(), actor, in.ID, 0, 0, 1)
@@ -696,6 +688,37 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeEndpointErr(w, err, "none")
+			return
+		}
+		if in.Stream == "interaction" {
+			if in.Stdin != "" || in.StdinBase64 != "" || in.EOF || in.Signal != "" || in.Encoding != "" {
+				writeEndpointErr(w, errors.New("interaction output is read-only"), "none")
+				return
+			}
+			cursor := int64(0)
+			if in.Cursor != nil {
+				cursor = *in.Cursor
+			}
+			wait := DefaultYieldMs
+			if in.YieldMs != nil {
+				wait = *in.YieldMs
+			} else if in.WaitMs != nil {
+				wait = *in.WaitMs
+			}
+			events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, cursor, wait)
+			if e != nil {
+				writeEndpointErr(w, e, "none")
+				return
+			}
+			if events == nil {
+				events = []ptycore.InteractionEvent{}
+			}
+			state := "running"
+			if !active {
+				state = "ended"
+			}
+			raw, _ := json.Marshal(events)
+			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t\n%s", state, in.ID, cur, next, more, active, cur != cursor, raw), Structured: map[string]any{"visible_interaction_v1": true, "state": state, "id": in.ID, "stream": "interaction", "cursor": cur, "next_cursor": next, "more": more, "wait_armed": active, "gap": cur != cursor, "messages": events}})
 			return
 		}
 		if in.Stream == "status" {

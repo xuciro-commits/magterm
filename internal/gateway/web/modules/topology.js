@@ -727,25 +727,18 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
   async function refreshRelaySettings() {
     if (!getMe()?.admin) return;
     const session=api.stamp(),revision=api.revision();
-    const [rv, ev, tv] = await Promise.allSettled([api("/relay-settings"), api("/embedded-relay"),api("/terminal-settings")]);
+    const [rv, ev] = await Promise.allSettled([api("/relay-settings"), api("/embedded-relay")]);
     if(session!==api.stamp()||revision!==api.revision()||!getMe()?.admin)return;
     if (rv.status === "fulfilled") {
       configuredRelay = rv.value.address || "";
       if ($("relay-setting-url")&&document.activeElement!==$("relay-setting-url")) $("relay-setting-url").value = configuredRelay;
       if ($("relay-setting-status")) $("relay-setting-status").textContent = configuredRelay ? "已配置" : "未配置";
     }
-    if(tv.status==="fulfilled"&&document.activeElement!==$("terminal-wait-seconds"))$("terminal-wait-seconds").value=tv.value.wait_timeout_s;
     if (ev.status === "fulfilled") {
       embeddedRelay = ev.value;
       renderEmbeddedRelaySettings();
     }
   }
-  $("terminal-wait-form").onsubmit=async e=>{
-    e.preventDefault();
-    const seconds=Number($("terminal-wait-seconds").value);
-    if(!Number.isInteger(seconds)||seconds<1||seconds>3600){showError(new Error("等待时间须为 1–3600 秒"));return}
-    try{const r=await api("/terminal-settings","PUT",{wait_timeout_s:seconds});$("terminal-wait-seconds").value=r.wait_timeout_s;toast("现场终端等待时间已保存");}catch(err){showError(err)}
-  };
   $("relay-setting-form").onsubmit = async e => {
     e.preventDefault();
     const addr = $("relay-setting-url").value.trim();

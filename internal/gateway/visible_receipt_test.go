@@ -12,3 +12,23 @@ func TestVisibleReceiptRequiresCapability(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestContinuousInteractionReceipt(t *testing.T) {
+	old := ToolReply{Structured: map[string]any{"visible_wait_v1": true}}
+	if _, e := verifyVisibleReceipt(old, "wait-input"); e == nil {
+		t.Fatal("one-shot wait accepted")
+	}
+	if _, e := verifyInteractionReceipt(old); e == nil {
+		t.Fatal("old endpoint accepted as interaction")
+	}
+	v := ToolReply{Structured: map[string]any{"visible_interaction_v1": true, "stream": "interaction"}, Text: "state=running id=abc node=win"}
+	if _, e := verifyVisibleReceipt(v, "wait-input"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := verifyInteractionReceipt(v); e != nil {
+		t.Fatal(e)
+	}
+	if got := axResumeIO(v, "abc", 12, true); got != `io(node="win",id="abc",stream="interaction",cursor=12)` {
+		t.Fatal(got)
+	}
+}

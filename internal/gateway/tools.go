@@ -385,7 +385,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return rep, err
 		}
 		parsedArgs := parsePrimitiveArgsOnce(name, raw)
-		statusOnly := false
+		statusOnly, interactionOnly := false, false
 		if name == "io" {
 			if parsedArgs.Err != nil {
 				return ToolReply{}, engine.WithEffect(parsedArgs.Err, engine.EffectNone)
@@ -394,6 +394,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return ToolReply{}, err
 			}
 			statusOnly = parsedArgs.IO.Stream == "status"
+			interactionOnly = parsedArgs.IO.Stream == "interaction"
+			if interactionOnly && (parsedArgs.IO.Stdin != "" || parsedArgs.IO.StdinBase64 != "" || parsedArgs.IO.Signal != "" || parsedArgs.IO.EOF || parsedArgs.IO.Encoding != "") {
+				return ToolReply{}, engine.WithEffect(errors.New("interaction output is read-only"), engine.EffectNone)
+			}
 		}
 		if name == "jobs" {
 			if parsedArgs.HasBody && parsedArgs.Err != nil {
@@ -541,6 +545,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		visibleAction := ""
 		if name == "session" && parsedArgs.Err == nil {
 			act := strings.ToLower(strings.TrimSpace(parsedArgs.Session.Action))
+			if act == "wait-input-v2" {
+				act = "wait-input"
+			}
 			if act == "visible" || act == "wait-input" {
 				visibleAction = act
 				if isLocalNode(targetNode) {
@@ -551,7 +558,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, e
 				}
 				if act == "wait-input" {
-					args["wait_timeout_s"] = s.TerminalWaitSeconds()
+					// A versioned internal action prevents an old routed endpoint
+					// from silently starting a one-shot wait before rejecting its receipt.
+					args["action"] = "wait-input-v2"
 				}
 				cleanedRaw, _ = json.Marshal(args)
 			}
@@ -560,6 +569,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			rep, err := dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
 			if err == nil && visibleAction != "" {
 				return verifyVisibleReceipt(rep, visibleAction)
+			}
+			if interactionOnly && err == nil {
+				return verifyInteractionReceipt(rep)
 			}
 			if statusOnly && err == nil {
 				return checkRemoteStatusReply(rep)
@@ -625,10 +637,14 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 						return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
 					}
 					var cap struct {
-						Visible bool `json:"visible_terminal_v1"`
+						Visible     bool `json:"visible_terminal_v1"`
+						Interaction bool `json:"visible_interaction_v1"`
 					}
 					if json.Unmarshal(health, &cap) != nil || !cap.Visible {
 						return ToolReply{}, engine.WithEffect(errors.New("远端未声明现场可见终端能力"), engine.EffectNone)
+					}
+					if visibleAction == "wait-input" && !cap.Interaction {
+						return ToolReply{}, engine.WithEffect(errors.New("远端仅支持旧版一次性输入；持续交互需要升级受控端"), engine.EffectNone)
 					}
 				}
 				ctx = traceRemoteRoute(ctx, s, traceID, "")
@@ -656,10 +672,16 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if visibleAction != "" {
 					return verifyVisibleReceipt(rep, visibleAction)
 				}
+				if interactionOnly {
+					return verifyInteractionReceipt(rep)
+				}
 				if statusOnly {
 					return checkRemoteStatusReply(rep)
 				}
 				return rep, nil
+			}
+			if interactionOnly {
+				return ToolReply{}, engine.WithEffect(errors.New("现场交互输出需要支持该能力的 Windows 受控端"), engine.EffectNone)
 			}
 			if visibleAction != "" {
 				return ToolReply{}, engine.WithEffect(errors.New("SSH 节点不支持现场可见终端；需要 Windows 纯受控端"), engine.EffectNone)
@@ -722,6 +744,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return op.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}, v)
 
 		case "io":
+			if interactionOnly {
+				return ToolReply{}, engine.WithEffect(errors.New("现场交互输出需要 Windows 受控端"), engine.EffectNone)
+			}
 			if parsedArgs.Err != nil {
 				return ToolReply{}, parsedArgs.Err
 			}

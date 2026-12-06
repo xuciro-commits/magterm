@@ -38,7 +38,7 @@ func buildSessionOperations() []sessionOperation {
 		{action: "resize", help: operationSpec{"session.resize", "Resize terminal / 调整终端大小", "pty resize cols rows 终端 尺寸", `session(action="resize",id="SESSION_ID",cols=120,rows=36)`}, readOnly: false, run: runSessionResize},
 		{action: "list", help: operationSpec{"session.list", "List terminals / 查看终端", "pty session list 终端 列表", `session(action="list")`}, readOnly: true, run: runSessionList},
 		{action: "visible", help: operationSpec{"session.visible", "Open visible Windows terminal / 打开现场可见终端", "现场终端 可见 交互 同屏 Windows visible terminal", `session(node="WINDOWS_ENDPOINT",action="visible") — compatible logged-in Windows pure endpoint; does not silently downgrade.`}, run: unsupportedVisibleLocal},
-		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端等待输入", "终端 等用户输入 倒计时 选择 stdin local input countdown", `session(node="WINDOWS_ENDPOINT",action="wait-input",id="SESSION_ID",command="你的问题") — only when shell is ready; default 300s; use io(cursor=...) to read MAGTERM_INPUT_RESULT; timeout preserves session.`}, run: unsupportedVisibleLocal},
+		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端持续交互", "终端 等用户输入 续挂 回复 stdin local input continuous interaction", `session(node="WINDOWS_ENDPOINT",action="wait-input",id="SESSION_ID",command="你的问题或回复") — starts or replies in the same visible console; Enter submits and immediately re-arms; Ctrl+C ends. Read io(stream="interaction",cursor=0,yield_ms=15000), then use returned cursor for subsequent reads; replies never consume pending messages. Use separate exec for work. A bounded io return does not close the input.`}, run: unsupportedVisibleLocal},
 		{action: "close", help: operationSpec{"session.close", "Close terminal / 关闭终端", "pty session close 终端 关闭", `session(action="close",id="SESSION_ID")`}, readOnly: false, run: runSessionClose},
 	}
 }
@@ -234,7 +234,7 @@ func verifyVisibleReceipt(rep ToolReply, action string) (ToolReply, error) {
 	}
 	key := "visible_session_v1"
 	if action == "wait-input" {
-		key = "visible_wait_v1"
+		key = "visible_interaction_v1"
 	}
 	if ok, _ := rep.Structured[key].(bool); !ok {
 		return ToolReply{}, engine.WithEffect(errors.New("远端不支持现场终端协议，或未返回明确启动回执；没有将普通会话冒充现场会话"), engine.EffectUnknown)
@@ -244,4 +244,14 @@ func verifyVisibleReceipt(rep ToolReply, action string) (ToolReply, error) {
 
 func unsupportedVisibleLocal(c executionCall, v SessionArgs) (ToolReply, error) {
 	return ToolReply{}, engine.WithEffect(errors.New("现场可见终端目前仅支持 Windows 纯受控端"), engine.EffectNone)
+}
+
+func verifyInteractionReceipt(rep ToolReply) (ToolReply, error) {
+	if rep.IsError {
+		return rep, nil
+	}
+	if ok, _ := rep.Structured["visible_interaction_v1"].(bool); !ok {
+		return ToolReply{}, engine.WithEffect(errors.New("远端不支持持续交互输出，请升级受控端"), engine.EffectNone)
+	}
+	return rep, nil
 }
