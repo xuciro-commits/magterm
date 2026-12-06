@@ -38,7 +38,7 @@ func buildSessionOperations() []sessionOperation {
 		{action: "resize", help: operationSpec{"session.resize", "Resize terminal / 调整终端大小", "pty resize cols rows 终端 尺寸", `session(action="resize",id="SESSION_ID",cols=120,rows=36)`}, readOnly: false, run: runSessionResize},
 		{action: "list", help: operationSpec{"session.list", "List terminals / 查看终端", "pty session list 终端 列表", `session(action="list")`}, readOnly: true, run: runSessionList},
 		{action: "visible", help: operationSpec{"session.visible", "Open visible Windows terminal / 打开现场可见终端", "现场终端 可见 交互 同屏 Windows visible terminal", `session(node="WINDOWS_ENDPOINT",action="visible") — compatible logged-in Windows pure endpoint; does not silently downgrade.`}, run: unsupportedVisibleLocal},
-		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端持续交互", "终端 等用户输入 续挂 回复 stdin local input continuous interaction", `session(node="WINDOWS_ENDPOINT",action="wait-input",id="SESSION_ID",command="你的问题或回复") — starts or replies in the same visible console; Enter submits and immediately re-arms; Ctrl+C ends. Read io(stream="interaction",cursor=0,yield_ms=15000), then use returned cursor for subsequent reads; replies never consume pending messages. Use separate exec for work. A bounded io return does not close the input.`}, run: unsupportedVisibleLocal},
+		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端持续交互", "终端 等用户输入 续挂 回复 stdin local input continuous interaction", `session(node="WINDOWS_ENDPOINT",action="wait-input",id="SESSION_ID",command="你的问题或回复") — starts or replies in the same visible console; Enter submits and immediately re-arms; Ctrl+C ends. Read io(stream="interaction",cursor=0,yield_ms=15000), then advance next_cursor. During live assistance, reply and immediately continue io; check input between separate exec calls. Empty/15s IO return is not hangup. AI chooses its own idle budget; coordinate with the user (user-side intended default 300s, not yet enforced). User Ctrl+C or AI session(action="close") ends the call. Do not end the host turn silently while assisting; no automatic host wake. 持续协助须主动续读、及时回复、协商等待时限；结束前明确告知用户。`}, run: unsupportedVisibleLocal},
 		{action: "close", help: operationSpec{"session.close", "Close terminal / 关闭终端", "pty session close 终端 关闭", `session(action="close",id="SESSION_ID")`}, readOnly: false, run: runSessionClose},
 	}
 }
@@ -238,6 +238,9 @@ func verifyVisibleReceipt(rep ToolReply, action string) (ToolReply, error) {
 	}
 	if ok, _ := rep.Structured[key].(bool); !ok {
 		return ToolReply{}, engine.WithEffect(errors.New("远端不支持现场终端协议，或未返回明确启动回执；没有将普通会话冒充现场会话"), engine.EffectUnknown)
+	}
+	if action == "wait-input" {
+		rep.Text += "\n[magterm.interaction] Live assistance: reply then continue io using next_cursor; empty reads are not hangup. AI chooses its own wait budget; coordinate with user. Explicitly notify before ending the host turn or close the session. No automatic host wake."
 	}
 	return rep, nil
 }

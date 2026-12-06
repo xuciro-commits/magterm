@@ -1,6 +1,9 @@
 package gateway
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestVisibleReceiptRequiresCapability(t *testing.T) {
 	for _, act := range []string{"visible", "wait-input"} {
@@ -22,8 +25,10 @@ func TestContinuousInteractionReceipt(t *testing.T) {
 		t.Fatal("old endpoint accepted as interaction")
 	}
 	v := ToolReply{Structured: map[string]any{"visible_interaction_v1": true, "stream": "interaction"}, Text: "state=running id=abc node=win"}
-	if _, e := verifyVisibleReceipt(v, "wait-input"); e != nil {
+	if rep, e := verifyVisibleReceipt(v, "wait-input"); e != nil {
 		t.Fatal(e)
+	} else if !strings.Contains(rep.Text, "continue io using next_cursor") || !strings.Contains(rep.Text, "AI chooses its own wait budget") || !strings.Contains(rep.Text, "No automatic host wake") {
+		t.Fatal("missing live assistance contract", rep.Text)
 	}
 	if _, e := verifyInteractionReceipt(v); e != nil {
 		t.Fatal(e)
