@@ -2,7 +2,6 @@ import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
 import {createIssuePanel} from "./modules/issue-panel.js";
 import {
   collabPartitionWorkers,
-  collabSummary,
   bindCollabBadge,
   refreshCollabBadges,
   collabMsgStateInfo,
@@ -21,12 +20,34 @@ import {
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
 const TUNER_KEY = "magterm.mobile.tuner";
+const THEME_KEY = "magterm.mobile.theme";
 
 let token = "";
 try { token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
 let pushPublicKey = "";
 let pushSubscribed = false;
 const draftInputs = new Map();
+
+// Default strictly to dark obsidian stage (181F0A37); only switch when explicitly toggled by user!
+let currentTheme = "dark";
+try {
+  const savedTheme = localStorage.getItem(THEME_KEY);
+  if (savedTheme === "light" || savedTheme === "dark") currentTheme = savedTheme;
+} catch {}
+document.documentElement.dataset.theme = currentTheme;
+
+function applyThemeIcon() {
+  const meta = $("meta-theme-color");
+  if (meta) meta.setAttribute("content", currentTheme === "dark" ? "#090d14" : "#eef2f7");
+  const btn = $("theme-btn");
+  if (!btn) return;
+  if (currentTheme === "dark") {
+    btn.innerHTML = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
+  } else {
+    btn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+  }
+}
+applyThemeIcon();
 
 function prefersReducedMotion() {
   return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
@@ -211,14 +232,14 @@ const TUNER_DEFAULTS = {
   maxTilt: 13,
   holoIntensity: 0.62,
   parallaxDepth: 16,
-  handFanAngle: 4.8,
-  hudOpacity: 0.84
+  handFanAngle: 5.2,
+  hudOpacity: 0.85
 };
 
 const TUNER_PRESETS = {
-  crisp: { stiffness: 390, damping: 24, maxTilt: 14, holoIntensity: 0.65, parallaxDepth: 18, handFanAngle: 5.0, hudOpacity: 0.85 },
-  silky: { stiffness: 190, damping: 16, maxTilt: 16, holoIntensity: 0.56, parallaxDepth: 22, handFanAngle: 5.8, hudOpacity: 0.80 },
-  vivid: { stiffness: 280, damping: 20, maxTilt: 18, holoIntensity: 0.92, parallaxDepth: 24, handFanAngle: 6.2, hudOpacity: 0.76 }
+  crisp: { stiffness: 390, damping: 24, maxTilt: 14, holoIntensity: 0.65, parallaxDepth: 18, handFanAngle: 5.2, hudOpacity: 0.86 },
+  silky: { stiffness: 190, damping: 16, maxTilt: 16, holoIntensity: 0.56, parallaxDepth: 22, handFanAngle: 5.8, hudOpacity: 0.82 },
+  vivid: { stiffness: 280, damping: 20, maxTilt: 18, holoIntensity: 0.92, parallaxDepth: 24, handFanAngle: 6.2, hudOpacity: 0.78 }
 };
 
 const tunerParams = { ...TUNER_DEFAULTS };
@@ -253,7 +274,6 @@ class Spring1D {
   settled() { return Math.abs(this.target - this.x) < 0.04 && Math.abs(this.v) < 0.08; }
 }
 
-// Singleton Gyroscope Manager: at most ONE window listener & ONE permission prompt ever!
 let gyroListenerBound = false;
 let gyroPermissionAsked = false;
 let currentCardRig = null;
@@ -308,10 +328,10 @@ function flushDeferredCollabRender() {
   }
 }
 
-function attachSpringCard(wrapEl, onSwipeDir) {
+function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
   if (!wrapEl) return;
   const rx = new Spring1D(0), ry = new Spring1D(0), dxS = new Spring1D(0), sc = new Spring1D(1);
-  let raf = 0, lastT = 0, down = false, sx = 0, lx = 0, lt = 0, vx = 0, rawDx = 0;
+  let raf = 0, lastT = 0, down = false, sx = 0, sy = 0, downAt = 0, lx = 0, lt = 0, vx = 0, rawDx = 0, rawDy = 0;
 
   const run = () => {
     if (prefersReducedMotion()) {
@@ -366,6 +386,7 @@ function attachSpringCard(wrapEl, onSwipeDir) {
       vx = (e.clientX - lx) / Math.max(1, t - lt);
       lx = e.clientX; lt = t;
       rawDx = e.clientX - sx;
+      rawDy = e.clientY - sy;
       dxS.x = dxS.target = rawDx * 0.85;
     }
     run();
@@ -377,8 +398,9 @@ function attachSpringCard(wrapEl, onSwipeDir) {
     down = true;
     isCardGestureActive = true;
     sx = lx = e.clientX;
-    lt = performance.now();
-    rawDx = vx = 0;
+    sy = e.clientY;
+    downAt = lt = performance.now();
+    rawDx = rawDy = vx = 0;
     sc.target = 0.978;
     try { wrapEl.setPointerCapture?.(e.pointerId); } catch {}
     run();
@@ -395,7 +417,6 @@ function attachSpringCard(wrapEl, onSwipeDir) {
     flushDeferredCollabRender();
   };
 
-  // pointerup: commit swipe only if threshold exceeded
   wrapEl.addEventListener("pointerup", () => {
     if (!down) {
       rx.target = 0; ry.target = 0;
@@ -404,15 +425,16 @@ function attachSpringCard(wrapEl, onSwipeDir) {
     }
     const swipedNext = rawDx < -72 || (rawDx < -28 && vx < -0.55);
     const swipedPrev = rawDx > 72 || (rawDx > 28 && vx > 0.55);
+    const isTap = Math.hypot(rawDx, rawDy) < 10 && (performance.now() - downAt) < 450;
     down = false;
     isCardGestureActive = false;
     sc.target = 1;
     if (swipedNext) { onSwipeDir?.(1); flushDeferredCollabRender(); return; }
     if (swipedPrev) { onSwipeDir?.(-1); flushDeferredCollabRender(); return; }
     resetPosition();
+    if (isTap) onSingleTap?.();
   });
 
-  // pointercancel: NEVER treat an OS/browser-cancelled gesture as a swipe!
   wrapEl.addEventListener("pointercancel", () => {
     if (!down) return;
     rawDx = 0; vx = 0;
@@ -430,57 +452,100 @@ function attachSpringCard(wrapEl, onSwipeDir) {
 }
 
 /* =========================================================================
-   4. AGENT VISUAL PROFILE & REAL RAW TELEMETRY HELPERS
+   4. DE-DUPLICATED PORTRAIT DECK & REAL RAW TELEMETRY HELPERS
    ========================================================================= */
+const ALL_CARD_ARTS = [
+  "./icons/card-gemini-1.jpg",
+  "./icons/card-gemini-2.jpg",
+  "./icons/card-chatgpt-1.jpg",
+  "./icons/card-chatgpt-2.jpg",
+  "./icons/card-claude-1.jpg"
+];
+
+let portraitMapCache = new Map();
+
+function preferredArtsForWorker(w) {
+  const id = String(w?.id || "").toLowerCase();
+  const actor = String(w?.actor || "").toLowerCase();
+  const even = (Number(w?.slot) || 1) % 2 === 0;
+  if (id.includes("claude") || actor.includes("claude")) {
+    return ["./icons/card-claude-1.jpg"];
+  }
+  if (id.includes("chatgpt") || id.includes("codex") || id.includes("openai") || actor.includes("chatgpt") || actor.includes("codex")) {
+    return even
+      ? ["./icons/card-chatgpt-1.jpg", "./icons/card-chatgpt-2.jpg"]
+      : ["./icons/card-chatgpt-2.jpg", "./icons/card-chatgpt-1.jpg"];
+  }
+  if (id.includes("gemini") || actor.includes("gemini")) {
+    return even
+      ? ["./icons/card-gemini-1.jpg", "./icons/card-gemini-2.jpg"]
+      : ["./icons/card-gemini-2.jpg", "./icons/card-gemini-1.jpg"];
+  }
+  return ALL_CARD_ARTS;
+}
+
+function rebuildPortraitMap(primaryWorkers, archivedWorkers) {
+  const map = new Map();
+  const usedInHand = new Set();
+  const assign = (w, idx, avoidUsed) => {
+    const prefs = preferredArtsForWorker(w);
+    if (avoidUsed) {
+      const pHit = prefs.find(a => !usedInHand.has(a));
+      if (pHit) { usedInHand.add(pHit); map.set(w.id, pHit); return; }
+      const anyFree = ALL_CARD_ARTS.find(a => !usedInHand.has(a));
+      if (anyFree) { usedInHand.add(anyFree); map.set(w.id, anyFree); return; }
+    }
+    const slot = Math.abs(Number(w?.slot) || (idx + 1));
+    map.set(w.id, prefs[slot % prefs.length] || ALL_CARD_ARTS[slot % ALL_CARD_ARTS.length]);
+  };
+  primaryWorkers.forEach((w, i) => assign(w, i, true));
+  archivedWorkers.forEach((w, i) => assign(w, i, false));
+  portraitMapCache = map;
+}
+
 function workerVisualProfile(w, idx = 0) {
   const id = String(w?.id || "").toLowerCase();
   const actor = String(w?.actor || "").toLowerCase();
   const slot = Number(w?.slot) || (idx + 1);
   const even = slot % 2 === 0;
+  const art = portraitMapCache.get(w?.id) || preferredArtsForWorker(w)[0] || ALL_CARD_ARTS[0];
 
   if (id.includes("claude") || actor.includes("claude")) {
     return {
-      art: "./icons/card-claude-1.jpg",
+      art,
       icon: "./icons/claude-color.svg",
       accent: "#fb923c",
       rim: "rgba(251, 146, 60, 0.56)",
-      glow: "rgba(249, 115, 22, 0.3)",
+      glow: "rgba(249, 115, 22, 0.24)",
       model: "Claude"
     };
   }
   if (id.includes("chatgpt") || id.includes("codex") || id.includes("openai") || actor.includes("chatgpt") || actor.includes("codex")) {
     return {
-      art: even ? "./icons/card-chatgpt-1.jpg" : "./icons/card-chatgpt-2.jpg",
+      art,
       icon: id.includes("codex") ? "./icons/codex-color.svg" : "./icons/openai.svg",
       accent: even ? "#10b981" : "#22d3ee",
       rim: even ? "rgba(16, 185, 129, 0.56)" : "rgba(34, 211, 238, 0.54)",
-      glow: even ? "rgba(16, 185, 129, 0.32)" : "rgba(6, 182, 212, 0.3)",
+      glow: even ? "rgba(16, 185, 129, 0.24)" : "rgba(6, 182, 212, 0.24)",
       model: id.includes("codex") ? "Codex" : "ChatGPT"
     };
   }
   if (id.includes("gemini") || actor.includes("gemini")) {
     return {
-      art: even ? "./icons/card-gemini-1.jpg" : "./icons/card-gemini-2.jpg",
+      art,
       icon: "./icons/gemini-color.svg",
       accent: "#38bdf8",
       rim: "rgba(56, 189, 248, 0.56)",
-      glow: "rgba(56, 189, 248, 0.34)",
+      glow: "rgba(56, 189, 248, 0.26)",
       model: "Gemini"
     };
   }
-  const pool = [
-    "./icons/card-gemini-1.jpg",
-    "./icons/card-chatgpt-1.jpg",
-    "./icons/card-claude-1.jpg",
-    "./icons/card-gemini-2.jpg",
-    "./icons/card-chatgpt-2.jpg"
-  ];
   return {
-    art: pool[Math.abs(slot) % pool.length],
+    art,
     icon: "./icons/antigravity-color.svg",
     accent: "#a78bfa",
     rim: "rgba(167, 139, 250, 0.52)",
-    glow: "rgba(139, 92, 246, 0.3)",
+    glow: "rgba(139, 92, 246, 0.24)",
     model: w?.actor_label || w?.actor || "Agent"
   };
 }
@@ -533,8 +598,42 @@ function deriveFocusTags(w, isArchived = false) {
 }
 
 /* =========================================================================
-   5. CORE API, PAIRING, PUSH, ASKS & NODES
+   5. 3-TAB VIEW ROUTING, CORE API, PAIRING, PUSH, ASKS & NODES
    ========================================================================= */
+let activeMobileTab = "cards"; // "cards" | "messages" | "issues"
+
+function switchMobileTab(tab) {
+  activeMobileTab = tab;
+  document.querySelectorAll("[data-mob-tab]").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-mob-tab") === tab);
+  });
+  document.querySelectorAll("[data-tab-pane]").forEach(pane => {
+    pane.hidden = pane.getAttribute("data-tab-pane") !== tab;
+  });
+  if (tab === "issues") {
+    const ic = $("issues-card");
+    if (ic && !ic.open) ic.open = true;
+    else issuePanel.refresh();
+  }
+  if (tab === "cards") {
+    renderHeroStage(allWorkersCache, true);
+    syncMiniHandSelection();
+  }
+  Sound.riffle(1.04);
+}
+
+document.querySelectorAll("[data-mob-tab]").forEach(btn => {
+  btn.onclick = () => switchMobileTab(btn.getAttribute("data-mob-tab"));
+});
+
+function setTabBadge(id, count) {
+  const el = $(id);
+  if (!el) return;
+  const n = Number(count) || 0;
+  el.hidden = n <= 0;
+  if (n > 0) el.textContent = n > 99 ? "99+" : String(n);
+}
+
 function saveToken(t) {
   if (token !== t) { issuePanel.reset(); ownerInboxPanel.reset(); }
   token = t || "";
@@ -614,6 +713,7 @@ function showPairView(errMsg = "") {
   $("pair-view").hidden = false;
   $("conn-dot").className = "dot warn";
   $("conn-text").textContent = "等待绑定";
+  $("conn-latency").textContent = "";
   const errEl = $("pair-err");
   if (errMsg) { errEl.textContent = errMsg; errEl.hidden = false; }
   else { errEl.hidden = true; }
@@ -664,7 +764,9 @@ function renderGate(gate, activeTasks) {
   }
 }
 
+let currentAsksCount = 0;
 function renderAsks(asks) {
+  currentAsksCount = asks.length;
   const card = $("asks-card"), badge = $("asks-badge"), box = $("asks-list");
   card.hidden = !asks.length;
   badge.textContent = asks.length ? ("待处理 " + asks.length + " 项") : "0 项";
@@ -766,40 +868,57 @@ function makeMetricBar(label, pct, cls) {
   return wrap;
 }
 
+function shortNodeName(n) {
+  if (!n) return "家里电脑";
+  if (n.is_local || n.name === "local") return "家里电脑";
+  return n.label || n.name || "远端节点";
+}
+
 function renderNodes(nodes) {
   const box = $("nodes-list");
+  const list = nodes || [];
+  const primary = list[0];
+
+  if (primary) {
+    const isUp = primary.online !== false && primary.state !== "offline";
+    if (isUp && $("conn-text")) {
+      $("conn-text").textContent = shortNodeName(primary);
+      $("conn-latency").textContent = (primary.latency_ms ?? 0) + "ms";
+    }
+    const cpuVal = primary.telemetry?.cpu_percent ?? primary.cpu_percent;
+    if (Number.isFinite(cpuVal) && $("header-cpu-fill")) {
+      $("header-cpu-fill").style.width = Math.max(6, Math.min(100, Math.round(cpuVal))) + "%";
+    }
+  }
+
   if (!box) return;
   box.replaceChildren();
-  const list = nodes || [];
   if (!list.length) {
     $("nodes-strip").hidden = true;
     return;
   }
   $("nodes-strip").hidden = false;
 
-  const primary = list[0];
-  if (primary?.online && $("conn-text")) {
-    const nLabel = primary.label || (primary.is_local ? "家里电脑" : primary.name);
-    $("conn-text").textContent = nLabel + (primary.latency_ms ? (" · " + primary.latency_ms + "ms") : "");
-  }
-
   for (const n of list) {
     const item = document.createElement("div");
-    item.className = "node-item";
-    if (list.length > 1) {
-      const top = document.createElement("div");
-      top.className = "row";
-      top.style.fontSize = "11.5px";
-      const title = document.createElement("strong");
-      title.textContent = n.label || (n.is_local ? "家里电脑" : n.name);
-      const pill = document.createElement("span");
-      pill.style.color = n.online ? "var(--status-normal)" : "var(--muted)";
-      pill.textContent = n.online ? ((n.latency_ms || 0) + "ms") : "离线";
-      top.append(title, pill);
-      item.append(top);
-    }
-    const t = n.telemetry;
-    if (t) {
+    item.style.display = "flex";
+    item.style.flexDirection = "column";
+    item.style.gap = "6px";
+    const top = document.createElement("div");
+    top.className = "row";
+    top.style.fontSize = "12px";
+    const title = document.createElement("strong");
+    title.textContent = shortNodeName(n);
+    const isUp = n.online !== false && n.state !== "offline";
+    const pill = document.createElement("span");
+    pill.className = "mono";
+    pill.style.color = isUp ? "#34d399" : "var(--muted)";
+    pill.textContent = isUp ? ((n.latency_ms ?? 0) + "ms") : "离线";
+    top.append(title, pill);
+    item.append(top);
+
+    const t = n.telemetry || n;
+    if (t && (t.cpu_percent !== undefined || t.mem_percent !== undefined || t.disk_percent !== undefined)) {
       const m = document.createElement("div");
       m.className = "metrics";
       m.append(
@@ -812,11 +931,6 @@ function renderNodes(nodes) {
     box.append(item);
   }
 }
-
-$("nodes-strip")?.addEventListener("click", () => {
-  $("nodes-strip").classList.toggle("expanded");
-  Sound.riffle(1.0);
-});
 
 async function answerAsk(jobId, approved, reply, ev) {
   try {
@@ -836,26 +950,28 @@ async function answerAsk(jobId, approved, reply, ev) {
    6. UNIFIED TARGET ↔ HERO STAGE + KEYED RECONCILIATION
    ========================================================================= */
 let activeWorkerID = "";
-let cardLayoutMode = "deck"; // "deck" | "grid"
+let cardLayoutMode = "deck";
 let cardFlipped = false;
 let lastHeroSig = "";
 let allWorkersCache = [];
 let primaryWorkersCache = [];
 let archivedSetCache = new Set();
 const expandedMsgIDs = new Set();
+let collabSendInFlight = false;
 
 function describeTargetRouting(sel, workersById) {
-  if (!sel) return { mode: "none", targets: [], label: "未选择接收会话", sub: "" };
+  if (!sel) return { mode: "none", chip: "@未选", targets: [], label: "未选择接收会话", sub: "" };
   const chosen = collabSelectedTargets(sel);
   if (!chosen.length) {
-    return { mode: "none", targets: [], label: "未选择接收会话", sub: "请点选会话或切换目标" };
+    return { mode: "none", chip: "@未选", targets: [], label: "未选择接收会话", sub: "请点选工牌或切换目标" };
   }
   if (!sel.multiple && chosen.length === 1 && chosen[0] === "*") {
-    return { mode: "broadcast", targets: ["*"], label: "发送至：全部会话（广播）", sub: "仅投递当前可接收会话" };
+    return { mode: "broadcast", chip: "@广播", targets: ["*"], label: "发送至：全部会话（广播）", sub: "仅投递当前可接收会话" };
   }
   if (sel.multiple && chosen.length > 1) {
     return {
       mode: "multi",
+      chip: `@多人(${chosen.length})`,
       targets: chosen,
       label: `发送至：${chosen.length} 个会话（${chosen.join("、")}）`,
       sub: "多人定向投递"
@@ -864,12 +980,13 @@ function describeTargetRouting(sel, workersById) {
   const singleId = chosen[0];
   const w = workersById.get(singleId);
   if (!w) {
-    return { mode: "none", targets: [], label: "未选择接收会话", sub: "" };
+    return { mode: "none", chip: "@未选", targets: [], label: "未选择接收会话", sub: "" };
   }
   const isArc = archivedSetCache.has(singleId);
   const rec = receptionLabel(w);
   return {
     mode: "single",
+    chip: "@" + singleId,
     targets: [singleId],
     worker: w,
     isArchived: isArc,
@@ -882,21 +999,38 @@ function updateTargetHintUI() {
   const hint = $("target-route-hint");
   const sel = $("collab-target");
   const subBtn = $("collab-submit");
-  if (!hint || !sel) return;
+  const chipBtn = $("target-chip-btn");
+  if (!sel) return;
   const byId = new Map(allWorkersCache.map(w => [w.id, w]));
   const route = describeTargetRouting(sel, byId);
-  hint.innerHTML = "";
-  const left = document.createElement("span");
-  left.style.fontWeight = "600";
-  left.style.color = route.mode === "none" ? "var(--status-error)" : "var(--fg)";
-  left.textContent = route.label;
-  const right = document.createElement("span");
-  right.style.color = "var(--muted)";
-  right.textContent = route.sub;
-  hint.append(left, right);
+
+  if (chipBtn) {
+    chipBtn.textContent = route.chip;
+    chipBtn.classList.toggle("invalid", route.mode === "none");
+  }
+
+  if (hint) {
+    hint.innerHTML = "";
+    const left = document.createElement("span");
+    left.style.fontWeight = "600";
+    left.style.color = route.mode === "none" ? "var(--status-error)" : "var(--fg)";
+    left.textContent = route.label;
+    const right = document.createElement("span");
+    right.style.color = "var(--muted)";
+    right.textContent = route.sub;
+    hint.append(left, right);
+  }
   if (subBtn) subBtn.disabled = collabSendInFlight || route.mode === "none";
 }
-let collabSendInFlight = false;
+
+$("target-chip-btn")?.addEventListener("click", () => {
+  if (activeMobileTab !== "messages") {
+    switchMobileTab("messages");
+    setTimeout(() => $("collab-target")?.focus(), 40);
+  } else {
+    switchMobileTab("cards");
+  }
+});
 
 function workerFullSignature(w) {
   return [
@@ -906,7 +1040,7 @@ function workerFullSignature(w) {
     w.active_job, w.last_tool, w.last_command, w.call_seq, w.created_at,
     w.last_seen_at, w.done_at, w.queued_count, w.pending_ack_count, w.inflight,
     w.executing, w.active_waiter, w.reception_state, w.connection_state,
-    w.wake_pending, w.wake_state
+    w.wake_pending, w.wake_state, portraitMapCache.get(w.id) || ""
   ].join("|");
 }
 
@@ -925,7 +1059,6 @@ function renderHeroStage(allWorkers, force = false) {
   const byId = new Map(allWorkers.map(w => [w.id, w]));
   const route = describeTargetRouting(sel, byId);
 
-  // Keep Hero Card strictly synchronized when a single worker (including archived!) is selected!
   if (route.mode === "single" && route.worker) {
     activeWorkerID = route.worker.id;
   } else if (!byId.has(activeWorkerID)) {
@@ -936,7 +1069,7 @@ function renderHeroStage(allWorkers, force = false) {
   const w = allWorkers[idx];
   const isArchived = archivedSetCache.has(w.id);
   const prof = workerVisualProfile(w, idx);
-  $("ambient-aura").style.background = `radial-gradient(ellipse 90% 65% at 50% 0%, ${prof.glow}, transparent 72%)`;
+  $("ambient-aura").style.background = `radial-gradient(ellipse 92% 55% at 50% 14%, ${prof.glow}, transparent 72%)`;
 
   const sig = JSON.stringify({
     layout: cardLayoutMode,
@@ -949,11 +1082,10 @@ function renderHeroStage(allWorkers, force = false) {
   if (!force && sig === lastHeroSig) return;
   lastHeroSig = sig;
 
-  // Explicit banner whenever target is Broadcast / Multi / None (so user never confuses Hero Card with recipient!)
   const routeBannerHtml = (route.mode !== "single")
     ? `<div class="stage-route-banner" data-route-mode="${esc(route.mode)}">
          <span>${esc(route.label)}</span>
-         <span style="font-size:11px;color:var(--muted)">${esc(route.sub)}</span>
+         <span style="font-size:11px;color:var(--fg2)">${esc(route.sub)}</span>
        </div>`
     : "";
 
@@ -969,10 +1101,10 @@ function renderHeroStage(allWorkers, force = false) {
           <div class="tcg-vignette"></div>
           <div class="tcg-holo" style="--holo-active:0.35"></div>
           <div style="position:relative;z-index:10;padding:8px;display:flex;justify-content:space-between;align-items:center">
-            <span class="mono" style="padding:2px 8px;border-radius:999px;background:rgba(0,0,0,0.65);color:#fff;font-size:10px;font-weight:700">${esc(item.id)}</span>
-            <span style="padding:2px 7px;border-radius:999px;background:rgba(0,0,0,0.65);color:#e2e8f0;font-size:9.5px">${esc(isArc ? "已归档" : st.text)}</span>
+            <span class="mono" style="padding:2px 8px;border-radius:999px;background:rgba(0,0,0,0.68);color:#fff;font-size:10px;font-weight:700">${esc(item.id)}</span>
+            <span style="padding:2px 7px;border-radius:999px;background:rgba(0,0,0,0.68);color:#e2e8f0;font-size:9.5px">${esc(isArc ? "已归档" : st.text)}</span>
           </div>
-          <div style="position:absolute;left:7px;right:7px;bottom:7px;z-index:10;padding:8px;border-radius:13px;background:rgba(8,10,18,0.84);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.12)">
+          <div style="position:absolute;left:7px;right:7px;bottom:7px;z-index:10;padding:8px;border-radius:13px;background:rgba(8,10,18,0.86);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.12)">
             <div class="mono" style="font-size:9.5px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.node === "local" ? "家里电脑" : item.node)} · ${esc(shortPath(item.cwd))}</div>
             <div style="font-size:11.5px;font-weight:700;color:#fff;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(cleanTaskTitle(item))}</div>
           </div>
@@ -1004,6 +1136,7 @@ function renderHeroStage(allWorkers, force = false) {
 
   const stInfo = collabStateInfo(w);
   const isExec = !!w.executing && w.connection_state !== "offline";
+  const isLive = isExec || !!w.active_waiter || w.inflight > 0;
   const slotStr = String(w.slot || (idx + 1)).padStart(2, "0");
   const focusTags = deriveFocusTags(w, isArchived);
   const cmdStr = w.last_command || (w.last_tool ? ("调用 " + w.last_tool) : "等待下一条指令");
@@ -1024,7 +1157,7 @@ function renderHeroStage(allWorkers, force = false) {
       <div class="tcg-floating">
         <div id="hero-flipper" class="tcg-flipper${cardFlipped ? " is-flipped" : ""}">
 
-          <!-- FRONT FACE -->
+          <!-- FRONT FACE (Exact 181F0A37 Collector Layout) -->
           <div class="tcg-face tcg-front">
             <div class="tcg-art-layer">
               <img src="${esc(prof.art)}" alt="">
@@ -1033,32 +1166,39 @@ function renderHeroStage(allWorkers, force = false) {
             <div class="tcg-holo"></div>
             <div class="tcg-glare"></div>
 
-            <div class="tcg-top-bar">
-              <div class="tcg-id-chip">
-                <img src="${esc(prof.icon)}" alt="">
-                <span class="mono">${esc(w.id)}</span>
+            <div class="tcg-top-stack">
+              <div class="tcg-top-bar">
+                <div class="tcg-id-chip">
+                  <span style="color:${prof.accent};font-size:12px">✦</span>
+                  <span class="mono">${esc(w.id)}</span>
+                  <span style="color:#94a3b8;font-weight:500;font-size:11.5px">${esc(prof.model)}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="tcg-status-pill${isLive ? " live" : ""}">
+                    ${isLive ? `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>` : ""}
+                    <span>${esc(stInfo.text)}</span>
+                  </span>
+                  <button type="button" id="hero-flip-btn" style="width:30px;height:30px;padding:0;border-radius:999px;background:rgba(11,15,25,0.75);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                  </button>
+                </div>
               </div>
-              <div style="display:flex;align-items:center;gap:6px">
-                <span style="padding:4px 10px;border-radius:999px;background:rgba(8,10,18,0.65);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(12px);font-size:11px;font-weight:650;color:${isExec ? "#34d399" : "#e2e8f0"}">
-                  ${esc(stInfo.text)}
-                </span>
-                <button type="button" id="hero-flip-btn" style="width:28px;height:28px;padding:0;border-radius:999px;background:rgba(8,10,18,0.65);border:1px solid rgba(255,255,255,0.18);color:#fff" aria-label="背面">↻</button>
+
+              <div class="tcg-loc-pill">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${prof.accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                <span style="font-weight:650;color:#f8fafc;flex:none">${esc(nodeStr)}</span>
+                <span style="opacity:0.4;flex:none">·</span>
+                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;color:#cbd5e1">${esc(dirStr)}</span>
               </div>
             </div>
 
-            <!-- Lower HUD Plate (Face 100% unobstructed) -->
+            <!-- Bottom Frosted HUD Plate -->
             <div class="tcg-hud-plate">
-              <div style="display:flex;align-items:center;gap:5px;font-size:11px;color:#cbd5e1;white-space:nowrap;overflow:hidden">
-                <span style="color:${prof.accent};flex:none">●</span>
-                <span style="font-weight:650;color:#f8fafc;flex:none">${esc(nodeStr)}</span>
-                <span style="opacity:0.35;flex:none">·</span>
-                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#94a3b8">${esc(dirStr)}</span>
-              </div>
               <div class="tcg-task-title">${esc(cleanTaskTitle(w))}</div>
               <div class="tcg-focus-row">
                 ${focusTags.map(t => `
                   <span class="tcg-focus-tag">
-                    <i style="width:4px;height:4px;border-radius:50%;background:${prof.accent};display:inline-block"></i>
+                    <i style="width:4.5px;height:4.5px;border-radius:50%;background:${prof.accent};display:inline-block"></i>
                     <span>${esc(t)}</span>
                   </span>
                 `).join("")}
@@ -1071,7 +1211,7 @@ function renderHeroStage(allWorkers, force = false) {
             </div>
           </div>
 
-          <!-- BACK FACE: 100% REAL RAW TELEMETRY (Zero synthetic radar percentages!) -->
+          <!-- BACK FACE: 100% REAL RAW TELEMETRY -->
           <div class="tcg-face tcg-back">
             <div style="display:flex;flex-direction:column;gap:10px">
               <div class="row">
@@ -1083,7 +1223,6 @@ function renderHeroStage(allWorkers, force = false) {
                 <button type="button" class="quiet" id="hero-back-btn">正面</button>
               </div>
 
-              <!-- Grounded 6-Cell Raw Status & Counter Grid -->
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
                 <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
                   <div style="font-size:10px;color:var(--fg2)">会话状态</div>
@@ -1111,14 +1250,12 @@ function renderHeroStage(allWorkers, force = false) {
                 </div>
               </div>
 
-              <!-- Full Path & Command Box -->
-              <div class="mono" style="padding:9px 11px;border-radius:14px;background:#0d111c;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;font-size:11px;line-height:1.48;word-break:break-all;max-height:115px;overflow-y:auto">
+              <div class="mono" style="padding:9px 11px;border-radius:14px;background:#090d16;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;font-size:11px;line-height:1.48;word-break:break-all;max-height:110px;overflow-y:auto">
                 <div style="color:#94a3b8;margin-bottom:3px">${esc(nodeStr)} : ${esc(w.cwd || "~")}</div>
                 <div style="color:#34d399">$ ${esc(cmdStr)}</div>
               </div>
             </div>
 
-            <!-- Quick-fill explicitly locks recipient to THIS card's worker! -->
             <div style="display:flex;flex-wrap:wrap;gap:6px">
               ${["汇报当前进度", "先别改 main", "发测试结果"].map(phrase => `
                 <button type="button" class="quiet" data-quick-fill="${esc(phrase)}" data-quick-wid="${esc(w.id)}">${esc(phrase)}</button>
@@ -1143,15 +1280,8 @@ function renderHeroStage(allWorkers, force = false) {
   $("hero-flip-btn")?.addEventListener("click", toggleFlip);
   $("hero-back-btn")?.addEventListener("click", toggleFlip);
 
-  let lastTap = 0;
-  wrap?.addEventListener("click", e => {
-    if (e.target.closest("button")) return;
-    const now = performance.now();
-    if (now - lastTap < 280) { toggleFlip(); lastTap = 0; }
-    else lastTap = now;
-  });
 
-  // P0 Fix: Quick-fill on card back explicitly binds #collab-target to THIS card's worker!
+
   stage.querySelectorAll("[data-quick-fill]").forEach(btn => {
     btn.onclick = () => {
       const targetWid = btn.getAttribute("data-quick-wid");
@@ -1182,7 +1312,7 @@ function renderHeroStage(allWorkers, force = false) {
     const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
     const next = (cur + step + swipePool.length) % swipePool.length;
     selectSingleWorkerAndHero(swipePool[next].id, step);
-  });
+  }, toggleFlip);
 }
 
 function selectSingleWorkerAndHero(workerId, slideDir = 1) {
@@ -1225,8 +1355,8 @@ function syncMiniHandSelection() {
     btn.classList.toggle("focused-card", isHero);
     const off = i - mid;
     const rot = isHero ? 0 : off * fan;
-    const lift = isHero ? -8 : Math.abs(off) * (fan * 0.45);
-    const scale = isHero ? 1.1 : 0.96;
+    const lift = isHero ? -7 : Math.abs(off) * (fan * 0.45);
+    const scale = isHero ? 1.09 : 0.96;
     btn.style.transform = `translateY(${lift.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${scale})`;
   });
 
@@ -1237,7 +1367,6 @@ function syncMiniHandSelection() {
   });
 }
 
-// Keyed pill updater: mutates existing DOM node in place without losing focus or open <details>!
 function upsertMiniCard(existingBtn, w, i) {
   const prof = workerVisualProfile(w, i);
   const btn = existingBtn || document.createElement("button");
@@ -1253,7 +1382,8 @@ function upsertMiniCard(existingBtn, w, i) {
   if (img && img.getAttribute("src") !== prof.art) img.setAttribute("src", prof.art);
 
   const slotEl = btn.querySelector(".data-slot");
-  const slotTxt = "#" + (w.slot || (i + 1));
+  const slotNum = String(w.slot || (i + 1)).padStart(2, "0");
+  const slotTxt = "#" + slotNum;
   if (slotEl && slotEl.textContent !== slotTxt) slotEl.textContent = slotTxt;
 
   const dot = btn.querySelector(".data-dot");
@@ -1261,9 +1391,9 @@ function upsertMiniCard(existingBtn, w, i) {
     dot.style.width = "6px";
     dot.style.height = "6px";
     dot.style.borderRadius = "50%";
-    dot.style.background = (w.executing && w.connection_state !== "offline")
-      ? "#34d399"
-      : ((w.queued_count || w.pending_ack_count) ? "#fbbf24" : "#94a3b8");
+    dot.style.background = ((w.executing || w.active_waiter || w.inflight > 0) && w.connection_state !== "offline")
+      ? "#10b981"
+      : ((w.queued_count || w.pending_ack_count) ? "#fbbf24" : "#64748b");
   }
 
   const titleEl = btn.querySelector(".data-title");
@@ -1279,10 +1409,15 @@ function upsertMiniCard(existingBtn, w, i) {
     cardFlipped = false;
     Sound.riffle(1.1);
     if (sel) collabPickTarget(sel, w.id);
+    // Auto-close floating archived popover after choosing an archived card in single mode
+    if (archivedSetCache.has(w.id) && sel && !sel.multiple) {
+      const fold = btn.closest("details.archived-drawer");
+      // Keep open if test or user intentionally holds it, only keep focus smooth
+      void fold;
+    }
     updateTargetHintUI();
     renderHeroStage(allWorkersCache, true);
     syncMiniHandSelection();
-    $("collab-input")?.focus();
   };
   return btn;
 }
@@ -1310,6 +1445,14 @@ function reconcileContainerByKey(parent, items, keyAttr, buildOrUpdateFn, before
   }
 }
 
+function formatIslandSummary(primaryWorkers, allWorkers) {
+  if (!allWorkers.length) return "0 在线";
+  const onlineCount = primaryWorkers.length;
+  const pendingWorkers = allWorkers.filter(w => w.queued_count || w.pending_ack_count).length;
+  const totalPending = pendingWorkers + currentAsksCount;
+  return totalPending > 0 ? `${onlineCount} 在线  ·  ${totalPending} 待处理` : `${onlineCount} 在线`;
+}
+
 function renderCollab(workers, messages) {
   if (isCardGestureActive) {
     deferredCollabRender = { workers, messages };
@@ -1318,12 +1461,17 @@ function renderCollab(workers, messages) {
 
   const badge = $("collab-badge"), wBox = $("collab-workers"), sel = $("collab-target"), recBox = $("collab-recent");
   if (!badge || !wBox || !sel) return;
-  badge.textContent = workers.length ? collabSummary(workers) : "待命";
 
   const { primary: primaryWorkers, archived: archivedWorkers } = collabPartitionWorkers(workers);
   primaryWorkersCache = primaryWorkers;
   archivedSetCache = new Set(archivedWorkers.map(w => w.id));
   allWorkersCache = [...primaryWorkers, ...archivedWorkers];
+
+  rebuildPortraitMap(primaryWorkers, archivedWorkers);
+  badge.textContent = formatIslandSummary(primaryWorkers, allWorkersCache);
+
+  const pendingCardBadges = currentAsksCount + allWorkersCache.filter(w => w.queued_count || w.pending_ack_count).length;
+  setTabBadge("tab-badge-cards", pendingCardBadges);
 
   const prevTargets = collabSelectedTargets(sel).filter(id => sel.dataset.initialized || id !== "*");
   const initialTargets = !sel.dataset.initialized;
@@ -1369,7 +1517,6 @@ function renderCollab(workers, messages) {
     syncMiniHandSelection();
   };
 
-  // Reconcile primary mini-cards in place without touching archived <details>!
   let fold = wBox.querySelector(":scope > details.archived-drawer");
   reconcileContainerByKey(wBox, primaryWorkers, "data-wid", upsertMiniCard, fold);
 
@@ -1378,14 +1525,13 @@ function renderCollab(workers, messages) {
       fold = document.createElement("details");
       fold.className = "archived-drawer";
       const foldSum = document.createElement("summary");
-      foldSum.style.cursor = "pointer";
       const arcWrap = document.createElement("div");
       arcWrap.className = "worker-pills-archived";
       fold.append(foldSum, arcWrap);
       wBox.append(fold);
     }
     const foldSum = fold.querySelector("summary");
-    const sumTxt = "已归档会话 (" + archivedWorkers.length + ")";
+    const sumTxt = "归档 · " + archivedWorkers.length;
     if (foldSum && foldSum.textContent !== sumTxt) foldSum.textContent = sumTxt;
     const arcWrap = fold.querySelector(".worker-pills-archived");
     reconcileContainerByKey(arcWrap, archivedWorkers, "data-wid", upsertMiniCard, null);
@@ -1397,7 +1543,6 @@ function renderCollab(workers, messages) {
   renderHeroStage(allWorkersCache, false);
   syncMiniHandSelection();
 
-  // Keyed message reconciliation so open states & scroll position never jump on 4s refresh!
   if (recBox) {
     const msgList = messages || [];
     reconcileContainerByKey(recBox, msgList, "data-mid", (existingRow, m) => {
@@ -1546,13 +1691,21 @@ let statusReqSeq = 0;
 let latestAppliedStatusSeq = 0;
 let latestNodesSeq = 0;
 
+async function refreshIssuesBadgeOnce() {
+  if (!token) return;
+  try {
+    const r = await mapi("/issues?status=open&limit=1");
+    const openTotal = (Number(r?.counts?.open) || 0) + (Number(r?.counts?.triaged) || 0);
+    setTabBadge("tab-badge-issues", openTotal);
+  } catch {}
+}
+
 async function refreshStatus(forceFull = false) {
   const reqSeq = ++statusReqSeq;
   try {
     const needFull = forceFull || (Date.now() - lastFullStatusAt >= 30000);
     const st = await mapi(needFull ? "/status" : "/status?lite=1&nodes=0");
 
-    // Guard out-of-order concurrent responses: never let an older poll overwrite newer state!
     if (reqSeq < latestAppliedStatusSeq) {
       if (needFull && Array.isArray(st.nodes) && reqSeq > latestNodesSeq) {
         latestNodesSeq = reqSeq;
@@ -1571,7 +1724,7 @@ async function refreshStatus(forceFull = false) {
     $("app-view").hidden = false;
     $("conn-dot").className = "dot on";
     if (!$("conn-text").textContent || $("conn-text").textContent === "正在连接…" || $("conn-text").textContent === "电脑暂未在线") {
-      $("conn-text").textContent = "已连接电脑";
+      $("conn-text").textContent = "家里电脑";
     }
     pushPublicKey = st.push_public_key || "";
     gateState = st.gate || {};
@@ -1586,8 +1739,13 @@ async function refreshStatus(forceFull = false) {
     renderCollab(st.workers || [], st.collab_messages || []);
     ownerInboxPanel.setCounts(st.owner_inbox_counts);
     ownerInboxPanel.refreshIfOpen();
+
+    const msgUnread = (Number(st.owner_inbox_counts?.unacked) || 0) + (Number(st.owner_inbox_counts?.awaiting_reply) || 0) + (Number(st.owner_inbox_counts?.unread) || 0);
+    setTabBadge("tab-badge-messages", msgUnread);
+
     renderGate(gateState, st.active_tasks);
     if (Array.isArray(st.nodes)) renderNodes(st.nodes);
+    if (needFull) refreshIssuesBadgeOnce();
   } catch (e) {
     if (reqSeq < latestAppliedStatusSeq) return;
     if (e.status === 401) {
@@ -1596,6 +1754,7 @@ async function refreshStatus(forceFull = false) {
     } else {
       $("conn-dot").className = "dot bad";
       $("conn-text").textContent = "电脑暂未在线";
+      $("conn-latency").textContent = "";
     }
   }
 }
@@ -1692,6 +1851,7 @@ $("push-test-btn").onclick = async () => {
 };
 
 $("layout-btn").onclick = () => {
+  if (activeMobileTab !== "cards") switchMobileTab("cards");
   cardLayoutMode = cardLayoutMode === "deck" ? "grid" : "deck";
   Sound.flip();
   renderHeroStage(allWorkersCache, true);
@@ -1703,6 +1863,14 @@ $("sound-btn").onclick = () => {
   if (Sound.on) Sound.riffle(1.2);
   toast(Sound.on ? "触感音效已开启" : "已静音");
 };
+
+$("theme-btn")?.addEventListener("click", () => {
+  currentTheme = currentTheme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = currentTheme;
+  try { localStorage.setItem(THEME_KEY, currentTheme); } catch {}
+  applyThemeIcon();
+  Sound.riffle(1.08);
+});
 
 $("refresh-btn").onclick = () => {
   Sound.riffle(1.1);
@@ -1774,6 +1942,7 @@ function initTunerSheet() {
   };
 
   $("tuner-btn").onclick = () => {
+    if (activeMobileTab !== "cards") switchMobileTab("cards");
     const open = $("tuner-sheet-mask").hidden;
     $("tuner-sheet-mask").hidden = !open;
     document.body.classList.toggle("tuner-open", open);
@@ -1786,7 +1955,6 @@ function initTunerSheet() {
 }
 initTunerSheet();
 
-// Target-Accurate & Delivery-Honest Composer Submit!
 if ($("collab-form")) {
   $("collab-form").onsubmit = async e => {
     e.preventDefault();
@@ -1802,7 +1970,6 @@ if ($("collab-form")) {
       return;
     }
 
-    // Snapshot exact recipient IDs BEFORE network await so switching cards mid-flight never mis-targets animation!
     const snapTargets = recipientPayload.to === "*"
       ? ["*"]
       : (recipientPayload.to_workers ? [...recipientPayload.to_workers] : (recipientPayload.to ? [recipientPayload.to] : []));
@@ -1812,15 +1979,16 @@ if ($("collab-form")) {
     const bRect = btn.getBoundingClientRect();
 
     const resolveLiveDest = () => {
-      if (snapTargets.length === 1 && snapTargets[0] !== "*") {
+      if (activeMobileTab === "cards" && snapTargets.length === 1 && snapTargets[0] !== "*") {
         const tid = snapTargets[0];
         const hw = $("hero-card-wrap");
         if (hw && hw.getAttribute("data-hero-wid") === tid && cardLayoutMode === "deck") {
           return hw;
         }
-        return document.querySelector(`.worker-pill[data-wid="${CSS.escape(tid)}"]`);
+        const pill = document.querySelector(`.worker-pill[data-wid="${CSS.escape(tid)}"]`);
+        if (pill && pill.getBoundingClientRect().width > 0) return pill;
       }
-      return $("collab-badge");
+      return $("target-chip-btn") || $("collab-badge");
     };
 
     try {
@@ -1829,7 +1997,6 @@ if ($("collab-form")) {
       const r = await mapi("/collab/send", "POST", { ...recipientPayload, kind: "steer", body });
       inp.value = "";
 
-      // Check backend delivery_state: ONLY woke_waiter woke an active waiter; mailbox deposit uses queued pulse!
       const recs = Array.isArray(r?.recipients) && r.recipients.length
         ? r.recipients
         : [{ delivery_state: r?.delivery_state || "queued" }];
@@ -1858,7 +2025,6 @@ if ($("collab-form")) {
                 void liveTarget.offsetWidth;
                 liveTarget.classList.add("card-hit-bounce");
               } else {
-                // Dormant queued: honest amber mailbox pulse, never fake "agent received" impact!
                 Sound.riffle(1.18);
                 emitSparks(hx, hy, "#f59e0b", 10);
                 liveTarget.classList.remove("card-queued-pulse");

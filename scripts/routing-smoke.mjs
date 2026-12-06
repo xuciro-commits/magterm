@@ -382,7 +382,7 @@ try {
   await legacy.getByRole("button",{name:"Runner 调度真实案例",exact:true}).click();
   await desktopIssues.locator(".issue-description").getByText("在线忙碌不是离线",{exact:true}).waitFor();
   await desktopIssues.getByRole("button",{name:"← Issues",exact:true}).click();
-  await mobPage.locator("#issues-card summary").first().click();
+  await mobPage.locator('[data-mob-tab="issues"]').click();
   const mobileLegacy=mobileIssues.locator('[data-issue-id="'+memoID+'"]');await mobileLegacy.waitFor();
   // Mobile creates, desktop reads, edits, labels and assigns.
   await mobileIssues.getByRole("button",{name:"New issue",exact:true}).click();
@@ -440,7 +440,7 @@ try {
   await legacy.waitFor();await legacy.getByRole("button",{name:"Runner 调度真实案例",exact:true}).click();
   await desktopIssues.getByRole("button",{name:"Reopen issue",exact:true}).click();
   await desktopIssues.locator(".issue-state.open").waitFor();
-  await mobPage.locator("#issues-card summary").first().click();
+  await mobPage.locator('[data-mob-tab="cards"]').click();
   console.log("✔ Native Issues actual browser: legacy identity, mobile create, desktop edit/label/comment, MCP claim, AX review and promotion, cross-client close/reopen");
   await page.locator('.nav[data-panel="collab"]').click();
   await page.locator('#collab-board-card:not([hidden])').waitFor();
@@ -469,6 +469,7 @@ try {
   await mobPage.locator("#collab-input").fill(mobileLongMail);
   assert.equal(await mobPage.locator("#collab-input").inputValue(),mobileLongMail,"mobile multiline input must preserve bytes");
   await mobPage.locator("#collab-submit").click();
+  await mobPage.locator('[data-mob-tab="messages"]').click();
   const mobSentItem = mobPage.locator(".collab-recent-item", { hasText: "来自手机遥控的顺风口信" });
   await mobSentItem.waitFor();
   assert.equal(await mobSentItem.locator(".collab-recent-avatar").count(), 2, "mobile message row must render sender and recipient mini avatars");
@@ -565,6 +566,7 @@ try {
   console.log("✔ Native confirmation: paired mobile module loading, cancel and confirm");
   await page.locator('#collab-msg-tabs button[data-tab="all"]').click();
   await mobPage.locator("#owner-inbox-card summary").first().click();
+  await mobPage.locator('[data-mob-tab="cards"]').click();
   console.log("✔ Owner inbox actual browser: explicit read, pending reply, paired mobile quote reply");
 
   const wChip2 = page.locator(".collab-worker-chip", { hasText: "remote-mcp #2" });
