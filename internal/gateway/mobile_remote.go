@@ -737,6 +737,21 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(b)
 	})
+	mux.HandleFunc("GET /m/modules/issue-mining.js", func(w http.ResponseWriter, r *http.Request) {
+		if !requireEnabled(w) {
+			return
+		}
+		b, err := assets.ReadFile("web/modules/issue-mining.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", mobileCSP)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b)
+	})
 	mux.HandleFunc("GET /m/modules/owner-inbox.js", func(w http.ResponseWriter, r *http.Request) {
 		if !requireEnabled(w) {
 			return

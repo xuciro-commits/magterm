@@ -102,7 +102,7 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		t.Fatalf("expected 302 preserving query, got %d Location=%q", redirResp.StatusCode, redirResp.Header.Get("Location"))
 	}
 
-	for _, subPath := range []string{"", "mobile.js", "modules/collab-state.js", "modules/status.css", "sw.js", "icon-192.png"} {
+	for _, subPath := range []string{"", "mobile.js", "modules/collab-state.js", "modules/issue-panel.js", "modules/issue-mining.js", "modules/status.css", "sw.js", "icon-192.png"} {
 		r, err := http.Get(baseURL + subPath)
 		if err != nil {
 			t.Fatalf("GET %s: %v", subPath, err)
