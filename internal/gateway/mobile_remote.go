@@ -839,6 +839,39 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		_, _ = w.Write(b)
 	})
 
+	mux.HandleFunc("GET /m/icons/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := filepath.Base(strings.TrimSpace(r.PathValue("name")))
+		if name == "" || name == "." || name == "/" || strings.Contains(name, "..") {
+			http.NotFound(w, r)
+			return
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		var ct string
+		switch ext {
+		case ".svg":
+			ct = "image/svg+xml"
+		case ".jpg", ".jpeg":
+			ct = "image/jpeg"
+		case ".png":
+			ct = "image/png"
+		case ".webp":
+			ct = "image/webp"
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		b, err := assets.ReadFile("web/icons/" + name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", mobileCSP)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b)
+	})
+
 	mux.HandleFunc("GET /m/favicon.svg", func(w http.ResponseWriter, r *http.Request) {
 		b, err := assets.ReadFile("web/favicon.svg")
 		if err != nil {

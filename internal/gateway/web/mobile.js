@@ -1,9 +1,26 @@
 import {createOwnerInboxPanel} from "./modules/owner-inbox.js";
 import {createIssuePanel} from "./modules/issue-panel.js";
-import {collabPartitionWorkers,collabSummary,collabSendNotice,bindCollabBadge,refreshCollabBadges,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice} from "./modules/collab-state.js";
+import {
+  collabPartitionWorkers,
+  collabSummary,
+  bindCollabBadge,
+  refreshCollabBadges,
+  collabMsgStateInfo,
+  collabSelectedTargets,
+  collabRestoreTargets,
+  collabSetMulti,
+  collabPickTarget,
+  collabRecipientPayload,
+  collabSendResultNotice,
+  collabStateInfo,
+  collabMailText,
+  collabRelativeTime
+} from "./modules/collab-state.js";
+
 "use strict";
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
+const TUNER_KEY = "magterm.mobile.tuner";
 
 let token = "";
 try { token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
@@ -11,8 +28,515 @@ let pushPublicKey = "";
 let pushSubscribed = false;
 const draftInputs = new Map();
 
+function prefersReducedMotion() {
+  return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+}
+
+/* =========================================================================
+   1. TACTILE SYNTHESIZED AUDIO & HARDWARE HAPTICS
+   ========================================================================= */
+const Sound = {
+  on: true,
+  ctx: null,
+  streak: 0,
+  lastAt: 0,
+  ac() {
+    if (!this.on) return null;
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return null;
+    if (!this.ctx) this.ctx = new C();
+    if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+    return this.ctx;
+  },
+  vib(p) {
+    if (!this.on) return;
+    try { navigator.vibrate?.(p); } catch {}
+  },
+  riffle(pitch = 1) {
+    this.vib(6);
+    const ctx = this.ac();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "triangle";
+    o.frequency.setValueAtTime(1220 * pitch, t);
+    o.frequency.exponentialRampToValueAtTime(280 * pitch, t + 0.018);
+    g.gain.setValueAtTime(0.11, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.02);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t); o.stop(t + 0.022);
+  },
+  flip() {
+    this.vib([5, 12]);
+    const ctx = this.ac();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(340, t);
+    o.frequency.exponentialRampToValueAtTime(920, t + 0.048);
+    g.gain.setValueAtTime(0.13, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t); o.stop(t + 0.06);
+  },
+  confirm() {
+    this.vib([12, 22, 16]);
+    const now = performance.now();
+    this.streak = (now - this.lastAt < 4000) ? Math.min(this.streak + 1, 5) : 0;
+    this.lastAt = now;
+    const scale = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+    const f0 = scale[this.streak];
+    const ctx = this.ac();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    [f0, f0 * 1.25, f0 * 1.5].forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = i === 0 ? "sine" : "triangle";
+      const s = t + i * 0.038;
+      o.frequency.setValueAtTime(f, s);
+      g.gain.setValueAtTime(0.001, s);
+      g.gain.linearRampToValueAtTime(0.11 - i * 0.02, s + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, s + 0.25);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(s); o.stop(s + 0.27);
+    });
+  },
+  launch() {
+    this.vib([8, 16]);
+    const ctx = this.ac();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(270, t);
+    o.frequency.exponentialRampToValueAtTime(820, t + 0.075);
+    g.gain.setValueAtTime(0.13, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t); o.stop(t + 0.09);
+  }
+};
+
+/* =========================================================================
+   2. CANVAS PARTICLE & PROJECTILE FX ENGINE (Respects Reduced Motion)
+   ========================================================================= */
+const fxCanvas = $("fx-canvas");
+const fxCtx = fxCanvas ? fxCanvas.getContext("2d") : null;
+const sparks = [];
+const bolts = [];
+let fxLooping = false;
+
+function resizeFx() {
+  if (!fxCanvas || !fxCtx) return;
+  const dpr = window.devicePixelRatio || 1;
+  fxCanvas.width = window.innerWidth * dpr;
+  fxCanvas.height = window.innerHeight * dpr;
+  fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resizeFx);
+resizeFx();
+
+function emitSparks(x, y, color = "#10b981", count = 22) {
+  if (!fxCtx || prefersReducedMotion()) return;
+  for (let i = 0; i < count; i++) {
+    const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+    const v = 2 + Math.random() * 5.6;
+    sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1.3, r: 1.8 + Math.random() * 2.6, alpha: 1, color });
+  }
+  startFx();
+}
+
+function emitBolt(x1, y1, x2, y2, color, onArrive) {
+  if (!fxCtx || prefersReducedMotion()) { onArrive?.(x2, y2); return; }
+  bolts.push({ x1, y1, x2, y2, t: 0, color: color || "#10b981", onArrive });
+  startFx();
+}
+
+function startFx() {
+  if (fxLooping) return;
+  fxLooping = true;
+  requestAnimationFrame(stepFx);
+}
+
+function stepFx() {
+  if (!fxCtx) { fxLooping = false; return; }
+  fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vx *= 0.94; p.vy = p.vy * 0.94 + 0.15;
+    p.alpha -= 0.03;
+    if (p.alpha <= 0) { sparks.splice(i, 1); continue; }
+    fxCtx.save();
+    fxCtx.globalAlpha = p.alpha;
+    fxCtx.fillStyle = p.color;
+    fxCtx.beginPath();
+    fxCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    fxCtx.fill();
+    fxCtx.restore();
+  }
+
+  for (let i = bolts.length - 1; i >= 0; i--) {
+    const b = bolts[i];
+    b.t = Math.min(1, b.t + 0.085);
+    const e = 1 - Math.pow(1 - b.t, 3);
+    const cx = b.x1 + (b.x2 - b.x1) * e;
+    const cy = b.y1 + (b.y2 - b.y1) * e - Math.sin(b.t * Math.PI) * 28;
+    fxCtx.save();
+    fxCtx.shadowBlur = 14;
+    fxCtx.shadowColor = b.color;
+    fxCtx.fillStyle = "#ffffff";
+    fxCtx.beginPath();
+    fxCtx.arc(cx, cy, 4.8, 0, Math.PI * 2);
+    fxCtx.fill();
+    fxCtx.restore();
+    if (b.t >= 1) {
+      b.onArrive?.(cx, cy);
+      bolts.splice(i, 1);
+    }
+  }
+
+  if (sparks.length || bolts.length) requestAnimationFrame(stepFx);
+  else fxLooping = false;
+}
+
+/* =========================================================================
+   3. SPRING PHYSICS, SINGLETON GYRO LIFECYCLE & LIVE TUNER
+   ========================================================================= */
+const TUNER_DEFAULTS = {
+  stiffness: 290,
+  damping: 21,
+  maxTilt: 13,
+  holoIntensity: 0.62,
+  parallaxDepth: 16,
+  handFanAngle: 4.8,
+  hudOpacity: 0.84
+};
+
+const TUNER_PRESETS = {
+  crisp: { stiffness: 390, damping: 24, maxTilt: 14, holoIntensity: 0.65, parallaxDepth: 18, handFanAngle: 5.0, hudOpacity: 0.85 },
+  silky: { stiffness: 190, damping: 16, maxTilt: 16, holoIntensity: 0.56, parallaxDepth: 22, handFanAngle: 5.8, hudOpacity: 0.80 },
+  vivid: { stiffness: 280, damping: 20, maxTilt: 18, holoIntensity: 0.92, parallaxDepth: 24, handFanAngle: 6.2, hudOpacity: 0.76 }
+};
+
+const tunerParams = { ...TUNER_DEFAULTS };
+try {
+  const saved = JSON.parse(localStorage.getItem(TUNER_KEY) || "null");
+  if (saved && typeof saved === "object") {
+    for (const k of Object.keys(TUNER_DEFAULTS)) {
+      if (Number.isFinite(Number(saved[k]))) tunerParams[k] = Number(saved[k]);
+    }
+  }
+} catch {}
+
+function applyTunerVars() {
+  const r = document.documentElement;
+  r.style.setProperty("--cfg-max-tilt", String(tunerParams.maxTilt));
+  r.style.setProperty("--cfg-holo-intensity", String(tunerParams.holoIntensity));
+  r.style.setProperty("--cfg-parallax-depth", String(tunerParams.parallaxDepth));
+  r.style.setProperty("--cfg-fan-angle", String(tunerParams.handFanAngle));
+  r.style.setProperty("--cfg-hud-opacity", String(tunerParams.hudOpacity));
+  try { localStorage.setItem(TUNER_KEY, JSON.stringify(tunerParams)); } catch {}
+}
+applyTunerVars();
+
+class Spring1D {
+  constructor(v = 0) { this.x = v; this.v = 0; this.target = v; }
+  step(dt, k, c) {
+    const f = -k * (this.x - this.target) - c * this.v;
+    this.v += f * dt;
+    this.x += this.v * dt;
+    return this.x;
+  }
+  settled() { return Math.abs(this.target - this.x) < 0.04 && Math.abs(this.v) < 0.08; }
+}
+
+// Singleton Gyroscope Manager: at most ONE window listener & ONE permission prompt ever!
+let gyroListenerBound = false;
+let gyroPermissionAsked = false;
+let currentCardRig = null;
+let isCardGestureActive = false;
+let deferredCollabRender = null;
+
+function handleGlobalGyro(ev) {
+  if (!currentCardRig || isCardGestureActive || prefersReducedMotion()) return;
+  if (ev.gamma == null || ev.beta == null) return;
+  const { wrapEl, rx, ry, run } = currentCardRig;
+  if (!document.body.contains(wrapEl)) {
+    currentCardRig = null;
+    return;
+  }
+  const gx = Math.max(-1, Math.min(1, ev.gamma / 26));
+  const gy = Math.max(-1, Math.min(1, (ev.beta - 42) / 26));
+  ry.target = gx * tunerParams.maxTilt;
+  rx.target = -gy * tunerParams.maxTilt;
+  const px = Math.max(0, Math.min(100, 50 + gx * 38));
+  const py = Math.max(0, Math.min(100, 44 + gy * 38));
+  wrapEl.style.setProperty("--px", `${px.toFixed(1)}%`);
+  wrapEl.style.setProperty("--py", `${py.toFixed(1)}%`);
+  wrapEl.style.setProperty("--bx", `${(18 + (px / 100) * 64).toFixed(1)}%`);
+  wrapEl.style.setProperty("--by", `${(18 + (py / 100) * 64).toFixed(1)}%`);
+  wrapEl.style.setProperty("--holo-active", "0.84");
+  run();
+}
+
+function ensureGlobalGyro(fromUserGesture = false) {
+  if (gyroListenerBound || prefersReducedMotion()) return;
+  if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+    if (!fromUserGesture || gyroPermissionAsked) return;
+    gyroPermissionAsked = true;
+    DeviceOrientationEvent.requestPermission().then(st => {
+      if (st === "granted" && !gyroListenerBound) {
+        gyroListenerBound = true;
+        window.addEventListener("deviceorientation", handleGlobalGyro, { passive: true });
+      }
+    }).catch(() => {});
+  } else if (typeof window.DeviceOrientationEvent !== "undefined") {
+    gyroListenerBound = true;
+    window.addEventListener("deviceorientation", handleGlobalGyro, { passive: true });
+  }
+}
+ensureGlobalGyro(false);
+
+function flushDeferredCollabRender() {
+  if (!isCardGestureActive && deferredCollabRender) {
+    const { workers, messages } = deferredCollabRender;
+    deferredCollabRender = null;
+    renderCollab(workers, messages);
+  }
+}
+
+function attachSpringCard(wrapEl, onSwipeDir) {
+  if (!wrapEl) return;
+  const rx = new Spring1D(0), ry = new Spring1D(0), dxS = new Spring1D(0), sc = new Spring1D(1);
+  let raf = 0, lastT = 0, down = false, sx = 0, lx = 0, lt = 0, vx = 0, rawDx = 0;
+
+  const run = () => {
+    if (prefersReducedMotion()) {
+      wrapEl.style.transform = `translate3d(${dxS.target.toFixed(1)}px,0,0)`;
+      return;
+    }
+    if (raf) return;
+    lastT = performance.now();
+    raf = requestAnimationFrame(tick);
+  };
+
+  const tick = now => {
+    if (!document.body.contains(wrapEl)) { raf = 0; return; }
+    const dt = Math.min(0.032, Math.max(0.004, (now - lastT) / 1000));
+    lastT = now;
+    const k = tunerParams.stiffness, c = tunerParams.damping;
+    rx.step(dt, k, c); ry.step(dt, k, c);
+    dxS.step(dt, k * 1.1, c * 1.05); sc.step(dt, k * 1.25, c * 1.1);
+
+    wrapEl.style.transform =
+      `translate3d(${dxS.x.toFixed(2)}px,0,0) rotateX(${rx.x.toFixed(2)}deg) rotateY(${(ry.x + dxS.x * 0.06).toFixed(2)}deg) rotateZ(${(dxS.x * 0.035).toFixed(2)}deg) scale(${sc.x.toFixed(3)})`;
+
+    const maxT = Math.max(1, tunerParams.maxTilt);
+    const depth = tunerParams.parallaxDepth;
+    wrapEl.style.setProperty("--char-x", `${(-(ry.x / maxT) * depth).toFixed(1)}px`);
+    wrapEl.style.setProperty("--char-y", `${((rx.x / maxT) * depth * 0.72).toFixed(1)}px`);
+
+    if (!down && rx.settled() && ry.settled() && dxS.settled() && sc.settled()) raf = 0;
+    else raf = requestAnimationFrame(tick);
+  };
+
+  currentCardRig = { wrapEl, rx, ry, run };
+
+  wrapEl.addEventListener("pointermove", e => {
+    if (!down && (e.pointerType === "touch" || e.target?.closest?.("button"))) return;
+    if (!prefersReducedMotion()) {
+      const r = wrapEl.getBoundingClientRect();
+      const px = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const py = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+      rx.target = (0.5 - py) * 2 * tunerParams.maxTilt;
+      ry.target = (px - 0.5) * 2 * tunerParams.maxTilt;
+      wrapEl.style.setProperty("--px", `${(px * 100).toFixed(1)}%`);
+      wrapEl.style.setProperty("--py", `${(py * 100).toFixed(1)}%`);
+      wrapEl.style.setProperty("--bx", `${(18 + px * 64).toFixed(1)}%`);
+      wrapEl.style.setProperty("--by", `${(18 + py * 64).toFixed(1)}%`);
+      wrapEl.style.setProperty("--holo-active", "0.92");
+      wrapEl.style.setProperty("--glare-alpha", "0.44");
+    }
+
+    if (down) {
+      const t = performance.now();
+      vx = (e.clientX - lx) / Math.max(1, t - lt);
+      lx = e.clientX; lt = t;
+      rawDx = e.clientX - sx;
+      dxS.x = dxS.target = rawDx * 0.85;
+    }
+    run();
+  });
+
+  wrapEl.addEventListener("pointerdown", e => {
+    ensureGlobalGyro(true);
+    if (e.target.closest("button")) return;
+    down = true;
+    isCardGestureActive = true;
+    sx = lx = e.clientX;
+    lt = performance.now();
+    rawDx = vx = 0;
+    sc.target = 0.978;
+    try { wrapEl.setPointerCapture?.(e.pointerId); } catch {}
+    run();
+  });
+
+  const resetPosition = () => {
+    down = false;
+    isCardGestureActive = false;
+    sc.target = 1;
+    dxS.target = 0; rx.target = 0; ry.target = 0;
+    wrapEl.style.setProperty("--holo-active", "0.52");
+    wrapEl.style.setProperty("--glare-alpha", "0.22");
+    run();
+    flushDeferredCollabRender();
+  };
+
+  // pointerup: commit swipe only if threshold exceeded
+  wrapEl.addEventListener("pointerup", () => {
+    if (!down) {
+      rx.target = 0; ry.target = 0;
+      run();
+      return;
+    }
+    const swipedNext = rawDx < -72 || (rawDx < -28 && vx < -0.55);
+    const swipedPrev = rawDx > 72 || (rawDx > 28 && vx > 0.55);
+    down = false;
+    isCardGestureActive = false;
+    sc.target = 1;
+    if (swipedNext) { onSwipeDir?.(1); flushDeferredCollabRender(); return; }
+    if (swipedPrev) { onSwipeDir?.(-1); flushDeferredCollabRender(); return; }
+    resetPosition();
+  });
+
+  // pointercancel: NEVER treat an OS/browser-cancelled gesture as a swipe!
+  wrapEl.addEventListener("pointercancel", () => {
+    if (!down) return;
+    rawDx = 0; vx = 0;
+    resetPosition();
+  });
+
+  wrapEl.addEventListener("pointerleave", () => {
+    if (!down) {
+      rx.target = 0; ry.target = 0;
+      wrapEl.style.setProperty("--holo-active", "0.52");
+      wrapEl.style.setProperty("--glare-alpha", "0.22");
+      run();
+    }
+  });
+}
+
+/* =========================================================================
+   4. AGENT VISUAL PROFILE & REAL RAW TELEMETRY HELPERS
+   ========================================================================= */
+function workerVisualProfile(w, idx = 0) {
+  const id = String(w?.id || "").toLowerCase();
+  const actor = String(w?.actor || "").toLowerCase();
+  const slot = Number(w?.slot) || (idx + 1);
+  const even = slot % 2 === 0;
+
+  if (id.includes("claude") || actor.includes("claude")) {
+    return {
+      art: "./icons/card-claude-1.jpg",
+      icon: "./icons/claude-color.svg",
+      accent: "#fb923c",
+      rim: "rgba(251, 146, 60, 0.56)",
+      glow: "rgba(249, 115, 22, 0.3)",
+      model: "Claude"
+    };
+  }
+  if (id.includes("chatgpt") || id.includes("codex") || id.includes("openai") || actor.includes("chatgpt") || actor.includes("codex")) {
+    return {
+      art: even ? "./icons/card-chatgpt-1.jpg" : "./icons/card-chatgpt-2.jpg",
+      icon: id.includes("codex") ? "./icons/codex-color.svg" : "./icons/openai.svg",
+      accent: even ? "#10b981" : "#22d3ee",
+      rim: even ? "rgba(16, 185, 129, 0.56)" : "rgba(34, 211, 238, 0.54)",
+      glow: even ? "rgba(16, 185, 129, 0.32)" : "rgba(6, 182, 212, 0.3)",
+      model: id.includes("codex") ? "Codex" : "ChatGPT"
+    };
+  }
+  if (id.includes("gemini") || actor.includes("gemini")) {
+    return {
+      art: even ? "./icons/card-gemini-1.jpg" : "./icons/card-gemini-2.jpg",
+      icon: "./icons/gemini-color.svg",
+      accent: "#38bdf8",
+      rim: "rgba(56, 189, 248, 0.56)",
+      glow: "rgba(56, 189, 248, 0.34)",
+      model: "Gemini"
+    };
+  }
+  const pool = [
+    "./icons/card-gemini-1.jpg",
+    "./icons/card-chatgpt-1.jpg",
+    "./icons/card-claude-1.jpg",
+    "./icons/card-gemini-2.jpg",
+    "./icons/card-chatgpt-2.jpg"
+  ];
+  return {
+    art: pool[Math.abs(slot) % pool.length],
+    icon: "./icons/antigravity-color.svg",
+    accent: "#a78bfa",
+    rim: "rgba(167, 139, 250, 0.52)",
+    glow: "rgba(139, 92, 246, 0.3)",
+    model: w?.actor_label || w?.actor || "Agent"
+  };
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function cleanTaskTitle(w) {
+  if (w.summary) return w.summary;
+  if (w.role) return w.role;
+  const dt = String(w.display_title || "");
+  const idx = dt.indexOf("·");
+  if (idx >= 0 && idx + 1 < dt.length) return dt.slice(idx + 1).trim();
+  return dt || "在线待命";
+}
+
+function shortPath(cwd) {
+  if (!cwd) return "~";
+  const parts = String(cwd).replace(/^\/Users\/[^/]+/, "~").split("/").filter(Boolean);
+  if (parts.length <= 3) return parts.join("/");
+  return parts[0] + "/…/" + parts.slice(-2).join("/");
+}
+
+function connectionLabel(state) {
+  if (state === "online") return "在线";
+  if (state === "offline") return "离线";
+  return "连接未知";
+}
+
+function receptionLabel(w) {
+  if (w.connection_state === "offline") return "离线信箱暂存";
+  if (w.active_waiter) return "实时监听中";
+  if (w.inflight > 0 || w.reception_state === "inflight_opportunity") return "工具返回捎带";
+  return "信箱排队待取";
+}
+
+function deriveFocusTags(w, isArchived = false) {
+  const tags = [];
+  if (isArchived) tags.push("已归档");
+  const idLabel = w.identity_kind === "native" ? "原生会话" : (w.handle_confirmed ? "会话票据" : "连接级");
+  tags.push(idLabel);
+  if (w.host_kind) tags.push(w.host_kind + (w.locator_verified ? " 已确认" : ""));
+  if (Array.isArray(w.claims) && w.claims.length) {
+    for (const c of w.claims.slice(0, 2)) tags.push(shortPath(c));
+  }
+  for (const m of collabMailText(w)) tags.push(m);
+  if (w.last_tool && tags.length < 4) tags.push("工具: " + w.last_tool);
+  return tags.slice(0, 4);
+}
+
+/* =========================================================================
+   5. CORE API, PAIRING, PUSH, ASKS & NODES
+   ========================================================================= */
 function saveToken(t) {
-  if(token!==t){issuePanel.reset();ownerInboxPanel.reset();}
+  if (token !== t) { issuePanel.reset(); ownerInboxPanel.reset(); }
   token = t || "";
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -31,6 +555,7 @@ function updateManifestBoot(boot) {
 let toastTimer = 0;
 function toast(msg) {
   const el = $("toast");
+  if (!el) return;
   el.textContent = msg;
   el.hidden = false;
   clearTimeout(toastTimer);
@@ -43,6 +568,7 @@ async function mapi(path, method = "GET", body) {
   const r = await fetch("./api" + path, {
     method,
     headers,
+    cache: "no-store",
     credentials: "same-origin",
     body: body === undefined ? undefined : JSON.stringify(body)
   });
@@ -55,24 +581,24 @@ async function mapi(path, method = "GET", body) {
   return data;
 }
 
-const ownerInboxPanel=createOwnerInboxPanel({root:$("owner-inbox-panel"),count:$("owner-inbox-count"),request:mapi,notify:toast,onChanged:()=>refreshStatus()});
-const issuePanel=createIssuePanel({root:$("issue-panel"),request:mapi,notify:toast});
+const ownerInboxPanel = createOwnerInboxPanel({
+  root: $("owner-inbox-panel"),
+  count: $("owner-inbox-count"),
+  request: mapi,
+  notify: toast,
+  onChanged: () => refreshStatus()
+});
+const issuePanel = createIssuePanel({
+  root: $("issue-panel"),
+  request: mapi,
+  notify: toast
+});
 
 function isIOS() {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
 function isStandalone() {
   return window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true;
-}
-
-function fmtMem(mb) {
-  if (!mb || mb <= 0) return "0 GB";
-  return mb >= 1024 ? (Number((mb / 1024).toFixed(mb >= 10240 ? 0 : 1)) + " GB") : (Math.round(mb) + " MB");
-}
-function fmtDisk(gb) {
-  if (!Number.isFinite(gb) || gb < 0) return "0 GB";
-  if (gb >= 1000) return Number((gb / 1024).toFixed(1)) + " TB";
-  return (gb >= 100 ? Math.round(gb) : Number(gb.toFixed(1))) + " GB";
 }
 
 function urlBase64ToUint8Array(b64) {
@@ -98,44 +624,50 @@ function renderPushSection(dev) {
   $("ios-a2hs-card").hidden = !iosNeedsHome || !!dev.push_subscribed;
   const subbed = !!dev.push_subscribed;
   pushSubscribed = subbed;
-  $("push-title").textContent = subbed ? "✓ 已登记系统通知订阅" : "任务完工与协助提醒";
+  $("push-title").textContent = subbed ? "✓ 锁屏通知已开启" : "锁屏通知";
   if (subbed && dev.push_channel === "fcm") {
-    $("push-desc").textContent = "Android 锁屏推送使用浏览器的 FCM 通道，须能连接推送服务并允许系统通知。网页实时提醒不等于锁屏推送。";
+    $("push-desc").textContent = "已连接浏览器 FCM 推送通道。";
   } else if (subbed) {
-    $("push-desc").textContent = "已绑定「" + dev.label + "」，完工或需要协助时会发送系统通知，锁屏展示由系统设置决定。";
+    $("push-desc").textContent = "已绑定「" + (dev.label || "当前设备") + "」，任务完成或需确认时推送通知。";
   } else if (iosNeedsHome) {
-    $("push-desc").textContent = "添加到主屏幕后从桌面图标打开即可开启苹果原生锁屏推送（当前页面内也可直接收实时提醒）。";
+    $("push-desc").textContent = "添加到主屏幕后从桌面图标打开即可启用锁屏推送。";
   } else {
-    $("push-desc").textContent = "点下方开启系统通知权限，或点右上角「发条测试」立即验证自有加密提醒通道。";
+    $("push-desc").textContent = "开启系统通知权限后可接收锁屏提醒。";
   }
   $("push-enable-btn").hidden = subbed || iosNeedsHome;
   $("push-test-btn").hidden = false;
 }
 
 function renderGate(gate, activeTasks) {
-  const pBtn = $("gate-pause-btn"), sBtn = $("gate-stop-btn"), desc = $("gate-desc");
+  const pBtn = $("gate-pause-btn"), sBtn = $("gate-stop-btn"), desc = $("gate-desc"), pill = $("gate-pill-btn");
   if (gate?.stopped) {
-    desc.textContent = "⛔ 已全部停用并锁定（AI 当前无法执行任何操作）";
-    pBtn.textContent = "重新允许 AI 操作";
+    desc.textContent = "已停止所有任务并锁定";
+    pBtn.textContent = "恢复允许操作";
     pBtn.className = "primary";
     sBtn.disabled = true;
+    pill.textContent = "已停止";
+    pill.className = "gate-pill stopped";
   } else if (gate?.paused) {
-    desc.textContent = "⏸ 已暂停 AI 操作 · 当前活跃任务 " + (activeTasks || 0) + " 个";
-    pBtn.textContent = "恢复 AI 操作";
+    desc.textContent = "已暂停新操作 · 活跃任务 " + (activeTasks || 0) + " 个";
+    pBtn.textContent = "恢复操作";
     pBtn.className = "primary";
     sBtn.disabled = false;
+    pill.textContent = "已暂停";
+    pill.className = "gate-pill paused";
   } else {
-    desc.textContent = "✓ 允许 AI 正常操作 · 当前正在运行 " + (activeTasks || 0) + " 个任务";
-    pBtn.textContent = "暂停 AI 操作";
+    desc.textContent = "运行正常 · 活跃任务 " + (activeTasks || 0) + " 个";
+    pBtn.textContent = "暂停操作";
     pBtn.className = "";
     sBtn.disabled = false;
+    pill.textContent = activeTasks ? ("运行中 · " + activeTasks) : "运行中";
+    pill.className = "gate-pill";
   }
 }
 
 function renderAsks(asks) {
-  const badge = $("asks-badge"), box = $("asks-list");
+  const card = $("asks-card"), badge = $("asks-badge"), box = $("asks-list");
+  card.hidden = !asks.length;
   badge.textContent = asks.length ? ("待处理 " + asks.length + " 项") : "0 项";
-  $("asks-card").classList.toggle("highlight", asks.length > 0);
 
   for (const inp of box.querySelectorAll("input[data-jid]")) {
     draftInputs.set(inp.dataset.jid, inp.value);
@@ -151,19 +683,13 @@ function renderAsks(asks) {
   }
 
   box.replaceChildren();
-  if (!asks.length) {
-    const p = document.createElement("p");
-    p.textContent = "目前没有需要你确认或填验证码的事项。";
-    box.append(p);
-    return;
-  }
-
   for (const a of asks) {
     const wrap = document.createElement("div");
     wrap.className = "ask-box";
     const head = document.createElement("p");
-    head.style.fontWeight = "600";
-    head.textContent = "「" + a.actor + "」正在等你确认 · " + (a.node === "local" ? "这台电脑" : a.node);
+    head.style.fontWeight = "650";
+    head.style.color = "var(--fg)";
+    head.textContent = a.actor + " · " + (a.node === "local" ? "家里电脑" : a.node);
     const prompt = document.createElement("div");
     prompt.className = "ask-prompt";
     prompt.textContent = a.prompt;
@@ -175,7 +701,7 @@ function renderAsks(asks) {
       link.href = a.takeover_url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = "打开电脑画面亲自操作 ↗";
+      link.textContent = "打开电脑画面操作 ↗";
       wrap.append(link);
     }
 
@@ -184,7 +710,7 @@ function renderAsks(asks) {
       inp = document.createElement("input");
       inp.type = "text";
       inp.dataset.jid = a.job_id;
-      inp.placeholder = "在这里输入验证码或回复内容…";
+      inp.placeholder = "输入验证码或回复…";
       inp.value = draftInputs.get(a.job_id) || "";
       inp.oninput = () => draftInputs.set(a.job_id, inp.value);
       wrap.append(inp);
@@ -197,7 +723,7 @@ function renderAsks(asks) {
         const b = document.createElement("button");
         b.type = "button";
         b.textContent = ch;
-        b.onclick = () => answerAsk(a.job_id, true, ch);
+        b.onclick = ev => answerAsk(a.job_id, true, ch, ev);
         chRow.append(b);
       }
       wrap.append(chRow);
@@ -208,41 +734,33 @@ function renderAsks(asks) {
     const okBtn = document.createElement("button");
     okBtn.type = "button";
     okBtn.className = "primary";
-    okBtn.textContent = a.allow_input ? "同意并发送" : "同意继续";
-    okBtn.onclick = () => answerAsk(a.job_id, true, inp ? inp.value.trim() : "");
+    okBtn.textContent = a.allow_input ? "确认并发送" : "确认";
+    okBtn.onclick = ev => answerAsk(a.job_id, true, inp ? inp.value.trim() : "", ev);
     const denyBtn = document.createElement("button");
     denyBtn.type = "button";
     denyBtn.className = "danger";
-    denyBtn.textContent = "不同意";
-    denyBtn.onclick = () => answerAsk(a.job_id, false, inp ? inp.value.trim() : "");
+    denyBtn.textContent = "拒绝";
+    denyBtn.onclick = ev => answerAsk(a.job_id, false, inp ? inp.value.trim() : "", ev);
     acts.append(okBtn, denyBtn);
     wrap.append(acts);
     box.append(wrap);
   }
 }
 
-function makeMetricBar(label, ratioText, pct, cls) {
+function makeMetricBar(label, pct, cls) {
   const wrap = document.createElement("div");
   const top = document.createElement("div");
   top.className = "m-top";
   const left = document.createElement("span");
   left.textContent = label;
-  const right = document.createElement("span");
+  const right = document.createElement("b");
   const pctNum = Number.isFinite(pct) ? Math.round(pct) : null;
-  right.innerHTML = "";
-  if (ratioText) right.append(document.createTextNode(ratioText + (pctNum != null ? " · " : "")));
-  if (pctNum != null) {
-    const b = document.createElement("b");
-    b.textContent = pctNum + "%";
-    right.append(b);
-  } else if (!ratioText) {
-    right.textContent = "—";
-  }
+  right.textContent = pctNum != null ? (pctNum + "%") : "—";
   top.append(left, right);
   const bar = document.createElement("div");
   bar.className = "bar " + cls;
   const fill = document.createElement("i");
-  fill.style.width = (pctNum != null ? Math.max(3, Math.min(100, pctNum)) : 0) + "%";
+  fill.style.width = (pctNum != null ? Math.max(4, Math.min(100, pctNum)) : 0) + "%";
   bar.append(fill);
   wrap.append(top, bar);
   return wrap;
@@ -250,33 +768,44 @@ function makeMetricBar(label, ratioText, pct, cls) {
 
 function renderNodes(nodes) {
   const box = $("nodes-list");
+  if (!box) return;
   box.replaceChildren();
-  for (const n of (nodes || [])) {
+  const list = nodes || [];
+  if (!list.length) {
+    $("nodes-strip").hidden = true;
+    return;
+  }
+  $("nodes-strip").hidden = false;
+
+  const primary = list[0];
+  if (primary?.online && $("conn-text")) {
+    const nLabel = primary.label || (primary.is_local ? "家里电脑" : primary.name);
+    $("conn-text").textContent = nLabel + (primary.latency_ms ? (" · " + primary.latency_ms + "ms") : "");
+  }
+
+  for (const n of list) {
     const item = document.createElement("div");
     item.className = "node-item";
-    const top = document.createElement("div");
-    top.className = "row";
-    const title = document.createElement("strong");
-    title.style.fontSize = "14px";
-    title.textContent = n.label || (n.is_local ? "家里主电脑" : n.name);
-    const pill = document.createElement("span");
-    pill.style.fontSize = "12px";
-    pill.style.color = n.online ? "var(--green)" : "var(--muted)";
-    pill.textContent = n.online ? ("● 在线 · " + (n.latency_ms || 0) + "ms") : "○ 离线";
-    top.append(title, pill);
-    item.append(top);
-
+    if (list.length > 1) {
+      const top = document.createElement("div");
+      top.className = "row";
+      top.style.fontSize = "11.5px";
+      const title = document.createElement("strong");
+      title.textContent = n.label || (n.is_local ? "家里电脑" : n.name);
+      const pill = document.createElement("span");
+      pill.style.color = n.online ? "var(--status-normal)" : "var(--muted)";
+      pill.textContent = n.online ? ((n.latency_ms || 0) + "ms") : "离线";
+      top.append(title, pill);
+      item.append(top);
+    }
     const t = n.telemetry;
     if (t) {
       const m = document.createElement("div");
       m.className = "metrics";
-      const cpuRatio = t.cpu_cores ? (t.cpu_cores + " 核") : "";
-      const memRatio = t.mem_total_mb > 0 ? ((t.mem_used_mb > 0 ? (fmtMem(t.mem_used_mb) + " / ") : "") + fmtMem(t.mem_total_mb)) : "";
-      const diskRatio = t.disk_total_gb > 0 ? (fmtDisk(t.disk_used_gb) + " / " + fmtDisk(t.disk_total_gb)) : "";
       m.append(
-        makeMetricBar("CPU", cpuRatio, t.cpu_percent, "cpu"),
-        makeMetricBar("内存", memRatio, t.mem_percent, "mem"),
-        makeMetricBar("硬盘", diskRatio, t.disk_percent, "disk")
+        makeMetricBar("CPU", t.cpu_percent, "cpu"),
+        makeMetricBar("内存", t.mem_percent, "mem"),
+        makeMetricBar("磁盘", t.disk_percent, "disk")
       );
       item.append(m);
     }
@@ -284,16 +813,662 @@ function renderNodes(nodes) {
   }
 }
 
-async function answerAsk(jobId, approved, reply) {
+$("nodes-strip")?.addEventListener("click", () => {
+  $("nodes-strip").classList.toggle("expanded");
+  Sound.riffle(1.0);
+});
+
+async function answerAsk(jobId, approved, reply, ev) {
   try {
+    if (ev?.currentTarget) {
+      const r = ev.currentTarget.getBoundingClientRect();
+      emitSparks(r.left + r.width / 2, r.top + r.height / 2, approved ? "#10b981" : "#ef4444", 24);
+    }
+    if (approved) Sound.confirm(); else Sound.riffle(0.8);
     const r = await mapi("/asks/" + encodeURIComponent(jobId) + "/answer", "POST", { approved, reply });
     draftInputs.delete(jobId);
-    toast(r.won_cas ? (approved ? "已发送确认，AI 继续运行" : "已拒绝该操作") : "已在其他设备上处理");
+    toast(r.won_cas ? (approved ? "已确认，继续运行" : "已拒绝该操作") : "已在其他设备处理");
     await refreshStatus();
   } catch (e) { toast(e.message); }
 }
 
+/* =========================================================================
+   6. UNIFIED TARGET ↔ HERO STAGE + KEYED RECONCILIATION
+   ========================================================================= */
+let activeWorkerID = "";
+let cardLayoutMode = "deck"; // "deck" | "grid"
+let cardFlipped = false;
+let lastHeroSig = "";
+let allWorkersCache = [];
+let primaryWorkersCache = [];
+let archivedSetCache = new Set();
+const expandedMsgIDs = new Set();
 
+function describeTargetRouting(sel, workersById) {
+  if (!sel) return { mode: "none", targets: [], label: "未选择接收会话", sub: "" };
+  const chosen = collabSelectedTargets(sel);
+  if (!chosen.length) {
+    return { mode: "none", targets: [], label: "未选择接收会话", sub: "请点选会话或切换目标" };
+  }
+  if (!sel.multiple && chosen.length === 1 && chosen[0] === "*") {
+    return { mode: "broadcast", targets: ["*"], label: "发送至：全部会话（广播）", sub: "仅投递当前可接收会话" };
+  }
+  if (sel.multiple && chosen.length > 1) {
+    return {
+      mode: "multi",
+      targets: chosen,
+      label: `发送至：${chosen.length} 个会话（${chosen.join("、")}）`,
+      sub: "多人定向投递"
+    };
+  }
+  const singleId = chosen[0];
+  const w = workersById.get(singleId);
+  if (!w) {
+    return { mode: "none", targets: [], label: "未选择接收会话", sub: "" };
+  }
+  const isArc = archivedSetCache.has(singleId);
+  const rec = receptionLabel(w);
+  return {
+    mode: "single",
+    targets: [singleId],
+    worker: w,
+    isArchived: isArc,
+    label: `发送至：${singleId}${isArc ? "（已归档）" : ""}`,
+    sub: rec
+  };
+}
+
+function updateTargetHintUI() {
+  const hint = $("target-route-hint");
+  const sel = $("collab-target");
+  const subBtn = $("collab-submit");
+  if (!hint || !sel) return;
+  const byId = new Map(allWorkersCache.map(w => [w.id, w]));
+  const route = describeTargetRouting(sel, byId);
+  hint.innerHTML = "";
+  const left = document.createElement("span");
+  left.style.fontWeight = "600";
+  left.style.color = route.mode === "none" ? "var(--status-error)" : "var(--fg)";
+  left.textContent = route.label;
+  const right = document.createElement("span");
+  right.style.color = "var(--muted)";
+  right.textContent = route.sub;
+  hint.append(left, right);
+  if (subBtn) subBtn.disabled = collabSendInFlight || route.mode === "none";
+}
+let collabSendInFlight = false;
+
+function workerFullSignature(w) {
+  return [
+    w.id, w.actor, w.actor_label, w.slot, w.display_title, w.role, w.summary,
+    w.identity_kind, w.handle_confirmed, w.host_kind, w.locator_verified,
+    (w.claims || []).join(","), w.node, w.cwd, w.state, w.lifecycle, w.archived,
+    w.active_job, w.last_tool, w.last_command, w.call_seq, w.created_at,
+    w.last_seen_at, w.done_at, w.queued_count, w.pending_ack_count, w.inflight,
+    w.executing, w.active_waiter, w.reception_state, w.connection_state,
+    w.wake_pending, w.wake_state
+  ].join("|");
+}
+
+function renderHeroStage(allWorkers, force = false) {
+  const stage = $("hero-card-stage");
+  const sel = $("collab-target");
+  if (!stage) return;
+
+  if (!allWorkers.length) {
+    lastHeroSig = "empty";
+    currentCardRig = null;
+    stage.innerHTML = `<div style="padding:26px 12px;text-align:center;color:var(--muted);font-size:13px">当前暂无在线会话</div>`;
+    return;
+  }
+
+  const byId = new Map(allWorkers.map(w => [w.id, w]));
+  const route = describeTargetRouting(sel, byId);
+
+  // Keep Hero Card strictly synchronized when a single worker (including archived!) is selected!
+  if (route.mode === "single" && route.worker) {
+    activeWorkerID = route.worker.id;
+  } else if (!byId.has(activeWorkerID)) {
+    activeWorkerID = (primaryWorkersCache[0] || allWorkers[0]).id;
+  }
+
+  const idx = Math.max(0, allWorkers.findIndex(x => x.id === activeWorkerID));
+  const w = allWorkers[idx];
+  const isArchived = archivedSetCache.has(w.id);
+  const prof = workerVisualProfile(w, idx);
+  $("ambient-aura").style.background = `radial-gradient(ellipse 90% 65% at 50% 0%, ${prof.glow}, transparent 72%)`;
+
+  const sig = JSON.stringify({
+    layout: cardLayoutMode,
+    active: activeWorkerID,
+    routeMode: route.mode,
+    routeTargets: route.targets,
+    workers: allWorkers.map(workerFullSignature)
+  });
+
+  if (!force && sig === lastHeroSig) return;
+  lastHeroSig = sig;
+
+  // Explicit banner whenever target is Broadcast / Multi / None (so user never confuses Hero Card with recipient!)
+  const routeBannerHtml = (route.mode !== "single")
+    ? `<div class="stage-route-banner" data-route-mode="${esc(route.mode)}">
+         <span>${esc(route.label)}</span>
+         <span style="font-size:11px;color:var(--muted)">${esc(route.sub)}</span>
+       </div>`
+    : "";
+
+  if (cardLayoutMode === "grid") {
+    currentCardRig = null;
+    stage.innerHTML = routeBannerHtml + `<div class="binder-grid">${allWorkers.map((item, i) => {
+      const p = workerVisualProfile(item, i);
+      const st = collabStateInfo(item);
+      const isArc = archivedSetCache.has(item.id);
+      return `
+        <div class="binder-tile" data-grid-worker="${esc(item.id)}" style="border-color:${p.rim};opacity:${isArc ? "0.78" : "1"}">
+          <img src="${esc(p.art)}" alt="">
+          <div class="tcg-vignette"></div>
+          <div class="tcg-holo" style="--holo-active:0.35"></div>
+          <div style="position:relative;z-index:10;padding:8px;display:flex;justify-content:space-between;align-items:center">
+            <span class="mono" style="padding:2px 8px;border-radius:999px;background:rgba(0,0,0,0.65);color:#fff;font-size:10px;font-weight:700">${esc(item.id)}</span>
+            <span style="padding:2px 7px;border-radius:999px;background:rgba(0,0,0,0.65);color:#e2e8f0;font-size:9.5px">${esc(isArc ? "已归档" : st.text)}</span>
+          </div>
+          <div style="position:absolute;left:7px;right:7px;bottom:7px;z-index:10;padding:8px;border-radius:13px;background:rgba(8,10,18,0.84);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.12)">
+            <div class="mono" style="font-size:9.5px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.node === "local" ? "家里电脑" : item.node)} · ${esc(shortPath(item.cwd))}</div>
+            <div style="font-size:11.5px;font-weight:700;color:#fff;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(cleanTaskTitle(item))}</div>
+          </div>
+        </div>
+      `;
+    }).join("")}</div>`;
+
+    stage.querySelectorAll("[data-grid-worker]").forEach(tile => {
+      tile.onclick = () => {
+        const wid = tile.getAttribute("data-grid-worker");
+        activeWorkerID = wid;
+        cardLayoutMode = "deck";
+        cardFlipped = false;
+        Sound.flip();
+        if (sel) {
+          if (sel.multiple) {
+            collabSetMulti(sel, false);
+            $("collab-multi")?.setAttribute("aria-pressed", "false");
+          }
+          collabPickTarget(sel, wid);
+        }
+        updateTargetHintUI();
+        renderHeroStage(allWorkersCache, true);
+        syncMiniHandSelection();
+      };
+    });
+    return;
+  }
+
+  const stInfo = collabStateInfo(w);
+  const isExec = !!w.executing && w.connection_state !== "offline";
+  const slotStr = String(w.slot || (idx + 1)).padStart(2, "0");
+  const focusTags = deriveFocusTags(w, isArchived);
+  const cmdStr = w.last_command || (w.last_tool ? ("调用 " + w.last_tool) : "等待下一条指令");
+  const nodeStr = w.node === "local" ? "家里电脑" : (w.node || "本地");
+  const dirStr = shortPath(w.cwd);
+
+  const callSeq = Number(w.call_seq || 0);
+  const inflight = Number(w.inflight || 0);
+  const connText = connectionLabel(w.connection_state);
+  const recText = receptionLabel(w);
+  const lastSeenText = collabRelativeTime(w.last_seen_at) || "—";
+  const regTimeText = w.created_at
+    ? new Date(w.created_at).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })
+    : "—";
+
+  stage.innerHTML = routeBannerHtml + `
+    <div id="hero-card-wrap" data-hero-wid="${esc(w.id)}" class="tcg-card-wrap" style="--card-rim:${prof.rim};--card-glow:${prof.glow}">
+      <div class="tcg-floating">
+        <div id="hero-flipper" class="tcg-flipper${cardFlipped ? " is-flipped" : ""}">
+
+          <!-- FRONT FACE -->
+          <div class="tcg-face tcg-front">
+            <div class="tcg-art-layer">
+              <img src="${esc(prof.art)}" alt="">
+            </div>
+            <div class="tcg-vignette"></div>
+            <div class="tcg-holo"></div>
+            <div class="tcg-glare"></div>
+
+            <div class="tcg-top-bar">
+              <div class="tcg-id-chip">
+                <img src="${esc(prof.icon)}" alt="">
+                <span class="mono">${esc(w.id)}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <span style="padding:4px 10px;border-radius:999px;background:rgba(8,10,18,0.65);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(12px);font-size:11px;font-weight:650;color:${isExec ? "#34d399" : "#e2e8f0"}">
+                  ${esc(stInfo.text)}
+                </span>
+                <button type="button" id="hero-flip-btn" style="width:28px;height:28px;padding:0;border-radius:999px;background:rgba(8,10,18,0.65);border:1px solid rgba(255,255,255,0.18);color:#fff" aria-label="背面">↻</button>
+              </div>
+            </div>
+
+            <!-- Lower HUD Plate (Face 100% unobstructed) -->
+            <div class="tcg-hud-plate">
+              <div style="display:flex;align-items:center;gap:5px;font-size:11px;color:#cbd5e1;white-space:nowrap;overflow:hidden">
+                <span style="color:${prof.accent};flex:none">●</span>
+                <span style="font-weight:650;color:#f8fafc;flex:none">${esc(nodeStr)}</span>
+                <span style="opacity:0.35;flex:none">·</span>
+                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#94a3b8">${esc(dirStr)}</span>
+              </div>
+              <div class="tcg-task-title">${esc(cleanTaskTitle(w))}</div>
+              <div class="tcg-focus-row">
+                ${focusTags.map(t => `
+                  <span class="tcg-focus-tag">
+                    <i style="width:4px;height:4px;border-radius:50%;background:${prof.accent};display:inline-block"></i>
+                    <span>${esc(t)}</span>
+                  </span>
+                `).join("")}
+              </div>
+              <div class="tcg-cmd-slot mono">
+                <span style="color:${prof.accent};font-weight:700">&gt;</span>
+                <span style="overflow:hidden;text-overflow:ellipsis">${esc(cmdStr)}</span>
+                ${isExec ? `<div class="tcg-cmd-beam"><i></i></div>` : ""}
+              </div>
+            </div>
+          </div>
+
+          <!-- BACK FACE: 100% REAL RAW TELEMETRY (Zero synthetic radar percentages!) -->
+          <div class="tcg-face tcg-back">
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="row">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <img src="${esc(prof.icon)}" alt="" style="width:16px;height:16px">
+                  <strong class="mono" style="font-size:14px">${esc(w.id)}</strong>
+                  <span class="mono" style="font-size:11px;color:var(--muted)">#${esc(slotStr)} · 登记 ${esc(regTimeText)}</span>
+                </div>
+                <button type="button" class="quiet" id="hero-back-btn">正面</button>
+              </div>
+
+              <!-- Grounded 6-Cell Raw Status & Counter Grid -->
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
+                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
+                  <div style="font-size:10px;color:var(--fg2)">会话状态</div>
+                  <div style="font-size:12px;font-weight:700;margin-top:1px">${esc(stInfo.text)}</div>
+                </div>
+                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
+                  <div style="font-size:10px;color:var(--fg2)">连接状态</div>
+                  <div style="font-size:12px;font-weight:700;margin-top:1px">${esc(connText)}</div>
+                </div>
+                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
+                  <div style="font-size:10px;color:var(--fg2)">接收方式</div>
+                  <div style="font-size:12px;font-weight:700;margin-top:1px">${esc(recText)}</div>
+                </div>
+                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
+                  <div style="font-size:10px;color:var(--fg2)">最近活跃</div>
+                  <div class="mono" style="font-size:12px;font-weight:700;margin-top:1px">${esc(lastSeenText)}</div>
+                </div>
+                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
+                  <div style="font-size:10px;color:var(--fg2)">累计调用 / 在途</div>
+                  <div class="mono" style="font-size:12px;font-weight:700;margin-top:1px">${callSeq} / ${inflight}</div>
+                </div>
+                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
+                  <div style="font-size:10px;color:var(--fg2)">待收 / 待确认</div>
+                  <div class="mono" style="font-size:12px;font-weight:700;margin-top:1px">${w.queued_count || 0} / ${w.pending_ack_count || 0}</div>
+                </div>
+              </div>
+
+              <!-- Full Path & Command Box -->
+              <div class="mono" style="padding:9px 11px;border-radius:14px;background:#0d111c;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;font-size:11px;line-height:1.48;word-break:break-all;max-height:115px;overflow-y:auto">
+                <div style="color:#94a3b8;margin-bottom:3px">${esc(nodeStr)} : ${esc(w.cwd || "~")}</div>
+                <div style="color:#34d399">$ ${esc(cmdStr)}</div>
+              </div>
+            </div>
+
+            <!-- Quick-fill explicitly locks recipient to THIS card's worker! -->
+            <div style="display:flex;flex-wrap:wrap;gap:6px">
+              ${["汇报当前进度", "先别改 main", "发测试结果"].map(phrase => `
+                <button type="button" class="quiet" data-quick-fill="${esc(phrase)}" data-quick-wid="${esc(w.id)}">${esc(phrase)}</button>
+              `).join("")}
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  `;
+
+  const wrap = $("hero-card-wrap");
+  const flipper = $("hero-flipper");
+
+  const toggleFlip = () => {
+    cardFlipped = !cardFlipped;
+    Sound.flip();
+    flipper?.classList.toggle("is-flipped", cardFlipped);
+  };
+
+  $("hero-flip-btn")?.addEventListener("click", toggleFlip);
+  $("hero-back-btn")?.addEventListener("click", toggleFlip);
+
+  let lastTap = 0;
+  wrap?.addEventListener("click", e => {
+    if (e.target.closest("button")) return;
+    const now = performance.now();
+    if (now - lastTap < 280) { toggleFlip(); lastTap = 0; }
+    else lastTap = now;
+  });
+
+  // P0 Fix: Quick-fill on card back explicitly binds #collab-target to THIS card's worker!
+  stage.querySelectorAll("[data-quick-fill]").forEach(btn => {
+    btn.onclick = () => {
+      const targetWid = btn.getAttribute("data-quick-wid");
+      if (sel && targetWid) {
+        if (sel.multiple) {
+          collabSetMulti(sel, false);
+          $("collab-multi")?.setAttribute("aria-pressed", "false");
+        }
+        collabPickTarget(sel, targetWid);
+        activeWorkerID = targetWid;
+        stage.querySelector(".stage-route-banner")?.remove();
+        lastHeroSig = "";
+        updateTargetHintUI();
+        syncMiniHandSelection();
+      }
+      const inp = $("collab-input");
+      if (inp) {
+        inp.value = btn.getAttribute("data-quick-fill");
+        Sound.riffle(1.15);
+        inp.focus();
+      }
+    };
+  });
+
+  attachSpringCard(wrap, step => {
+    const swipePool = primaryWorkersCache.length ? primaryWorkersCache : allWorkersCache;
+    if (swipePool.length <= 1) return;
+    const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
+    const next = (cur + step + swipePool.length) % swipePool.length;
+    selectSingleWorkerAndHero(swipePool[next].id, step);
+  });
+}
+
+function selectSingleWorkerAndHero(workerId, slideDir = 1) {
+  const sel = $("collab-target");
+  activeWorkerID = workerId;
+  cardFlipped = false;
+  Sound.riffle(1.08);
+  if (sel && !sel.multiple) {
+    collabPickTarget(sel, workerId);
+  }
+  updateTargetHintUI();
+  renderHeroStage(allWorkersCache, true);
+  syncMiniHandSelection();
+
+  const wrap = $("hero-card-wrap");
+  if (wrap && !prefersReducedMotion()) {
+    wrap.style.transition = "none";
+    wrap.style.transform = `translate3d(${slideDir * 42}px, 5px, 0) scale(0.96)`;
+    requestAnimationFrame(() => {
+      wrap.style.transition = "transform 0.32s cubic-bezier(0.22, 1.35, 0.36, 1)";
+      wrap.style.transform = "translate3d(0, 0, 0) scale(1)";
+    });
+  }
+}
+
+function syncMiniHandSelection() {
+  const wBox = $("collab-workers");
+  const sel = $("collab-target");
+  if (!wBox || !sel) return;
+  const chosen = collabSelectedTargets(sel);
+  const primaryCards = [...wBox.querySelectorAll(":scope > .worker-pill")];
+  const mid = (primaryCards.length - 1) / 2;
+  const fan = prefersReducedMotion() ? 0 : tunerParams.handFanAngle;
+
+  primaryCards.forEach((btn, i) => {
+    const wid = btn.dataset.wid;
+    const isHero = wid === activeWorkerID;
+    const isTarget = chosen.includes(wid);
+    btn.classList.toggle("active", isTarget);
+    btn.classList.toggle("focused-card", isHero);
+    const off = i - mid;
+    const rot = isHero ? 0 : off * fan;
+    const lift = isHero ? -8 : Math.abs(off) * (fan * 0.45);
+    const scale = isHero ? 1.1 : 0.96;
+    btn.style.transform = `translateY(${lift.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${scale})`;
+  });
+
+  wBox.querySelectorAll(".archived-drawer .worker-pill").forEach(btn => {
+    const wid = btn.dataset.wid;
+    btn.classList.toggle("active", chosen.includes(wid));
+    btn.classList.toggle("focused-card", wid === activeWorkerID);
+  });
+}
+
+// Keyed pill updater: mutates existing DOM node in place without losing focus or open <details>!
+function upsertMiniCard(existingBtn, w, i) {
+  const prof = workerVisualProfile(w, i);
+  const btn = existingBtn || document.createElement("button");
+  if (!existingBtn) {
+    btn.type = "button";
+    btn.className = "worker-pill";
+    btn.innerHTML = `<img class="mini-art" alt=""><div class="worker-pill-foot"><span class="mono data-slot"></span><span class="data-dot"></span></div><span class="sr-worker-meta"><span class="data-title"></span><span class="data-badge"></span></span>`;
+  }
+  btn.dataset.wid = w.id;
+  btn.style.opacity = (w.state === "offline" || w.lifecycle === "disconnected") ? "0.68" : "1";
+
+  const img = btn.querySelector("img.mini-art");
+  if (img && img.getAttribute("src") !== prof.art) img.setAttribute("src", prof.art);
+
+  const slotEl = btn.querySelector(".data-slot");
+  const slotTxt = "#" + (w.slot || (i + 1));
+  if (slotEl && slotEl.textContent !== slotTxt) slotEl.textContent = slotTxt;
+
+  const dot = btn.querySelector(".data-dot");
+  if (dot) {
+    dot.style.width = "6px";
+    dot.style.height = "6px";
+    dot.style.borderRadius = "50%";
+    dot.style.background = (w.executing && w.connection_state !== "offline")
+      ? "#34d399"
+      : ((w.queued_count || w.pending_ack_count) ? "#fbbf24" : "#94a3b8");
+  }
+
+  const titleEl = btn.querySelector(".data-title");
+  const tStr = (w.display_title || w.id) + " ";
+  if (titleEl && titleEl.textContent !== tStr) titleEl.textContent = tStr;
+
+  const badgeEl = btn.querySelector(".data-badge");
+  if (badgeEl) bindCollabBadge(badgeEl, w);
+
+  btn.onclick = () => {
+    const sel = $("collab-target");
+    activeWorkerID = w.id;
+    cardFlipped = false;
+    Sound.riffle(1.1);
+    if (sel) collabPickTarget(sel, w.id);
+    updateTargetHintUI();
+    renderHeroStage(allWorkersCache, true);
+    syncMiniHandSelection();
+    $("collab-input")?.focus();
+  };
+  return btn;
+}
+
+function reconcileContainerByKey(parent, items, keyAttr, buildOrUpdateFn, beforeNode = null) {
+  const existing = new Map();
+  for (const ch of [...parent.children]) {
+    const k = ch.getAttribute?.(keyAttr);
+    if (k) existing.set(k, ch);
+  }
+  const seen = new Set();
+  items.forEach((item, idx) => {
+    const k = String(item.id);
+    seen.add(k);
+    const prev = existing.get(k);
+    const el = buildOrUpdateFn(prev, item, idx);
+    el.setAttribute(keyAttr, k);
+    const refNode = parent.children[idx];
+    if (el !== refNode) {
+      parent.insertBefore(el, refNode && refNode !== beforeNode ? refNode : beforeNode);
+    }
+  });
+  for (const [k, node] of existing) {
+    if (!seen.has(k)) node.remove();
+  }
+}
+
+function renderCollab(workers, messages) {
+  if (isCardGestureActive) {
+    deferredCollabRender = { workers, messages };
+    return;
+  }
+
+  const badge = $("collab-badge"), wBox = $("collab-workers"), sel = $("collab-target"), recBox = $("collab-recent");
+  if (!badge || !wBox || !sel) return;
+  badge.textContent = workers.length ? collabSummary(workers) : "待命";
+
+  const { primary: primaryWorkers, archived: archivedWorkers } = collabPartitionWorkers(workers);
+  primaryWorkersCache = primaryWorkers;
+  archivedSetCache = new Set(archivedWorkers.map(w => w.id));
+  allWorkersCache = [...primaryWorkers, ...archivedWorkers];
+
+  const prevTargets = collabSelectedTargets(sel).filter(id => sel.dataset.initialized || id !== "*");
+  const initialTargets = !sel.dataset.initialized;
+  if (document.activeElement !== sel) {
+    const nextSig = allWorkersCache.map(w => `${w.id}:${w.display_title || w.id}:${w.state}`).join("|");
+    if (sel.dataset.optSig !== nextSig) {
+      const wasMulti = sel.multiple;
+      sel.replaceChildren();
+      for (const w of allWorkersCache) {
+        const opt = document.createElement("option");
+        opt.value = w.id;
+        opt.textContent = (w.display_title || w.id) + (w.state === "offline" ? " (离线)" : "");
+        sel.append(opt);
+      }
+      const allOpt = document.createElement("option");
+      allOpt.value = "*";
+      allOpt.textContent = "全部会话（广播）";
+      sel.append(allOpt);
+      if (wasMulti) collabSetMulti(sel, true);
+      collabRestoreTargets(sel, prevTargets, initialTargets);
+      sel.dataset.optSig = nextSig;
+    }
+    if (allWorkersCache.length) sel.dataset.initialized = "true";
+  }
+
+  $("collab-multi").onclick = () => {
+    collabSetMulti(sel, !sel.multiple);
+    $("collab-multi").setAttribute("aria-pressed", String(sel.multiple));
+    Sound.riffle(1.1);
+    updateTargetHintUI();
+    renderHeroStage(allWorkersCache, true);
+    syncMiniHandSelection();
+  };
+
+  sel.onchange = () => {
+    const picked = collabSelectedTargets(sel);
+    if (!sel.multiple && picked.length === 1 && picked[0] !== "*") {
+      activeWorkerID = picked[0];
+      cardFlipped = false;
+    }
+    updateTargetHintUI();
+    renderHeroStage(allWorkersCache, true);
+    syncMiniHandSelection();
+  };
+
+  // Reconcile primary mini-cards in place without touching archived <details>!
+  let fold = wBox.querySelector(":scope > details.archived-drawer");
+  reconcileContainerByKey(wBox, primaryWorkers, "data-wid", upsertMiniCard, fold);
+
+  if (archivedWorkers.length) {
+    if (!fold) {
+      fold = document.createElement("details");
+      fold.className = "archived-drawer";
+      const foldSum = document.createElement("summary");
+      foldSum.style.cursor = "pointer";
+      const arcWrap = document.createElement("div");
+      arcWrap.className = "worker-pills-archived";
+      fold.append(foldSum, arcWrap);
+      wBox.append(fold);
+    }
+    const foldSum = fold.querySelector("summary");
+    const sumTxt = "已归档会话 (" + archivedWorkers.length + ")";
+    if (foldSum && foldSum.textContent !== sumTxt) foldSum.textContent = sumTxt;
+    const arcWrap = fold.querySelector(".worker-pills-archived");
+    reconcileContainerByKey(arcWrap, archivedWorkers, "data-wid", upsertMiniCard, null);
+  } else if (fold) {
+    fold.remove();
+  }
+
+  updateTargetHintUI();
+  renderHeroStage(allWorkersCache, false);
+  syncMiniHandSelection();
+
+  // Keyed message reconciliation so open states & scroll position never jump on 4s refresh!
+  if (recBox) {
+    const msgList = messages || [];
+    reconcileContainerByKey(recBox, msgList, "data-mid", (existingRow, m) => {
+      const row = existingRow || document.createElement("div");
+      const stObj = collabMsgStateInfo(m);
+      const msgSig = `${m.id}|${m.state}|${m.ack_required}|${m.transport_seen}|${m.replied_by_id || ""}|${m.body}`;
+      if (row.dataset.msgSig === msgSig) return row;
+      row.dataset.msgSig = msgSig;
+      row.className = "collab-recent-item";
+      row.replaceChildren();
+
+      const head = document.createElement("div");
+      head.className = "collab-recent-head";
+      const route = document.createElement("strong");
+      const toLabel = m.to_actor === "owner" ? "我" : (m.to_worker || (m.to_actor === "*" ? "全部" : m.to_actor));
+      const fromLabel = m.from_kind === "owner" ? "我" : (m.from_worker || m.from_actor);
+      const timeStr = m.created_at ? new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+      const mAv = (label, isOwn, isAll) => {
+        const s = document.createElement("span");
+        s.className = "collab-recent-avatar" + (isOwn ? " owner" : "");
+        s.textContent = isOwn ? "主" : (isAll ? "全" : (Array.from(String(label || "A").trim())[0]?.toUpperCase() || "?"));
+        return s;
+      };
+      route.className = "collab-recent-route";
+      route.append(
+        mAv(fromLabel, m.from_kind === "owner", false),
+        document.createTextNode(fromLabel + " → "),
+        mAv(toLabel, m.to_actor === "owner", m.to_actor === "*"),
+        document.createTextNode(toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : ""))
+      );
+
+      const st = document.createElement("span");
+      st.style.flex = "none";
+      st.className = "collab-mail-state";
+      st.dataset.statusTone = stObj.tone;
+      st.textContent = stObj.text;
+      st.title = stObj.tip;
+      head.append(route, st);
+
+      const bodyEl = document.createElement("div");
+      const longMsg = String(m.body || "").length > 160;
+      const isExp = expandedMsgIDs.has(m.id);
+      bodyEl.className = "collab-recent-body" + (longMsg && !isExp ? " clamped" : "");
+      bodyEl.textContent = m.body;
+      row.append(head, bodyEl);
+
+      if (longMsg) {
+        const tog = document.createElement("button");
+        tog.type = "button";
+        tog.className = "quiet";
+        tog.style.alignSelf = "flex-start";
+        tog.style.padding = "2px 8px";
+        tog.style.fontSize = "11px";
+        tog.textContent = isExp ? "收起" : "展开全文";
+        tog.onclick = () => {
+          if (expandedMsgIDs.has(m.id)) expandedMsgIDs.delete(m.id);
+          else expandedMsgIDs.add(m.id);
+          bodyEl.classList.toggle("clamped", !expandedMsgIDs.has(m.id));
+          tog.textContent = expandedMsgIDs.has(m.id) ? "收起" : "展开全文";
+          Sound.riffle(0.95);
+        };
+        row.append(tog);
+      }
+      return row;
+    }, null);
+  }
+}
+
+/* =========================================================================
+   7. MONOTONIC STATUS POLLING, HONEST SEND FEEDBACK & SHEETS
+   ========================================================================= */
 let knownNoticeSeq = null;
 const shownNoticeIDs = new Set();
 let noticeWatchRunning = false;
@@ -315,7 +1490,7 @@ async function deliverLiveNotice(n) {
     $("live-notice-body").textContent = n.body || "";
     $("live-notice-banner").hidden = false;
   }
-  try { navigator.vibrate?.([180, 80, 180]); } catch {}
+  Sound.confirm();
 
   try {
     if (!pushSubscribed && "Notification" in window && Notification.permission === "granted") {
@@ -367,15 +1542,37 @@ function clientPlatformHint() {
 
 let gateState = {};
 let lastFullStatusAt = 0;
+let statusReqSeq = 0;
+let latestAppliedStatusSeq = 0;
+let latestNodesSeq = 0;
+
 async function refreshStatus(forceFull = false) {
+  const reqSeq = ++statusReqSeq;
   try {
     const needFull = forceFull || (Date.now() - lastFullStatusAt >= 30000);
     const st = await mapi(needFull ? "/status" : "/status?lite=1&nodes=0");
-    if (needFull) lastFullStatusAt = Date.now();
+
+    // Guard out-of-order concurrent responses: never let an older poll overwrite newer state!
+    if (reqSeq < latestAppliedStatusSeq) {
+      if (needFull && Array.isArray(st.nodes) && reqSeq > latestNodesSeq) {
+        latestNodesSeq = reqSeq;
+        lastFullStatusAt = Date.now();
+        renderNodes(st.nodes);
+      }
+      return;
+    }
+    latestAppliedStatusSeq = reqSeq;
+    if (needFull) {
+      lastFullStatusAt = Date.now();
+      latestNodesSeq = reqSeq;
+    }
+
     $("pair-view").hidden = true;
     $("app-view").hidden = false;
     $("conn-dot").className = "dot on";
-    $("conn-text").textContent = "已连接电脑";
+    if (!$("conn-text").textContent || $("conn-text").textContent === "正在连接…" || $("conn-text").textContent === "电脑暂未在线") {
+      $("conn-text").textContent = "已连接电脑";
+    }
     pushPublicKey = st.push_public_key || "";
     gateState = st.gate || {};
     if (st.device?.boot_ticket) updateManifestBoot(st.device.boot_ticket);
@@ -392,9 +1589,10 @@ async function refreshStatus(forceFull = false) {
     renderGate(gateState, st.active_tasks);
     if (Array.isArray(st.nodes)) renderNodes(st.nodes);
   } catch (e) {
+    if (reqSeq < latestAppliedStatusSeq) return;
     if (e.status === 401) {
       saveToken("");
-      showPairView("设备尚未绑定或已被电脑端解绑，请重新扫码或输入 6 位配对码。");
+      showPairView("设备尚未绑定或已被解绑，请重新扫码或输入 6 位配对码。");
     } else {
       $("conn-dot").className = "dot bad";
       $("conn-text").textContent = "电脑暂未在线";
@@ -415,8 +1613,9 @@ $("pair-form").onsubmit = async e => {
     saveToken(r.token);
     if (r.boot_ticket) updateManifestBoot(r.boot_ticket);
     $("pin-code").value = "";
-    toast("连接成功！");
-    await refreshStatus();
+    Sound.confirm();
+    toast("连接成功");
+    await refreshStatus(true);
   } catch (err) {
     showPairView(err.message);
   } finally {
@@ -424,20 +1623,29 @@ $("pair-form").onsubmit = async e => {
   }
 };
 
+const openCtrlSheet = () => { $("ctrl-sheet-mask").hidden = false; Sound.riffle(0.95); };
+const closeCtrlSheet = () => { $("ctrl-sheet-mask").hidden = true; };
+$("gate-pill-btn").onclick = openCtrlSheet;
+$("conn-pill-btn").onclick = openCtrlSheet;
+$("ctrl-sheet-close").onclick = closeCtrlSheet;
+$("ctrl-sheet-mask").onclick = e => { if (e.target === $("ctrl-sheet-mask")) closeCtrlSheet(); };
+
 $("gate-pause-btn").onclick = async () => {
   const op = gateState.stopped ? "allow" : (gateState.paused ? "resume" : "pause");
   try {
     gateState = await mapi("/gate", "POST", { op });
-    toast(op === "pause" ? "已暂停 AI 操作" : "已恢复 AI 操作");
+    Sound.confirm();
+    toast(op === "pause" ? "已暂停新操作" : "已恢复操作");
     await refreshStatus();
   } catch (e) { toast(e.message); }
 };
 
 $("gate-stop-btn").onclick = async () => {
-  if (!confirm("确定立即终止所有正在运行的 AI 任务并锁定吗？")) return;
+  if (!confirm("确定立即停止所有正在运行的任务并锁定吗？")) return;
   try {
     gateState = await mapi("/gate", "POST", { op: "stop" });
-    toast("已停止所有任务并锁定");
+    toast("已停止所有任务");
+    closeCtrlSheet();
     await refreshStatus();
   } catch (e) { toast(e.message); }
 };
@@ -447,7 +1655,7 @@ $("push-enable-btn").onclick = async () => {
   btn.disabled = true;
   try {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-      throw new Error("当前环境不支持推送，请先点底部分享按钮「添加到主屏幕」再打开");
+      throw new Error("请先将网页添加到主屏幕后再开启推送");
     }
     const perm = await Notification.requestPermission();
     if (perm !== "granted") throw new Error("请在系统弹窗中允许通知权限");
@@ -459,7 +1667,8 @@ $("push-enable-btn").onclick = async () => {
     });
     const j = sub.toJSON();
     await mapi("/push/subscribe", "POST", { endpoint: j.endpoint, keys: j.keys });
-    toast("已开启锁屏加密通知！");
+    Sound.confirm();
+    toast("已开启锁屏通知");
     await refreshStatus();
   } catch (e) {
     toast(e.message);
@@ -478,148 +1687,198 @@ $("push-test-btn").onclick = async () => {
     }
     const r = await mapi("/push/test", "POST");
     if (r?.notice) await deliverLiveNotice(r.notice);
-    toast(r.push_accepted > 0 ? "推送服务已接收，请锁屏确认是否显示" : "仅网页提醒，锁屏推送未获确认；请检查订阅和网络");
+    toast(r.push_accepted > 0 ? "测试推送已发出，请锁屏查看" : "已触发网页内提醒");
   } catch (e) { toast(e.message); }
 };
 
-function renderCollab(workers, messages) {
-  const badge = $("collab-badge"), wBox = $("collab-workers"), sel = $("collab-target"), recBox = $("collab-recent");
-  if (!badge || !wBox || !sel) return;
-  badge.textContent = workers.length ? collabSummary(workers) : "待命";
+$("layout-btn").onclick = () => {
+  cardLayoutMode = cardLayoutMode === "deck" ? "grid" : "deck";
+  Sound.flip();
+  renderHeroStage(allWorkersCache, true);
+};
 
-  const prevTargets=collabSelectedTargets(sel).filter(id=>sel.dataset.initialized||id!=="*");
-  const initialTargets=!sel.dataset.initialized;
-  if (document.activeElement !== sel) {
-    sel.replaceChildren();
-    for (const w of workers) {
-      const opt = document.createElement("option");
-      opt.value = w.id;
-      opt.textContent = "捎给 " + (w.display_title || w.id) + (w.state === "offline" ? " (离线)" : "");
-      sel.append(opt);
+$("sound-btn").onclick = () => {
+  Sound.on = !Sound.on;
+  $("sound-btn").style.opacity = Sound.on ? "1" : "0.45";
+  if (Sound.on) Sound.riffle(1.2);
+  toast(Sound.on ? "触感音效已开启" : "已静音");
+};
+
+$("refresh-btn").onclick = () => {
+  Sound.riffle(1.1);
+  refreshStatus(true).then(() => toast("已刷新"));
+};
+
+function initTunerSheet() {
+  const specs = [
+    { k: "stiffness", label: "弹簧刚度", min: 120, max: 520, step: 10, fmt: v => v },
+    { k: "damping", label: "阻尼系数", min: 10, max: 42, step: 1, fmt: v => v },
+    { k: "maxTilt", label: "最大倾角", min: 4, max: 22, step: 1, fmt: v => v + "°" },
+    { k: "holoIntensity", label: "闪膜强度", min: 0, max: 1, step: 0.04, fmt: v => Math.round(v * 100) + "%" },
+    { k: "parallaxDepth", label: "视差深度", min: 0, max: 32, step: 1, fmt: v => v + "px" },
+    { k: "handFanAngle", label: "手牌扇形角", min: 0, max: 9, step: 0.4, fmt: v => Number(v).toFixed(1) + "°" },
+    { k: "hudOpacity", label: "面板不透明度", min: 0.5, max: 0.96, step: 0.02, fmt: v => Math.round(v * 100) + "%" }
+  ];
+
+  const box = $("tuner-sliders");
+  const syncUI = () => {
+    for (const s of specs) {
+      const inp = box.querySelector(`[data-tk="${s.k}"]`);
+      const val = box.querySelector(`[data-tv="${s.k}"]`);
+      if (inp) inp.value = String(tunerParams[s.k]);
+      if (val) val.textContent = String(s.fmt(tunerParams[s.k]));
     }
-    const allOpt = document.createElement("option");
-    allOpt.value = "*";
-    allOpt.textContent = "全部在岗 AI（顺风广播）";
-    sel.append(allOpt);
-    collabRestoreTargets(sel,prevTargets,initialTargets);
-    if(workers.length)sel.dataset.initialized="true";
-  }
-
-  $("collab-multi").onclick=()=>{
-    collabSetMulti(sel,!sel.multiple);
-    $("collab-multi").setAttribute("aria-pressed",String(sel.multiple));
-    renderCollab(workers,messages);
+    applyTunerVars();
+    syncMiniHandSelection();
   };
-  sel.onchange=()=>renderCollab(workers,messages);
-  const buildMobilePill = w => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "worker-pill" + (collabSelectedTargets(sel).includes(w.id) ? " active" : "");
-    if (w.state === "offline" || w.lifecycle === "disconnected") btn.style.opacity = "0.72";
-    const top = document.createElement("div");
-    top.className = "worker-pill-top";
-    const left = document.createElement("span");
-    const dot=document.createElement("span");
-    dot.className="collab-connection-dot";
-    dot.dataset.connection=w.connection_state||"unknown";
-    left.className="collab-mobile-name";
-    left.append(dot,document.createTextNode(w.display_title||w.id));
-    const right = document.createElement("span");
-    right.style.fontSize = "12px";
-    bindCollabBadge(right, w);
-    top.append(left, right);
-    const sub = document.createElement("div");
-    sub.className = "worker-pill-sub";
-    const idLabel = w.identity_kind === "native" ? "原生会话" : (w.handle_confirmed ? "会话票据" : "连接级");
-    const parts = [];
-    if (w.activity_detail && (w.lifecycle === "onboarding" || w.lifecycle === "done")) parts.push(w.activity_detail);
-    parts.push(w.node === "local" ? "家里电脑" : w.node, idLabel);
-    parts.push(w.connection_state === "online" ? "连接在线" : w.connection_state === "offline" ? "连接离线" : "连接未知");
-    if(w.host_kind) parts.push(w.host_kind+(w.locator_verified?" 已确认":" 待确认"));
-    if (w.cwd) parts.push(w.cwd.split("/").slice(-2).join("/"));
-    if (w.last_command) parts.push(w.last_command);
-    sub.textContent = parts.filter(Boolean).join(" · ");
-    btn.append(top, sub);
-    btn.onclick = () => {
-      collabPickTarget(sel,w.id);
-      renderCollab(workers, messages);
-      $("collab-input")?.focus();
+
+  box.innerHTML = specs.map(s => `
+    <div class="tuner-row">
+      <div class="row" style="font-size:11.5px">
+        <span style="color:var(--fg2)">${s.label}</span>
+        <strong class="mono" data-tv="${s.k}">${s.fmt(tunerParams[s.k])}</strong>
+      </div>
+      <input type="range" data-tk="${s.k}" min="${s.min}" max="${s.max}" step="${s.step}" value="${tunerParams[s.k]}">
+    </div>
+  `).join("");
+
+  box.querySelectorAll("[data-tk]").forEach(inp => {
+    inp.oninput = () => {
+      const k = inp.getAttribute("data-tk");
+      tunerParams[k] = Number(inp.value);
+      syncUI();
+      Sound.riffle(1.02);
     };
-    return btn;
+  });
+
+  document.querySelectorAll("[data-preset]").forEach(btn => {
+    btn.onclick = () => {
+      const p = TUNER_PRESETS[btn.getAttribute("data-preset")];
+      if (!p) return;
+      Object.assign(tunerParams, p);
+      syncUI();
+      Sound.confirm();
+    };
+  });
+
+  $("tuner-reset-btn").onclick = () => {
+    Object.assign(tunerParams, TUNER_DEFAULTS);
+    syncUI();
+    Sound.riffle(0.95);
   };
 
-  wBox.replaceChildren();
-  const {primary: primaryWorkers, archived: archivedWorkers} = collabPartitionWorkers(workers);
-  for (const w of primaryWorkers) wBox.append(buildMobilePill(w));
-  if (archivedWorkers.length) {
-    const fold = document.createElement("details");
-    const foldSum = document.createElement("summary");
-    foldSum.className = "worker-pill-sub";
-    foldSum.style.cursor = "pointer";
-    foldSum.textContent = "已归档与完工会话 (" + archivedWorkers.length + ")";
-    fold.append(foldSum);
-    for (const w of archivedWorkers) fold.append(buildMobilePill(w));
-    wBox.append(fold);
-  }
+  $("tuner-copy-btn").onclick = async () => {
+    const text = JSON.stringify(tunerParams, null, 2);
+    try { await navigator.clipboard.writeText(text); } catch {}
+    toast("参数已复制");
+  };
 
-  if (recBox) {
-    recBox.replaceChildren();
-    const recent = messages || [];
-    for (const m of recent) {
-      const row = document.createElement("div");
-      row.className = "collab-recent-item";
-      const head = document.createElement("div");
-      head.className = "collab-recent-head";
-      const route = document.createElement("strong");
-      const toLabel = m.to_actor === "owner" ? "我" : (m.to_worker || (m.to_actor === "*" ? "全部 AI" : m.to_actor));
-      const fromLabel = m.from_kind === "owner" ? "我" : (m.from_worker || m.from_actor);
-      const timeStr = m.created_at ? new Date(m.created_at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
-      const mAv = (label, isOwn, isAll) => {
-        const s = document.createElement("span");
-        s.className = "collab-recent-avatar" + (isOwn ? " owner" : "");
-        s.textContent = isOwn ? "主" : (isAll ? "全" : (Array.from(String(label || "A").trim())[0]?.toUpperCase() || "?"));
-        return s;
-      };
-      route.className = "collab-recent-route";
-      route.append(mAv(fromLabel, m.from_kind === "owner", false), document.createTextNode(fromLabel + " → "), mAv(toLabel, m.to_actor === "owner", m.to_actor === "*"), document.createTextNode(toLabel + (timeStr ? (" · " + timeStr) : "") + (m.reply_to_id ? (" · ↩ " + m.reply_to_id) : "")));
-      const st = document.createElement("span");
-      st.style.flex = "none";
-      st.className="collab-mail-state";
-      const state = collabMsgStateInfo(m);
-      st.dataset.statusTone = state.tone;
-      st.textContent = state.text;
-      st.title = state.tip;
-      head.append(route, st);
-      const bodyEl = document.createElement("div");
-      bodyEl.className = "collab-recent-body";
-      bodyEl.textContent = m.body;
-      row.append(head, bodyEl);
-      recBox.append(row);
-    }
-  }
+  $("tuner-btn").onclick = () => {
+    const open = $("tuner-sheet-mask").hidden;
+    $("tuner-sheet-mask").hidden = !open;
+    document.body.classList.toggle("tuner-open", open);
+    Sound.riffle(1.05);
+  };
+  $("tuner-close-btn").onclick = () => {
+    $("tuner-sheet-mask").hidden = true;
+    document.body.classList.remove("tuner-open");
+  };
 }
+initTunerSheet();
 
+// Target-Accurate & Delivery-Honest Composer Submit!
 if ($("collab-form")) {
   $("collab-form").onsubmit = async e => {
     e.preventDefault();
-    const inp = $("collab-input"), btn = $("collab-submit");
+    const inp = $("collab-input"), btn = $("collab-submit"), sel = $("collab-target");
     const body = inp.value;
     if (!body.trim()) return;
-    btn.disabled = true;
+
+    let recipientPayload;
     try {
-      const r = await mapi("/collab/send", "POST", { ...collabRecipientPayload($("collab-target")), kind: "steer", body });
+      recipientPayload = collabRecipientPayload(sel);
+    } catch (err) {
+      toast(err.message);
+      return;
+    }
+
+    // Snapshot exact recipient IDs BEFORE network await so switching cards mid-flight never mis-targets animation!
+    const snapTargets = recipientPayload.to === "*"
+      ? ["*"]
+      : (recipientPayload.to_workers ? [...recipientPayload.to_workers] : (recipientPayload.to ? [recipientPayload.to] : []));
+
+    collabSendInFlight = true;
+    btn.disabled = true;
+    const bRect = btn.getBoundingClientRect();
+
+    const resolveLiveDest = () => {
+      if (snapTargets.length === 1 && snapTargets[0] !== "*") {
+        const tid = snapTargets[0];
+        const hw = $("hero-card-wrap");
+        if (hw && hw.getAttribute("data-hero-wid") === tid && cardLayoutMode === "deck") {
+          return hw;
+        }
+        return document.querySelector(`.worker-pill[data-wid="${CSS.escape(tid)}"]`);
+      }
+      return $("collab-badge");
+    };
+
+    try {
+      Sound.launch();
+      emitSparks(bRect.left + bRect.width / 2, bRect.top + bRect.height / 2, "#10b981", 12);
+      const r = await mapi("/collab/send", "POST", { ...recipientPayload, kind: "steer", body });
       inp.value = "";
-      toast(collabSendResultNotice(r));
+
+      // Check backend delivery_state: ONLY woke_waiter woke an active waiter; mailbox deposit uses queued pulse!
+      const recs = Array.isArray(r?.recipients) && r.recipients.length
+        ? r.recipients
+        : [{ delivery_state: r?.delivery_state || "queued" }];
+      const isLiveDelivered = recs.some(rc => rc.delivery_state === "woke_waiter");
+
       await refreshStatus();
+
+      const destEl = resolveLiveDest();
+      if (destEl) {
+        const dRect = destEl.getBoundingClientRect();
+        if (dRect.width > 0 && dRect.height > 0) {
+          const boltColor = isLiveDelivered ? "#10b981" : "#f59e0b";
+          emitBolt(
+            bRect.left + bRect.width / 2,
+            bRect.top + bRect.height / 2,
+            dRect.left + dRect.width / 2,
+            dRect.top + dRect.height * 0.5,
+            boltColor,
+            (hx, hy) => {
+              const liveTarget = resolveLiveDest();
+              if (!liveTarget) return;
+              if (isLiveDelivered) {
+                Sound.confirm();
+                emitSparks(hx, hy, "#38bdf8", 22);
+                liveTarget.classList.remove("card-hit-bounce");
+                void liveTarget.offsetWidth;
+                liveTarget.classList.add("card-hit-bounce");
+              } else {
+                // Dormant queued: honest amber mailbox pulse, never fake "agent received" impact!
+                Sound.riffle(1.18);
+                emitSparks(hx, hy, "#f59e0b", 10);
+                liveTarget.classList.remove("card-queued-pulse");
+                void liveTarget.offsetWidth;
+                liveTarget.classList.add("card-queued-pulse");
+              }
+            }
+          );
+        }
+      }
+
+      toast(collabSendResultNotice(r));
     } catch (err) {
       toast(err.message);
     } finally {
-      btn.disabled = false;
+      collabSendInFlight = false;
+      updateTargetHintUI();
     }
   };
 }
-
-$("refresh-btn").onclick = () => refreshStatus().then(() => toast("已刷新"));
 
 async function boot() {
   const params = new URLSearchParams(location.search);
@@ -633,7 +1892,7 @@ async function boot() {
       const r = await mapi("/pair", "POST", { code: pairCode, label: "", platform: clientPlatformHint() });
       saveToken(r.token);
       if (r.boot_ticket) updateManifestBoot(r.boot_ticket);
-      toast("扫码绑定成功！");
+      toast("扫码绑定成功");
     } catch (e) {
       if (!token) { showPairView(e.message); return; }
     }
