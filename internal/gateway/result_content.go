@@ -167,7 +167,7 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 	// the host throw away a known ordinary nonzero exit as a failed MCP call.
 	// Only an authoritative ProcessExit can establish this; a printed exit=...
 	// from stdout or an external MCP tool is not evidence.
-	synthesized := r.Structured == nil
+	synthesized := r.Structured == nil || r.SyntheticStructured
 	toolError := r.IsError
 	if r.IsError && r.ProcessExit != nil && *r.ProcessExit > 0 {
 		state, _ := traceReplyOutcome("", r)
@@ -194,7 +194,7 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 			st[k] = v
 		}
 		st["effect"] = string(r.Effect)
-		if r.ProcessExit != nil && *r.ProcessExit >= 0 && (r.IsError || r.Structured == nil) {
+		if r.ProcessExit != nil && *r.ProcessExit >= 0 && (r.IsError || synthesized) {
 			st["process_exit"] = *r.ProcessExit
 		}
 		r.Structured = st
@@ -205,7 +205,18 @@ func (r ToolReply) MCPResult() *mcp.CallToolResult {
 		r.Structured = map[string]any{"process_exit": *r.ProcessExit}
 	}
 	if synthesized && r.Structured != nil {
-		r.Structured["text"] = r.Text
+		// The reply can have received generated control metadata before this
+		// boundary (e.g. a live IO reminder). Keep that metadata and the
+		// authoritative exit while preserving real business JSON unchanged.
+		st := make(map[string]any, len(r.Structured)+2)
+		for k, v := range r.Structured {
+			st[k] = v
+		}
+		if r.ProcessExit != nil && *r.ProcessExit >= 0 {
+			st["process_exit"] = *r.ProcessExit
+		}
+		st["text"] = r.Text
+		r.Structured = st
 	}
 	out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: r.Text}}, IsError: toolError, StructuredContent: r.Structured}
 	for _, c := range r.Contents {

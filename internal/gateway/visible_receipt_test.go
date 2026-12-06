@@ -69,6 +69,33 @@ func TestLiveIOReminderAcrossOtherTools(t *testing.T) {
 	if !strings.Contains(run("worker").Text, "live assistance has no pending IO") || strings.Contains(run("other").Text, "live assistance") {
 		t.Fatal("scope or missing reminder")
 	}
+	// A host may render only structuredContent. Generated IO reminder
+	// metadata must not hide stdout, process exit or the continuation.
+	exit := 0
+	rep := ToolReply{Text: "stdout sentinel", ProcessExit: &exit}
+	observeLiveAssistance(s, p, "worker", "local", "exec", []byte(`{}`), &rep)
+	// HTTP gateway forwarding preserves provenance.
+	raw, e := json.Marshal(rep)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var forwarded ToolReply
+	if e = json.Unmarshal(raw, &forwarded); e != nil {
+		t.Fatal(e)
+	}
+	wire := forwarded.MCPResult()
+	st := wire.StructuredContent.(map[string]any)
+	if st["text"] != rep.Text || st["process_exit"] != 0 || st["live_io_pending"] == nil {
+		t.Fatal(st)
+	}
+	if _, ok := rep.Structured["text"]; ok {
+		t.Fatal("conversion mutated original")
+	}
+	typed := ToolReply{Text: "typed fallback", ProcessExit: &exit, Structured: map[string]any{"text": "business value", "id": "1"}}
+	observeLiveAssistance(s, p, "worker", "local", "exec", []byte(`{}`), &typed)
+	if got := typed.MCPResult().StructuredContent.(map[string]any); got["text"] != "business value" || got["process_exit"] != nil {
+		t.Fatal(got)
+	}
 	done := s.BeginLiveIO("actor", "worker", "win", "abc")
 	if strings.Contains(run("worker").Text, "live assistance") {
 		t.Fatal("read already pending")

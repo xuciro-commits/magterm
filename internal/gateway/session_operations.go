@@ -321,6 +321,7 @@ func observeLiveAssistance(s *engine.Store, p engine.Principal, worker, node, to
 	}
 	if rep.Structured == nil {
 		rep.Structured = map[string]any{}
+		rep.SyntheticStructured = true
 	}
 	rep.Structured["live_io_pending"] = refs
 	if rep.Native != nil || len(rep.Contents) > 0 {

@@ -20,13 +20,14 @@ import (
 )
 
 type ToolReply struct {
-	Text        string              `json:"text"`
-	Effect      engine.Effect       `json:"effect,omitempty"`
-	IsError     bool                `json:"is_error,omitempty"`
-	ProcessExit *int                `json:"process_exit,omitempty"` // authoritative process exit, not inferred from stdout
-	Contents    []ReplyContent      `json:"contents,omitempty"`
-	Structured  map[string]any      `json:"structured,omitempty"`
-	Native      *mcp.CallToolResult `json:"native,omitempty"`
+	Text                string              `json:"text"`
+	Effect              engine.Effect       `json:"effect,omitempty"`
+	IsError             bool                `json:"is_error,omitempty"`
+	ProcessExit         *int                `json:"process_exit,omitempty"` // authoritative process exit, not inferred from stdout
+	Contents            []ReplyContent      `json:"contents,omitempty"`
+	Structured          map[string]any      `json:"structured,omitempty"`
+	SyntheticStructured bool                `json:"synthetic_structured,omitempty"` // internal receipt metadata, not a business payload
+	Native              *mcp.CallToolResult `json:"native,omitempty"`
 }
 
 type Dispatch func(context.Context, string, json.RawMessage) (ToolReply, error)
