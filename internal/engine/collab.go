@@ -382,6 +382,8 @@ type CollabRuntime struct {
 	lastHUD       map[string]string
 	bgTracked     map[string]map[string]struct{}
 	bgOrder       map[string][]string
+	peerSeen      map[string]map[string]struct{}
+	peerSeenOrder map[string][]string
 	causalSeq     atomic.Uint64
 	nextWaiterSeq uint64
 	boardSeq      uint64
@@ -419,6 +421,8 @@ func (r *CollabRuntime) initLocked() {
 		r.lastHUD = map[string]string{}
 		r.bgTracked = map[string]map[string]struct{}{}
 		r.bgOrder = map[string][]string{}
+		r.peerSeen = map[string]map[string]struct{}{}
+		r.peerSeenOrder = map[string][]string{}
 		r.boardWake = make(chan struct{})
 	}
 }
@@ -1208,6 +1212,7 @@ func (s *Store) DismissWorker(workerID string) error {
 		return ErrNotFound
 	}
 	w.DismissedAt = now
+	s.Collab.forgetDismissedPeerLocked(workerID)
 	if w.BoundConnID != "" {
 		ck := w.Actor + "\x00" + w.BoundConnID
 		if s.Collab.byConn[ck] == w.ID {
@@ -1295,6 +1300,8 @@ func (s *Store) ResetCollabState() error {
 	s.Collab.lastHUD = map[string]string{}
 	s.Collab.bgTracked = map[string]map[string]struct{}{}
 	s.Collab.bgOrder = map[string][]string{}
+	s.Collab.peerSeen = map[string]map[string]struct{}{}
+	s.Collab.peerSeenOrder = map[string][]string{}
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
 
