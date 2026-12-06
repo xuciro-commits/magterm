@@ -57,10 +57,10 @@ func TestCollabNewPeerArrivalSingleShotAndWorkspaceIsolation(t *testing.T) {
 
 	callJobs := func() string {
 		t.Helper()
-		raw, _ := json.Marshal(JobsArgs{Handle: wLead.SelfHandle()})
-		rep, cErr := dLead(ctx, "jobs", raw)
+		raw, _ := json.Marshal(ExecArgs{Handle: wLead.SelfHandle(), Cwd: ws1Root, Command: "true"})
+		rep, cErr := dLead(ctx, "exec", raw)
 		if cErr != nil {
-			t.Fatalf("jobs call failed: %v", cErr)
+			t.Fatalf("exec call failed: %v", cErr)
 		}
 		return rep.Text
 	}

@@ -531,7 +531,6 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return ToolReply{}, parsedArgs.Err
 			}
 			v := parsedArgs.Nodes
-			v.Node = ""
 			if v.Action != "" {
 				return dispatchNodeOperation(ctx, s, p, v)
 			}

@@ -256,8 +256,10 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 			controlTail = append(controlTail, onboardMsg)
 		}
 	}
-	if peerJoined := s.NextPeerArrivalHint(p, worker); peerJoined != "" {
-		controlTail = append(controlTail, peerJoined)
+	if includeRadar {
+		if peerJoined := s.NextPeerArrivalHint(p, worker); peerJoined != "" {
+			controlTail = append(controlTail, peerJoined)
+		}
 	}
 	if hint := s.CollabControlHint(worker, p.AllowsCollab()); hint != "" {
 		controlTail = append(controlTail, strings.TrimPrefix(hint, "[magterm.control] "))
