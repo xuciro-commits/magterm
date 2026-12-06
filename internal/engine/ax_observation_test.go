@@ -154,6 +154,23 @@ func TestAXObservationSubmitIdempotencyScrubAndTraces(t *testing.T) {
 	}
 }
 
+// Cancel is asynchronous. Await a terminal receipt before the fixture's
+// database and temporary directory are removed; a starting PTY may still
+// be creating its private shell rc directory after Cancel returns.
+func cancelAXFixtureJob(t *testing.T, s *Store, id string) {
+	t.Helper()
+	if _, e := s.Cancel(Admin, id); e != nil {
+		t.Error(e)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	j, e := s.Wait(ctx, Admin, id, 10000)
+	if e != nil || j.Active() {
+		t.Errorf("fixture job %s did not terminate: %s %v", id, j.State, e)
+	}
+}
+
 func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 	s, _, p, wsRoot := setupAXTestStore(t)
 
@@ -175,7 +192,7 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Cancel(Admin, bgJob.ID)
+	defer cancelAXFixtureJob(t, s, bgJob.ID)
 	s.BindTaskWorker(bgJob.ID, w1.ID, true, wsRoot)
 	nowJob := time.Now().UnixMilli()
 	if _, err := s.DB.Exec(`INSERT INTO mcp_jobs(id,actor,node,capability,operation,revision,request_id,fingerprint,state,created,updated) VALUES(?,?,?,'human','ask',1,'','','waiting_for_human',?,?)`, "mcpjob-ax-test-1", p.Name, "local", nowJob, nowJob); err != nil {
@@ -187,7 +204,7 @@ func TestAXMuxSharedBridgeIsolationAndZeroMutationSelf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Cancel(Admin, ptySess.ID)
+	defer cancelAXFixtureJob(t, s, ptySess.ID)
 	s.BindTaskWorker(ptySess.ID, w1.ID, false, wsRoot)
 
 	msgDelivered, _, err := s.SendCollabMessage(Admin, "admin", CollabSendSpec{
