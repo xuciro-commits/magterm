@@ -3,11 +3,13 @@
 package ptycore
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -82,6 +84,8 @@ func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
 	cmd := exec.Command(exe, "_terminal-view")
 	cmd.Stdin = childRead
 	cmd.Stdout = childWrite
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
 	err = cmd.Start()
 	childRead.Close()
@@ -101,16 +105,32 @@ func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
 		}
 		ready <- e
 	}()
-	go func() { _ = cmd.Wait(); v.stop(); _ = lp.Signal("SIGKILL", false) }()
+	exited := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		exited <- err
+		v.stop()
+		_ = lp.Signal("SIGKILL", false)
+	}()
+	startupError := func(cause error) error {
+		v.stop()
+		select {
+		case exitErr := <-exited:
+			if detail := strings.TrimSpace(stderr.String()); detail != "" {
+				return fmt.Errorf("无法显示现场终端: %w (%v: %s)", cause, exitErr, detail)
+			}
+			return fmt.Errorf("无法显示现场终端: %w (子进程: %v)", cause, exitErr)
+		case <-time.After(time.Second):
+			return fmt.Errorf("无法显示现场终端: %w", cause)
+		}
+	}
 	select {
 	case e := <-ready:
 		if e != nil {
-			v.stop()
-			return nil, fmt.Errorf("无法显示现场终端: %w", e)
+			return nil, startupError(e)
 		}
 	case <-time.After(5 * time.Second):
-		v.stop()
-		return nil, errors.New("现场终端窗口启动超时")
+		return nil, startupError(errors.New("现场终端窗口启动超时"))
 	}
 	go func() {
 		for {
@@ -132,30 +152,37 @@ func AttachVisiblePTY(lp LocalPTY) (LocalPTY, error) {
 
 // Invoked only in the spawned interactive console, never in the daemon.
 func RunVisibleTerminalView() error {
-	in, err := os.OpenFile("CONIN$", os.O_RDONLY, 0)
+	// Both console handles need mode query/mutation as well as I/O.
+	in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("open CONIN$: %w", err)
 	}
-	defer in.Close()
-	out, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0)
+	inputReading := false
+	defer func() {
+		if !inputReading {
+			_ = in.Close()
+		}
+	}()
+	// GetConsoleMode and SetConsoleMode require GENERIC_READ; output also needs write.
+	out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("open CONOUT$: %w", err)
 	}
 	defer out.Close()
 	ih, oh := windows.Handle(in.Fd()), windows.Handle(out.Fd())
 	var im, om uint32
 	if err = windows.GetConsoleMode(ih, &im); err != nil {
-		return err
+		return fmt.Errorf("GetConsoleMode(CONIN$): %w", err)
 	}
 	if err = windows.GetConsoleMode(oh, &om); err != nil {
-		return err
+		return fmt.Errorf("GetConsoleMode(CONOUT$): %w", err)
 	}
 	if err = windows.SetConsoleMode(ih, (im&^(windows.ENABLE_LINE_INPUT|windows.ENABLE_ECHO_INPUT|windows.ENABLE_PROCESSED_INPUT))|windows.ENABLE_VIRTUAL_TERMINAL_INPUT); err != nil {
-		return err
+		return fmt.Errorf("SetConsoleMode(CONIN$): %w", err)
 	}
 	defer windows.SetConsoleMode(ih, im)
 	if err = windows.SetConsoleMode(oh, om|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING|windows.ENABLE_PROCESSED_OUTPUT); err != nil {
-		return err
+		return fmt.Errorf("SetConsoleMode(CONOUT$): %w", err)
 	}
 	defer windows.SetConsoleMode(oh, om)
 	_ = windows.SetConsoleCP(65001)
@@ -164,6 +191,10 @@ func RunVisibleTerminalView() error {
 	if _, err = os.Stdout.Write([]byte{1}); err != nil {
 		return err
 	}
+	// A blocking ReadConsole cannot be joined by closing its Go file handle.
+	// This dedicated viewer exits after output EOF; the OS closes the input
+	// handle when the process exits. Do not wait for a physical keystroke.
+	inputReading = true
 	go func() { _, _ = io.Copy(os.Stdout, in) }()
 	_, err = io.Copy(out, os.Stdin)
 	return err
