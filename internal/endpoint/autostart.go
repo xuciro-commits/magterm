@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"magterm/internal/ptycore"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,10 +76,16 @@ func endpointServiceConfig(goos, exe, dir string) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		if strings.ContainsAny(exe+dir, "\x00\r\n\\\"%$ \t") {
-			return "", "", errors.New("服务路径包含不支持的字符")
+		x, err := ptycore.SystemdUnitQuote(exe)
+		if err != nil {
+			return "", "", err
 		}
-		return filepath.Join(cfg, "systemd", "user", "magterm.service"), fmt.Sprintf("# Managed by Magterm\n[Unit]\nDescription=Magterm Endpoint Agent\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=MAGTERM_HOME=%s\nExecStart=%s agent\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n", dir, exe), nil
+		h, err := ptycore.SystemdUnitQuote(dir)
+		if err != nil {
+			return "", "", err
+		}
+		h = "\"MAGTERM_HOME=" + strings.TrimPrefix(h, "\"")
+		return filepath.Join(cfg, "systemd", "user", "magterm.service"), fmt.Sprintf("# Managed by Magterm\n[Unit]\nDescription=Magterm Endpoint Agent\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=%s\nExecStart=%s agent\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n", h, x), nil
 	case "darwin":
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -98,6 +105,34 @@ func endpointServiceConfig(goos, exe, dir string) (string, string, error) {
 </dict></plist>`, esc(exe), esc(dir), log, log), nil
 	}
 	return "", "", errors.New("不支持的系统服务")
+}
+
+func oldLinuxEndpointConfig(exe, dir string) string {
+	if strings.ContainsAny(exe+dir, "\x00\r\n\\\"%$ \t") {
+		return ""
+	}
+	return fmt.Sprintf("# Managed by Magterm\n[Unit]\nDescription=Magterm Endpoint Agent\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=MAGTERM_HOME=%s\nExecStart=%s agent\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n", dir, exe)
+}
+
+func ownedEndpointConfig(goos, path, expected, exe, dir string) (string, bool, error) {
+	owned, err := ownServiceFile(path, expected)
+	if err == nil || goos != "linux" {
+		return expected, owned, err
+	}
+	if old := oldLinuxEndpointConfig(exe, dir); old != "" {
+		if same, e := ownServiceFile(path, old); e == nil && same {
+			return old, true, nil
+		}
+	}
+	return expected, false, err
+}
+
+func serviceCommand(ctx context.Context, name string, args ...string) error {
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func launchdEndpointMatches(raw []byte, path, exe string) bool {
@@ -145,7 +180,7 @@ func RegisterAutostart(exe, dir string) error {
 	if err != nil {
 		return err
 	}
-	own, err := ownServiceFile(path, expected)
+	expected, own, err := ownedEndpointConfig(runtime.GOOS, path, expected, exe, dir)
 	if err != nil {
 		return err
 	}
@@ -155,8 +190,11 @@ func RegisterAutostart(exe, dir string) error {
 				return errors.New("已有运行中的 Magterm 服务；拒绝覆盖")
 			}
 		} else {
-			out, _ := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=LoadState", "--value", "magterm.service").Output()
+			out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=LoadState", "--value", "magterm.service").CombinedOutput()
 			if strings.TrimSpace(string(out)) != "not-found" {
+				if err != nil {
+					return fmt.Errorf("无法读取 systemd 用户服务: %w: %s", err, strings.TrimSpace(string(out)))
+				}
 				return errors.New("无法确认服务名称空闲；拒绝覆盖")
 			}
 		}
@@ -165,10 +203,39 @@ func RegisterAutostart(exe, dir string) error {
 		return err
 	}
 	if runtime.GOOS == "linux" {
-		if err = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run(); err != nil {
-			return err
+		loadedOwned := false
+		failed := func(cause error) error {
+			if !own {
+				if same, _ := ownServiceFile(path, expected); same {
+					if loadedOwned {
+						_ = serviceCommand(ctx, "systemctl", "--user", "disable", "--now", "magterm.service")
+					}
+					_ = os.Remove(path)
+					_ = serviceCommand(ctx, "systemctl", "--user", "daemon-reload")
+				}
+			}
+			return cause
 		}
-		return exec.CommandContext(ctx, "systemctl", "--user", "enable", "--now", "magterm.service").Run()
+		if err = serviceCommand(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+			return failed(err)
+		}
+		if _, _, err = inspectLinuxUnit(ctx, path); err != nil {
+			return failed(err)
+		}
+		loadedOwned = true
+		if err = serviceCommand(ctx, "systemctl", "--user", "enable", "magterm.service"); err != nil {
+			return failed(err)
+		}
+		if err = serviceCommand(ctx, "systemctl", "--user", "restart", "magterm.service"); err != nil {
+			return failed(err)
+		}
+		if err = serviceCommand(ctx, "systemctl", "--user", "is-enabled", "magterm.service"); err != nil {
+			return failed(err)
+		}
+		if err = serviceCommand(ctx, "systemctl", "--user", "is-active", "magterm.service"); err != nil {
+			return failed(err)
+		}
+		return nil
 	}
 	uid := strconv.Itoa(os.Getuid())
 	if own {
@@ -182,7 +249,20 @@ func RegisterAutostart(exe, dir string) error {
 			}
 		}
 	}
-	return exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", "gui/"+uid, path).Run()
+	if err := serviceCommand(ctx, "/bin/launchctl", "bootstrap", "gui/"+uid, path); err != nil {
+		if !own {
+			if same, _ := ownServiceFile(path, expected); same {
+				_ = os.Remove(path)
+			}
+		}
+		return err
+	}
+	service := "gui/" + uid + "/dev.magterm"
+	raw, err := exec.CommandContext(ctx, "/bin/launchctl", "print", service).Output()
+	if err != nil || !launchdEndpointMatches(raw, path, exe) {
+		return fmt.Errorf("launchd 自启动创建后验证失败: %v", err)
+	}
+	return nil
 }
 
 func UnregisterAutostart(dir string) error {
@@ -209,10 +289,13 @@ func UnregisterAutostart(dir string) error {
 	if err != nil {
 		return err
 	}
-	if own, err := ownServiceFile(path, expected); err != nil || !own {
-		return nil
+	if _, own, err := ownedEndpointConfig(runtime.GOOS, path, expected, exe, dir); err != nil || !own {
+		return err
 	}
 	if runtime.GOOS == "linux" {
+		if _, _, err = inspectLinuxUnit(ctx, path); err != nil {
+			return err
+		}
 		if err = exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", "magterm.service").Run(); err != nil {
 			return err
 		}

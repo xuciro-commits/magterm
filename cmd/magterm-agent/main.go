@@ -57,9 +57,6 @@ func run(args []string) error {
 		fmt.Println(version.AgentVersion)
 		return nil
 	case "join":
-		if !endpoint.CanCleanEndpointHome(dir) {
-			return errors.New("不是独立受控端目录；拒绝修改主控端或其他目录")
-		}
 		f := flag.NewFlagSet("join", flag.ContinueOnError)
 		background := f.Bool("background", false, "登记后后台运行")
 		autostart := f.Bool("autostart", false, "注册为开机自启动")
@@ -90,6 +87,21 @@ func run(args []string) error {
 		}
 		if raw == "" {
 			return errors.New("用法：magterm-agent join [--autostart] [--background] mtjoin1_...")
+		}
+		if *autostart && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			jb, err := endpoint.JoinUnixAutostart(exe, dir, raw)
+			if err != nil {
+				return err
+			}
+			fmt.Println("已绑定并启动受控终端节点 " + jb.Name)
+			return nil
+		}
+		if !endpoint.CanCleanEndpointHome(dir) {
+			return errors.New("不是独立受控端目录；拒绝修改主控端或其他目录")
 		}
 		jb, err := endpoint.SaveBundle(dir, raw)
 		if err != nil {

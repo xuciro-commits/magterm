@@ -23,6 +23,7 @@ import (
 	"magterm/internal/engine"
 	"magterm/internal/relay"
 	"magterm/internal/version"
+	"magterm/scripts/signing"
 )
 
 const JoinBundlePrefix = "mtjoin1_"
@@ -325,27 +326,22 @@ func buildInstallAndJoinCmd(encodedBundle string) string {
 
 func buildInstallAndJoinCmdWithRole(encodedBundle, relayURL, role string) string {
 	relayBase, hasPin := trimRelayURLPin(relayURL)
-	isGw := strings.TrimSpace(role) == "gateway"
-	binName := "magterm-agent"
-	pkgPrefix := "magterm-agent"
-	checkExisting := `if command -v magterm-agent >/dev/null 2>&1 && [ "$(magterm-agent version)" = "$V" ]; then magterm-agent join --autostart "$B"; else `
-	if isGw {
-		binName = "magterm"
-		pkgPrefix = "magterm"
-		checkExisting = `if command -v magterm >/dev/null 2>&1 && [ "$(magterm version)" = "$V" ]; then magterm join --autostart "$B"; else `
+	binName, release, component := "magterm-agent", version.AgentRelease, version.AgentVersion
+	if strings.TrimSpace(role) == "gateway" {
+		binName, release, component = "magterm", version.Version, version.Version
 	}
-	release := version.AgentRelease
-	component := version.AgentVersion
-	if isGw {
-		release, component = version.Version, version.Version
+	pub, err := signing.PublicKeyPEM()
+	if err != nil {
+		return "echo 'Invalid embedded release verification key' >&2; exit 1"
 	}
-	ghURL := "https://github.com/xuciro-commits/magterm/releases/download/v" + release + "/" + pkgPrefix + `-${OS}-${ARCH}.tar.gz`
-	dlCmd := `curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"`
+	quote := func(s string) string { return strings.ReplaceAll(s, "'", "'\"'\"'") }
+	gh := "https://github.com/xuciro-commits/magterm/releases/download/v" + release
+	dl := "get_release '" + gh + "'"
 	if relayBase != "" && !hasPin {
-		curlTLS := "-fsSL"
-		dlCmd = `if ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 20 "` + relayBase + `/dl/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null && ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 25 "` + relayBase + `/mcp?dl=` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null; then curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"; fi`
+		mirror := quote(relayBase) + "/dl"
+		dl = "get_release '" + mirror + "/v" + release + "' || get_release '" + mirror + "' || " + dl
 	}
-	return `set -eu; V='` + component + `'; B='` + encodedBundle + `'; ` + checkExisting + `OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; ` + dlCmd + `; tar -xzf "$TMP/mt.tgz" -C "$TMP"; C="$(find "$TMP" -type f -name ` + binName + ` | head -n 1)"; [ -n "$C" ] && [ "$("$C" version)" = "$V" ]; cp "$C" "$HOME/.local/bin/` + binName + `"; chmod 0755 "$HOME/.local/bin/` + binName + `"; "$HOME/.local/bin/` + binName + `" join --autostart "$B"; fi`
+	return strings.TrimSpace(strings.NewReplacer("@VERSION@", component, "@RELEASE@", release, "@BUNDLE@", quote(encodedBundle), "@BIN@", binName, "@KEY@", quote(pub), "@DOWNLOAD@", dl).Replace(unixInstallTemplate))
 }
 
 func trimRelayURLPin(relayURL string) (string, bool) {

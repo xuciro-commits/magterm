@@ -33,6 +33,9 @@ func buildWindowsInstallAndJoinPS1(relayURL, encodedBundle string) string {
 	return buildWindowsInstallAndJoinPS1WithRole(relayURL, encodedBundle, "terminal")
 }
 
+//go:embed unix_install.sh
+var unixInstallTemplate string
+
 //go:embed windows_install.ps1
 var windowsInstallTemplate string
 
@@ -113,7 +116,7 @@ func buildPolyJoinScripts(jb JoinBundle, relayURL, encodedBundle string, nearby 
 	nodeInline := `eval(require("node:zlib").inflateSync(Buffer.from("` + nodeB64 + `","base64")).toString())`
 	nodeCmd := `MT_CFG="$(printf '%s' '` + cfgB64 + `' | base64 -d 2>/dev/null || printf '%s' '` + cfgB64 + `' | base64 -D)" node -e '` + nodeInline + `'`
 
-	shNative := `if command -v magterm-agent >/dev/null 2>&1; then magterm-agent join --autostart ` + encodedBundle + `; elif command -v magterm >/dev/null 2>&1; then magterm join --autostart ` + encodedBundle + `; `
+	shNative := `if command -v magterm-agent >/dev/null 2>&1; then magterm-agent join --autostart ` + encodedBundle + `; `
 	if jb.IsGatewayRole() {
 		shNative = `if command -v magterm >/dev/null 2>&1; then magterm join --autostart ` + encodedBundle + `; `
 	}

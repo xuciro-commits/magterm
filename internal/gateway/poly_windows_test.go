@@ -43,7 +43,7 @@ func TestWindowsPolyJoinMintAndScriptSyntax(t *testing.T) {
 		t.Fatalf("terminal ps1_install_cmd must bind pure magterm-agent Windows zip: %s", ps1Install)
 	}
 	unixInstall := minted["install_cmd"].(string)
-	if !strings.Contains(unixInstall, "magterm-agent-${OS}-${ARCH}.tar.gz") || !strings.Contains(unixInstall, "/dl/magterm-agent-${OS}-${ARCH}.tar.gz") {
+	if !strings.Contains(unixInstall, "magterm-agent-${OS}-${ARCH}.tar.gz") || !strings.Contains(unixInstall, "/dl/v") {
 		t.Fatalf("terminal install_cmd must bind pure magterm-agent tarball: %s", unixInstall)
 	}
 	mintedGw, err := gw.MintRelayJoinWithRole(engine.Admin, "gw-peer", "二级网关", "gateway", "", "")
