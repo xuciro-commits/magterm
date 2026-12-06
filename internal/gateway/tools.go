@@ -510,11 +510,14 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 			return ToolReply{}, err
 		}
-		var collabPrepErr error
-		collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, collabPrepErr = prepareDispatchCollab(ctx, s, p, node, name, raw)
+		collabPlan, collabPrepErr := prepareDispatchCollab(ctx, s, p, node, name, raw)
 		if collabPrepErr != nil {
 			return ToolReply{}, collabPrepErr
 		}
+		collabWorker = collabPlan.Worker
+		collabAllowPiggyback = collabPlan.AllowPiggyback
+		collabIncludeRadar = collabPlan.IncludeRadar
+		collabReplyBanner = collabPlan.ReplyBanner
 		if collabAllowPiggyback {
 			finishCollabInvocation = s.BeginCollabInvocation(collabWorker.ID)
 		}

@@ -1,0 +1,166 @@
+package engine
+
+import (
+	"database/sql"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	collabTaskCacheCap     = 2048
+	collabWorkerBgTrackCap = 64
+)
+
+// BindTaskWorker records initial task ownership for a conversation worker and
+// updates in-memory execution state. Existing bindings owned by another worker
+// are never overwritten.
+func (s *Store) BindTaskWorker(taskID, workerID string, running bool, cwd string) {
+	_ = s.BindTaskWorkerErr(taskID, workerID, running, cwd)
+}
+
+// RefreshTaskWorker updates execution state for an already-bound task without
+// creating a new binding or adopting historical unbound tasks.
+func (s *Store) RefreshTaskWorker(taskID, workerID string, running bool, cwd string) {
+	_ = s.RefreshTaskWorkerErr(taskID, workerID, running, cwd)
+}
+
+func (s *Store) BindTaskWorkerErr(taskID, workerID string, running bool, cwd string) error {
+	taskID = strings.TrimSpace(taskID)
+	workerID = strings.TrimSpace(workerID)
+	if s == nil || s.DB == nil || workerID == "" || taskID == "" {
+		return nil
+	}
+	s.Collab.taskMu.Lock()
+	defer s.Collab.taskMu.Unlock()
+
+	if _, err := s.DB.Exec(
+		`INSERT OR IGNORE INTO collab_task_bindings(task_id,worker_id,created_at) VALUES(?,?,?)`,
+		taskID, workerID, time.Now().UnixMilli(),
+	); err != nil {
+		return err
+	}
+	return s.verifyAndApplyTaskStateLocked(taskID, workerID, running, cwd)
+}
+
+func (s *Store) RefreshTaskWorkerErr(taskID, workerID string, running bool, cwd string) error {
+	taskID = strings.TrimSpace(taskID)
+	workerID = strings.TrimSpace(workerID)
+	if s == nil || s.DB == nil || workerID == "" || taskID == "" {
+		return nil
+	}
+	s.Collab.taskMu.Lock()
+	defer s.Collab.taskMu.Unlock()
+
+	return s.verifyAndApplyTaskStateLocked(taskID, workerID, running, cwd)
+}
+
+func (s *Store) verifyAndApplyTaskStateLocked(taskID, workerID string, running bool, cwd string) error {
+	var bound string
+	err := s.DB.QueryRow(`SELECT worker_id FROM collab_task_bindings WHERE task_id=?`, taskID).Scan(&bound)
+	if errors.Is(err, sql.ErrNoRows) || bound != workerID {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	var toSave *CollabWorker
+	s.Collab.mu.Lock()
+	s.Collab.initLocked()
+	s.Collab.rememberTaskBindingLocked(taskID, workerID)
+	if w := s.Collab.workers[workerID]; w != nil {
+		if norm := normCollabCwd(cwd); norm != "" {
+			w.Cwd = norm
+			w.ExplicitCwd = true
+		}
+		if running {
+			w.State = "running"
+			w.ActiveJob = taskID
+			w.DoneAt = 0
+			w.DoneSummary = ""
+			s.Collab.rememberBgTrackedLocked(workerID, taskID)
+		} else {
+			s.Collab.removeBgTrackedLocked(workerID, taskID)
+			if w.ActiveJob == taskID {
+				w.ActiveJob = ""
+				w.State = "active"
+			}
+		}
+		w.DisplayTitle = formatWorkerTitle(*w)
+		cp := *w
+		toSave = &cp
+		s.Collab.bumpBoardLocked()
+	}
+	s.Collab.mu.Unlock()
+
+	if toSave != nil {
+		s.saveCollabWorker(*toSave)
+	}
+	return nil
+}
+
+// rememberTaskBindingLocked maintains a deterministic FIFO bounded map of
+// taskID -> workerID without random Go map eviction.
+func (r *CollabRuntime) rememberTaskBindingLocked(taskID, workerID string) {
+	if taskID == "" {
+		return
+	}
+	if _, exists := r.byTask[taskID]; !exists {
+		for len(r.byTask) >= collabTaskCacheCap && len(r.taskOrder) > 0 {
+			oldest := r.taskOrder[0]
+			r.taskOrder = r.taskOrder[1:]
+			delete(r.byTask, oldest)
+		}
+		r.taskOrder = append(r.taskOrder, taskID)
+	}
+	r.byTask[taskID] = workerID
+}
+
+// rememberBgTrackedLocked maintains a deterministic FIFO bounded set of
+// active background jobs per worker without random Go map eviction.
+func (r *CollabRuntime) rememberBgTrackedLocked(workerID, taskID string) {
+	tracked := r.bgTracked[workerID]
+	if tracked == nil {
+		tracked = map[string]struct{}{}
+		r.bgTracked[workerID] = tracked
+	}
+	if _, exists := tracked[taskID]; exists {
+		return
+	}
+	order := r.bgOrder[workerID]
+	for len(tracked) >= collabWorkerBgTrackCap && len(order) > 0 {
+		oldest := order[0]
+		order = order[1:]
+		delete(tracked, oldest)
+	}
+	tracked[taskID] = struct{}{}
+	r.bgOrder[workerID] = append(order, taskID)
+}
+
+func (r *CollabRuntime) removeBgTrackedLocked(workerID, taskID string) {
+	tracked := r.bgTracked[workerID]
+	if tracked == nil {
+		return
+	}
+	delete(tracked, taskID)
+	if order := r.bgOrder[workerID]; len(order) > 0 {
+		r.bgOrder[workerID] = slices.DeleteFunc(order, func(id string) bool { return id == taskID })
+	}
+	if len(tracked) == 0 {
+		delete(r.bgTracked, workerID)
+		delete(r.bgOrder, workerID)
+	}
+}
+
+func (s *Store) ClearTrackedBgJob(workerID, taskID string) {
+	workerID = strings.TrimSpace(workerID)
+	taskID = strings.TrimSpace(taskID)
+	if s == nil || workerID == "" || taskID == "" {
+		return
+	}
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	s.Collab.removeBgTrackedLocked(workerID, taskID)
+}

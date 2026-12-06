@@ -41,6 +41,8 @@ type Memo struct {
 	UpdatedByActor string    `json:"updated_by_actor,omitempty"`
 	Resolution     string    `json:"resolution,omitempty"`
 	Redacted       bool      `json:"redacted,omitempty"`
+	BodyOmitted    bool      `json:"body_omitted,omitempty"`
+	BodyBytes      int       `json:"body_bytes,omitempty"`
 	CreatedAt      int64     `json:"created_at"`
 	UpdatedAt      int64     `json:"updated_at"`
 	ClosedAt       int64     `json:"closed_at,omitempty"`
@@ -170,7 +172,10 @@ func (s *Store) ensureMemoTable() error {
 		return err
 	}
 	_, err = s.DB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS memos_cand_fp_ws ON memos(workspace, json_extract(issue_meta,'$.candidate_fingerprint')) WHERE COALESCE(json_extract(issue_meta,'$.candidate_fingerprint'),'') <> ''`)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.ensurePrecipitatedAssetsTable()
 }
 
 func normalizeMemoKind(raw string) (string, error) {

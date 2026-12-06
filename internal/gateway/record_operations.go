@@ -9,6 +9,11 @@ import (
 	"magterm/internal/engine"
 )
 
+// RecordReceiptInlineBodyBytes bounds write-operation receipts so large issue
+// or memo bodies are not echoed twice (in Text JSON + Structured["result"]),
+// while short notes remain inline and memo/get + issue/get stay 100% lossless.
+const RecordReceiptInlineBodyBytes = 256
+
 // Record operations share one wire contract. The registry determines whether
 // an operation is read-only; aliases only normalize arguments, never admission.
 type recordEnvelope struct {
@@ -68,6 +73,37 @@ func (c memoCall) admitWrite(key string) error {
 		return engine.WithEffect(errors.New(localIdentityHint), engine.EffectNone)
 	}
 	return nil
+}
+
+func compactMemoWriteReceipt(m engine.Memo) engine.Memo {
+	if len(m.Body) > RecordReceiptInlineBodyBytes {
+		m.BodyBytes = len(m.Body)
+		m.Body = ""
+		m.BodyOmitted = true
+	}
+	return m
+}
+
+func compactRecordWriteValue(readOnly bool, value any) any {
+	if readOnly || value == nil {
+		return value
+	}
+	switch v := value.(type) {
+	case engine.Memo:
+		return compactMemoWriteReceipt(v)
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			if m, ok := item.(engine.Memo); ok {
+				out[k] = compactMemoWriteReceipt(m)
+			} else {
+				out[k] = item
+			}
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 func (v *recordEnvelope) normalize() error {
@@ -172,11 +208,12 @@ func recordDispatch(ctx context.Context, s *engine.Store, p engine.Principal, to
 	if err != nil {
 		return true, ToolReply{}, err
 	}
-	b, err := json.Marshal(value)
+	projected := compactRecordWriteValue(op.readOnly, value)
+	b, err := json.Marshal(projected)
 	if err != nil {
 		return true, ToolReply{}, err
 	}
-	rep := ToolReply{Text: "state=ok op=" + v.Capability + "/" + requested + "\n" + string(b), Structured: map[string]any{"result": value}}
+	rep := ToolReply{Text: "state=ok op=" + v.Capability + "/" + requested + "\n" + string(b), Structured: map[string]any{"result": projected}}
 	if op.readOnly {
 		rep.Effect = engine.EffectNone
 	}
