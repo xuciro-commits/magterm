@@ -166,7 +166,7 @@ func TestSessionFeedbackRegisteredOperations(t *testing.T) {
 	s, _ := openCollabTestEnv(t)
 	p := reliabilityClient(t, s, "registry-session")
 	d, ctx := Local(s, p), v2Context("registry-session")
-	if len(sessionOperations) != 5 {
+	if len(sessionOperations) != 7 {
 		t.Fatal(len(sessionOperations))
 	}
 	for _, op := range sessionOperations {
@@ -212,7 +212,7 @@ func TestPrimitiveOperationRegistryComplete(t *testing.T) {
 		}
 		keys[op.Key] = true
 	}
-	if len(keys) != 51 || len(catalogHelp) != 59 {
+	if len(keys) != 53 || len(catalogHelp) != 61 {
 		t.Fatal("canonical/help counts", len(keys), len(catalogHelp))
 	}
 	for _, h := range catalogHelp {

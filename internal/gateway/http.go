@@ -178,6 +178,7 @@ func (s Server) Handler() http.Handler {
 	s.registerNearby(mux)
 	s.registerPortForward(mux)
 	s.registerTopologyRoutes(mux)
+	s.registerTerminalSettings(mux)
 	s.registerMCPIngressRoutes(mux)
 	s.registerWallRoutes(mux)
 	web, _ := fs.Sub(assets, "web")

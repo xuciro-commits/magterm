@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -281,6 +282,42 @@ func ownsWindowsRegistry(raw []byte, exe string) bool {
 	}
 	return false
 }
+func reliableWindowsTaskXML(exe, sid string) string {
+	esc := func(v string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(v)); return b.String() }
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%s</UserId></LogonTrigger></Triggers>
+<Principals><Principal id="Owner"><UserId>%s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure><Enabled>true</Enabled></Settings>
+<Actions Context="Owner"><Exec><Command>%s</Command><Arguments>agent</Arguments></Exec></Actions></Task>`, esc(sid), esc(sid), esc(exe))
+}
+func createReliableWindowsTask(ctx context.Context, exe, dir string) error {
+	u, e := user.Current()
+	if e != nil {
+		return e
+	}
+	if !strings.HasPrefix(u.Uid, "S-1-") {
+		return errors.New("无法识别 Windows 用户 SID")
+	}
+	if e = os.MkdirAll(filepath.Join(dir, "run"), 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Join(dir, "run"), "task-*.xml")
+	if e != nil {
+		return e
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	_, e = f.WriteString(reliableWindowsTaskXML(exe, u.Uid))
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	return exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", "Magterm", "/XML", path, "/F").Run()
+}
 func registerWindowsEndpoint(ctx context.Context, exe, dir string) error {
 	if !windowsDefaultEndpointDir(dir) {
 		return errors.New("Windows 自启动仅支持默认受控端目录")
@@ -292,12 +329,13 @@ func registerWindowsEndpoint(ctx context.Context, exe, dir string) error {
 	}
 	run := fmt.Sprintf("\"%s\" agent", exe)
 	backend := ""
-	if te == nil || exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", "Magterm", "/SC", "ONLOGON", "/TR", run).Run() == nil {
+	taskErr := createReliableWindowsTask(ctx, exe, dir)
+	if taskErr == nil {
 		backend = "task"
 		if re == nil {
 			_ = exec.CommandContext(ctx, "reg.exe", "delete", endpointRunKey, "/v", "Magterm", "/f").Run()
 		}
-	} else if re == nil || exec.CommandContext(ctx, "reg.exe", "add", endpointRunKey, "/v", "Magterm", "/t", "REG_SZ", "/d", run).Run() == nil {
+	} else if te != nil && (re == nil || exec.CommandContext(ctx, "reg.exe", "add", endpointRunKey, "/v", "Magterm", "/t", "REG_SZ", "/d", run).Run() == nil) {
 		backend = "registry"
 	} else {
 		return errors.New("注册 Windows 登录自启动失败")

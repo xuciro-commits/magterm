@@ -13,6 +13,24 @@ on:
 permissions:
   contents: read
 jobs:
+  windows-terminal:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Native Windows ConPTY and endpoint regression
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go test ./internal/ptycore ./internal/endpoint ./cmd/magterm-agent -count=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build ./cmd/magterm-agent
+          exit $LASTEXITCODE
   trusted:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     concurrency:

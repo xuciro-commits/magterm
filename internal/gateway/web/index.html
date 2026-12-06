@@ -723,6 +723,18 @@
         </div>
 
         <div class="editor-card admin-only">
+          <div class="card-head"><h3>现场交互终端</h3></div>
+          <p class="cap-hint">可见终端的输入等待时间。现场倒计时结束后仅退出等待命令，不关闭原会话。</p>
+          <form id="terminal-wait-form">
+            <div class="cap-controls">
+              <label for="terminal-wait-seconds">输入等待（秒）</label>
+              <input id="terminal-wait-seconds" type="number" min="1" max="3600" value="300" required>
+              <button type="submit" class="primary">保存</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="editor-card admin-only">
           <div class="card-head"><h3>直接用这台电脑对外提供连接（家里有公网 IP 时可选）</h3><span id="embedded-relay-badge" class="ag-ver" role="status">未开启</span></div>
           <p class="cap-hint">如果你这台电脑本身有公网 IP 或在路由器做了端口转发，直接开启下面这个端口就能让外面的电脑和云端 AI 安全连进来，无需买域名或配证书。</p>
           <form id="embedded-setting-form">

@@ -94,7 +94,10 @@ function manifest(tag,dir,base){
  const raw=Buffer.from(body,"utf8");
  writeFileSync(join(dir,"release-notes.md"),raw);
  const entries=artifacts.map(name=>{const file=join(dir,name);const size=statSync(file).size;if(size<=0)throw Error("空制品 "+name);return {name,size,sha256:digest(readFileSync(file))}});
- const result={schema:1,tag,version:tag.slice(1),commit:sha,previous_tag:base,notes_sha256:digest(raw),artifacts:entries,ci_run:process.env.MAGTERM_CI_RUN||null,release_run:process.env.GITHUB_RUN_ID||null,macos_signing:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"?"developer-id":process.env.MAGTERM_COMMUNITY_SHA1?"community":"ad-hoc",macos_signing_certificate:process.env.MAGTERM_COMMUNITY_SHA1||null,macos_notarized:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"};
+ const componentsSource=readFileSync("internal/version/components.go","utf8");
+ const component=(name)=>{const m=componentsSource.match(new RegExp("\\b"+name+'\\s*=\\s*"([^"]+)"'));if(!m)throw Error("missing component version "+name);return m[1]};
+ const components={controller:tag.slice(1),agent:component("AgentVersion"),relay:component("RelayVersion"),agent_release:"v"+component("AgentRelease"),relay_protocol:component("RelayProtocol")};
+ const result={schema:1,tag,version:tag.slice(1),components,commit:sha,previous_tag:base,notes_sha256:digest(raw),artifacts:entries,ci_run:process.env.MAGTERM_CI_RUN||null,release_run:process.env.GITHUB_RUN_ID||null,macos_signing:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"?"developer-id":process.env.MAGTERM_COMMUNITY_SHA1?"community":"ad-hoc",macos_signing_certificate:process.env.MAGTERM_COMMUNITY_SHA1||null,macos_notarized:process.env.MAGTERM_REQUIRE_DEVELOPER_ID==="1"};
  writeFileSync(join(dir,"release-manifest.json"),JSON.stringify(result,null,2)+"\n");
 }
 async function main(){

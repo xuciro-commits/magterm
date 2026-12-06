@@ -45,6 +45,14 @@ func run(args []string) error {
 	}
 	dir := ptycore.DefaultDir()
 	switch args[0] {
+	case "_terminal-view":
+		return ptycore.RunVisibleTerminalView()
+	case "_terminal-wait":
+		err := ptycore.RunTerminalWait(args[1:])
+		if err != nil && len(args) == 4 {
+			fmt.Println(ptycore.TerminalWaitResult(args[3], "failed", ""))
+		}
+		return err
 	case "version", "--version", "-v":
 		fmt.Println(version.AgentVersion)
 		return nil
@@ -166,6 +174,9 @@ func runAgentDaemon(dir string) error {
 		return fmt.Errorf("写入启动就绪记录失败: %w", err)
 	}
 	defer os.Remove(infoPath)
+	readyPath := filepath.Join(dir, "run", "relay.ready")
+	_ = os.Remove(readyPath)
+	defer os.Remove(readyPath)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

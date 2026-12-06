@@ -538,8 +538,29 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return fleetOperation.run(executionCall{ctx: ctx, s: s, p: p, baseURL: baseURL}, v)
 		}
 
+		visibleAction := ""
+		if name == "session" && parsedArgs.Err == nil {
+			act := strings.ToLower(strings.TrimSpace(parsedArgs.Session.Action))
+			if act == "visible" || act == "wait-input" {
+				visibleAction = act
+				if isLocalNode(targetNode) {
+					return ToolReply{}, engine.WithEffect(errors.New("现场可见终端目前需要 Windows 纯受控端节点"), engine.EffectNone)
+				}
+				var args map[string]any
+				if e := json.Unmarshal(cleanedRaw, &args); e != nil {
+					return ToolReply{}, e
+				}
+				if act == "wait-input" {
+					args["wait_timeout_s"] = s.TerminalWaitSeconds()
+				}
+				cleanedRaw, _ = json.Marshal(args)
+			}
+		}
 		if strings.Contains(node, "/") {
 			rep, err := dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
+			if err == nil && visibleAction != "" {
+				return verifyVisibleReceipt(rep, visibleAction)
+			}
 			if statusOnly && err == nil {
 				return checkRemoteStatusReply(rep)
 			}
@@ -598,6 +619,18 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if e != nil {
 					return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
 				}
+				if visibleAction != "" && !n.IsGateway() {
+					health, e := remote.Request(ctx, "GET", "/healthz", nil)
+					if e != nil {
+						return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
+					}
+					var cap struct {
+						Visible bool `json:"visible_terminal_v1"`
+					}
+					if json.Unmarshal(health, &cap) != nil || !cap.Visible {
+						return ToolReply{}, engine.WithEffect(errors.New("远端未声明现场可见终端能力"), engine.EffectNone)
+					}
+				}
 				ctx = traceRemoteRoute(ctx, s, traceID, "")
 
 				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
@@ -620,10 +653,16 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return rep, nil
 				}
 				rep.Text = attachNodeHeader(rep.Text, targetNode)
+				if visibleAction != "" {
+					return verifyVisibleReceipt(rep, visibleAction)
+				}
 				if statusOnly {
 					return checkRemoteStatusReply(rep)
 				}
 				return rep, nil
+			}
+			if visibleAction != "" {
+				return ToolReply{}, engine.WithEffect(errors.New("SSH 节点不支持现场可见终端；需要 Windows 纯受控端"), engine.EffectNone)
 			}
 			execNode = targetNode
 		}

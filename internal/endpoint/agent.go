@@ -150,10 +150,11 @@ type notifyCloseConn struct {
 func (c *notifyCloseConn) Close() error { return c.closeFn() }
 
 type ToolReply struct {
-	Text        string `json:"text"`
-	Effect      string `json:"effect,omitempty"`
-	IsError     bool   `json:"is_error,omitempty"`
-	ProcessExit *int   `json:"process_exit,omitempty"`
+	Structured  map[string]any `json:"structured,omitempty"`
+	Text        string         `json:"text"`
+	Effect      string         `json:"effect,omitempty"`
+	IsError     bool           `json:"is_error,omitempty"`
+	ProcessExit *int           `json:"process_exit,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -199,7 +200,7 @@ type httpStartSpec struct {
 func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]string{"status": "ok", "role": "endpoint", "version": version.AgentVersion})
+		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": runtime.GOOS == "windows"})
 	})
 	mux.HandleFunc("GET /api/v1/runtime", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, runner.RuntimeInfo())
@@ -528,17 +529,19 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 
 	case "session":
 		var in struct {
-			Workspace string            `json:"workspace"`
-			RequestID string            `json:"request_id"`
-			Action    string            `json:"action"`
-			ID        string            `json:"id"`
-			Command   string            `json:"command"`
-			PTY       *bool             `json:"pty"`
-			Cwd       string            `json:"cwd"`
-			Env       map[string]string `json:"env"`
-			Cols      uint16            `json:"cols"`
-			Rows      uint16            `json:"rows"`
-			WaitMs    *int              `json:"wait_ms"`
+			Workspace    string            `json:"workspace"`
+			RequestID    string            `json:"request_id"`
+			Action       string            `json:"action"`
+			ID           string            `json:"id"`
+			Command      string            `json:"command"`
+			PTY          *bool             `json:"pty"`
+			Cwd          string            `json:"cwd"`
+			Env          map[string]string `json:"env"`
+			Cols         uint16            `json:"cols"`
+			Rows         uint16            `json:"rows"`
+			WaitMs       *int              `json:"wait_ms"`
+			YieldMs      *int              `json:"yield_ms"`
+			WaitTimeoutS int               `json:"wait_timeout_s"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeEndpointErr(w, err, "none")
@@ -549,7 +552,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			act = "open"
 		}
 		switch act {
-		case "open":
+		case "open", "visible":
 			usePTY := in.PTY == nil || *in.PTY
 			if usePTY && !allowPTY {
 				writeJSON(w, 403, map[string]string{"error": "PTY denied", "effect": "none"})
@@ -560,6 +563,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				Actor:          actor,
 				RequestID:      in.RequestID,
 				Persistent:     true,
+				Visible:        act == "visible",
 				PTY:            usePTY,
 				Cwd:            in.Cwd,
 				InitialCommand: in.Command,
@@ -569,6 +573,16 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			})
 			if err != nil {
 				writeEndpointErr(w, err, "none")
+				return
+			}
+			if act == "visible" {
+				if in.Command != "" && !replayed {
+					if e := runner.WriteInput(actor, j.ID, []byte(in.Command+"\r"), false); e != nil {
+						writeEndpointErr(w, e, "unknown")
+						return
+					}
+				}
+				writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s state=%s visibility=interactive next_cursor=0", j.ID, j.View().State), Structured: map[string]any{"visible_session_v1": true, "session": j.ID, "next_cursor": 0}})
 				return
 			}
 			if in.Command != "" {
@@ -584,7 +598,44 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				return
 			}
 			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s state=%s", j.ID, j.View().State)})
+		case "wait-input":
+			j, e := runner.Get(actor, in.ID)
+			if e != nil {
+				writeEndpointErr(w, e, "none")
+				return
+			}
+			if !j.Visible || !allowPTY {
+				writeEndpointErr(w, errors.New("需要已打开的现场可见 PTY"), "none")
+				return
+			}
+			timeout := in.WaitTimeoutS
+			if timeout == 0 {
+				timeout = 300
+			}
+			exe, e := os.Executable()
+			if e != nil {
+				writeEndpointErr(w, e, "none")
+				return
+			}
+			waitID := randJobID()
+			cmd, e := ptycore.TerminalWaitCommand(exe, in.Command, waitID, timeout)
+			if e != nil {
+				writeEndpointErr(w, e, "none")
+				return
+			}
+			cursor, e := runner.BeginVisibleWait(actor, in.ID, waitID, cmd)
+			if e != nil {
+				writeEndpointErr(w, e, "none")
+				return
+			}
+
+			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s wait_id=%s state=running timeout_s=%d next_cursor=%d; use io(cursor=...) to read MAGTERM_INPUT_RESULT", in.ID, waitID, timeout, cursor), Structured: map[string]any{"visible_wait_v1": true, "session": in.ID, "wait_id": waitID, "timeout_s": timeout, "next_cursor": cursor}})
+			return
 		case "exec":
+			if j, e := runner.Get(actor, in.ID); e == nil && j.Visible && j.HasVisibleWait() {
+				writeEndpointErr(w, errors.New("正在等待现场输入；先使用 io 读取等待结果"), "none")
+				return
+			}
 			_, _, _, preEnd, _, err := runner.WaitOutput(r.Context(), actor, in.ID, 0, 0, 1)
 			if err != nil {
 				writeEndpointErr(w, err, "none")
@@ -614,7 +665,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				return
 			}
 			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s closed", in.ID)})
-		default:
+		case "list":
 			list := runner.List(actor, true)
 			if len(list) == 0 {
 				writeJSON(w, 200, ToolReply{Text: "no active sessions"})
@@ -626,6 +677,8 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				lines = append(lines, fmt.Sprintf("session=%s state=running pid=%d cwd=%s", j.ID, v.PID, j.Cwd))
 			}
 			writeJSON(w, 200, ToolReply{Text: strings.Join(lines, "\n")})
+		default:
+			writeEndpointErr(w, errors.New("unknown session action"), "none")
 		}
 
 	case "io":
@@ -842,7 +895,17 @@ func RunDaemonLoop(ctx context.Context, runner *Runner, onSelfUninstall func(all
 			if cur, e := os.ReadFile(StatePath(dir)); e == nil && bytes.Equal(cur, raw) && onSelfUninstall != nil {
 				_ = onSelfUninstall(true)
 			}
-		}, relay.NearbyOptions{Enabled: func() bool { return true }})
+		}, relay.NearbyOptions{Enabled: func() bool { return true }, Registration: func(online bool) {
+			path := filepath.Join(dir, "run", "relay.ready")
+			if online {
+				if e := os.MkdirAll(filepath.Dir(path), 0700); e == nil {
+					_ = os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), jb.NodeID)), 0600)
+				}
+				fmt.Fprintln(os.Stderr, "Magterm relay registration acknowledged")
+			} else {
+				_ = os.Remove(path)
+			}
+		}})
 		stop()
 		<-watchDone
 		sessionRunner.CloseAll()
@@ -938,6 +1001,15 @@ func StartBackgroundAgent(ctx context.Context, exe, dir string) error {
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	infoPath := filepath.Join(dir, "run", "daemon.info")
+	localReady := false
+	expectedNode := ""
+	if runtime.GOOS == "windows" {
+		if raw, e := os.ReadFile(StatePath(dir)); e == nil {
+			if jb, _, _, e := DecodeBundle(EncodeBundleFromJSON(raw)); e == nil {
+				expectedNode = jb.NodeID
+			}
+		}
+	}
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -946,6 +1018,13 @@ func StartBackgroundAgent(ctx context.Context, exe, dir string) error {
 		if raw, rErr := os.ReadFile(infoPath); rErr == nil {
 			fields := strings.Fields(string(raw))
 			if len(fields) >= 2 && fields[0] == strconv.Itoa(startedPID) && fields[1] == "agent" && IsDaemonLockHeld(dir) {
+				localReady = true
+				if expectedNode != "" {
+					ready, _ := os.ReadFile(filepath.Join(dir, "run", "relay.ready"))
+					if strings.TrimSpace(string(ready)) != fmt.Sprintf("%d %s", startedPID, expectedNode) {
+						goto waitMore
+					}
+				}
 				select {
 				case err := <-exited:
 					return fmt.Errorf("后台终端代理启动后退出: %v；请检查 service.log", err)
@@ -954,12 +1033,16 @@ func StartBackgroundAgent(ctx context.Context, exe, dir string) error {
 				}
 			}
 		}
+	waitMore:
 		select {
 		case err := <-exited:
 			return fmt.Errorf("后台终端代理提前退出: %v；请检查 service.log", err)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
+			if localReady {
+				return errors.New("后台终端代理已启动，但未在20秒内收到中继注册回执，请检查 service.log")
+			}
 			return errors.New("后台终端代理未在20秒内写入有效就绪记录，请检查 service.log")
 		case <-tick.C:
 		}
@@ -995,7 +1078,7 @@ func CleanRuntimeResidue(dir string) {
 		return
 	}
 	clean := filepath.Clean(dir)
-	for _, rel := range []string{"service.log", filepath.Join("run", "daemon.info"), filepath.Join("run", "daemon.lock"), filepath.Join("run", "windows-task.owned")} {
+	for _, rel := range []string{"service.log", filepath.Join("run", "daemon.info"), filepath.Join("run", "daemon.lock"), filepath.Join("run", "relay.ready"), filepath.Join("run", "windows-task.owned")} {
 		_ = os.Remove(filepath.Join(clean, rel))
 	}
 	_ = os.Remove(filepath.Join(clean, "run"))

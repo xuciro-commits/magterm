@@ -56,7 +56,10 @@ try {
   if($LASTEXITCODE -ne 0 -or $reported -ne $version){throw 'Installed candidate version mismatch'}
   # Stop only known managed agent executables, never arbitrary PATH programs.
   $owned=@($target)
-  if(!$gatewayRole -and (Test-Path -LiteralPath $legacyState)){$owned+= $legacy}
+  if(!$gatewayRole -and (Test-Path -LiteralPath $legacyState)){
+    $legacyBinding=Get-Content -LiteralPath $legacyState -Raw | ConvertFrom-Json
+    if($legacyBinding.r -ne 'gateway' -and $legacyBinding.role -ne 'gateway'){$owned+= $legacy}
+  }
   $procs=@(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $owned -contains $_.ExecutablePath})
   foreach($p in $procs){
     if($p.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+agent\s*$'){throw 'A managed executable is running a non-agent process; refusing to replace it'}
@@ -102,7 +105,7 @@ try {
     # Old full-gateway installations may contain independent state; preserve
     # the database and executable if it is not an owned legacy endpoint.
     if(Test-Path -LiteralPath $legacyState){Remove-Item -LiteralPath $legacyState -Force}
-    if(Test-Path -LiteralPath $legacy){Remove-Item -LiteralPath $legacy -Force}
+    if((Test-Path -LiteralPath $legacy) -and !(Test-Path (Join-Path $env:USERPROFILE '.magterm\magterm.db'))){Remove-Item -LiteralPath $legacy -Force}
   }
   if($backup){Remove-Item -LiteralPath $backup -Force}
   Write-Host "Magterm $version installed; check controller for online registration."
@@ -120,6 +123,8 @@ try {
       $newTask=Get-ScheduledTask -TaskName Magterm -ErrorAction SilentlyContinue
       if($newTask -and @($newTask.Actions).Count -eq 1 -and $newTask.Actions[0].Execute.Trim('"') -ieq $target -and $newTask.Actions[0].Arguments -eq 'agent'){Unregister-ScheduledTask -TaskName Magterm -Confirm:$false}
     }
+    $newReg=(Get-ItemProperty $rk -Name Magterm -ErrorAction SilentlyContinue).Magterm
+    if($swapped -and $newReg -ieq ('"'+$target+'" agent')){Remove-ItemProperty $rk -Name Magterm -ErrorAction SilentlyContinue}
     if($oldTask){Register-ScheduledTask -TaskName Magterm -Xml $oldTask -Force | Out-Null}
     if($oldReg){Set-ItemProperty $rk -Name Magterm -Value $oldReg}
     foreach($p in $stopped){if(Test-Path -LiteralPath $p.ExecutablePath){Start-Process -FilePath $p.ExecutablePath -ArgumentList 'agent' -WindowStyle Hidden}}

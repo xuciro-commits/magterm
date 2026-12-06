@@ -43,7 +43,8 @@ test("release gate and manifest in isolated real git repository",()=>{
   mkdirSync(join(repo,"internal/version"),{recursive:true});mkdirSync(join(repo,"docs/releases"),{recursive:true});
   const store=join(repo,"internal/version/version.go");
   writeFileSync(store,'package version\nconst Version = "0.8.9"\n');
-  git(repo,"add","internal/version/version.go");git(repo,"commit","-m","base");git(repo,"tag","v0.8.9");
+  writeFileSync(join(repo,"internal/version/components.go"),'package version\nconst (\n AgentVersion = "0.8.7"\n RelayVersion = "0.8.8"\n AgentRelease = "0.8.7"\n RelayProtocol = "2"\n)\n');
+  git(repo,"add","internal/version/version.go","internal/version/components.go");git(repo,"commit","-m","base");git(repo,"tag","v0.8.9");
   writeFileSync(join(repo,"feature.txt"),"reviewed feature");git(repo,"add","feature.txt");git(repo,"commit","-m","feature");
   mkdirSync(join(repo,"scripts/signing"),{recursive:true});writeFileSync(join(repo,"scripts/signing/community.pem"),"-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n");git(repo,"add","scripts/signing/community.pem");git(repo,"commit","-m","public certificate");
   const reviewed=git(repo,"rev-parse","HEAD");
@@ -68,7 +69,7 @@ test("release gate and manifest in isolated real git repository",()=>{
   for(const name of artifacts)writeFileSync(join(dist,name),"fixture "+name);
   invoke("manifest","v0.8.10",dist,"v0.8.9");
   const manifest=JSON.parse(readFileSync(join(dist,"release-manifest.json"),"utf8"));
-  assert.equal(manifest.commit,sha);assert.equal(manifest.previous_tag,"v0.8.9");
+  assert.equal(manifest.commit,sha);assert.equal(manifest.previous_tag,"v0.8.9");assert.deepEqual(manifest.components,{controller:"0.8.10",agent:"0.8.7",relay:"0.8.8",agent_release:"v0.8.7",relay_protocol:"2"});
   assert.equal(readFileSync(join(dist,"release-notes.md"),"utf8"),notes);
   for(const entry of manifest.artifacts){assert.equal(entry.sha256,createHash("sha256").update(readFileSync(join(dist,entry.name))).digest("hex"))}
   writeFileSync(join(repo,"feature.txt"),"changed after review");git(repo,"add","feature.txt");git(repo,"commit","-m","new code");

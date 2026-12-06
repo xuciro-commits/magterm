@@ -1122,7 +1122,7 @@ func RunUniversalAgent(
 		}
 		_ = conn.SetDeadline(time.Time{})
 		var ack AgentControlMsg
-		if json.Unmarshal(sc.Bytes(), &ack) != nil || ack.Error != "" {
+		if json.Unmarshal(sc.Bytes(), &ack) != nil || ack.Type != "ack" || ack.Error != "" {
 			stopDirect()
 			_ = conn.Close()
 			if strings.Contains(ack.Error, "invalid") || strings.Contains(ack.Error, "expired") || strings.Contains(ack.Error, "revoked") {
@@ -1133,6 +1133,13 @@ func RunUniversalAgent(
 			}
 			time.Sleep(backoff)
 			continue
+		}
+		var notify func(bool)
+		if len(nearby) > 0 {
+			notify = nearby[0].Registration
+		}
+		if notify != nil {
+			notify(true)
 		}
 		backoff = time.Second
 		done := make(chan struct{})
@@ -1199,6 +1206,9 @@ func RunUniversalAgent(
 			}
 		}
 		close(done)
+		if notify != nil {
+			notify(false)
+		}
 		stopDirect()
 		_ = conn.Close()
 		if revoked {

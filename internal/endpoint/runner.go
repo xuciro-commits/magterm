@@ -42,6 +42,7 @@ type JobSpec struct {
 	RequestID      string            `json:"request_id,omitempty"`
 	Mode           string            `json:"mode,omitempty"`
 	Persistent     bool              `json:"persistent,omitempty"`
+	Visible        bool              `json:"visible,omitempty"`
 	PTY            bool              `json:"pty,omitempty"`
 	KeepStdin      bool              `json:"keep_stdin,omitempty"`
 	Cwd            string            `json:"cwd,omitempty"`
@@ -61,6 +62,7 @@ type JobViewSpec struct {
 	RequestID      string            `json:"request_id,omitempty"`
 	Mode           string            `json:"mode,omitempty"`
 	Persistent     bool              `json:"persistent,omitempty"`
+	Visible        bool              `json:"visible,omitempty"`
 	Cwd            string            `json:"cwd,omitempty"`
 	Command        string            `json:"command,omitempty"`
 	InitialCommand string            `json:"initial_command,omitempty"`
@@ -240,11 +242,14 @@ type ManagedJob struct {
 	SpecView   JobViewSpec
 	Mode       string
 	Persistent bool
+	Visible    bool
 	PTYMode    bool
 	Cwd        string
 	Created    int64
 
 	mu              sync.Mutex
+	waitID          string
+	waitTail        string
 	Updated         int64
 	State           string
 	ExitCode        *int
@@ -474,6 +479,9 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		actor = "owner"
 	}
 	usePTY := sp.PTY || strings.EqualFold(sp.Mode, "pty")
+	if sp.Visible && (!sp.Persistent || !usePTY || runtime.GOOS != "windows" || !strings.Contains(strings.ToLower(ptycore.UserShell()), "powershell") && !strings.Contains(strings.ToLower(ptycore.UserShell()), "pwsh")) {
+		return nil, false, errors.New("现场可见终端需要 Windows PowerShell 持久 PTY")
+	}
 	mode := sp.Mode
 	if mode == "" {
 		if usePTY {
@@ -486,7 +494,7 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 	reqID := strings.TrimSpace(sp.RequestID)
 	stdinB64 := base64.StdEncoding.EncodeToString(sp.Stdin)
 	fpBytes, _ := json.Marshal([]any{
-		sp.Persistent, usePTY, sp.KeepStdin, cwd, sp.Command, sp.InitialCommand,
+		sp.Persistent, sp.Visible, usePTY, sp.KeepStdin, cwd, sp.Command, sp.InitialCommand,
 		sp.Argv, sp.Env, stdinB64, sp.Cols, sp.Rows, sp.TimeoutS,
 	})
 	sum := sha256.Sum256(fpBytes)
@@ -541,6 +549,9 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 	id := randJobID()
 	envList := ptycore.MergeEnv(os.Environ(), sp.Env)
 	cols, rows := sp.Cols, sp.Rows
+	if sp.Visible && cols < 120 {
+		cols = 120
+	}
 	if cols == 0 {
 		cols = 120
 	}
@@ -554,6 +565,7 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		Actor:      actor,
 		Mode:       mode,
 		Persistent: sp.Persistent,
+		Visible:    sp.Visible,
 		PTYMode:    usePTY,
 		Cwd:        cwd,
 		Created:    nowMs,
@@ -568,6 +580,7 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 			RequestID:      reqID,
 			Mode:           mode,
 			Persistent:     sp.Persistent,
+			Visible:        sp.Visible,
 			Cwd:            cwd,
 			Command:        sp.Command,
 			InitialCommand: sp.InitialCommand,
@@ -595,6 +608,15 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		if err != nil {
 			return failSpawn(err)
 		}
+		if sp.Visible {
+			view, e := ptycore.AttachVisiblePTY(lp)
+			if e != nil {
+				_ = lp.Signal("SIGKILL", false)
+				go func() { _, _, _ = lp.Wait(); _ = lp.Close() }()
+				return failSpawn(e)
+			}
+			lp = view
+		}
 		job.pty = lp
 		job.PID = lp.PID()
 		if len(sp.Stdin) > 0 {
@@ -608,6 +630,7 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 				n, rErr := lp.Read(tmp[:])
 				if n > 0 {
 					job.buf.appendBytes(tmp[:n])
+					job.observeVisibleWait(tmp[:n])
 				}
 				if rErr != nil {
 					break
@@ -982,4 +1005,57 @@ func (r *Runner) List(actor string, sessionsOnly bool) []*ManagedJob {
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Created > out[k].Created })
 	return out
+}
+
+// A command-level wait is tracked on the same persistent PTY. The marker
+// includes a random per-wait ID; only the matching terminal result clears it.
+func (j *ManagedJob) HasVisibleWait() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.waitID != ""
+}
+func (j *ManagedJob) observeVisibleWait(b []byte) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.waitID == "" {
+		return
+	}
+	j.waitTail += string(b)
+	marker := "MAGTERM_INPUT_RESULT " + j.waitID + " "
+	if i := strings.Index(j.waitTail, marker); i >= 0 {
+		rest := j.waitTail[i+len(marker):]
+		if strings.HasPrefix(rest, "answered ") || strings.HasPrefix(rest, "timed_out ") || strings.HasPrefix(rest, "canceled ") || strings.HasPrefix(rest, "failed ") {
+			j.waitID = ""
+			j.waitTail = ""
+			return
+		}
+	}
+	if len(j.waitTail) > 256 {
+		j.waitTail = j.waitTail[len(j.waitTail)-256:]
+	}
+}
+func (r *Runner) BeginVisibleWait(actor, id, waitID, command string) (int64, error) {
+	j, e := r.getAuthorized(actor, id)
+	if e != nil {
+		return 0, e
+	}
+	j.mu.Lock()
+	if !j.Visible || j.waitID != "" || j.State != "running" || j.exited {
+		j.mu.Unlock()
+		return 0, errors.New("现场终端不可用或已有输入等待")
+	}
+	j.waitID = waitID
+	j.waitTail = ""
+	j.mu.Unlock()
+	j.buf.mu.Lock()
+	cursor := j.buf.total
+	j.buf.mu.Unlock()
+	if e = r.WriteInput(actor, id, []byte(command+"\r"), false); e != nil {
+		j.mu.Lock()
+		j.waitID = ""
+		j.waitTail = ""
+		j.mu.Unlock()
+		return cursor, e
+	}
+	return cursor, nil
 }

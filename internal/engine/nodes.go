@@ -395,6 +395,18 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 		}
 	}
 
+	if existing.IsRelay() && existing.URL != "" && !slices.Contains(existing.Tags, "nearby:paired") {
+		key, kErr := s.FabricKey()
+		if kErr != nil {
+			return kErr
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		e := relay.RevokeGatewayAgent(ctx, existing.URL, key, existing.SSHConfig)
+		cancel()
+		if e != nil {
+			return fmt.Errorf("中继未确认撤销，保留设备记录: %w", e)
+		}
+	}
 	res, err := s.DB.Exec("DELETE FROM nodes WHERE name=?", name)
 	if err != nil {
 		return err
@@ -407,13 +419,7 @@ func (s *Store) DeleteNode(p Principal, name string) error {
 	if s.Mux != nil {
 		s.Mux.Stop(name, &existing)
 	}
-	if existing.IsRelay() && existing.URL != "" && !slices.Contains(existing.Tags, "nearby:paired") {
-		if ctrlKey, kErr := s.FabricKey(); kErr == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-			_ = relay.RevokeGatewayAgent(ctx, existing.URL, ctrlKey, existing.SSHConfig)
-			cancel()
-		}
-	}
+
 	_ = os.RemoveAll(filepath.Dir(s.nodeTokenPath(name)))
 	_ = s.Audit(p.Name, "node.delete", name)
 	return nil

@@ -266,11 +266,16 @@ func (s Server) remoteUninstallBeforeDelete(ctx context.Context, existing engine
 		var resp struct {
 			Mode string `json:"mode"`
 		}
-		_ = json.NewDecoder(bytes.NewReader(raw)).Decode(&resp)
+		if json.NewDecoder(bytes.NewReader(raw)).Decode(&resp) != nil {
+			return "queued_on_relay"
+		}
 		if resp.Mode == "unbind_only" {
 			return "unbind_only"
 		}
-		return "started"
+		if resp.Mode == "full_uninstall" {
+			return "started"
+		}
+		return "queued_on_relay"
 	}
 
 	// Legacy endpoints without the scoped uninstall API cannot prove ownership.
