@@ -147,10 +147,10 @@ func TestMCPKnownProcessExitWire(t *testing.T) {
 		t.Fatalf("known exit wire: %s", r.Content[0].(*mcp.TextContent).Text)
 	}
 	st, ok := r.StructuredContent.(map[string]any)
-	if !ok || fmt.Sprint(st["process_exit"]) != "7" || st["effect"] != "unknown" {
+	if !ok || fmt.Sprint(st["process_exit"]) != "7" || st["effect"] != "unknown" || !strings.Contains(fmt.Sprint(st["text"]), "diagnostic") {
 		t.Fatal(st)
 	}
-	if r = call("exec", map[string]any{"workspace": "main", "command": "printf OK"}); r.IsError || fmt.Sprint(r.StructuredContent.(map[string]any)["process_exit"]) != "0" {
+	if r = call("exec", map[string]any{"workspace": "main", "command": "printf OK"}); r.IsError || fmt.Sprint(r.StructuredContent.(map[string]any)["process_exit"]) != "0" || !strings.Contains(fmt.Sprint(r.StructuredContent.(map[string]any)["text"]), "OK") {
 		t.Fatal(r)
 	}
 	if r = call("session", map[string]any{"action": "invalid"}); !r.IsError {
