@@ -115,6 +115,21 @@ func TestMobileRemoteRelayEndToEndAndBoundaries(t *testing.T) {
 		if subPath == "sw.js" && r.Header.Get("Service-Worker-Allowed") != "./" {
 			t.Fatalf("expected Service-Worker-Allowed=./ on sw.js, got %q", r.Header.Get("Service-Worker-Allowed"))
 		}
+		etag := r.Header.Get("ETag")
+		if etag == "" {
+			t.Fatalf("expected ETag on %q for conditional revalidation", subPath)
+		}
+		condReq, _ := http.NewRequest("GET", baseURL+subPath, nil)
+		condReq.Header.Set("If-None-Match", etag)
+		condResp, cErr := http.DefaultClient.Do(condReq)
+		if cErr != nil {
+			t.Fatalf("conditional GET %s: %v", subPath, cErr)
+		}
+		condBody, _ := io.ReadAll(condResp.Body)
+		_ = condResp.Body.Close()
+		if condResp.StatusCode != http.StatusNotModified || len(condBody) != 0 {
+			t.Fatalf("expected 304 empty body for %q with matching ETag %s, got status=%d bytes=%d", subPath, etag, condResp.StatusCode, len(condBody))
+		}
 	}
 
 	unauthResp, err := http.Get(baseURL + "api/status?lite=1")

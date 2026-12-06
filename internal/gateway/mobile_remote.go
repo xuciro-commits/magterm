@@ -728,160 +728,47 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		http.Redirect(w, r, dst, http.StatusFound)
 	})
 
-	mux.HandleFunc("GET /m/{$}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
+	writeMobileAsset := func(w http.ResponseWriter, r *http.Request, b []byte, contentType, cacheControl string, withCSP bool) {
+		sum := sha256.Sum256(b)
+		etag := `"sha256-` + hex.EncodeToString(sum[:12]) + `"`
+		if withCSP {
+			w.Header().Set("Content-Security-Policy", mobileCSP)
+		}
+		w.Header().Set("Cache-Control", cacheControl)
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", contentType)
+		if inm := r.Header.Get("If-None-Match"); inm != "" && strings.Contains(inm, etag) {
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		b, err := assets.ReadFile("web/mobile.html")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(b)
-	})
+	}
 
-	mux.HandleFunc("GET /m/mobile.js", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/mobile.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
+	serveShellFile := func(routePath, assetPath, contentType string) {
+		mux.HandleFunc(routePath, func(w http.ResponseWriter, r *http.Request) {
+			if !requireEnabled(w) {
+				return
+			}
+			b, err := assets.ReadFile(assetPath)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			writeMobileAsset(w, r, b, contentType, "private, no-cache", true)
+		})
+	}
 
-	mux.HandleFunc("GET /m/modules/collab-state.js", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/collab-state.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
-	mux.HandleFunc("GET /m/modules/issue-panel.js", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/issue-panel.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
-	mux.HandleFunc("GET /m/modules/issue-mining.js", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/issue-mining.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
-	mux.HandleFunc("GET /m/modules/owner-inbox.js", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/owner-inbox.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
-	mux.HandleFunc("GET /m/modules/dom.js", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/dom.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
-
-	mux.HandleFunc("GET /m/modules/status.css", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/status.css")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
-	mux.HandleFunc("GET /m/modules/memo-panel.css", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/memo-panel.css")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
-
-	mux.HandleFunc("GET /m/modules/issue-panel.css", func(w http.ResponseWriter, r *http.Request) {
-		if !requireEnabled(w) {
-			return
-		}
-		b, err := assets.ReadFile("web/modules/issue-panel.css")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
-	})
+	serveShellFile("GET /m/{$}", "web/mobile.html", "text/html; charset=utf-8")
+	serveShellFile("GET /m/mobile.js", "web/mobile.js", "application/javascript; charset=utf-8")
+	serveShellFile("GET /m/modules/collab-state.js", "web/modules/collab-state.js", "application/javascript; charset=utf-8")
+	serveShellFile("GET /m/modules/issue-panel.js", "web/modules/issue-panel.js", "application/javascript; charset=utf-8")
+	serveShellFile("GET /m/modules/issue-mining.js", "web/modules/issue-mining.js", "application/javascript; charset=utf-8")
+	serveShellFile("GET /m/modules/owner-inbox.js", "web/modules/owner-inbox.js", "application/javascript; charset=utf-8")
+	serveShellFile("GET /m/modules/dom.js", "web/modules/dom.js", "application/javascript; charset=utf-8")
+	serveShellFile("GET /m/modules/status.css", "web/modules/status.css", "text/css; charset=utf-8")
+	serveShellFile("GET /m/modules/memo-panel.css", "web/modules/memo-panel.css", "text/css; charset=utf-8")
+	serveShellFile("GET /m/modules/issue-panel.css", "web/modules/issue-panel.css", "text/css; charset=utf-8")
 
 	mux.HandleFunc("GET /m/sw.js", func(w http.ResponseWriter, r *http.Request) {
 		if !requireEnabled(w) {
@@ -892,19 +779,12 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Service-Worker-Allowed", "./")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
+		writeMobileAsset(w, r, b, "application/javascript; charset=utf-8", "no-cache", false)
 	})
 
 	mux.HandleFunc("GET /m/icon-192.png", func(w http.ResponseWriter, r *http.Request) {
-		b := MobileTouchIconPNG()
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("Content-Type", "image/png")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
+		writeMobileAsset(w, r, MobileTouchIconPNG(), "image/png", "public, max-age=86400", false)
 	})
 
 	mux.HandleFunc("GET /m/icons/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -933,11 +813,7 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", mobileCSP)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("Content-Type", ct)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(b)
+		writeMobileAsset(w, r, b, ct, "public, max-age=86400", true)
 	})
 
 	mux.HandleFunc("GET /m/favicon.svg", func(w http.ResponseWriter, r *http.Request) {

@@ -21,6 +21,7 @@ const $ = id => document.getElementById(id);
 const TOKEN_KEY = "magterm.mobile.token";
 const TUNER_KEY = "magterm.mobile.tuner";
 const THEME_KEY = "magterm.mobile.theme";
+const SNAPSHOT_KEY = "magterm.mobile.snapshot_v1";
 
 let token = "";
 try { token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
@@ -28,7 +29,6 @@ let pushPublicKey = "";
 let pushSubscribed = false;
 const draftInputs = new Map();
 
-// Default strictly to dark obsidian stage (181F0A37); only switch when explicitly toggled by user!
 let currentTheme = "dark";
 try {
   const savedTheme = localStorage.getItem(THEME_KEY);
@@ -74,7 +74,7 @@ const Sound = {
     try { navigator.vibrate?.(p); } catch {}
   },
   riffle(pitch = 1) {
-    this.vib(6);
+    this.vib(5);
     const ctx = this.ac();
     if (!ctx) return;
     const t = ctx.currentTime;
@@ -82,27 +82,27 @@ const Sound = {
     o.type = "triangle";
     o.frequency.setValueAtTime(1220 * pitch, t);
     o.frequency.exponentialRampToValueAtTime(280 * pitch, t + 0.018);
-    g.gain.setValueAtTime(0.11, t);
+    g.gain.setValueAtTime(0.1, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.02);
     o.connect(g); g.connect(ctx.destination);
     o.start(t); o.stop(t + 0.022);
   },
   flip() {
-    this.vib([5, 12]);
+    this.vib([5, 10]);
     const ctx = this.ac();
     if (!ctx) return;
     const t = ctx.currentTime;
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = "sine";
-    o.frequency.setValueAtTime(340, t);
-    o.frequency.exponentialRampToValueAtTime(920, t + 0.048);
-    g.gain.setValueAtTime(0.13, t);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+    o.frequency.setValueAtTime(360, t);
+    o.frequency.exponentialRampToValueAtTime(920, t + 0.045);
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.052);
     o.connect(g); g.connect(ctx.destination);
-    o.start(t); o.stop(t + 0.06);
+    o.start(t); o.stop(t + 0.058);
   },
   confirm() {
-    this.vib([12, 22, 16]);
+    this.vib([12, 20, 14]);
     const now = performance.now();
     this.streak = (now - this.lastAt < 4000) ? Math.min(this.streak + 1, 5) : 0;
     this.lastAt = now;
@@ -124,7 +124,7 @@ const Sound = {
     });
   },
   launch() {
-    this.vib([8, 16]);
+    this.vib([8, 14]);
     const ctx = this.ac();
     if (!ctx) return;
     const t = ctx.currentTime;
@@ -132,7 +132,7 @@ const Sound = {
     o.type = "sine";
     o.frequency.setValueAtTime(270, t);
     o.frequency.exponentialRampToValueAtTime(820, t + 0.075);
-    g.gain.setValueAtTime(0.13, t);
+    g.gain.setValueAtTime(0.12, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
     o.connect(g); g.connect(ctx.destination);
     o.start(t); o.stop(t + 0.09);
@@ -140,7 +140,7 @@ const Sound = {
 };
 
 /* =========================================================================
-   2. CANVAS PARTICLE & PROJECTILE FX ENGINE (Respects Reduced Motion)
+   2. CANVAS PARTICLE & PROJECTILE FX ENGINE
    ========================================================================= */
 const fxCanvas = $("fx-canvas");
 const fxCtx = fxCanvas ? fxCanvas.getContext("2d") : null;
@@ -224,22 +224,22 @@ function stepFx() {
 }
 
 /* =========================================================================
-   3. SPRING PHYSICS, SINGLETON GYRO LIFECYCLE & LIVE TUNER
+   3. SILKY 120HZ SPRING PHYSICS, RELATIVE TOUCH TILT & SINGLETON GYRO
    ========================================================================= */
 const TUNER_DEFAULTS = {
-  stiffness: 290,
-  damping: 21,
+  stiffness: 260,
+  damping: 22,
   maxTilt: 13,
   holoIntensity: 0.62,
   parallaxDepth: 16,
   handFanAngle: 5.2,
-  hudOpacity: 0.85
+  hudOpacity: 0.9
 };
 
 const TUNER_PRESETS = {
-  crisp: { stiffness: 390, damping: 24, maxTilt: 14, holoIntensity: 0.65, parallaxDepth: 18, handFanAngle: 5.2, hudOpacity: 0.86 },
-  silky: { stiffness: 190, damping: 16, maxTilt: 16, holoIntensity: 0.56, parallaxDepth: 22, handFanAngle: 5.8, hudOpacity: 0.82 },
-  vivid: { stiffness: 280, damping: 20, maxTilt: 18, holoIntensity: 0.92, parallaxDepth: 24, handFanAngle: 6.2, hudOpacity: 0.78 }
+  crisp: { stiffness: 360, damping: 26, maxTilt: 14, holoIntensity: 0.65, parallaxDepth: 18, handFanAngle: 5.2, hudOpacity: 0.9 },
+  silky: { stiffness: 195, damping: 18, maxTilt: 15, holoIntensity: 0.58, parallaxDepth: 20, handFanAngle: 5.6, hudOpacity: 0.88 },
+  vivid: { stiffness: 260, damping: 21, maxTilt: 18, holoIntensity: 0.92, parallaxDepth: 24, handFanAngle: 6.2, hudOpacity: 0.84 }
 };
 
 const tunerParams = { ...TUNER_DEFAULTS };
@@ -271,7 +271,7 @@ class Spring1D {
     this.x += this.v * dt;
     return this.x;
   }
-  settled() { return Math.abs(this.target - this.x) < 0.04 && Math.abs(this.v) < 0.08; }
+  settled() { return Math.abs(this.target - this.x) < 0.03 && Math.abs(this.v) < 0.06; }
 }
 
 let gyroListenerBound = false;
@@ -328,6 +328,7 @@ function flushDeferredCollabRender() {
   }
 }
 
+// Dual-regime silky spring card: smooth relative finger tracking + momentum swipe!
 function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
   if (!wrapEl) return;
   const rx = new Spring1D(0), ry = new Spring1D(0), dxS = new Spring1D(0), sc = new Spring1D(1);
@@ -345,14 +346,18 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
 
   const tick = now => {
     if (!document.body.contains(wrapEl)) { raf = 0; return; }
-    const dt = Math.min(0.032, Math.max(0.004, (now - lastT) / 1000));
+    const dt = Math.min(0.025, Math.max(0.003, (now - lastT) / 1000));
     lastT = now;
-    const k = tunerParams.stiffness, c = tunerParams.damping;
-    rx.step(dt, k, c); ry.step(dt, k, c);
-    dxS.step(dt, k * 1.1, c * 1.05); sc.step(dt, k * 1.25, c * 1.1);
+    // Tight finger-tracking spring while dragging, supple settle spring on release
+    const k = down ? 460 : tunerParams.stiffness;
+    const c = down ? 36 : tunerParams.damping;
+    rx.step(dt, k, c);
+    ry.step(dt, k, c);
+    dxS.step(dt, down ? 520 : k * 1.05, down ? 40 : c * 1.05);
+    sc.step(dt, k * 1.25, c * 1.1);
 
     wrapEl.style.transform =
-      `translate3d(${dxS.x.toFixed(2)}px,0,0) rotateX(${rx.x.toFixed(2)}deg) rotateY(${(ry.x + dxS.x * 0.06).toFixed(2)}deg) rotateZ(${(dxS.x * 0.035).toFixed(2)}deg) scale(${sc.x.toFixed(3)})`;
+      `translate3d(${dxS.x.toFixed(2)}px,0,0) rotateX(${rx.x.toFixed(2)}deg) rotateY(${(ry.x + dxS.x * 0.045).toFixed(2)}deg) rotateZ(${(dxS.x * 0.028).toFixed(2)}deg) scale(${sc.x.toFixed(3)})`;
 
     const maxT = Math.max(1, tunerParams.maxTilt);
     const depth = tunerParams.parallaxDepth;
@@ -367,7 +372,35 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
 
   wrapEl.addEventListener("pointermove", e => {
     if (!down && (e.pointerType === "touch" || e.target?.closest?.("button"))) return;
-    if (!prefersReducedMotion()) {
+
+    if (down) {
+      const t = performance.now();
+      const dtMs = Math.max(1, t - lt);
+      const instVx = (e.clientX - lx) / dtMs;
+      vx = vx * 0.45 + instVx * 0.55; // low-pass velocity filter for reliable flicks
+      lx = e.clientX; lt = t;
+      rawDx = e.clientX - sx;
+      rawDy = e.clientY - sy;
+
+      // Rubber-band damped horizontal follow + zero-snap relative tilt from touch origin
+      const dampedDx = Math.sign(rawDx) * Math.pow(Math.abs(rawDx), 0.92);
+      dxS.target = dampedDx;
+      if (!prefersReducedMotion()) {
+        const nx = Math.max(-1, Math.min(1, rawDx / 115));
+        const ny = Math.max(-1, Math.min(1, rawDy / 145));
+        ry.target = nx * tunerParams.maxTilt;
+        rx.target = -ny * tunerParams.maxTilt;
+        const px = 50 + nx * 38;
+        const py = 44 + ny * 38;
+        wrapEl.style.setProperty("--px", `${px.toFixed(1)}%`);
+        wrapEl.style.setProperty("--py", `${py.toFixed(1)}%`);
+        wrapEl.style.setProperty("--bx", `${(18 + (px / 100) * 64).toFixed(1)}%`);
+        wrapEl.style.setProperty("--by", `${(18 + (py / 100) * 64).toFixed(1)}%`);
+        wrapEl.style.setProperty("--holo-active", "0.9");
+        wrapEl.style.setProperty("--glare-alpha", "0.4");
+      }
+    } else if (!prefersReducedMotion()) {
+      // Desktop mouse hover tilt
       const r = wrapEl.getBoundingClientRect();
       const px = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
       const py = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
@@ -377,17 +410,8 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
       wrapEl.style.setProperty("--py", `${(py * 100).toFixed(1)}%`);
       wrapEl.style.setProperty("--bx", `${(18 + px * 64).toFixed(1)}%`);
       wrapEl.style.setProperty("--by", `${(18 + py * 64).toFixed(1)}%`);
-      wrapEl.style.setProperty("--holo-active", "0.92");
-      wrapEl.style.setProperty("--glare-alpha", "0.44");
-    }
-
-    if (down) {
-      const t = performance.now();
-      vx = (e.clientX - lx) / Math.max(1, t - lt);
-      lx = e.clientX; lt = t;
-      rawDx = e.clientX - sx;
-      rawDy = e.clientY - sy;
-      dxS.x = dxS.target = rawDx * 0.85;
+      wrapEl.style.setProperty("--holo-active", "0.9");
+      wrapEl.style.setProperty("--glare-alpha", "0.42");
     }
     run();
   });
@@ -401,7 +425,7 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
     sy = e.clientY;
     downAt = lt = performance.now();
     rawDx = rawDy = vx = 0;
-    sc.target = 0.978;
+    sc.target = 0.985;
     try { wrapEl.setPointerCapture?.(e.pointerId); } catch {}
     run();
   });
@@ -423,8 +447,8 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
       run();
       return;
     }
-    const swipedNext = rawDx < -72 || (rawDx < -28 && vx < -0.55);
-    const swipedPrev = rawDx > 72 || (rawDx > 28 && vx > 0.55);
+    const swipedNext = rawDx < -64 || (rawDx < -24 && vx < -0.45);
+    const swipedPrev = rawDx > 64 || (rawDx > 24 && vx > 0.45);
     const isTap = Math.hypot(rawDx, rawDy) < 10 && (performance.now() - downAt) < 450;
     down = false;
     isCardGestureActive = false;
@@ -437,7 +461,7 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
 
   wrapEl.addEventListener("pointercancel", () => {
     if (!down) return;
-    rawDx = 0; vx = 0;
+    rawDx = rawDy = vx = 0;
     resetPosition();
   });
 
@@ -452,7 +476,7 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
 }
 
 /* =========================================================================
-   4. DE-DUPLICATED PORTRAIT DECK & REAL RAW TELEMETRY HELPERS
+   4. PRELOADED PORTRAIT DECK, OUTSIDE-TAP COLLAPSE & TELEMETRY
    ========================================================================= */
 const ALL_CARD_ARTS = [
   "./icons/card-gemini-1.jpg",
@@ -461,6 +485,24 @@ const ALL_CARD_ARTS = [
   "./icons/card-chatgpt-2.jpg",
   "./icons/card-claude-1.jpg"
 ];
+
+// Preload all 5 portraits into decoded GPU/Image memory for 0ms swipe transitions
+const preloadedImages = ALL_CARD_ARTS.map(src => {
+  const img = new Image();
+  img.decoding = "async";
+  img.src = src;
+  return img;
+});
+void preloadedImages;
+
+// Global outside-tap auto-collapse for Archived Popover!
+document.addEventListener("pointerdown", e => {
+  const openFold = document.querySelector("details.archived-drawer[open]");
+  if (!openFold) return;
+  if (openFold.contains(e.target) || e.target.closest?.("#refresh-btn")) return;
+  openFold.open = false;
+  Sound.riffle(0.92);
+}, true);
 
 let portraitMapCache = new Map();
 
@@ -511,14 +553,7 @@ function workerVisualProfile(w, idx = 0) {
   const art = portraitMapCache.get(w?.id) || preferredArtsForWorker(w)[0] || ALL_CARD_ARTS[0];
 
   if (id.includes("claude") || actor.includes("claude")) {
-    return {
-      art,
-      icon: "./icons/claude-color.svg",
-      accent: "#fb923c",
-      rim: "rgba(251, 146, 60, 0.56)",
-      glow: "rgba(249, 115, 22, 0.24)",
-      model: "Claude"
-    };
+    return { art, icon: "./icons/claude-color.svg", accent: "#fb923c", rim: "rgba(251, 146, 60, 0.56)", glow: "rgba(249, 115, 22, 0.24)", model: "Claude" };
   }
   if (id.includes("chatgpt") || id.includes("codex") || id.includes("openai") || actor.includes("chatgpt") || actor.includes("codex")) {
     return {
@@ -531,23 +566,9 @@ function workerVisualProfile(w, idx = 0) {
     };
   }
   if (id.includes("gemini") || actor.includes("gemini")) {
-    return {
-      art,
-      icon: "./icons/gemini-color.svg",
-      accent: "#38bdf8",
-      rim: "rgba(56, 189, 248, 0.56)",
-      glow: "rgba(56, 189, 248, 0.26)",
-      model: "Gemini"
-    };
+    return { art, icon: "./icons/gemini-color.svg", accent: "#38bdf8", rim: "rgba(56, 189, 248, 0.56)", glow: "rgba(56, 189, 248, 0.26)", model: "Gemini" };
   }
-  return {
-    art,
-    icon: "./icons/antigravity-color.svg",
-    accent: "#a78bfa",
-    rim: "rgba(167, 139, 250, 0.52)",
-    glow: "rgba(139, 92, 246, 0.24)",
-    model: w?.actor_label || w?.actor || "Agent"
-  };
+  return { art, icon: "./icons/antigravity-color.svg", accent: "#a78bfa", rim: "rgba(167, 139, 250, 0.52)", glow: "rgba(139, 92, 246, 0.24)", model: w?.actor_label || w?.actor || "Agent" };
 }
 
 function esc(s) {
@@ -598,9 +619,9 @@ function deriveFocusTags(w, isArchived = false) {
 }
 
 /* =========================================================================
-   5. 3-TAB VIEW ROUTING, CORE API, PAIRING, PUSH, ASKS & NODES
+   5. 3-TAB ROUTING, CORE API, CUSTOM AGENT SHEET & NODES
    ========================================================================= */
-let activeMobileTab = "cards"; // "cards" | "messages" | "issues"
+let activeMobileTab = "cards";
 
 function switchMobileTab(tab) {
   activeMobileTab = tab;
@@ -635,7 +656,13 @@ function setTabBadge(id, count) {
 }
 
 function saveToken(t) {
-  if (token !== t) { issuePanel.reset(); ownerInboxPanel.reset(); }
+  if (token !== t) {
+    issuePanel.reset();
+    ownerInboxPanel.reset();
+    if (!t) {
+      try { localStorage.removeItem(SNAPSHOT_KEY); } catch {}
+    }
+  }
   token = t || "";
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -947,7 +974,7 @@ async function answerAsk(jobId, approved, reply, ev) {
 }
 
 /* =========================================================================
-   6. UNIFIED TARGET ↔ HERO STAGE + KEYED RECONCILIATION
+   6. DESIGNED AGENT PICKER SHEET + UNIFIED HERO STAGE + RECONCILIATION
    ========================================================================= */
 let activeWorkerID = "";
 let cardLayoutMode = "deck";
@@ -960,18 +987,19 @@ const expandedMsgIDs = new Set();
 let collabSendInFlight = false;
 
 function describeTargetRouting(sel, workersById) {
-  if (!sel) return { mode: "none", chip: "@未选", targets: [], label: "未选择接收会话", sub: "" };
+  if (!sel) return { mode: "none", chip: "@未选", triggerText: "未选择接收智能体", targets: [], label: "未选择接收会话", sub: "" };
   const chosen = collabSelectedTargets(sel);
   if (!chosen.length) {
-    return { mode: "none", chip: "@未选", targets: [], label: "未选择接收会话", sub: "请点选工牌或切换目标" };
+    return { mode: "none", chip: "@未选", triggerText: "未选择接收智能体", targets: [], label: "未选择接收会话", sub: "请点选工牌或切换目标" };
   }
   if (!sel.multiple && chosen.length === 1 && chosen[0] === "*") {
-    return { mode: "broadcast", chip: "@广播", targets: ["*"], label: "发送至：全部会话（广播）", sub: "仅投递当前可接收会话" };
+    return { mode: "broadcast", chip: "@广播", triggerText: "全部在岗会话（广播）", targets: ["*"], label: "发送至：全部会话（广播）", sub: "仅投递当前可接收会话" };
   }
   if (sel.multiple && chosen.length > 1) {
     return {
       mode: "multi",
       chip: `@多人(${chosen.length})`,
+      triggerText: `已选 ${chosen.length} 个会话：${chosen.join("、")}`,
       targets: chosen,
       label: `发送至：${chosen.length} 个会话（${chosen.join("、")}）`,
       sub: "多人定向投递"
@@ -980,13 +1008,14 @@ function describeTargetRouting(sel, workersById) {
   const singleId = chosen[0];
   const w = workersById.get(singleId);
   if (!w) {
-    return { mode: "none", chip: "@未选", targets: [], label: "未选择接收会话", sub: "" };
+    return { mode: "none", chip: "@未选", triggerText: "未选择接收智能体", targets: [], label: "未选择接收会话", sub: "" };
   }
   const isArc = archivedSetCache.has(singleId);
   const rec = receptionLabel(w);
   return {
     mode: "single",
     chip: "@" + singleId,
+    triggerText: `${singleId} · ${cleanTaskTitle(w)}`,
     targets: [singleId],
     worker: w,
     isArchived: isArc,
@@ -1000,6 +1029,7 @@ function updateTargetHintUI() {
   const sel = $("collab-target");
   const subBtn = $("collab-submit");
   const chipBtn = $("target-chip-btn");
+  const trigLbl = $("custom-target-label");
   if (!sel) return;
   const byId = new Map(allWorkersCache.map(w => [w.id, w]));
   const route = describeTargetRouting(sel, byId);
@@ -1008,7 +1038,9 @@ function updateTargetHintUI() {
     chipBtn.textContent = route.chip;
     chipBtn.classList.toggle("invalid", route.mode === "none");
   }
-
+  if (trigLbl) {
+    trigLbl.textContent = route.triggerText;
+  }
   if (hint) {
     hint.innerHTML = "";
     const left = document.createElement("span");
@@ -1021,16 +1053,152 @@ function updateTargetHintUI() {
     hint.append(left, right);
   }
   if (subBtn) subBtn.disabled = collabSendInFlight || route.mode === "none";
+  if (!$("target-sheet-mask")?.hidden) renderTargetPickerSheet();
 }
 
-$("target-chip-btn")?.addEventListener("click", () => {
-  if (activeMobileTab !== "messages") {
-    switchMobileTab("messages");
-    setTimeout(() => $("collab-target")?.focus(), 40);
-  } else {
-    switchMobileTab("cards");
-  }
+// Custom Designed Agent Picker Sheet Logic
+function openTargetPickerSheet() {
+  const mask = $("target-sheet-mask");
+  if (!mask) return;
+  mask.hidden = false;
+  renderTargetPickerSheet();
+  Sound.riffle(1.04);
+}
+function closeTargetPickerSheet() {
+  const mask = $("target-sheet-mask");
+  if (mask) mask.hidden = true;
+}
+
+$("target-chip-btn")?.addEventListener("click", openTargetPickerSheet);
+$("custom-target-trigger")?.addEventListener("click", openTargetPickerSheet);
+$("target-sheet-close")?.addEventListener("click", closeTargetPickerSheet);
+$("target-sheet-mask")?.addEventListener("click", e => {
+  if (e.target === $("target-sheet-mask")) closeTargetPickerSheet();
 });
+
+document.querySelectorAll("[data-pick-mode]").forEach(btn => {
+  btn.onclick = () => {
+    const mode = btn.getAttribute("data-pick-mode");
+    const sel = $("collab-target");
+    if (!sel) return;
+    Sound.riffle(1.08);
+    if (mode === "broadcast") {
+      if (sel.multiple) {
+        collabSetMulti(sel, false);
+        $("collab-multi")?.setAttribute("aria-pressed", "false");
+      }
+      collabPickTarget(sel, "*");
+      updateTargetHintUI();
+      renderHeroStage(allWorkersCache, true);
+      syncMiniHandSelection();
+      closeTargetPickerSheet();
+      return;
+    }
+    if (mode === "multi") {
+      if (!sel.multiple) {
+        collabSetMulti(sel, true);
+        $("collab-multi")?.setAttribute("aria-pressed", "true");
+      }
+    } else {
+      if (sel.multiple) {
+        collabSetMulti(sel, false);
+        $("collab-multi")?.setAttribute("aria-pressed", "false");
+      }
+      if (sel.value === "*" && allWorkersCache[0]) {
+        collabPickTarget(sel, activeWorkerID || allWorkersCache[0].id);
+      }
+    }
+    updateTargetHintUI();
+    renderHeroStage(allWorkersCache, true);
+    syncMiniHandSelection();
+  };
+});
+
+function renderTargetPickerSheet() {
+  const listEl = $("target-picker-list");
+  const subHint = $("picker-sub-hint");
+  const sel = $("collab-target");
+  if (!listEl || !sel) return;
+
+  const chosen = new Set(collabSelectedTargets(sel));
+  const isBcast = !sel.multiple && chosen.size === 1 && chosen.has("*");
+  const curMode = isBcast ? "broadcast" : (sel.multiple ? "multi" : "single");
+
+  document.querySelectorAll("[data-pick-mode]").forEach(b => {
+    b.classList.toggle("active", b.getAttribute("data-pick-mode") === curMode);
+  });
+
+  if (subHint) {
+    subHint.textContent = curMode === "multi"
+      ? "可勾选多个会话同时投递，选好后点右上角完成"
+      : (curMode === "broadcast" ? "将广播至全部当前在岗可接收会话" : "点选任意工牌立即切换并锁定发送目标");
+  }
+
+  listEl.replaceChildren();
+
+  const buildRow = (w, i, isArc) => {
+    const prof = workerVisualProfile(w, i);
+    const st = collabStateInfo(w);
+    const isSel = chosen.has(w.id);
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "picker-item" + (isSel ? " selected" : "");
+    row.innerHTML = `
+      <img class="picker-thumb" src="${esc(prof.art)}" alt="">
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+        <div style="display:flex;align-items:center;gap:6px">
+          <strong class="mono" style="font-size:13px">${esc(w.id)}</strong>
+          <span style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.08);color:var(--fg2)">${esc(isArc ? "已归档" : st.text)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cleanTaskTitle(w))}</div>
+      </div>
+      <span class="picker-check">✓</span>
+    `;
+    row.onclick = () => {
+      Sound.riffle(1.1);
+      if (sel.multiple) {
+        collabPickTarget(sel, w.id);
+        activeWorkerID = w.id;
+        updateTargetHintUI();
+        renderHeroStage(allWorkersCache, true);
+        syncMiniHandSelection();
+      } else {
+        activeWorkerID = w.id;
+        cardFlipped = false;
+        collabPickTarget(sel, w.id);
+        updateTargetHintUI();
+        renderHeroStage(allWorkersCache, true);
+        syncMiniHandSelection();
+        closeTargetPickerSheet();
+      }
+    };
+    return row;
+  };
+
+  primaryWorkersCache.forEach((w, i) => listEl.append(buildRow(w, i, false)));
+  const arcWorkers = allWorkersCache.filter(w => archivedSetCache.has(w.id));
+  if (arcWorkers.length) {
+    const det = document.createElement("details");
+    det.style.marginTop = "4px";
+    const sum = document.createElement("summary");
+    sum.style.cursor = "pointer";
+    sum.style.fontSize = "12px";
+    sum.style.color = "var(--muted)";
+    sum.style.padding = "6px 4px";
+    sum.textContent = `已归档会话 (${arcWorkers.length})`;
+    const box = document.createElement("div");
+    box.style.display = "flex";
+    box.style.flexDirection = "column";
+    box.style.gap = "7px";
+    box.style.marginTop = "6px";
+    arcWorkers.forEach((w, i) => {
+      if (chosen.has(w.id)) det.open = true;
+      box.append(buildRow(w, i, true));
+    });
+    det.append(sum, box);
+    listEl.append(det);
+  }
+}
 
 function workerFullSignature(w) {
   return [
@@ -1042,6 +1210,23 @@ function workerFullSignature(w) {
     w.executing, w.active_waiter, w.reception_state, w.connection_state,
     w.wake_pending, w.wake_state, portraitMapCache.get(w.id) || ""
   ].join("|");
+}
+
+function renderHeroSkeleton() {
+  const stage = $("hero-card-stage");
+  if (!stage || stage.children.length) return;
+  stage.innerHTML = `
+    <div class="skeleton-card">
+      <div class="row">
+        <span style="width:110px;height:24px;border-radius:999px;background:rgba(255,255,255,0.07)"></span>
+        <span style="width:68px;height:24px;border-radius:999px;background:rgba(16,185,129,0.14)"></span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:16px;background:rgba(255,255,255,0.04)">
+        <div style="width:72%;height:16px;border-radius:8px;background:rgba(255,255,255,0.08)"></div>
+        <div style="width:100%;height:28px;border-radius:10px;background:rgba(255,255,255,0.05)"></div>
+      </div>
+    </div>
+  `;
 }
 
 function renderHeroStage(allWorkers, force = false) {
@@ -1101,10 +1286,10 @@ function renderHeroStage(allWorkers, force = false) {
           <div class="tcg-vignette"></div>
           <div class="tcg-holo" style="--holo-active:0.35"></div>
           <div style="position:relative;z-index:10;padding:8px;display:flex;justify-content:space-between;align-items:center">
-            <span class="mono" style="padding:2px 8px;border-radius:999px;background:rgba(0,0,0,0.68);color:#fff;font-size:10px;font-weight:700">${esc(item.id)}</span>
-            <span style="padding:2px 7px;border-radius:999px;background:rgba(0,0,0,0.68);color:#e2e8f0;font-size:9.5px">${esc(isArc ? "已归档" : st.text)}</span>
+            <span class="mono" style="padding:2px 8px;border-radius:999px;background:rgba(0,0,0,0.72);color:#fff;font-size:10px;font-weight:700">${esc(item.id)}</span>
+            <span style="padding:2px 7px;border-radius:999px;background:rgba(0,0,0,0.72);color:#e2e8f0;font-size:9.5px">${esc(isArc ? "已归档" : st.text)}</span>
           </div>
-          <div style="position:absolute;left:7px;right:7px;bottom:7px;z-index:10;padding:8px;border-radius:13px;background:rgba(8,10,18,0.86);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.12)">
+          <div style="position:absolute;left:7px;right:7px;bottom:7px;z-index:10;padding:8px;border-radius:13px;background:rgba(8,10,18,0.9);border:1px solid rgba(255,255,255,0.12)">
             <div class="mono" style="font-size:9.5px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.node === "local" ? "家里电脑" : item.node)} · ${esc(shortPath(item.cwd))}</div>
             <div style="font-size:11.5px;font-weight:700;color:#fff;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(cleanTaskTitle(item))}</div>
           </div>
@@ -1157,10 +1342,10 @@ function renderHeroStage(allWorkers, force = false) {
       <div class="tcg-floating">
         <div id="hero-flipper" class="tcg-flipper${cardFlipped ? " is-flipped" : ""}">
 
-          <!-- FRONT FACE (Exact 181F0A37 Collector Layout) -->
+          <!-- FRONT FACE -->
           <div class="tcg-face tcg-front">
             <div class="tcg-art-layer">
-              <img src="${esc(prof.art)}" alt="">
+              <img src="${esc(prof.art)}" alt="" decoding="async">
             </div>
             <div class="tcg-vignette"></div>
             <div class="tcg-holo"></div>
@@ -1178,7 +1363,7 @@ function renderHeroStage(allWorkers, force = false) {
                     ${isLive ? `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>` : ""}
                     <span>${esc(stInfo.text)}</span>
                   </span>
-                  <button type="button" id="hero-flip-btn" style="width:30px;height:30px;padding:0;border-radius:999px;background:rgba(11,15,25,0.75);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
+                  <button type="button" id="hero-flip-btn" style="width:30px;height:30px;padding:0;border-radius:999px;background:rgba(11,15,25,0.88);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
                   </button>
                 </div>
@@ -1192,7 +1377,6 @@ function renderHeroStage(allWorkers, force = false) {
               </div>
             </div>
 
-            <!-- Bottom Frosted HUD Plate -->
             <div class="tcg-hud-plate">
               <div class="tcg-task-title">${esc(cleanTaskTitle(w))}</div>
               <div class="tcg-focus-row">
@@ -1211,7 +1395,7 @@ function renderHeroStage(allWorkers, force = false) {
             </div>
           </div>
 
-          <!-- BACK FACE: 100% REAL RAW TELEMETRY -->
+          <!-- BACK FACE -->
           <div class="tcg-face tcg-back">
             <div style="display:flex;flex-direction:column;gap:10px">
               <div class="row">
@@ -1280,8 +1464,6 @@ function renderHeroStage(allWorkers, force = false) {
   $("hero-flip-btn")?.addEventListener("click", toggleFlip);
   $("hero-back-btn")?.addEventListener("click", toggleFlip);
 
-
-
   stage.querySelectorAll("[data-quick-fill]").forEach(btn => {
     btn.onclick = () => {
       const targetWid = btn.getAttribute("data-quick-wid");
@@ -1315,6 +1497,7 @@ function renderHeroStage(allWorkers, force = false) {
   }, toggleFlip);
 }
 
+// Silky iOS-grade spring glide when switching cards
 function selectSingleWorkerAndHero(workerId, slideDir = 1) {
   const sel = $("collab-target");
   activeWorkerID = workerId;
@@ -1330,10 +1513,13 @@ function selectSingleWorkerAndHero(workerId, slideDir = 1) {
   const wrap = $("hero-card-wrap");
   if (wrap && !prefersReducedMotion()) {
     wrap.style.transition = "none";
-    wrap.style.transform = `translate3d(${slideDir * 42}px, 5px, 0) scale(0.96)`;
+    wrap.style.opacity = "0.45";
+    wrap.style.transform = `translate3d(${slideDir * 64}px, 3px, 0) rotateZ(${slideDir * 2.8}deg) scale(0.955)`;
     requestAnimationFrame(() => {
-      wrap.style.transition = "transform 0.32s cubic-bezier(0.22, 1.35, 0.36, 1)";
-      wrap.style.transform = "translate3d(0, 0, 0) scale(1)";
+      wrap.style.transition = "transform 0.32s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease-out";
+      wrap.style.opacity = "1";
+      wrap.style.transform = "translate3d(0, 0, 0) rotateZ(0deg) scale(1)";
+      setTimeout(() => { if (wrap) wrap.style.transition = ""; }, 340);
     });
   }
 }
@@ -1373,7 +1559,7 @@ function upsertMiniCard(existingBtn, w, i) {
   if (!existingBtn) {
     btn.type = "button";
     btn.className = "worker-pill";
-    btn.innerHTML = `<img class="mini-art" alt=""><div class="worker-pill-foot"><span class="mono data-slot"></span><span class="data-dot"></span></div><span class="sr-worker-meta"><span class="data-title"></span><span class="data-badge"></span></span>`;
+    btn.innerHTML = `<img class="mini-art" alt="" decoding="async"><div class="worker-pill-foot"><span class="mono data-slot"></span><span class="data-dot"></span></div><span class="sr-worker-meta"><span class="data-title"></span><span class="data-badge"></span></span>`;
   }
   btn.dataset.wid = w.id;
   btn.style.opacity = (w.state === "offline" || w.lifecycle === "disconnected") ? "0.68" : "1";
@@ -1405,19 +1591,32 @@ function upsertMiniCard(existingBtn, w, i) {
 
   btn.onclick = () => {
     const sel = $("collab-target");
+    const prevHero = activeWorkerID;
+    const slideDir = w.id !== prevHero ? 1 : 0;
     activeWorkerID = w.id;
     cardFlipped = false;
     Sound.riffle(1.1);
     if (sel) collabPickTarget(sel, w.id);
-    // Auto-close floating archived popover after choosing an archived card in single mode
-    if (archivedSetCache.has(w.id) && sel && !sel.multiple) {
-      const fold = btn.closest("details.archived-drawer");
-      // Keep open if test or user intentionally holds it, only keep focus smooth
-      void fold;
+    // When picking an archived card in single-select mode, automatically fold the popover!
+    const parentFold = btn.closest("details.archived-drawer");
+    if (parentFold && (!sel || !sel.multiple)) {
+      parentFold.open = false;
     }
     updateTargetHintUI();
     renderHeroStage(allWorkersCache, true);
     syncMiniHandSelection();
+    if (slideDir && !prefersReducedMotion()) {
+      const wrap = $("hero-card-wrap");
+      if (wrap) {
+        wrap.style.transition = "none";
+        wrap.style.transform = "translate3d(0, 10px, 0) scale(0.97)";
+        requestAnimationFrame(() => {
+          wrap.style.transition = "transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)";
+          wrap.style.transform = "translate3d(0, 0, 0) scale(1)";
+          setTimeout(() => { if (wrap) wrap.style.transition = ""; }, 300);
+        });
+      }
+    }
   };
   return btn;
 }
@@ -1525,12 +1724,32 @@ function renderCollab(workers, messages) {
       fold = document.createElement("details");
       fold.className = "archived-drawer";
       const foldSum = document.createElement("summary");
+      const popBox = document.createElement("div");
+      popBox.className = "archived-popover-box";
+      const popHead = document.createElement("div");
+      popHead.className = "row";
+      const popTitle = document.createElement("span");
+      popTitle.style.fontSize = "12px";
+      popTitle.style.fontWeight = "700";
+      popTitle.style.color = "var(--fg2)";
+      popTitle.textContent = "已归档会话 · 点空白处收起";
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "quiet";
+      closeBtn.textContent = "收起";
+      closeBtn.onclick = e => {
+        e.stopPropagation();
+        fold.open = false;
+        Sound.riffle(0.92);
+      };
+      popHead.append(popTitle, closeBtn);
       const arcWrap = document.createElement("div");
       arcWrap.className = "worker-pills-archived";
-      fold.append(foldSum, arcWrap);
+      popBox.append(popHead, arcWrap);
+      fold.append(foldSum, popBox);
       wBox.append(fold);
     }
-    const foldSum = fold.querySelector("summary");
+    const foldSum = fold.querySelector(":scope > summary");
     const sumTxt = "归档 · " + archivedWorkers.length;
     if (foldSum && foldSum.textContent !== sumTxt) foldSum.textContent = sumTxt;
     const arcWrap = fold.querySelector(".worker-pills-archived");
@@ -1612,7 +1831,7 @@ function renderCollab(workers, messages) {
 }
 
 /* =========================================================================
-   7. MONOTONIC STATUS POLLING, HONEST SEND FEEDBACK & SHEETS
+   7. INSTANT FRAME-0 HYDRATION, DEVICE PROFILE & STATUS POLLING
    ========================================================================= */
 let knownNoticeSeq = null;
 const shownNoticeIDs = new Set();
@@ -1685,8 +1904,6 @@ function clientPlatformHint() {
   return [p, mob].filter(Boolean).join(" ");
 }
 
-// Report optional browser-provided metadata once per authenticated device per
-// page lifetime. Never use it as identity or delay rendering for unavailable hints.
 let profileDevice = "";
 async function reportDeviceProfile(device) {
   if (!device?.id || profileDevice === device.id) return;
@@ -1704,8 +1921,6 @@ async function reportDeviceProfile(device) {
         model = detail.model || "";
       } catch {}
     }
-    // Legacy Android UA sometimes contains the actual model. Reject the
-    // reduced-UA placeholder "K"; never infer an iPhone generation.
     if (!model && /Android/i.test(ua)) {
       const m = ua.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?[;)]/i);
       const candidate = m?.[1]?.trim() || "";
@@ -1713,7 +1928,7 @@ async function reportDeviceProfile(device) {
     }
     if (profileDevice !== id || !profileToken || token !== profileToken) return;
     if (model || platform) await mapi("/device-profile", "POST", {model, platform});
-  } catch { /* optional metadata; retry on the next page load, not the status poll */ }
+  } catch {}
 }
 
 let gateState = {};
@@ -1721,13 +1936,65 @@ let lastFullStatusAt = 0;
 let statusReqSeq = 0;
 let latestAppliedStatusSeq = 0;
 let latestNodesSeq = 0;
+let cachedNodesForSnap = [];
+let cachedIssuesOpenCount = 0;
+
+function persistInstantSnapshot(st) {
+  try {
+    const snap = {
+      gate: st.gate || gateState,
+      active_tasks: st.active_tasks || 0,
+      workers: (st.workers || []).slice(0, 24),
+      collab_messages: (st.collab_messages || []).slice(0, 12),
+      owner_inbox_counts: st.owner_inbox_counts || {},
+      nodes: Array.isArray(st.nodes) ? st.nodes.slice(0, 4) : cachedNodesForSnap,
+      open_issues: cachedIssuesOpenCount
+    };
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snap));
+  } catch {}
+}
+
+function hydrateInstantFrameZero() {
+  const params = new URLSearchParams(location.search);
+  if (!token || params.has("p")) return;
+
+  // Render UI immediately at 0ms before ANY network request!
+  $("pair-view").hidden = true;
+  $("app-view").hidden = false;
+  $("conn-dot").className = "dot warn";
+  $("conn-text").textContent = "家里电脑";
+  $("conn-latency").textContent = "同步…";
+
+  try {
+    const snap = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || "null");
+    if (snap && typeof snap === "object") {
+      gateState = snap.gate || {};
+      renderGate(gateState, snap.active_tasks || 0);
+      if (Array.isArray(snap.nodes) && snap.nodes.length) {
+        cachedNodesForSnap = snap.nodes;
+        renderNodes(snap.nodes);
+        $("conn-latency").textContent = "同步…";
+      }
+      if (Array.isArray(snap.workers) && snap.workers.length) {
+        renderCollab(snap.workers, snap.collab_messages || []);
+      } else {
+        renderHeroSkeleton();
+      }
+      const msgUnread = (Number(snap.owner_inbox_counts?.unacked) || 0) + (Number(snap.owner_inbox_counts?.awaiting_reply) || 0) + (Number(snap.owner_inbox_counts?.unread) || 0);
+      setTabBadge("tab-badge-messages", msgUnread);
+      if (snap.open_issues) setTabBadge("tab-badge-issues", snap.open_issues);
+      return;
+    }
+  } catch {}
+  renderHeroSkeleton();
+}
 
 async function refreshIssuesBadgeOnce() {
   if (!token) return;
   try {
     const r = await mapi("/issues?status=open&limit=1");
-    const openTotal = (Number(r?.counts?.open) || 0) + (Number(r?.counts?.triaged) || 0);
-    setTabBadge("tab-badge-issues", openTotal);
+    cachedIssuesOpenCount = (Number(r?.counts?.open) || 0) + (Number(r?.counts?.triaged) || 0);
+    setTabBadge("tab-badge-issues", cachedIssuesOpenCount);
   } catch {}
 }
 
@@ -1741,6 +2008,7 @@ async function refreshStatus(forceFull = false) {
       if (needFull && Array.isArray(st.nodes) && reqSeq > latestNodesSeq) {
         latestNodesSeq = reqSeq;
         lastFullStatusAt = Date.now();
+        cachedNodesForSnap = st.nodes;
         renderNodes(st.nodes);
       }
       return;
@@ -1756,6 +2024,9 @@ async function refreshStatus(forceFull = false) {
     $("conn-dot").className = "dot on";
     if (!$("conn-text").textContent || $("conn-text").textContent === "正在连接…" || $("conn-text").textContent === "电脑暂未在线") {
       $("conn-text").textContent = "家里电脑";
+    }
+    if ($("conn-latency").textContent === "同步…") {
+      $("conn-latency").textContent = "";
     }
     pushPublicKey = st.push_public_key || "";
     gateState = st.gate || {};
@@ -1776,7 +2047,11 @@ async function refreshStatus(forceFull = false) {
     setTabBadge("tab-badge-messages", msgUnread);
 
     renderGate(gateState, st.active_tasks);
-    if (Array.isArray(st.nodes)) renderNodes(st.nodes);
+    if (Array.isArray(st.nodes)) {
+      cachedNodesForSnap = st.nodes;
+      renderNodes(st.nodes);
+    }
+    persistInstantSnapshot(st);
     if (needFull) refreshIssuesBadgeOnce();
   } catch (e) {
     if (reqSeq < latestAppliedStatusSeq) return;
@@ -2078,6 +2353,21 @@ if ($("collab-form")) {
   };
 }
 
+// Register App-Shell Service Worker immediately on load for instant offline/5G launches
+function registerAppShellWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+  navigator.serviceWorker.addEventListener("message", ev => {
+    if (ev.data?.type === "MAGTERM_SHELL_UPDATED") {
+      toast("界面已后台更新，刷新即享新版");
+    }
+  });
+}
+
+// Frame-0 synchronous UI hydration BEFORE async network calls!
+hydrateInstantFrameZero();
+registerAppShellWorker();
+
 async function boot() {
   const params = new URLSearchParams(location.search);
   const pairCode = params.get("p");
@@ -2100,7 +2390,15 @@ async function boot() {
       saveToken(r.token);
     } catch {}
   }
-  await refreshStatus(true);
+
+  // Fast lite status first (skips slow remote SSH probes -> ~20ms!), then full node telemetry asynchronously!
+  if (token) {
+    await refreshStatus(false);
+    refreshStatus(true);
+  } else {
+    await refreshStatus(true);
+  }
+
   setInterval(() => {
     if (!document.hidden && !$("app-view").hidden) {
       refreshCollabBadges($("collab-workers"));

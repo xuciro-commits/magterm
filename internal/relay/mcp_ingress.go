@@ -273,7 +273,7 @@ func (h *Hub) forwardToIngress(w http.ResponseWriter, r *http.Request, ingressID
 	}()
 
 	hdrs := map[string]string{}
-	for _, k := range []string{"Authorization", "Cookie", "Content-Type", "Accept", "User-Agent", "Mcp-Session-Id", "MCP-Protocol-Version"} {
+	for _, k := range []string{"Authorization", "Cookie", "Content-Type", "Accept", "User-Agent", "If-None-Match", "Mcp-Session-Id", "MCP-Protocol-Version"} {
 		if v := strings.TrimSpace(r.Header.Get(k)); v != "" {
 			hdrs[k] = v
 		}
@@ -693,6 +693,7 @@ func serveMCPStream(ctx context.Context, relayAddr, streamID string, handler htt
 		"WWW-Authenticate",
 		"Set-Cookie",
 		"Cache-Control",
+		"ETag",
 		"Service-Worker-Allowed",
 		"Content-Security-Policy",
 		"Pragma",
