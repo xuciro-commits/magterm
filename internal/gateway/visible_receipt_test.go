@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"magterm/internal/engine"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ func TestLiveIOHintEveryRead(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if state && (got.Structured["io_required"] != true || got.Structured["resume_io"] != `io(node="win",id="abc",stream="interaction",cursor=92,yield_ms=15000)` || !strings.Contains(got.Text, "No IO = background reception")) {
+		if state && (got.Structured["io_required"] != true || got.Structured["resume_io"] != `io(node="win",id="abc",stream="interaction",cursor=92,yield_ms=30000)` || !strings.Contains(got.Text, "No IO = background reception")) {
 			t.Fatal(got)
 		}
 		if !state && got.Structured["io_required"] == true {
@@ -80,5 +81,23 @@ func TestLiveIOReminderAcrossOtherTools(t *testing.T) {
 	observeLiveAssistance(s, p, "worker", "win", "session", []byte(`{"action":"close","id":"abc"}`), &closeRep)
 	if strings.Contains(run("worker").Text, "live assistance") {
 		t.Fatal("closed session reminder")
+	}
+}
+
+func TestLiveIOTransportLimitDoesNotChangeRound(t *testing.T) {
+	raw := json.RawMessage(`{"id":"abc","stream":"interaction","yield_ms":60000}`)
+	got := LimitInteractionTransport("io", raw, 18000)
+	if interactionTransport(got) != 18000 {
+		t.Fatal(string(got))
+	}
+	var v IOArgs
+	if e := json.Unmarshal(got, &v); e != nil || v.YieldMs == nil || *v.YieldMs != 60000 {
+		t.Fatal(v, e)
+	}
+	if string(LimitInteractionTransport("exec", raw, 18000)) != string(raw) {
+		t.Fatal("ordinary execution changed")
+	}
+	if interactionTransport(LimitInteractionTransport("io", got, 30000)) != 18000 {
+		t.Fatal("nested transport widened")
 	}
 }

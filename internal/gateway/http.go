@@ -955,6 +955,13 @@ func (r Remote) dispatchRoute(ctx context.Context, child, name string, raw json.
 	if child != "" {
 		path = prefix + "routed-tools/" + url.PathEscape(child) + "/" + name
 	}
+	// Long live IO must not inherit the ordinary 35s remote timeout. A
+	// constrained host carries its shorter slice budget through the same route.
+	if liveInteractionCall(name, raw) && r.HTTP != nil && interactionTransport(raw) == 0 {
+		hc := *r.HTTP
+		hc.Timeout = 75 * time.Second
+		r.HTTP = &hc
+	}
 	data, e := r.Request(ctx, "POST", path, bytes.NewReader(raw))
 	if e != nil {
 		return ToolReply{}, e

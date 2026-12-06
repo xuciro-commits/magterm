@@ -200,7 +200,7 @@ type httpStartSpec struct {
 func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": ptycore.VisibleAvailable(), "visible_interaction_v1": ptycore.VisibleAvailable(), "visible_interaction_timing_v1": ptycore.VisibleAvailable()})
+		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": ptycore.VisibleAvailable(), "visible_interaction_v1": ptycore.VisibleAvailable(), "visible_interaction_round_v1": ptycore.VisibleAvailable()})
 	})
 	mux.HandleFunc("GET /api/v1/runtime", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, runner.RuntimeInfo())
@@ -529,19 +529,20 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 
 	case "session":
 		var in struct {
-			Workspace         string                     `json:"workspace"`
-			RequestID         string                     `json:"request_id"`
-			Action            string                     `json:"action"`
-			ID                string                     `json:"id"`
-			Command           string                     `json:"command"`
-			PTY               *bool                      `json:"pty"`
-			Cwd               string                     `json:"cwd"`
-			Env               map[string]string          `json:"env"`
-			Cols              uint16                     `json:"cols"`
-			Rows              uint16                     `json:"rows"`
-			InteractionPolicy *ptycore.InteractionPolicy `json:"interaction_policy"`
-			WaitMs            *int                       `json:"wait_ms"`
-			YieldMs           *int                       `json:"yield_ms"`
+			Workspace              string                     `json:"workspace"`
+			RequestID              string                     `json:"request_id"`
+			Action                 string                     `json:"action"`
+			ID                     string                     `json:"id"`
+			Command                string                     `json:"command"`
+			PTY                    *bool                      `json:"pty"`
+			Cwd                    string                     `json:"cwd"`
+			Env                    map[string]string          `json:"env"`
+			Cols                   uint16                     `json:"cols"`
+			Rows                   uint16                     `json:"rows"`
+			InteractionPolicy      *ptycore.InteractionPolicy `json:"interaction_policy"`
+			InteractionTransportMs int                        `json:"interaction_transport_ms"`
+			WaitMs                 *int                       `json:"wait_ms"`
+			YieldMs                *int                       `json:"yield_ms"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeEndpointErr(w, err, "none")
@@ -602,6 +603,9 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			writeEndpointErr(w, errors.New("持续交互需要新版主控，请升级后重试"), "none")
 			return
 		case "wait-input-v2", "wait-input-v3":
+			writeEndpointErr(w, errors.New("现场交互计时协议已更新，请升级主控"), "none")
+			return
+		case "wait-input-v4":
 			j, e := runner.Get(actor, in.ID)
 			if e != nil {
 				writeEndpointErr(w, e, "none")
@@ -611,8 +615,8 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				writeEndpointErr(w, errors.New("需要已打开的现场可见 PTY"), "none")
 				return
 			}
-			policy := ptycore.DefaultInteractionPolicy()
-			if act == "wait-input-v3" {
+			var policy ptycore.InteractionPolicy
+			{
 				if in.InteractionPolicy == nil {
 					writeEndpointErr(w, errors.New("missing interaction policy"), "none")
 					return
@@ -633,12 +637,8 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			if started {
 				st["next_cursor"] = 0
 				note = "next_cursor=0"
-				if act == "wait-input-v3" {
-					wait := MaxYieldMs
-					if in.WaitMs == nil && in.YieldMs != nil {
-						wait = min(max(*in.YieldMs, 0), MaxYieldMs)
-					}
-					events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, 0, wait)
+				{
+					events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, 0, policy.InitialS*1000, in.InteractionTransportMs)
 					if e != nil {
 						writeEndpointErr(w, e, "unknown")
 						return
@@ -718,16 +718,17 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 
 	case "io":
 		var in struct {
-			ID          string `json:"id"`
-			Stdin       string `json:"stdin"`
-			StdinBase64 string `json:"stdin_base64"`
-			EOF         bool   `json:"eof"`
-			Signal      string `json:"signal"`
-			Cursor      *int64 `json:"cursor"`
-			WaitMs      *int   `json:"wait_ms"`
-			YieldMs     *int   `json:"yield_ms"`
-			Stream      string `json:"stream"`
-			Encoding    string `json:"encoding"`
+			ID                     string `json:"id"`
+			Stdin                  string `json:"stdin"`
+			StdinBase64            string `json:"stdin_base64"`
+			EOF                    bool   `json:"eof"`
+			Signal                 string `json:"signal"`
+			Cursor                 *int64 `json:"cursor"`
+			WaitMs                 *int   `json:"wait_ms"`
+			YieldMs                *int   `json:"yield_ms"`
+			Stream                 string `json:"stream"`
+			Encoding               string `json:"encoding"`
+			InteractionTransportMs int    `json:"interaction_transport_ms"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			writeEndpointErr(w, err, "none")
@@ -742,13 +743,8 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			if in.Cursor != nil {
 				cursor = *in.Cursor
 			}
-			wait := DefaultYieldMs
-			if in.YieldMs != nil {
-				wait = *in.YieldMs
-			} else if in.WaitMs != nil {
-				wait = *in.WaitMs
-			}
-			events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, cursor, wait)
+			wait := ptycore.InteractionWaitMs(in.YieldMs, in.WaitMs)
+			events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, cursor, wait, in.InteractionTransportMs)
 			if e != nil {
 				writeEndpointErr(w, e, "none")
 				return

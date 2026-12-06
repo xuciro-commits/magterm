@@ -196,7 +196,11 @@ func TestVisibleNativeContinuous(t *testing.T) {
 			t.Fatalf("no %s input", state)
 		}
 	}
+	stop, _ := v.BeginInteractionRead(10000)
+	inject("j\r")
+	expect("extended", "")
 	inject("第一行\r第二行\r")
+	defer stop(true)
 	expect("answered", "第一行")
 	expect("answered", "第二行")
 	if started, e := v.ReplyInteraction("收到；继续"); started || e != nil {

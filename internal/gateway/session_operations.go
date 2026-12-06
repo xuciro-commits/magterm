@@ -39,7 +39,7 @@ func buildSessionOperations() []sessionOperation {
 		{action: "resize", help: operationSpec{"session.resize", "Resize terminal / 调整终端大小", "pty resize cols rows 终端 尺寸", `session(action="resize",id="SESSION_ID",cols=120,rows=36)`}, readOnly: false, run: runSessionResize},
 		{action: "list", help: operationSpec{"session.list", "List terminals / 查看终端", "pty session list 终端 列表", `session(action="list")`}, readOnly: true, run: runSessionList},
 		{action: "visible", help: operationSpec{"session.visible", "Open visible desktop terminal / 打开现场可见终端", "现场终端 可见 交互 同屏 Windows macOS Linux visible terminal", `session(node="DESKTOP_NODE",action="visible") — Windows/macOS/Linux with a logged-in desktop; headless or plain SSH cannot silently downgrade.`}, run: runVisibleLocal},
-		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端持续交互", "终端 等用户输入 续挂 回复 stdin local input continuous interaction", `session(node="DESKTOP_NODE",action="wait-input",id="SESSION_ID",command="你的问题或回复") — live assistance automatically starts the first IO; process returned messages, then always resume io(stream="interaction",cursor=next_cursor,yield_ms=15000). Replies preserve the last cursor. Empty IO is not hangup. Default input window 60s, user hard cap 300s (configurable). For a shorter window with extensions, wait_ms=60000 (AI hard cap), yield_ms=10000 (initial window; wait-input only, when both given). User j + Enter adds 5s up to min(user cap, AI cap). Ctrl+C or session(close) hangs up. No pending IO = background reception, not real-time assistance. Continue IO after every reply; do not silently end host turn; no automatic wake.`}, run: runVisibleWaitLocal},
+		{action: "wait-input", help: operationSpec{"session.wait-input", "Wait for local terminal input / 现场终端持续交互", "终端 等用户输入 续挂 回复 stdin local input continuous interaction", `session(node="DESKTOP_NODE",action="wait-input",id="SESSION_ID",command="你的问题或回复") — automatically starts the first IO. Thereafter reply, then io(stream="interaction",cursor=next_cursor,yield_ms=30000). IO yield sets this single input round (default 30s, max 60s); session wait_ms sets AI per-round cap (user cap default 60s), session yield_ms sets initial automatic IO. j + Enter or F2 extends by 5s within both caps, without ending the read. System shows countdown. Transport may return early; continue same cursor, never reset an ongoing round. No total call limit. Timed_out ends only the input round; Ctrl+C or session(close) hangs up. No pending IO = background reception. Reply promptly and continue IO; no automatic host wake.`}, run: runVisibleWaitLocal},
 		{action: "close", help: operationSpec{"session.close", "Close terminal / 关闭终端", "pty session close 终端 关闭", `session(action="close",id="SESSION_ID")`}, readOnly: false, run: runSessionClose},
 	}
 }
@@ -281,9 +281,9 @@ func withLiveIOHint(rep ToolReply) ToolReply {
 		id, _ = rep.Structured["session"].(string)
 	}
 	if id != "" && hasCursor {
-		resume := strings.TrimSuffix(axResumeIO(rep, id, cursor, true), ")") + ",yield_ms=15000)"
+		resume := strings.TrimSuffix(axResumeIO(rep, id, cursor, true), ")") + ",yield_ms=30000)"
 		rep.Structured["resume_io"] = resume
-		rep.Text += "\n[magterm.interaction] io_required=true resume=" + resume + "; live assistance: continue io using next_cursor; empty reads are not hangup. AI chooses its own wait budget; coordinate with user. No IO = background reception. Explicitly notify before ending the host turn. No automatic host wake."
+		rep.Text += "\n[magterm.interaction] io_required=true resume=" + resume + "; live assistance: continue io using next_cursor; empty/extended-only reads continue the same round; timed_out ends only this round. AI chooses its own wait budget; coordinate with user. No IO = background reception. Explicitly notify before ending the host turn. No automatic host wake."
 	} else {
 		rep.Text += "\n[magterm.interaction] io_required=true; continue io using next_cursor from the last read (do not reset cursor). AI chooses its own wait budget; coordinate with user. No IO = background reception. Explicitly notify before ending the host turn. No automatic host wake."
 	}
@@ -327,6 +327,6 @@ func observeLiveAssistance(s *engine.Store, p engine.Principal, worker, node, to
 		return
 	}
 	for _, ref := range refs {
-		rep.Text += fmt.Sprintf("\n[magterm.interaction] io_required=true: live assistance has no pending IO; after this task resume io(node=%q,id=%q,stream=\"interaction\",cursor=last_received_next_cursor,yield_ms=15000), or explicitly hang up.", ref.Node, ref.ID)
+		rep.Text += fmt.Sprintf("\n[magterm.interaction] io_required=true: live assistance has no pending IO; after this task resume io(node=%q,id=%q,stream=\"interaction\",cursor=last_received_next_cursor,yield_ms=30000), or explicitly hang up.", ref.Node, ref.ID)
 	}
 }

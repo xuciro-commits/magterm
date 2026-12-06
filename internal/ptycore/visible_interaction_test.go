@@ -79,12 +79,12 @@ func TestInteractionCountdownAndIOPresence(t *testing.T) {
 	if !strings.Contains(v.lastTitle, "后台接收") {
 		t.Fatal(v.lastTitle)
 	}
-	stop := v.BeginInteractionRead()
+	stop, _ := v.BeginInteractionRead(10000)
 	if !strings.Contains(v.lastTitle, "AI读取中") {
 		t.Fatal(v.lastTitle)
 	}
-	stop()
-	stop()
+	stop(false)
+	stop(false)
 	if v.readers != 0 || !strings.Contains(v.lastTitle, "AI未挂IO") {
 		t.Fatal(v.readers, v.lastTitle)
 	}
@@ -108,6 +108,80 @@ func TestInteractionCountdownAndIOPresence(t *testing.T) {
 		t.Fatal(e)
 	}
 	if len(events) != 4 || events[3].Text != "中文草稿" {
+		t.Fatal(events)
+	}
+}
+
+func TestInteractionRoundStartsOnIOAndSurvivesTransportYield(t *testing.T) {
+	var events []InteractionEvent
+	v := newVisiblePTY(nil, nil, nil, nil, func(e InteractionEvent) { events = append(events, e) })
+	// Drain the display queue to simulate an active viewer.
+	var screen strings.Builder
+	drain := func() {
+		for {
+			select {
+			case b := <-v.queue:
+				screen.Write(b)
+			default:
+				return
+			}
+		}
+	}
+	if _, e := v.ReplyInteraction("first", InteractionPolicy{InitialS: 5, MaxS: 60}); e != nil {
+		t.Fatal(e)
+	}
+	if v.clock.started {
+		t.Fatal("reply must not arm input timer")
+	}
+	stop, budget := v.BeginInteractionRead(5000)
+	if budget < 59*time.Second || budget > 61*time.Second || v.clock.remaining(time.Now()) != 5 {
+		t.Fatal(budget, v.clock.remaining(time.Now()))
+	}
+	drain()
+	if !strings.Contains(screen.String(), "[IO 05s] > ") {
+		t.Fatal("no in-terminal countdown", screen.String())
+	}
+	before := v.clock.deadline
+	limit := v.clock.limit
+	stop(false)
+	if e := v.localInput([]byte("j\r")); e != nil {
+		t.Fatal(e)
+	}
+	if !v.clock.deadline.Equal(before.Add(5 * time.Second)) {
+		t.Fatal("extension lost in transport gap")
+	}
+	stop2, _ := v.BeginInteractionRead(30000)
+	if !v.clock.deadline.Equal(before.Add(5*time.Second)) || !v.clock.limit.Equal(limit) {
+		t.Fatal("transport yield reset round")
+	}
+	if e := v.localInput([]byte("草稿\x1bOQ")); e != nil {
+		t.Fatal(e)
+	}
+	if string(v.line.draft) != "草稿" || !v.clock.deadline.Equal(before.Add(10*time.Second)) {
+		t.Fatal("F2 altered draft", v.line.draft)
+	}
+	drain()
+	if e := v.localInput([]byte("\r")); e != nil {
+		t.Fatal(e)
+	}
+	stop2(true)
+	drain()
+	if len(events) != 3 || events[2].Text != "草稿" || v.clock.running {
+		t.Fatal(events)
+	}
+	if _, e := v.ReplyInteraction("next"); e != nil {
+		t.Fatal(e)
+	}
+	if v.clock.running {
+		t.Fatal("reply restarted timer")
+	}
+	stop3, _ := v.BeginInteractionRead(10000)
+	if v.clock.remaining(time.Now()) != 10 || v.clock.limit.Sub(v.clock.deadline) != 50*time.Second {
+		t.Fatal("new round didn't reset")
+	}
+	stop3(false)
+	drain()
+	if len(events) != 3 {
 		t.Fatal(events)
 	}
 }

@@ -24,8 +24,9 @@ type VisibleRead struct {
 	Gap        bool                       `json:"gap"`
 }
 type visibleReadRequest struct {
-	Cursor int64 `json:"cursor"`
-	WaitMs int   `json:"wait_ms"`
+	Cursor      int64 `json:"cursor"`
+	WaitMs      int   `json:"wait_ms"`
+	TransportMs int   `json:"transport_ms,omitempty"`
 }
 type visibleReplyRequest struct {
 	Prompt string                    `json:"prompt"`
@@ -78,27 +79,54 @@ func registerVisibleControl(mux *http.ServeMux, view ptycore.VisibleInteraction,
 			http.Error(w, "invalid interaction read", 400)
 			return
 		}
-		defer view.BeginInteractionRead()()
-		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(max(q.WaitMs, 0), MaxYieldMs))*time.Millisecond)
-		defer cancel()
+		// Drain already-submitted input before arming a new waiting round.
+		// "extended" is a control event, not a completed user turn.
 		cursor := q.Cursor
+		out := VisibleRead{Events: []ptycore.InteractionEvent{}, Cursor: cursor, NextCursor: cursor, Active: true}
+		read := func() error {
+			part, e := visibleLogRead(path, cursor, true, fw.Truncated())
+			if e != nil {
+				return e
+			}
+			out.Events = append(out.Events, part.Events...)
+			out.NextCursor = part.NextCursor
+			out.More = part.More
+			out.Gap = out.Gap || part.Gap
+			out.Active = part.Active
+			cursor = part.NextCursor
+			return nil
+		}
+		ready := func() bool { return ptycore.InteractionReady(out.Events) || out.More || out.Gap || !out.Active }
+		if e := read(); e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		}
+		if q.WaitMs <= 0 || ready() {
+			_ = json.NewEncoder(w).Encode(out)
+			return
+		}
+		stop, budget := view.BeginInteractionRead(q.WaitMs)
+		defer func() { stop(ptycore.InteractionReady(out.Events)) }()
+		ctx, cancel := context.WithTimeout(r.Context(), ptycore.InteractionTransportBudget(budget, q.TransportMs))
+		defer cancel()
 		for {
 			ch := broker.Subscribe(id)
-			out, e := visibleLogRead(path, cursor, true, fw.Truncated())
-			if e != nil {
+			if e := read(); e != nil {
 				http.Error(w, e.Error(), 400)
 				return
 			}
-			out.Cursor = q.Cursor
-			if len(out.Events) > 0 || out.More || out.Gap || ctx.Err() != nil {
+			if ready() || ctx.Err() != nil {
 				_ = json.NewEncoder(w).Encode(out)
 				return
 			}
-			cursor = out.NextCursor
 			select {
 			case <-ch:
 				continue
 			case <-ctx.Done():
+				if e := read(); e != nil {
+					http.Error(w, e.Error(), 400)
+					return
+				}
 				_ = json.NewEncoder(w).Encode(out)
 				return
 			}
@@ -124,7 +152,7 @@ func (s *Store) visibleCall(ctx context.Context, id, route string, request, resp
 	if e != nil {
 		return e
 	}
-	hc, e := s.controlClientWithTimeout(id, 20*time.Second)
+	hc, e := s.controlClientWithTimeout(id, 75*time.Second)
 	if e != nil {
 		return e
 	}
@@ -158,7 +186,7 @@ func (s *Store) ReplyVisible(ctx context.Context, p Principal, id, prompt string
 	e = s.visibleCall(ctx, id, "/interaction/reply", visibleReplyRequest{prompt, policy}, &rep)
 	return rep.Started, e
 }
-func (s *Store) ReadVisible(ctx context.Context, p Principal, id string, cursor int64, wait int) (VisibleRead, error) {
+func (s *Store) ReadVisible(ctx context.Context, p Principal, id string, cursor int64, wait int, transport ...int) (VisibleRead, error) {
 	j, e := s.visibleJob(p, id)
 	if e != nil {
 		return VisibleRead{}, e
@@ -170,7 +198,11 @@ func (s *Store) ReadVisible(ctx context.Context, p Principal, id string, cursor 
 		return visibleLogRead(s.FrameLogPath(id), cursor, false, j.Truncated)
 	}
 	var rep VisibleRead
-	e = s.visibleCall(ctx, id, "/interaction/read", visibleReadRequest{cursor, wait}, &rep)
+	q := visibleReadRequest{Cursor: cursor, WaitMs: wait}
+	if len(transport) > 0 {
+		q.TransportMs = transport[0]
+	}
+	e = s.visibleCall(ctx, id, "/interaction/read", q, &rep)
 	if e != nil {
 		if current, je := s.visibleJob(p, id); je == nil && !current.Active() {
 			return visibleLogRead(s.FrameLogPath(id), cursor, false, current.Truncated)

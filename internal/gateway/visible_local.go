@@ -1,31 +1,76 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"magterm/internal/engine"
 	"magterm/internal/ptycore"
 )
 
-// Reuse the existing wait_ms/yield_ms fields without changing the five
-// primitive schemas. Only wait-input with explicit wait_ms interprets
-// yield_ms as the proposed user response window; io yield stays unchanged.
+// Only live interaction uses a 60s per-input budget. Public primitives and
+// ordinary process waits remain unchanged.
+type interactionTransportKey struct{}
+
+func liveInteractionCall(name string, raw json.RawMessage) bool {
+	var v struct {
+		Action string `json:"action"`
+		Stream string `json:"stream"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	v.Action = strings.ToLower(strings.TrimSpace(v.Action))
+	return name == "io" && v.Stream == "interaction" || name == "session" && (v.Action == "wait-input" || v.Action == "wait-input-v4" || v.Action == "wait-input-v3" || v.Action == "wait-input-v2")
+}
+
+// Limit a transport slice without changing the user's logical round.
+func LimitInteractionTransport(name string, raw json.RawMessage, ms int) json.RawMessage {
+	if !liveInteractionCall(name, raw) || ms <= 0 {
+		return raw
+	}
+	var v map[string]json.RawMessage
+	if json.Unmarshal(raw, &v) != nil {
+		return raw
+	}
+	if prev := interactionTransport(raw); prev > 0 {
+		ms = min(ms, prev)
+	}
+	v["interaction_transport_ms"], _ = json.Marshal(ms)
+	out, _ := json.Marshal(v)
+	return out
+}
+func interactionTransport(raw json.RawMessage) int {
+	var v struct {
+		Ms int `json:"interaction_transport_ms"`
+	}
+	_ = json.Unmarshal(raw, &v)
+	return min(max(v.Ms, 0), ptycore.MaxInteractionMs)
+}
+func withInteractionTransport(ctx context.Context, raw json.RawMessage) context.Context {
+	return context.WithValue(ctx, interactionTransportKey{}, interactionTransport(raw))
+}
+func transportMs(ctx context.Context) int {
+	v, _ := ctx.Value(interactionTransportKey{}).(int)
+	return v
+}
 func resolveVisiblePolicy(s *engine.Store, v SessionArgs) (ptycore.InteractionPolicy, error) {
 	initial, cap := 0, 0
 	if v.WaitMs != nil {
 		if *v.WaitMs < 1 || *v.WaitMs > 3600000 {
-			return ptycore.InteractionPolicy{}, errors.New("wait_ms must be 1–3600000 for live assistance")
+			return ptycore.InteractionPolicy{}, errors.New("wait_ms must be positive")
 		}
 		cap = (*v.WaitMs + 999) / 1000
-		if v.YieldMs != nil {
-			if *v.YieldMs < 1 || *v.YieldMs > 3600000 {
-				return ptycore.InteractionPolicy{}, errors.New("yield_ms must be 1–3600000 for proposed response window")
-			}
-			initial = (*v.YieldMs + 999) / 1000
+	}
+	if v.YieldMs != nil {
+		if *v.YieldMs < 1 || *v.YieldMs > 3600000 {
+			return ptycore.InteractionPolicy{}, errors.New("yield_ms must be positive")
 		}
+		initial = (*v.YieldMs + 999) / 1000
 	}
 	return ptycore.ResolveInteractionPolicy(initial, cap, s.TerminalWaitSeconds())
 }
@@ -88,11 +133,7 @@ func runVisibleWaitLocalPolicy(c executionCall, v SessionArgs, policy ptycore.In
 	st := map[string]any{"session": v.ID, "visible_interaction_v1": true, "stream": "interaction", "started": started, "wait_armed": true, "io_required": true, "interaction_policy": policy}
 	note := "keep previous interaction cursor"
 	if started {
-		wait := MaxMCPYieldMs
-		if v.WaitMs == nil && v.YieldMs != nil {
-			wait = min(max(*v.YieldMs, 0), MaxMCPYieldMs)
-		}
-		out, e := c.s.ReadVisible(c.ctx, c.p, v.ID, 0, wait)
+		out, e := c.s.ReadVisible(c.ctx, c.p, v.ID, 0, policy.InitialS*1000, transportMs(c.ctx))
 		if e != nil {
 			return ToolReply{}, engine.WithEffect(e, engine.EffectUnknown)
 		}
@@ -119,8 +160,8 @@ func runVisibleReadLocal(c executionCall, v IOArgs) (ToolReply, error) {
 	if v.Cursor != nil {
 		cursor = *v.Cursor
 	}
-	wait := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, c.dispatchStart)
-	out, e := c.s.ReadVisible(c.ctx, c.p, v.ID, cursor, wait)
+	wait := ptycore.InteractionWaitMs(v.YieldMs, v.WaitMs)
+	out, e := c.s.ReadVisible(c.ctx, c.p, v.ID, cursor, wait, transportMs(c.ctx))
 	if e != nil {
 		return ToolReply{}, e
 	}

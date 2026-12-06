@@ -13,7 +13,7 @@ import (
 // are published to the caller. The next line is accepted immediately.
 type VisibleInteraction interface {
 	ReplyInteraction(string, ...InteractionPolicy) (bool, error)
-	BeginInteractionRead() func()
+	BeginInteractionRead(int) (func(bool), time.Duration)
 	InteractionStarted() bool
 }
 
@@ -38,10 +38,11 @@ func ValidateInteractionPrompt(prompt string) error {
 // A small UTF-8 line editor, used by the already-running visible console.
 // No per-message process, no timer-driven shell re-entry, no PTY output marker.
 type interactionInput struct {
-	draft   []rune
-	pending []byte
-	escape  uint8
-	skipLF  bool
+	draft     []rune
+	pending   []byte
+	escape    uint8
+	escapeSeq string
+	skipLF    bool
 }
 
 func (d *interactionInput) feed(p []byte, emit func(InteractionEvent), display func(string)) bool {
@@ -58,11 +59,19 @@ func (d *interactionInput) feed(p []byte, emit func(InteractionEvent), display f
 		if d.escape != 0 {
 			if d.escape == 1 && (r == '[' || r == 'O') {
 				d.escape = 2
+				d.escapeSeq = string(r)
 				continue
 			}
 			if d.escape == 2 && r >= 0x20 && r < 0x40 {
+				if len(d.escapeSeq) < 16 {
+					d.escapeSeq += string(r)
+				}
 				continue
 			}
+			if d.escape == 2 && (d.escapeSeq+string(r) == "OQ" || d.escapeSeq+string(r) == "[12~") {
+				emit(InteractionEvent{State: "extend_request"})
+			}
+			d.escapeSeq = ""
 			d.escape = 0
 			continue
 		}
@@ -105,17 +114,47 @@ type InteractionPolicy struct {
 	MaxS     int `json:"max_s"`
 }
 
-func DefaultInteractionPolicy() InteractionPolicy { return InteractionPolicy{InitialS: 60, MaxS: 300} }
+const (
+	DefaultInteractionMs = 30000
+	MaxInteractionMs     = 60000
+	// Reserve a small scheduling margin to collect the exact deadline event.
+	InteractionReceiptMargin = 200 * time.Millisecond
+)
+
+func DefaultInteractionPolicy() InteractionPolicy { return InteractionPolicy{InitialS: 30, MaxS: 60} }
+func InteractionWaitMs(yield, wait *int) int {
+	n := DefaultInteractionMs
+	if yield != nil {
+		n = *yield
+	} else if wait != nil {
+		n = *wait
+	}
+	return min(max(n, 0), MaxInteractionMs)
+}
+func InteractionTransportBudget(budget time.Duration, ms int) time.Duration {
+	if ms > 0 {
+		return min(budget, time.Duration(min(ms, MaxInteractionMs))*time.Millisecond)
+	}
+	return budget
+}
+func InteractionReady(events []InteractionEvent) bool {
+	for _, e := range events {
+		if e.State != "extended" {
+			return true
+		}
+	}
+	return false
+}
 func ResolveInteractionPolicy(initial, aiMax, userMax int) (InteractionPolicy, error) {
 	if userMax < 1 || userMax > 3600 || initial < 0 || aiMax < 0 || aiMax > 3600 || initial > 3600 {
 		return InteractionPolicy{}, errors.New("现场等待时间须为1–3600秒")
 	}
-	cap := userMax
+	cap := min(userMax, MaxInteractionMs/1000)
 	if aiMax > 0 {
 		cap = min(cap, aiMax)
 	}
 	if initial == 0 {
-		initial = 60
+		initial = DefaultInteractionMs / 1000
 	}
 	return InteractionPolicy{InitialS: min(initial, cap), MaxS: cap}, nil
 }
@@ -126,11 +165,14 @@ type interactionClock struct {
 }
 
 func (c *interactionClock) start(now time.Time, p InteractionPolicy) {
+	c.startWait(now, time.Duration(p.InitialS)*time.Second, time.Duration(p.MaxS)*time.Second)
+}
+func (c *interactionClock) startWait(now time.Time, initial, cap time.Duration) {
 	c.started = true
 	c.running = true
 	c.completed = false
-	c.deadline = now.Add(time.Duration(p.InitialS) * time.Second)
-	c.limit = now.Add(time.Duration(p.MaxS) * time.Second)
+	c.limit = now.Add(cap)
+	c.deadline = now.Add(min(initial, cap))
 }
 func (c *interactionClock) remaining(now time.Time) int {
 	return max(0, int((c.deadline.Sub(now)+time.Second-1)/time.Second))

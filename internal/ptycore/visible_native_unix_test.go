@@ -3,11 +3,13 @@
 package ptycore
 
 import (
+	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -77,6 +79,47 @@ func TestVisibleUnixNativeTTY(t *testing.T) {
 	if _, e = io.ReadFull(c, got); e != nil || string(got) != string(keys) {
 		t.Fatalf("native keyboard got %q err %v", got, e)
 	}
+	// Verify the actual viewer writes the system countdown into the
+	// real terminal's output, not just an OSC title.
+	v := newVisiblePTY(nil, nil, nil, nil, func(InteractionEvent) {})
+	if _, e = v.ReplyInteraction("现场倒计时", InteractionPolicy{InitialS: 5, MaxS: 60}); e != nil {
+		t.Fatal(e)
+	}
+	stop, _ := v.BeginInteractionRead(5000)
+	for {
+		select {
+		case b := <-v.queue:
+			if _, e = c.Write(b); e != nil {
+				t.Fatal(e)
+			}
+		default:
+			goto flushed
+		}
+	}
+flushed:
+	fd := int(master.Fd())
+	if e = unix.SetNonblock(fd, true); e != nil {
+		t.Fatal(e)
+	}
+	var screen strings.Builder
+	deadline := time.Now().Add(3 * time.Second)
+	var buf [4096]byte
+	for !strings.Contains(screen.String(), "[IO 05s] > ") {
+		n, re := unix.Read(fd, buf[:])
+		if n > 0 {
+			screen.Write(buf[:n])
+		}
+		if re != nil && re != unix.EAGAIN && re != unix.EINTR {
+			t.Fatal(re)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("countdown not printed to native TTY", screen.String())
+		}
+		if n <= 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	stop(false)
 	_ = c.Close()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

@@ -121,3 +121,33 @@ func TestInteractionPagedWholeMessages(t *testing.T) {
 		t.Fatal(count)
 	}
 }
+
+func TestInteractionExtensionDoesNotEndRead(t *testing.T) {
+	r := NewRunner(t.TempDir())
+	j := &ManagedJob{ID: "fixture", Actor: "alice", Visible: true, State: "running", interactionStarted: true, interactionBuf: newChunkBuf(), buf: newChunkBuf()}
+	r.jobs[j.ID] = j
+	done := make(chan []ptycore.InteractionEvent, 1)
+	go func() {
+		ev, _, _, _, _, e := r.WaitInteraction(context.Background(), "alice", j.ID, 0, 2000)
+		if e != nil {
+			done <- nil
+			return
+		}
+		done <- ev
+	}()
+	j.publishInteraction(ptycore.InteractionEvent{State: "extended", RemainingS: 8})
+	select {
+	case ev := <-done:
+		t.Fatalf("extension ended IO: %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+	j.publishInteraction(ptycore.InteractionEvent{State: "answered", Text: "完整句子"})
+	select {
+	case ev := <-done:
+		if len(ev) != 2 || ev[0].State != "extended" || ev[1].Text != "完整句子" {
+			t.Fatal(ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("answer didn't wake read")
+	}
+}

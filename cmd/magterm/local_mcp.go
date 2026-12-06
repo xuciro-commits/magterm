@@ -340,6 +340,7 @@ func dispatchLocalBridge(ctx context.Context, remote gateway.Remote, name string
 	loopback := isLoopbackBase(u)
 	callCtx := ctx
 	var callCancel context.CancelFunc
+	raw = gateway.LimitInteractionTransport(name, raw, 18000)
 	if loopback {
 		// Enforce one whole-call deadline covering dispatch + heal + retry
 		// so total bridge wall-time stays strictly under 25s host CLIENT_TIMEOUT.

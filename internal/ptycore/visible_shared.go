@@ -26,6 +26,8 @@ type visiblePTY struct {
 	clock         interactionClock
 	readers       int
 	lastTitle     string
+	lastPrompt    string
+	policy        InteractionPolicy
 }
 
 func (v *visiblePTY) stop() {
@@ -41,6 +43,11 @@ func (v *visiblePTY) stop() {
 func (v *visiblePTY) Read(b []byte) (int, error) {
 	n, err := v.LocalPTY.Read(b)
 	if n > 0 {
+		v.writeMu.Lock()
+		defer v.writeMu.Unlock()
+		if v.interaction {
+			return n, err
+		}
 		chunk := append([]byte(nil), b[:n]...)
 		select {
 		case v.queue <- chunk:
@@ -81,7 +88,7 @@ func (v *visiblePTY) ReplyInteraction(prompt string, policy ...InteractionPolicy
 	if len(policy) > 0 {
 		p = policy[0]
 	}
-	if p.InitialS < 1 || p.MaxS < p.InitialS || p.MaxS > 3600 {
+	if p.InitialS < 1 || p.MaxS < p.InitialS || p.MaxS > MaxInteractionMs/1000 {
 		return false, errors.New("invalid interaction policy")
 	}
 	v.writeMu.Lock()
@@ -94,15 +101,16 @@ func (v *visiblePTY) ReplyInteraction(prompt string, policy ...InteractionPolicy
 	}
 	text := "\r\n[Magterm] " + strings.ReplaceAll(prompt, "\n", "\r\n") + "\r\n"
 	if started {
-		text += "Enter 发送；j + Enter 加时5秒；Ctrl+C 挂断。\r\n"
+		text += "本轮倒计时由系统显示。Enter 发送；j + Enter 或 F2 加5秒；Ctrl+C 挂断。\r\n"
 	}
-	text += "> " + string(v.line.draft)
+	text = "\r\x1b[2K" + text
 	if e := v.display(text); e != nil {
 		return false, e
 	}
 	v.interaction = true
-	v.clock.start(time.Now(), p)
+	v.policy = p
 	v.lastTitle = ""
+	v.lastPrompt = ""
 	v.updateTitle(time.Now())
 	return started, nil
 }
@@ -116,31 +124,36 @@ func (v *visiblePTY) localInput(p []byte) error {
 		_, e := v.LocalPTY.Write(p)
 		return e
 	}
+	v.updateTitle(time.Now())
 	var out strings.Builder
 	alive := v.line.feed(p, func(event InteractionEvent) {
 		now := time.Now()
-		if event.State == "answered" && (strings.TrimSpace(event.Text) == "j" || strings.TrimSpace(event.Text) == "加") && v.clock.started && !v.clock.completed {
+		if event.State == "extend_request" || event.State == "answered" && (strings.TrimSpace(event.Text) == "j" || strings.TrimSpace(event.Text) == "加") {
 			if v.clock.extend(now) {
 				left := v.clock.remaining(now)
-				out.WriteString(fmt.Sprintf("\r\n[Magterm] 已加时，剩余 %d 秒。\r\n", left))
+				out.WriteString(fmt.Sprintf("\r\x1b[2K[Magterm] 加时成功，剩余 %d 秒。\r\n", left))
 				v.onInteraction(InteractionEvent{State: "extended", RemainingS: left})
 			} else {
-				out.WriteString("\r\n[Magterm] 已达到等待上限，不能再加时。\r\n")
+				out.WriteString("\r\x1b[2K[Magterm] 本轮未等待、已到期或达到上限，不能加时。\r\n")
 			}
 			return
 		}
 		if event.State == "answered" {
 			v.clock.complete()
+			out.WriteString("\r\x1b[2K> " + event.Text + "\r\n")
 		}
 		v.onInteraction(event)
-	}, func(s string) { out.WriteString(s) })
+	}, func(string) {})
 	if !alive {
 		return io.EOF
 	}
-	v.updateTitle(time.Now())
 	if out.Len() > 0 {
-		return v.display(out.String())
+		if e := v.display(out.String()); e != nil {
+			return e
+		}
+		v.lastPrompt = ""
 	}
+	v.updateTitle(time.Now())
 	return nil
 }
 func (v *visiblePTY) Close() error { v.stop(); return v.LocalPTY.Close() }
@@ -151,40 +164,100 @@ func (v *visiblePTY) InteractionStarted() bool {
 	defer v.writeMu.Unlock()
 	return v.interaction
 }
-func (v *visiblePTY) BeginInteractionRead() func() {
+
+// A logical round starts only with a blocking IO, never with an AI reply.
+// Transport slices reattach to the same deadline; queued answers are read
+// before a new round is armed. The return budget includes receipt margin.
+func (v *visiblePTY) BeginInteractionRead(waitMs int) (func(bool), time.Duration) {
+	if waitMs <= 0 {
+		return func(bool) {}, 0
+	}
 	v.writeMu.Lock()
+	now := time.Now()
+	if !v.clock.running {
+		p := v.policy
+		if p.MaxS <= 0 {
+			p = DefaultInteractionPolicy()
+		}
+		v.clock.startWait(now, time.Duration(min(waitMs, MaxInteractionMs))*time.Millisecond, time.Duration(p.MaxS)*time.Second)
+	}
 	v.readers++
-	v.updateTitle(time.Now())
+	v.updateTitle(now)
+	budget := max(time.Duration(0), time.Until(v.clock.limit)) + InteractionReceiptMargin
 	v.writeMu.Unlock()
 	var once sync.Once
-	return func() {
-		once.Do(func() { v.writeMu.Lock(); v.readers--; v.updateTitle(time.Now()); v.writeMu.Unlock() })
+	return func(ready bool) {
+		once.Do(func() {
+			v.writeMu.Lock()
+			if ready && v.clock.running {
+				v.clock.complete()
+			}
+			v.readers--
+			v.updateTitle(time.Now())
+			v.writeMu.Unlock()
+		})
+	}, budget
+}
+
+// Keep the editable prompt on one line. Only the visible tail is clipped;
+// the complete draft is preserved and printed when Enter submits it.
+func visibleDraftTail(d []rune) string {
+	cells := 0
+	i := len(d)
+	for i > 0 {
+		n := 1
+		if d[i-1] > 127 {
+			n = 2
+		}
+		if cells+n > 24 {
+			break
+		}
+		cells += n
+		i--
 	}
+	if i > 0 {
+		return "…" + string(d[i:])
+	}
+	return string(d)
 }
 func (v *visiblePTY) updateTitle(now time.Time) {
 	if !v.interaction {
 		return
 	}
 	status := "后台接收 · AI未挂IO"
+	prefix := "[BG ---] > "
 	if v.readers > 0 {
 		status = "AI读取中"
+		prefix = "[AI ---] > "
+	}
+	if v.clock.running && !now.Before(v.clock.deadline) {
+		v.clock.running = false
+		v.onInteraction(InteractionEvent{State: "timed_out"})
+		_ = v.display("\r\x1b[2K[Magterm] 本轮等待已到期，草稿保留。\r\n")
+		v.lastPrompt = ""
 	}
 	if v.clock.running {
-		if v.clock.remaining(now) == 0 {
-			v.clock.running = false
-			v.onInteraction(InteractionEvent{State: "timed_out"})
-			_ = v.display("\r\n[Magterm] 本轮等待已到期，仍可发送消息；请 AI 确认是否继续。\r\n> " + string(v.line.draft))
+		left := v.clock.remaining(now)
+		status += fmt.Sprintf(" · 本轮剩余 %ds（j/F2 加5s）", left)
+		if v.readers > 0 {
+			prefix = fmt.Sprintf("[IO %02ds] > ", left)
 		} else {
-			status += fmt.Sprintf(" · 剩余 %ds（j 加5s）", v.clock.remaining(now))
+			prefix = fmt.Sprintf("[BG %02ds] > ", left)
 		}
 	} else if v.clock.started && !v.clock.completed {
 		status += " · 本轮已超时"
+		prefix = "[超时] > "
 	} else {
 		status += " · 等待回复"
 	}
 	if status != v.lastTitle {
 		v.lastTitle = status
 		_ = v.display("\x1b]0;Magterm - " + status + "\x07")
+	}
+	prompt := prefix + visibleDraftTail(v.line.draft)
+	if prompt != v.lastPrompt {
+		v.lastPrompt = prompt
+		_ = v.display("\r\x1b[2K" + prompt)
 	}
 }
 func newVisiblePTY(lp LocalPTY, input io.ReadCloser, output io.WriteCloser, kill func(), onInteraction func(InteractionEvent)) *visiblePTY {
@@ -222,15 +295,15 @@ func (v *visiblePTY) runTransport() {
 		}
 	}()
 	go func() {
-		t := time.NewTicker(time.Second)
+		t := time.NewTicker(100 * time.Millisecond)
 		defer t.Stop()
 		for {
 			select {
 			case <-v.done:
 				return
-			case now := <-t.C:
+			case <-t.C:
 				v.writeMu.Lock()
-				v.updateTitle(now)
+				v.updateTitle(time.Now())
 				v.writeMu.Unlock()
 			}
 		}

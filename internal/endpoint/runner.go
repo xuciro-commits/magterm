@@ -808,10 +808,12 @@ func (r *Runner) WaitOutput(ctx context.Context, actor, id string, cursor int64,
 }
 
 func waitChunkOutput(ctx context.Context, buf *chunkBuf, cursor int64, waitMs, maxBytes int) ([]byte, int64, int64, bool, bool, error) {
-	clampedMs := min(max(waitMs, 0), MaxYieldMs)
-	deadline := time.Now().Add(time.Duration(clampedMs) * time.Millisecond)
+	return waitChunkOutputDuration(ctx, buf, cursor, time.Duration(min(max(waitMs, 0), MaxYieldMs))*time.Millisecond, maxBytes)
+}
+func waitChunkOutputDuration(ctx context.Context, buf *chunkBuf, cursor int64, wait time.Duration, maxBytes int) ([]byte, int64, int64, bool, bool, error) {
+	deadline := time.Now().Add(wait)
 	for {
-		canWait := clampedMs > 0 && time.Now().Before(deadline)
+		canWait := wait > 0 && time.Now().Before(deadline)
 		data, cur, next, more, done, ch, unreg := buf.sliceOrSubscribe(cursor, maxBytes, canWait)
 		if ch == nil {
 			return data, cur, next, more, done, nil
@@ -1058,7 +1060,7 @@ func (r *Runner) BeginVisibleWait(actor, id, prompt string, policy ...ptycore.In
 	j.interactionStarted = true
 	return started, nil
 }
-func (r *Runner) WaitInteraction(ctx context.Context, actor, id string, cursor int64, waitMs int) (events []ptycore.InteractionEvent, cur, next int64, more, active bool, err error) {
+func (r *Runner) WaitInteraction(ctx context.Context, actor, id string, cursor int64, waitMs int, transport ...int) (events []ptycore.InteractionEvent, cur, next int64, more, active bool, err error) {
 	j, e := r.getAuthorized(actor, id)
 	if e != nil {
 		err = e
@@ -1071,39 +1073,68 @@ func (r *Runner) WaitInteraction(ctx context.Context, actor, id string, cursor i
 	j.mu.Lock()
 	lp, _ := j.pty.(ptycore.VisibleInteraction)
 	j.mu.Unlock()
-	if lp != nil {
-		defer lp.BeginInteractionRead()()
-	}
-	var data []byte
-	var done bool
-	data, cur, next, more, done, err = waitChunkOutput(ctx, j.interactionBuf, cursor, waitMs, 128<<10)
-	if err != nil {
-		return
-	}
-	// Events are appended as whole chunks; read pages only at complete line
-	// boundaries. If history was truncated, the returned cursor exposes the gap.
-	if len(data) > 0 {
-		n := bytes.LastIndexByte(data, '\n') + 1
-		if n == 0 {
-			err = errors.New("现场交互游标不是完整记录边界")
-			return
+	cur = cursor
+	next = cursor
+	active = true
+	// Preserve whole-record cursors and replay; an extension alone does not
+	// wake the AI before the answer or actual round timeout.
+	read := func(wait time.Duration) error {
+		data, actual, end, m, done, e := waitChunkOutputDuration(ctx, j.interactionBuf, next, wait, 128<<10)
+		if e != nil {
+			return e
 		}
-		if n < len(data) {
-			next = cur + int64(n)
+		if actual != next {
+			if len(events) == 0 {
+				cur = actual
+			}
 			more = true
 		}
-		for _, line := range bytes.Split(data[:n], []byte{'\n'}) {
-			if len(line) == 0 {
-				continue
+		if len(data) > 0 {
+			n := bytes.LastIndexByte(data, '\n') + 1
+			if n == 0 {
+				return errors.New("现场交互游标不是完整记录边界")
 			}
-			var event ptycore.InteractionEvent
-			if e = json.Unmarshal(line, &event); e != nil {
-				err = errors.New("现场交互游标不是完整记录边界")
-				return
+			if n < len(data) {
+				end = actual + int64(n)
+				m = true
 			}
-			events = append(events, event)
+			for _, line := range bytes.Split(data[:n], []byte{'\n'}) {
+				if len(line) == 0 {
+					continue
+				}
+				var event ptycore.InteractionEvent
+				if e = json.Unmarshal(line, &event); e != nil {
+					return errors.New("现场交互游标不是完整记录边界")
+				}
+				events = append(events, event)
+			}
+		}
+		next = end
+		more = more || m
+		active = !done
+		return nil
+	}
+	if err = read(0); err != nil {
+		return
+	}
+	ready := func() bool { return ptycore.InteractionReady(events) || more || !active || cur != cursor }
+	if waitMs <= 0 || ready() {
+		return
+	}
+	budget := time.Duration(min(max(waitMs, 0), ptycore.MaxInteractionMs)) * time.Millisecond
+	if lp != nil {
+		var stop func(bool)
+		stop, budget = lp.BeginInteractionRead(waitMs)
+		defer func() { stop(ptycore.InteractionReady(events)) }()
+	}
+	if len(transport) > 0 {
+		budget = ptycore.InteractionTransportBudget(budget, transport[0])
+	}
+	deadline := time.Now().Add(budget)
+	for !ready() && time.Now().Before(deadline) {
+		if err = read(time.Until(deadline)); err != nil {
+			return
 		}
 	}
-	active = !done
 	return
 }

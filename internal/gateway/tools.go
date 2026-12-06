@@ -557,11 +557,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return fleetOperation.run(executionCall{ctx: ctx, s: s, p: p, baseURL: baseURL}, v)
 		}
 
+		ctx = withInteractionTransport(ctx, cleanedRaw)
 		visibleAction := ""
 		var visiblePolicy ptycore.InteractionPolicy
 		if name == "session" && parsedArgs.Err == nil {
 			act := strings.ToLower(strings.TrimSpace(parsedArgs.Session.Action))
-			if act == "wait-input-v2" || act == "wait-input-v3" {
+			if act == "wait-input-v2" || act == "wait-input-v3" || act == "wait-input-v4" {
 				act = "wait-input"
 			}
 			if act == "visible" || act == "wait-input" {
@@ -586,7 +587,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 							}
 						}
 					}
-					args["action"] = "wait-input-v3"
+					args["action"] = "wait-input-v4"
 					args["interaction_policy"] = policy
 					parsedArgs.Session.Action = "wait-input"
 					visiblePolicy = policy
@@ -674,7 +675,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					var cap struct {
 						Visible     bool `json:"visible_terminal_v1"`
 						Interaction bool `json:"visible_interaction_v1"`
-						Timing      bool `json:"visible_interaction_timing_v1"`
+						Timing      bool `json:"visible_interaction_round_v1"`
 					}
 					if json.Unmarshal(health, &cap) != nil || !cap.Visible {
 						return ToolReply{}, engine.WithEffect(errors.New("远端未声明现场可见终端能力"), engine.EffectNone)
