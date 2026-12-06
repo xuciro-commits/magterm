@@ -19,6 +19,106 @@ type collabDispatchPlan struct {
 	ReplyBanner    string
 }
 
+// parsedPrimitiveArgs decodes an ordinary MCP primitive payload once at
+// gateway ingress so admission, validation, and execution share one struct.
+type parsedPrimitiveArgs struct {
+	Tool    string
+	HasBody bool
+	Exec    ExecArgs
+	Session SessionArgs
+	IO      IOArgs
+	Jobs    JobsArgs
+	Nodes   NodesArgs
+	Err     error
+}
+
+func parsePrimitiveArgsOnce(tool string, raw json.RawMessage) parsedPrimitiveArgs {
+	out := parsedPrimitiveArgs{Tool: tool, HasBody: len(raw) > 0}
+	if len(raw) == 0 {
+		if tool == "exec" || tool == "io" {
+			out.Err = json.Unmarshal(raw, &struct{}{})
+		}
+		return out
+	}
+	switch tool {
+	case "exec":
+		out.Err = json.Unmarshal(raw, &out.Exec)
+	case "session":
+		out.Err = json.Unmarshal(raw, &out.Session)
+	case "io":
+		out.Err = json.Unmarshal(raw, &out.IO)
+	case "jobs":
+		out.Err = json.Unmarshal(raw, &out.Jobs)
+	case "nodes":
+		out.Err = json.Unmarshal(raw, &out.Nodes)
+	default:
+		var sink map[string]any
+		out.Err = json.Unmarshal(raw, &sink)
+	}
+	return out
+}
+
+func (a parsedPrimitiveArgs) toDispatchMeta() collabDispatchMeta {
+	switch a.Tool {
+	case "exec":
+		return collabDispatchMeta{
+			Handle:     a.Exec.Handle,
+			Task:       a.Exec.Task,
+			Done:       a.Exec.Done,
+			ReplyTo:    a.Exec.ReplyTo,
+			ReplyBody:  a.Exec.ReplyBody,
+			RequestID:  a.Exec.RequestID,
+			AckIDs:     a.Exec.AckIDs,
+			Capability: a.Exec.Capability,
+			Operation:  a.Exec.Operation,
+			Arguments:  a.Exec.Arguments,
+			Cwd:        a.Exec.Cwd,
+			Command:    a.Exec.Command,
+			Argv:       a.Exec.Argv,
+			Encoding:   a.Exec.Encoding,
+		}
+	case "session":
+		return collabDispatchMeta{
+			Handle:    a.Session.Handle,
+			Task:      a.Session.Task,
+			Done:      a.Session.Done,
+			ReplyTo:   a.Session.ReplyTo,
+			ReplyBody: a.Session.ReplyBody,
+			RequestID: a.Session.RequestID,
+			AckIDs:    a.Session.AckIDs,
+			Cwd:       a.Session.Cwd,
+			ID:        a.Session.ID,
+			Action:    a.Session.Action,
+			Command:   a.Session.Command,
+		}
+	case "io":
+		return collabDispatchMeta{
+			Handle:    a.IO.Handle,
+			ReplyTo:   a.IO.ReplyTo,
+			ReplyBody: a.IO.ReplyBody,
+			AckIDs:    a.IO.AckIDs,
+			ID:        a.IO.ID,
+			Encoding:  a.IO.Encoding,
+		}
+	case "jobs":
+		return collabDispatchMeta{
+			Handle: a.Jobs.Handle,
+			AckIDs: a.Jobs.AckIDs,
+		}
+	case "nodes":
+		return collabDispatchMeta{
+			Handle:     a.Nodes.Handle,
+			AckIDs:     a.Nodes.AckIDs,
+			ID:         a.Nodes.ID,
+			Action:     a.Nodes.Action,
+			Capability: a.Nodes.Capability,
+			Operation:  a.Nodes.Operation,
+		}
+	default:
+		return collabDispatchMeta{}
+	}
+}
+
 // isRecoverySignal preserves the ability to inspect or stop legacy tasks
 // without minting a synthetic conversation worker.
 func isRecoverySignal(v string) bool {
@@ -33,15 +133,15 @@ func isRecoverySignal(v string) bool {
 // isUnboundBootstrapAllowed defines the exact read-only bootstrap and legacy
 // task recovery operations allowed on stateless/named-local transports before
 // explicit conversation enrollment.
-func isUnboundBootstrapAllowed(tool, action, id string, raw json.RawMessage) bool {
-	switch tool {
+func isUnboundBootstrapAllowed(parsed parsedPrimitiveArgs) bool {
+	switch parsed.Tool {
 	case "nodes", "jobs":
 		return true
 	case "io":
-		var v IOArgs
-		return json.Unmarshal(raw, &v) == nil && v.ID != "" && v.Stdin == "" && v.StdinBase64 == "" && !v.EOF && isRecoverySignal(v.Signal)
+		v := parsed.IO
+		return parsed.Err == nil && v.ID != "" && v.Stdin == "" && v.StdinBase64 == "" && !v.EOF && isRecoverySignal(v.Signal)
 	case "session":
-		return action == "list" || (id != "" && (action == "status" || action == "close"))
+		return parsed.Session.Action == "list" || (parsed.Session.ID != "" && (parsed.Session.Action == "status" || parsed.Session.Action == "close"))
 	default:
 		return false
 	}
@@ -67,20 +167,22 @@ type collabDispatchMeta struct {
 }
 
 func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Principal, node, tool string, raw json.RawMessage) (collabDispatchPlan, error) {
+	return prepareDispatchCollabParsed(ctx, s, p, node, parsePrimitiveArgsOnce(tool, raw))
+}
+
+func prepareDispatchCollabParsed(ctx context.Context, s *engine.Store, p engine.Principal, node string, parsed parsedPrimitiveArgs) (collabDispatchPlan, error) {
 	if s == nil || p.Admin || p.Delegated {
 		return collabDispatchPlan{}, nil
+	}
+	if parsed.HasBody && parsed.Err != nil {
+		return collabDispatchPlan{}, engine.WithEffect(parsed.Err, engine.EffectNone)
 	}
 	sessKey := engine.CollabSessionFromContext(ctx)
 	callMeta := engine.CollabCallMetaFromContext(ctx)
 	callStartSeq := s.NextCollabCausalSeq()
 
-	var meta collabDispatchMeta
-	if len(raw) != 0 {
-		if err := json.Unmarshal(raw, &meta); err != nil {
-			return collabDispatchPlan{}, engine.WithEffect(err, engine.EffectNone)
-		}
-	}
-
+	meta := parsed.toDispatchMeta()
+	tool := parsed.Tool
 	capName := strings.TrimSpace(meta.Capability)
 	opName := strings.TrimSpace(meta.Operation)
 	enc := strings.ToLower(strings.TrimSpace(meta.Encoding))
@@ -161,7 +263,7 @@ func prepareDispatchCollab(ctx context.Context, s *engine.Store, p engine.Princi
 		if len(meta.AckIDs) > 0 || meta.ReplyTo != "" || meta.ReplyBody != "" || meta.Done != "" || convHandle != "" {
 			return collabDispatchPlan{Worker: w}, engine.WithEffect(errors.New("会话身份未绑定；请携带有效 handle，或新会话先 collab/checkin"), engine.EffectNone)
 		}
-		if isUnboundBootstrapAllowed(tool, meta.Action, meta.ID, raw) {
+		if isUnboundBootstrapAllowed(parsed) {
 			return collabDispatchPlan{Worker: w}, nil
 		}
 		return collabDispatchPlan{Worker: w}, engine.WithEffect(errors.New(localIdentityHint), engine.EffectNone)

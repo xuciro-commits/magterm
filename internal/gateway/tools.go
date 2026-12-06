@@ -384,25 +384,22 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			setTraceNode("local")
 			return rep, err
 		}
+		parsedArgs := parsePrimitiveArgsOnce(name, raw)
 		statusOnly := false
 		if name == "io" {
-			var v IOArgs
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
+			if parsedArgs.Err != nil {
+				return ToolReply{}, engine.WithEffect(parsedArgs.Err, engine.EffectNone)
 			}
-			if err := validateStatusIO(v); err != nil {
+			if err := validateStatusIO(parsedArgs.IO); err != nil {
 				return ToolReply{}, err
 			}
-			statusOnly = v.Stream == "status"
+			statusOnly = parsedArgs.IO.Stream == "status"
 		}
 		if name == "jobs" {
-			var v JobsArgs
-			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &v); err != nil {
-					return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
-				}
+			if parsedArgs.HasBody && parsedArgs.Err != nil {
+				return ToolReply{}, engine.WithEffect(parsedArgs.Err, engine.EffectNone)
 			}
-			if _, _, err := engine.NormalizeTaskQueryState(v.State); err != nil {
+			if _, _, err := engine.NormalizeTaskQueryState(parsedArgs.Jobs.State); err != nil {
 				return ToolReply{}, err
 			}
 		}
@@ -510,7 +507,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
 			return ToolReply{}, err
 		}
-		collabPlan, collabPrepErr := prepareDispatchCollab(ctx, s, p, node, name, raw)
+		collabPlan, collabPrepErr := prepareDispatchCollabParsed(ctx, s, p, node, parsedArgs)
 		if collabPrepErr != nil {
 			return ToolReply{}, collabPrepErr
 		}
@@ -530,12 +527,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 
 		if name == "nodes" {
-			var v NodesArgs
-			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &v); err != nil {
-					return ToolReply{}, err
-				}
+			if parsedArgs.HasBody && parsedArgs.Err != nil {
+				return ToolReply{}, parsedArgs.Err
 			}
+			v := parsedArgs.Nodes
+			v.Node = ""
 			if v.Action != "" {
 				return dispatchNodeOperation(ctx, s, p, v)
 			}
@@ -554,23 +550,23 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		if !p.AllowsNode(targetNode) {
 			return ToolReply{}, engine.WithEffect(engine.ErrDenied, engine.EffectNone)
 		}
-		if name == "io" {
-			var ioCheck IOArgs
-			if json.Unmarshal(raw, &ioCheck) == nil && engine.IsRPCTask(strings.TrimSpace(ioCheck.ID)) {
-				if traceID != 0 {
-					s.Routes.Route(traceID)
-				}
-				if ioCheck.Stream == "status" {
-					return statusOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: strings.TrimSpace(targetNode), collabWorker: collabWorker, dispatchStart: dispatchStart, traceID: traceID}, ioCheck)
-				}
-				return ioOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: strings.TrimSpace(targetNode), dispatchStart: dispatchStart}, ioCheck)
+		if name == "io" && parsedArgs.Err == nil && engine.IsRPCTask(strings.TrimSpace(parsedArgs.IO.ID)) {
+			ioCheck := parsedArgs.IO
+			ioCheck.Node = ""
+			if traceID != 0 {
+				s.Routes.Route(traceID)
 			}
+			if ioCheck.Stream == "status" {
+				return statusOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: strings.TrimSpace(targetNode), collabWorker: collabWorker, dispatchStart: dispatchStart, traceID: traceID}, ioCheck)
+			}
+			return ioOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: strings.TrimSpace(targetNode), dispatchStart: dispatchStart}, ioCheck)
 		}
 		if name == "exec" {
-			var v ExecArgs
-			if e := json.Unmarshal(raw, &v); e != nil {
-				return ToolReply{}, e
+			if parsedArgs.Err != nil {
+				return ToolReply{}, parsedArgs.Err
 			}
+			v := parsedArgs.Exec
+			v.Node = ""
 			if v.Capability != "" || v.Operation != "" || v.Arguments != nil {
 				if traceID != 0 {
 					s.Routes.Route(traceID)
@@ -644,10 +640,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 
 		switch name {
 		case "exec":
-			var v ExecArgs
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return ToolReply{}, err
+			if parsedArgs.Err != nil {
+				return ToolReply{}, parsedArgs.Err
 			}
+			v := parsedArgs.Exec
+			v.Node = ""
+			v.Friction = ""
 			if strings.TrimSpace(v.Done) != "" && strings.TrimSpace(v.Command) == "" && len(v.Argv) == 0 {
 				wDone, dErr := completeWorkerTask(s, p, collabWorker.ID, v.Done)
 				if dErr != nil {
@@ -663,12 +661,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return processOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}, v)
 
 		case "session":
-			var v SessionArgs
-			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &v); err != nil {
-					return ToolReply{}, err
-				}
+			if parsedArgs.HasBody && parsedArgs.Err != nil {
+				return ToolReply{}, parsedArgs.Err
 			}
+			v := parsedArgs.Session
+			v.Node = ""
+			v.Friction = ""
 			act := strings.ToLower(strings.TrimSpace(v.Action))
 			if act == "" {
 				if v.ID != "" && v.Command != "" {
@@ -686,10 +684,12 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return op.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}, v)
 
 		case "io":
-			var v IOArgs
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return ToolReply{}, err
+			if parsedArgs.Err != nil {
+				return ToolReply{}, parsedArgs.Err
 			}
+			v := parsedArgs.IO
+			v.Node = ""
+			v.Friction = ""
 			c := executionCall{ctx: ctx, s: s, p: p, execNode: execNode, traceID: traceID, collabWorker: collabWorker, dispatchStart: dispatchStart, effect: &effect}
 			if v.Stream == "status" {
 				return statusOperation.run(c, v)
@@ -697,10 +697,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			return ioOperation.run(c, v)
 
 		case "jobs":
-			var v JobsArgs
-			if len(raw) > 0 {
-				_ = json.Unmarshal(raw, &v)
-			}
+			v := parsedArgs.Jobs
+			v.Node = ""
 			return jobsOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: execNode, targetNode: targetNode}, v)
 
 		default:
