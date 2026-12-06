@@ -199,7 +199,7 @@ type httpStartSpec struct {
 func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]string{"status": "ok", "role": "endpoint", "version": version.Version})
+		writeJSON(w, 200, map[string]string{"status": "ok", "role": "endpoint", "version": version.AgentVersion})
 	})
 	mux.HandleFunc("GET /api/v1/runtime", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, runner.RuntimeInfo())
@@ -934,22 +934,36 @@ func StartBackgroundAgent(ctx context.Context, exe, dir string) error {
 		return err
 	}
 	startedPID := cmd.Process.Pid
-	_ = cmd.Process.Release()
+	// Reap the child and distinguish an actual exit from a slow startup.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 	infoPath := filepath.Join(dir, "run", "daemon.info")
-	for range 70 {
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
 		if raw, rErr := os.ReadFile(infoPath); rErr == nil {
 			fields := strings.Fields(string(raw))
 			if len(fields) >= 2 && fields[0] == strconv.Itoa(startedPID) && fields[1] == "agent" && IsDaemonLockHeld(dir) {
-				return nil
+				select {
+				case err := <-exited:
+					return fmt.Errorf("后台终端代理启动后退出: %v；请检查 service.log", err)
+				default:
+					return nil
+				}
 			}
 		}
 		select {
+		case err := <-exited:
+			return fmt.Errorf("后台终端代理提前退出: %v；请检查 service.log", err)
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-timer.C:
+			return errors.New("后台终端代理未在20秒内写入有效就绪记录，请检查 service.log")
+		case <-tick.C:
 		}
 	}
-	return errors.New("后台终端代理未在预期时间内就绪，请检查 service.log")
 }
 
 func CanCleanEndpointHome(dir string) bool {

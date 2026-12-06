@@ -393,7 +393,7 @@ func (r *Runner) RuntimeInfo() RuntimeSummary {
 		Arch:           runtime.GOARCH,
 		CPUs:           runtime.NumCPU(),
 		Shell:          ptycore.UserShell(),
-		Version:        version.Version,
+		Version:        version.AgentVersion,
 		ActiveJobs:     activeJ,
 		ActiveSessions: activeS,
 		MaxActive:      MaxActiveJobs,

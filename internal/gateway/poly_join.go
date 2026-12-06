@@ -3,9 +3,15 @@ package gateway
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/rsa"
+	"crypto/x509"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"magterm/internal/version"
+	"magterm/scripts/signing"
+	"math/big"
 	"strings"
 )
 
@@ -27,25 +33,51 @@ func buildWindowsInstallAndJoinPS1(relayURL, encodedBundle string) string {
 	return buildWindowsInstallAndJoinPS1WithRole(relayURL, encodedBundle, "terminal")
 }
 
+//go:embed windows_install.ps1
+var windowsInstallTemplate string
+
 func buildWindowsInstallAndJoinPS1WithRole(relayURL, encodedBundle, role string) string {
 	relayBase, hasPin := trimRelayURLPin(relayURL)
 	isGw := strings.TrimSpace(role) == "gateway"
-	pkgPrefix := "magterm-agent"
-	exeName := "magterm-agent.exe"
-	preCheck := `if (Get-Command magterm-agent -ErrorAction SilentlyContinue) { magterm-agent join --autostart $mtJoin } elseif (Get-Command magterm -ErrorAction SilentlyContinue) { magterm join --autostart $mtJoin } else `
+	prefix, exe, gw := "magterm-agent", "magterm-agent.exe", "$false"
 	if isGw {
-		pkgPrefix = "magterm"
-		exeName = "magterm.exe"
-		preCheck = `if (Get-Command magterm -ErrorAction SilentlyContinue) { magterm join --autostart $mtJoin } else `
+		prefix, exe, gw = "magterm", "magterm.exe", "$true"
 	}
-	zipAsset := pkgPrefix + `-windows-$arch.zip`
-	ghURI := `https://github.com/xuciro-commits/magterm/releases/latest/download/` + zipAsset
-	tlsPre := `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; `
-	dlExpr := `Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip`
+	pub, err := signing.PublicKeyPEM()
+	if err != nil {
+		return "throw 'Invalid embedded release verification key'"
+	}
+	block, _ := pem.Decode([]byte(pub))
+	if block == nil {
+		return "throw 'Invalid embedded release verification key'"
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	key, ok := parsed.(*rsa.PublicKey)
+	if err != nil || !ok {
+		return "throw 'Invalid embedded release verification key'"
+	}
+	xml := "<RSAKeyValue><Modulus>" + base64.StdEncoding.EncodeToString(key.N.Bytes()) + "</Modulus><Exponent>" + base64.StdEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()) + "</Exponent></RSAKeyValue>"
+	release, component := version.AgentRelease, version.AgentVersion
+	if isGw {
+		release, component = version.Version, version.Version
+	}
+	gh := "https://github.com/xuciro-commits/magterm/releases/download/v" + release
+	dl := "Get-MagtermRelease '" + gh + "'"
 	if relayBase != "" && !hasPin {
-		dlExpr = `try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 6 -Uri "` + relayBase + `/dl/` + zipAsset + `" -OutFile $zip } catch { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri "` + relayBase + `/mcp?dl=` + zipAsset + `" -OutFile $zip } catch { Invoke-WebRequest -UseBasicParsing -Uri "` + ghURI + `" -OutFile $zip } }`
+		mirror := strings.ReplaceAll(relayBase, "'", "''") + "/dl"
+		dl = "try { Get-MagtermRelease '" + mirror + "/v" + release + "' } catch { try { Get-MagtermRelease '" + mirror + "' } catch { " + dl + " } }"
 	}
-	return `$ErrorActionPreference='Stop'; $mtJoin = '` + encodedBundle + `'; ` + tlsPre + preCheck + `{ $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }; $dir = Join-Path $env:LOCALAPPDATA 'Magterm\bin'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $zip = Join-Path $env:TEMP ('magterm-' + [guid]::NewGuid().ToString('N') + '.zip'); $ext = Join-Path $env:TEMP ('magterm-' + [guid]::NewGuid().ToString('N')); try { ` + dlExpr + `; Expand-Archive -Force -Path $zip -DestinationPath $ext; $exe = Get-ChildItem -Path $ext -Recurse -Filter '` + exeName + `' | Select-Object -First 1; Copy-Item -Force $exe.FullName (Join-Path $dir '` + exeName + `'); $uPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not ($uPath -split ';' | Where-Object { $_ -eq $dir })) { [Environment]::SetEnvironmentVariable('Path', ($uPath.TrimEnd(';') + ';' + $dir).TrimStart(';'), 'User'); $env:Path += ';' + $dir }; & (Join-Path $dir '` + exeName + `') join --autostart $mtJoin } finally { Remove-Item -Recurse -Force $zip, $ext -ErrorAction SilentlyContinue } }`
+	script := strings.NewReplacer("@BUNDLE@", strings.ReplaceAll(encodedBundle, "'", "''"), "@VERSION@", component, "@RELEASE@", release, "@PREFIX@", prefix, "@EXE@", exe, "@GATEWAY@", gw, "@KEY@", xml, "@DOWNLOAD@", dl).Replace(windowsInstallTemplate)
+	// The short-code response is a native PowerShell script, not a huge
+	// polyglot payload. Drop comments/indentation; preserve line boundaries.
+	var lines []string
+	for _, line := range strings.Split(script, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func buildPolyJoinScripts(jb JoinBundle, relayURL, encodedBundle string, nearby bool) map[string]string {
@@ -91,11 +123,12 @@ func buildPolyJoinScripts(jb JoinBundle, relayURL, encodedBundle string, nearby 
 	ps1Node := `$env:MT_CFG=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + cfgB64 + `')); node -e '` + nodeInline + `'`
 	ps1Py := `python -c '` + pyInline + `'`
 	ps1PyLauncher := `py -3 -c '` + pyInline + `'`
-	ps1Native := `if (Get-Command magterm-agent -ErrorAction SilentlyContinue) { magterm-agent join --autostart ` + encodedBundle + ` } elseif (Get-Command magterm -ErrorAction SilentlyContinue) { magterm join --autostart ` + encodedBundle + ` } `
-	if jb.IsGatewayRole() {
-		ps1Native = `if (Get-Command magterm -ErrorAction SilentlyContinue) { magterm join --autostart ` + encodedBundle + ` } `
-	}
+	// Existing native installations always enter the verified installer.
+	ps1Native := `if ((Get-Command magterm-agent -ErrorAction SilentlyContinue) -or (Get-Command magterm -ErrorAction SilentlyContinue)) { ` + ps1Install + ` } `
 	ps1Cmd := ps1Native + `elseif (Get-Command node -ErrorAction SilentlyContinue) { ` + ps1Node + ` } elseif (Get-Command python -ErrorAction SilentlyContinue) { ` + ps1Py + ` } elseif (Get-Command py -ErrorAction SilentlyContinue) { ` + ps1PyLauncher + ` } else { ` + ps1Install + ` }`
+	if jb.IsGatewayRole() {
+		ps1Cmd = ps1Install
+	}
 
 	return map[string]string{
 		"python_cmd":      pyCmd,

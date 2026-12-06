@@ -302,6 +302,17 @@ func registerWindowsEndpoint(ctx context.Context, exe, dir string) error {
 	} else {
 		return errors.New("注册 Windows 登录自启动失败")
 	}
+	if backend == "task" {
+		out, err := exec.CommandContext(ctx, "schtasks.exe", "/Query", "/TN", "Magterm", "/XML").Output()
+		if err != nil || !ownsWindowsTask(out, exe) {
+			return errors.New("Windows 自启动任务创建后验证失败")
+		}
+	} else {
+		out, err := exec.CommandContext(ctx, "reg.exe", "query", endpointRunKey, "/v", "Magterm").Output()
+		if err != nil || !ownsWindowsRegistry(out, exe) {
+			return errors.New("Windows 注册表自启动创建后验证失败")
+		}
+	}
 	marker := filepath.Join(dir, "run", "windows-task.owned")
 	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
 		return err

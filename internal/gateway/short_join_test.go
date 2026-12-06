@@ -259,7 +259,7 @@ func TestShortJoinCLICurlAndPowerShellOverLegacy127Relay(t *testing.T) {
 	}
 	psScript, _ := io.ReadAll(psResp.Body)
 	psResp.Body.Close()
-	if psResp.StatusCode != http.StatusOK || !strings.Contains(string(psScript), "Get-Command magterm") {
+	if psResp.StatusCode != http.StatusOK || !strings.Contains(string(psScript), "Get-MagtermRelease") {
 		t.Fatalf("expected PowerShell script on irm UA, status=%d body=%s", psResp.StatusCode, string(psScript))
 	}
 

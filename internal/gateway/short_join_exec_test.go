@@ -85,8 +85,8 @@ func TestShortJoinExecCodeCompactScriptAndMultiTenantSlot(t *testing.T) {
 	if r1.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK on exec code, got %d: %s", r1.StatusCode, string(body1))
 	}
-	if len(body1) >= 8192 || strings.Contains(string(body1), "zlib") {
-		t.Fatalf("expected compact native script (<8KB, no embedded polyglot), got len=%d", len(body1))
+	if len(body1) >= 16384 || strings.Contains(string(body1), "zlib") {
+		t.Fatalf("expected compact native script (<16KB, no embedded polyglot), got len=%d", len(body1))
 	}
 
 	r2, err := http.Get(relaySrv.URL + "/j/" + execCode + "?os=windows")

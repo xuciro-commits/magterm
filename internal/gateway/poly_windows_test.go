@@ -39,7 +39,7 @@ func TestWindowsPolyJoinMintAndScriptSyntax(t *testing.T) {
 		t.Fatalf("ps1_cmd missing multi-runtime detection: %s", ps1Cmd)
 	}
 	ps1Install := minted["ps1_install_cmd"].(string)
-	if !strings.Contains(ps1Install, "magterm-agent-windows-$arch.zip") || !strings.Contains(ps1Install, "/dl/magterm-agent-windows-$arch.zip") || !strings.Contains(ps1Install, "magterm-agent.exe") {
+	if !strings.Contains(ps1Install, "magterm-agent-windows-$arch.zip") || !strings.Contains(ps1Install, "/dl'") || !strings.Contains(ps1Install, "magterm-agent.exe") {
 		t.Fatalf("terminal ps1_install_cmd must bind pure magterm-agent Windows zip: %s", ps1Install)
 	}
 	unixInstall := minted["install_cmd"].(string)

@@ -22,6 +22,7 @@ import (
 
 	"magterm/internal/engine"
 	"magterm/internal/relay"
+	"magterm/internal/version"
 )
 
 const JoinBundlePrefix = "mtjoin1_"
@@ -327,19 +328,24 @@ func buildInstallAndJoinCmdWithRole(encodedBundle, relayURL, role string) string
 	isGw := strings.TrimSpace(role) == "gateway"
 	binName := "magterm-agent"
 	pkgPrefix := "magterm-agent"
-	checkExisting := `if command -v magterm-agent >/dev/null 2>&1; then magterm-agent join --autostart "$B"; elif command -v magterm >/dev/null 2>&1; then magterm join --autostart "$B"; else `
+	checkExisting := `if command -v magterm-agent >/dev/null 2>&1 && [ "$(magterm-agent version)" = "$V" ]; then magterm-agent join --autostart "$B"; else `
 	if isGw {
 		binName = "magterm"
 		pkgPrefix = "magterm"
-		checkExisting = `if command -v magterm >/dev/null 2>&1; then magterm join --autostart "$B"; else `
+		checkExisting = `if command -v magterm >/dev/null 2>&1 && [ "$(magterm version)" = "$V" ]; then magterm join --autostart "$B"; else `
 	}
-	ghURL := `https://github.com/xuciro-commits/magterm/releases/latest/download/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz`
+	release := version.AgentRelease
+	component := version.AgentVersion
+	if isGw {
+		release, component = version.Version, version.Version
+	}
+	ghURL := "https://github.com/xuciro-commits/magterm/releases/download/v" + release + "/" + pkgPrefix + `-${OS}-${ARCH}.tar.gz`
 	dlCmd := `curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"`
 	if relayBase != "" && !hasPin {
 		curlTLS := "-fsSL"
 		dlCmd = `if ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 20 "` + relayBase + `/dl/` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null && ! curl ` + curlTLS + ` --connect-timeout 5 --max-time 25 "` + relayBase + `/mcp?dl=` + pkgPrefix + `-${OS}-${ARCH}.tar.gz" -o "$TMP/mt.tgz" 2>/dev/null; then curl -fsSL "` + ghURL + `" -o "$TMP/mt.tgz"; fi`
 	}
-	return `set -eu; B='` + encodedBundle + `'; ` + checkExisting + `OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; ` + dlCmd + `; tar -xzf "$TMP/mt.tgz" -C "$TMP"; cp "$(find "$TMP" -type f -name ` + binName + ` | head -n 1)" "$HOME/.local/bin/` + binName + `"; chmod 0755 "$HOME/.local/bin/` + binName + `"; "$HOME/.local/bin/` + binName + `" join --autostart "$B"; fi`
+	return `set -eu; V='` + component + `'; B='` + encodedBundle + `'; ` + checkExisting + `OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac; mkdir -p "$HOME/.local/bin"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; ` + dlCmd + `; tar -xzf "$TMP/mt.tgz" -C "$TMP"; C="$(find "$TMP" -type f -name ` + binName + ` | head -n 1)"; [ -n "$C" ] && [ "$("$C" version)" = "$V" ]; cp "$C" "$HOME/.local/bin/` + binName + `"; chmod 0755 "$HOME/.local/bin/` + binName + `"; "$HOME/.local/bin/` + binName + `" join --autostart "$B"; fi`
 }
 
 func trimRelayURLPin(relayURL string) (string, bool) {

@@ -32,7 +32,7 @@ func main() {
 			usage()
 			return
 		case "version", "--version", "-v":
-			fmt.Println(version.Version)
+			fmt.Println(version.RelayVersion)
 			return
 		case "--capabilities":
 			fmt.Println("managed-tls-v1")
@@ -74,7 +74,7 @@ func runRelay(args []string) error {
 	}
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           relay.NewHub().HTTPHandlerWithStatic(version.Version, *dlDir),
+		Handler:           relay.NewHub().HTTPHandlerWithStatic(version.RelayVersion, *dlDir),
 		ReadHeaderTimeout: 5 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}

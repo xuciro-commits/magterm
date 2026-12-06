@@ -46,7 +46,7 @@ func run(args []string) error {
 	dir := ptycore.DefaultDir()
 	switch args[0] {
 	case "version", "--version", "-v":
-		fmt.Println(version.Version)
+		fmt.Println(version.AgentVersion)
 		return nil
 	case "join":
 		if !endpoint.CanCleanEndpointHome(dir) {
@@ -90,11 +90,11 @@ func run(args []string) error {
 		if *autostart {
 			exe, _ := os.Executable()
 			if err := endpoint.RegisterAutostart(exe, dir); err != nil {
-				fmt.Fprintf(os.Stderr, "提示：注册开机自启未成功（%v），改为启动当前会话后台代理\n", err)
+				return fmt.Errorf("自启动注册失败（尚未完成安装）: %w", err)
 			}
 			if runtime.GOOS == "windows" || !endpoint.IsDaemonLockHeld(dir) {
 				endpoint.StopRunningAgent(dir)
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				defer cancel()
 				if err := endpoint.StartBackgroundAgent(ctx, exe, dir); err != nil {
 					return err
@@ -106,7 +106,7 @@ func run(args []string) error {
 		if *background {
 			exe, _ := os.Executable()
 			endpoint.StopRunningAgent(dir)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			if err := endpoint.StartBackgroundAgent(ctx, exe, dir); err != nil {
 				return err
@@ -162,7 +162,9 @@ func runAgentDaemon(dir string) error {
 	defer ptycore.UnlockFile(lock)
 
 	infoPath := filepath.Join(dir, "run", "daemon.info")
-	_ = os.WriteFile(infoPath, []byte(fmt.Sprintf("%d agent\n", os.Getpid())), 0600)
+	if err := os.WriteFile(infoPath, []byte(fmt.Sprintf("%d agent\n", os.Getpid())), 0600); err != nil {
+		return fmt.Errorf("写入启动就绪记录失败: %w", err)
+	}
 	defer os.Remove(infoPath)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

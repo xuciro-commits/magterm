@@ -25,6 +25,7 @@ import (
 	"magterm/internal/relay"
 	"magterm/internal/tunnel"
 	"magterm/internal/update"
+	"magterm/internal/version"
 	_ "magterm/plugins/all"
 )
 
@@ -264,7 +265,7 @@ func run(args []string) error {
 		if *tlsState == "" && *cert == "" && host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
 			return errors.New("公网中继必须使用 TLS；反向代理请监听回环")
 		}
-		srv := &http.Server{Addr: *addr, Handler: relay.NewHub().HTTPHandlerWithStatic(engine.Version, *dlDir), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 32 << 10}
+		srv := &http.Server{Addr: *addr, Handler: relay.NewHub().HTTPHandlerWithStatic(version.RelayVersion, *dlDir), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 32 << 10}
 		if *tlsState != "" {
 			m, e := relay.OpenManagedTLS(*tlsState)
 			if e != nil {
