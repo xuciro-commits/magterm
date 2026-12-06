@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -234,8 +233,6 @@ func UnregisterAutostart(dir string) error {
 	return os.Remove(path)
 }
 
-const endpointRunKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-
 func windowsDefaultEndpointDir(dir string) bool {
 	app := os.Getenv("APPDATA")
 	return app != "" && strings.EqualFold(filepath.Clean(dir), filepath.Join(app, "Magterm"))
@@ -272,105 +269,26 @@ func ownsWindowsTask(raw []byte, exe string) bool {
 	a := t.Actions.Exec[0]
 	return strings.EqualFold(strings.Trim(strings.TrimSpace(a.Command), "\""), exe) && strings.TrimSpace(a.Arguments) == "agent"
 }
-func ownsWindowsRegistry(raw []byte, exe string) bool {
-	expected := fmt.Sprintf("\"%s\" agent", exe)
-	for _, line := range strings.Split(windowsText(raw), "\n") {
-		name, value, ok := strings.Cut(line, "REG_SZ")
-		if ok && strings.EqualFold(strings.TrimSpace(name), "Magterm") && strings.EqualFold(strings.TrimSpace(value), expected) {
-			return true
-		}
-	}
-	return false
+func windowsRunCommand(exe string) string { return fmt.Sprintf("\"%s\" agent", exe) }
+
+func ownsWindowsRegistry(value, exe string) bool {
+	return strings.EqualFold(value, windowsRunCommand(exe))
 }
+
+func windowsTaskBytes(xml string) []byte {
+	out := []byte{0xff, 0xfe}
+	for _, v := range utf16.Encode([]rune(xml)) {
+		out = append(out, byte(v), byte(v>>8))
+	}
+	return out
+}
+
 func reliableWindowsTaskXML(exe, sid string) string {
 	esc := func(v string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(v)); return b.String() }
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%s</UserId></LogonTrigger></Triggers>
 <Principals><Principal id="Owner"><UserId>%s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure><Enabled>true</Enabled></Settings>
 <Actions Context="Owner"><Exec><Command>%s</Command><Arguments>agent</Arguments></Exec></Actions></Task>`, esc(sid), esc(sid), esc(exe))
-}
-func createReliableWindowsTask(ctx context.Context, exe, dir string) error {
-	u, e := user.Current()
-	if e != nil {
-		return e
-	}
-	if !strings.HasPrefix(u.Uid, "S-1-") {
-		return errors.New("无法识别 Windows 用户 SID")
-	}
-	if e = os.MkdirAll(filepath.Join(dir, "run"), 0700); e != nil {
-		return e
-	}
-	f, e := os.CreateTemp(filepath.Join(dir, "run"), "task-*.xml")
-	if e != nil {
-		return e
-	}
-	path := f.Name()
-	defer os.Remove(path)
-	_, e = f.WriteString(reliableWindowsTaskXML(exe, u.Uid))
-	ce := f.Close()
-	if e != nil {
-		return e
-	}
-	if ce != nil {
-		return ce
-	}
-	return exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", "Magterm", "/XML", path, "/F").Run()
-}
-func registerWindowsEndpoint(ctx context.Context, exe, dir string) error {
-	if !windowsDefaultEndpointDir(dir) {
-		return errors.New("Windows 自启动仅支持默认受控端目录")
-	}
-	task, te := exec.CommandContext(ctx, "schtasks.exe", "/Query", "/TN", "Magterm", "/XML").Output()
-	reg, re := exec.CommandContext(ctx, "reg.exe", "query", endpointRunKey, "/v", "Magterm").Output()
-	if te == nil && !ownsWindowsTask(task, exe) || re == nil && !ownsWindowsRegistry(reg, exe) {
-		return errors.New("已有其他 Magterm 自启动；拒绝覆盖")
-	}
-	run := fmt.Sprintf("\"%s\" agent", exe)
-	backend := ""
-	taskErr := createReliableWindowsTask(ctx, exe, dir)
-	if taskErr == nil {
-		backend = "task"
-		if re == nil {
-			_ = exec.CommandContext(ctx, "reg.exe", "delete", endpointRunKey, "/v", "Magterm", "/f").Run()
-		}
-	} else if te != nil && (re == nil || exec.CommandContext(ctx, "reg.exe", "add", endpointRunKey, "/v", "Magterm", "/t", "REG_SZ", "/d", run).Run() == nil) {
-		backend = "registry"
-	} else {
-		return errors.New("注册 Windows 登录自启动失败")
-	}
-	if backend == "task" {
-		out, err := exec.CommandContext(ctx, "schtasks.exe", "/Query", "/TN", "Magterm", "/XML").Output()
-		if err != nil || !ownsWindowsTask(out, exe) {
-			return errors.New("Windows 自启动任务创建后验证失败")
-		}
-	} else {
-		out, err := exec.CommandContext(ctx, "reg.exe", "query", endpointRunKey, "/v", "Magterm").Output()
-		if err != nil || !ownsWindowsRegistry(out, exe) {
-			return errors.New("Windows 注册表自启动创建后验证失败")
-		}
-	}
-	marker := filepath.Join(dir, "run", "windows-task.owned")
-	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
-		return err
-	}
-	return os.WriteFile(marker, []byte(exe+"\nagent\n"+backend+"\n"), 0600)
-}
-func unregisterWindowsEndpoint(ctx context.Context, exe, dir string) error {
-	if !windowsDefaultEndpointDir(dir) {
-		return nil
-	}
-	if b, e := exec.CommandContext(ctx, "schtasks.exe", "/Query", "/TN", "Magterm", "/XML").Output(); e == nil && ownsWindowsTask(b, exe) {
-		if err := exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/F", "/TN", "Magterm").Run(); err != nil {
-			return err
-		}
-	}
-	if b, e := exec.CommandContext(ctx, "reg.exe", "query", endpointRunKey, "/v", "Magterm").Output(); e == nil && ownsWindowsRegistry(b, exe) {
-		if err := exec.CommandContext(ctx, "reg.exe", "delete", endpointRunKey, "/v", "Magterm", "/f").Run(); err != nil {
-			return err
-		}
-	}
-	_ = os.Remove(filepath.Join(dir, "run", "windows-task.owned"))
-	return nil
 }

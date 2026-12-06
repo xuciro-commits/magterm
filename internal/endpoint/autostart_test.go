@@ -63,10 +63,10 @@ func TestEndpointAutostartIdentity(t *testing.T) {
 			t.Fatal("foreign task claimed")
 		}
 	}
-	if !ownsWindowsRegistry([]byte("    Magterm    REG_SZ    \""+exe+"\" agent\r\n"), exe) {
+	if !ownsWindowsRegistry(windowsRunCommand(exe), exe) {
 		t.Fatal("endpoint Run value rejected")
 	}
-	if ownsWindowsRegistry([]byte("    Magterm    REG_SZ    \""+exe+"\" serve\r\n"), exe) {
+	if ownsWindowsRegistry("\""+exe+"\" serve", exe) {
 		t.Fatal("gateway Run value claimed")
 	}
 	if !launchdEndpointMatches([]byte("\tpath = /test/dev.magterm.plist\n\tprogram = /test/magterm-agent\n"), "/test/dev.magterm.plist", "/test/magterm-agent") {

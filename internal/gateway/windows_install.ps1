@@ -20,6 +20,8 @@ $zip=Join-Path $stage $asset
 $manifest=Join-Path $stage 'SHA256SUMS.txt'
 $sig=Join-Path $stage 'SHA256SUMS.sig'
 $backup=$null
+$legacyBackup=$null
+$legacyOwned=$false
 $oldTask=$null
 $oldReg=$null
 $swapped=$false
@@ -30,6 +32,14 @@ $next=$null
 $rk='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $state=Join-Path $homeDir 'joined_relay.json'
 $oldState=$null
+function Test-MagtermLegacyEndpoint($binding, $processes, $task, $runValue, [string]$path, [bool]$hasDatabase) {
+  $nonAgent=@($processes | Where-Object {$_.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+agent\s*$'})
+  if($nonAgent.Count -ne 0){return $false}
+  if($binding -and ($binding.r -eq 'gateway' -or $binding.role -eq 'gateway')){return $false}
+  $ownedTask=$task -and @($task.Actions).Count -eq 1 -and $task.Actions[0].Arguments -eq 'agent' -and $task.Actions[0].Execute.Trim('"') -ieq $path
+  $ownedRun=$runValue -ieq ('"'+$path+'" agent')
+  return [bool]($binding -or @($processes).Count -gt 0 -or $ownedTask -or $ownedRun -or !$hasDatabase)
+}
 function Get-MagtermRelease([string]$base) {
   foreach($f in @('SHA256SUMS.txt','SHA256SUMS.sig',$asset)){
     Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri ($base+'/'+$f) -OutFile (Join-Path $stage $f)
@@ -54,23 +64,37 @@ try {
   $candidate=$files[0].FullName
   $reported=(& $candidate version | Out-String).Trim()
   if($LASTEXITCODE -ne 0 -or $reported -ne $version){throw 'Installed candidate version mismatch'}
-  # Stop only known managed agent executables, never arbitrary PATH programs.
+  # Identify a legacy endpoint even after leave/reset removed its pairing.
+  # Never treat an independent controller as an endpoint merely by file name.
   $owned=@($target)
-  if(!$gatewayRole -and (Test-Path -LiteralPath $legacyState)){
-    $legacyBinding=Get-Content -LiteralPath $legacyState -Raw | ConvertFrom-Json
-    if($legacyBinding.r -ne 'gateway' -and $legacyBinding.role -ne 'gateway'){$owned+= $legacy}
+  $legacyProcs=@()
+  $task=@(Get-ScheduledTask -TaskPath '\' | Where-Object {$_.TaskName -ieq 'Magterm'})
+  if($task.Count -gt 1){throw 'Ambiguous Magterm startup task'}
+  $task=if($task.Count -eq 1){$task[0]}else{$null}
+  $reg=(Get-ItemProperty $rk -Name Magterm -ErrorAction SilentlyContinue).Magterm
+  if(!$gatewayRole -and (Test-Path -LiteralPath $legacy)){
+    $legacyProcs=@(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -ieq $legacy})
+    $legacyBinding=$null
+    if(Test-Path -LiteralPath $legacyState){$legacyBinding=Get-Content -LiteralPath $legacyState -Raw | ConvertFrom-Json}
+    $legacyDB=Test-Path (Join-Path $env:USERPROFILE '.magterm\magterm.db')
+    if(Test-MagtermLegacyEndpoint $legacyBinding $legacyProcs $task $reg $legacy $legacyDB){
+      $previousLegacy=(& $legacy version | Out-String).Trim()
+      if($LASTEXITCODE -ne 0 -or $previousLegacy -notmatch '^\d+\.\d+\.\d+$' -or [version]$previousLegacy -gt [version]$version){throw 'Cannot safely identify the legacy managed endpoint'}
+      $legacyOwned=$true
+      $owned+=$legacy
+    }else{
+      throw 'An independent or unidentified legacy controller exists; uninstall or migrate it explicitly before installing a pure endpoint. Controller data has not been changed.'
+    }
   }
   $procs=@(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and $owned -contains $_.ExecutablePath})
   foreach($p in $procs){
     if($p.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+agent\s*$'){throw 'A managed executable is running a non-agent process; refusing to replace it'}
   }
-  $task=Get-ScheduledTask -TaskName Magterm -ErrorAction SilentlyContinue
   if($task){
     $actions=@($task.Actions)
     if($actions.Count -ne 1 -or $actions[0].Arguments -ne 'agent' -or $owned -notcontains $actions[0].Execute.Trim('"')){throw 'An unrelated Magterm startup task exists; refusing to replace it'}
-    $oldTask=Export-ScheduledTask -TaskName Magterm
+    $oldTask=Export-ScheduledTask -TaskPath '\' -TaskName Magterm
   }
-  $reg=(Get-ItemProperty $rk -Name Magterm -ErrorAction SilentlyContinue).Magterm
   if($reg){
     if(!(@($owned | ForEach-Object {'"'+$_+'" agent'}) -contains $reg)){throw 'An unrelated Magterm startup entry exists'}
     $oldReg=$reg
@@ -82,10 +106,14 @@ try {
   }
   if(Test-Path -LiteralPath $state){$oldState=[IO.File]::ReadAllBytes($state)}
   $mutating=$true
-  if($oldTask){Unregister-ScheduledTask -TaskName Magterm -Confirm:$false}
+  if($oldTask){Unregister-ScheduledTask -TaskPath '\' -TaskName Magterm -Confirm:$false}
   if($oldReg){Remove-ItemProperty $rk -Name Magterm}
   foreach($p in $procs){Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; $stopped+= $p; Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue}
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  if($legacyOwned){
+    $legacyBackup=$legacy+'.rollback-'+[guid]::NewGuid().ToString('N')
+    [IO.File]::Move($legacy,$legacyBackup)
+  }
   $next=$target+'.next-'+[guid]::NewGuid().ToString('N')
   Copy-Item -LiteralPath $candidate -Destination $next
   if(Test-Path -LiteralPath $target){
@@ -101,11 +129,12 @@ try {
   & $target join --autostart $mtJoin
   if($LASTEXITCODE -ne 0){throw 'Endpoint join/startup failed; see service.log'}
   $joined=$true
-  if(!$gatewayRole -and $owned -contains $legacy -and $legacy -ine $target){
-    # Old full-gateway installations may contain independent state; preserve
-    # the database and executable if it is not an owned legacy endpoint.
+  if($legacyOwned){
+    # Only remove the obsolete endpoint credential and executable. The old
+    # database and controller data remain intact (including WAL files).
     if(Test-Path -LiteralPath $legacyState){Remove-Item -LiteralPath $legacyState -Force}
-    if((Test-Path -LiteralPath $legacy) -and !(Test-Path (Join-Path $env:USERPROFILE '.magterm\magterm.db'))){Remove-Item -LiteralPath $legacy -Force}
+    if($legacyBackup){Remove-Item -LiteralPath $legacyBackup -Force}
+    Write-Host 'Removed legacy Magterm endpoint executable; preserved historical controller data.'
   }
   if($backup){Remove-Item -LiteralPath $backup -Force}
   Write-Host "Magterm $version installed; check controller for online registration."
@@ -120,12 +149,15 @@ try {
     }
     if($swapped){
       if($null -ne $oldState){[IO.File]::WriteAllBytes($state,$oldState)}elseif(Test-Path -LiteralPath $state){Remove-Item -LiteralPath $state -Force}
-      $newTask=Get-ScheduledTask -TaskName Magterm -ErrorAction SilentlyContinue
-      if($newTask -and @($newTask.Actions).Count -eq 1 -and $newTask.Actions[0].Execute.Trim('"') -ieq $target -and $newTask.Actions[0].Arguments -eq 'agent'){Unregister-ScheduledTask -TaskName Magterm -Confirm:$false}
+      $newTask=Get-ScheduledTask -TaskPath '\' -TaskName Magterm -ErrorAction SilentlyContinue
+      if($newTask -and @($newTask.Actions).Count -eq 1 -and $newTask.Actions[0].Execute.Trim('"') -ieq $target -and $newTask.Actions[0].Arguments -eq 'agent'){Unregister-ScheduledTask -TaskPath '\' -TaskName Magterm -Confirm:$false}
     }
     $newReg=(Get-ItemProperty $rk -Name Magterm -ErrorAction SilentlyContinue).Magterm
     if($swapped -and $newReg -ieq ('"'+$target+'" agent')){Remove-ItemProperty $rk -Name Magterm -ErrorAction SilentlyContinue}
-    if($oldTask){Register-ScheduledTask -TaskName Magterm -Xml $oldTask -Force | Out-Null}
+    if($legacyBackup -and (Test-Path -LiteralPath $legacyBackup)){
+      [IO.File]::Move($legacyBackup,$legacy)
+    }
+    if($oldTask){Register-ScheduledTask -TaskPath '\' -TaskName Magterm -Xml $oldTask -Force | Out-Null}
     if($oldReg){Set-ItemProperty $rk -Name Magterm -Value $oldReg}
     foreach($p in $stopped){if(Test-Path -LiteralPath $p.ExecutablePath){Start-Process -FilePath $p.ExecutablePath -ArgumentList 'agent' -WindowStyle Hidden}}
   }

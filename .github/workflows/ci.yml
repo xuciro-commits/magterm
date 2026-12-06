@@ -27,6 +27,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CGO_ENABLED = '0'
+          & ./scripts/test-windows-installer.ps1
           go test ./internal/ptycore ./internal/endpoint ./cmd/magterm-agent -count=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build ./cmd/magterm-agent
