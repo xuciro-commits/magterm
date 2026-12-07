@@ -56,13 +56,21 @@ func (s *Store) AcknowledgeCollabMessages(worker CollabWorker, ids []string) ([]
 
 func (s *Store) maintainCollabMessages(now int64) {
 	defer s.maintainCollabWakeLifecycle(now)
-	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE to_actor<>'owner' AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at<=?`, now)
-	_, _ = s.DB.Exec(`UPDATE collab_messages
+	if _, err := s.DB.Exec(`UPDATE collab_messages SET state='expired' WHERE to_actor<>'owner' AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at<=?`, now); err != nil {
+		s.recordCollabDBError("maintain_expire", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE collab_messages
 		SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
 		WHERE to_actor<>'owner' AND state='inflight' AND inflight_at > 0 AND inflight_at <= ?`,
-		now-CollabInflightTimeout.Milliseconds())
-	_, _ = s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
- WHERE to_actor<>'owner' AND state='delivered' AND ack_required=1 AND transport_seen=0 AND delivered_at<=? AND expires_at>?`, now-CollabInflightTimeout.Milliseconds(), now)
+		now-CollabInflightTimeout.Milliseconds()); err != nil {
+		s.recordCollabDBError("maintain_inflight", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE collab_messages SET state='queued', inflight_worker='', inflight_seq=0, inflight_at=0
+		WHERE to_actor<>'owner' AND state='delivered' AND ack_required=1 AND transport_seen=0 AND expires_at>?
+		AND ((from_kind='owner' AND delivered_at<=?) OR (from_kind<>'owner' AND delivered_at<=?))`,
+		now, now-CollabInflightTimeout.Milliseconds(), now-CollabPeerRedeliveryTimeout.Milliseconds()); err != nil {
+		s.recordCollabDBError("maintain_unseen_delivered", err)
+	}
 }
 
 func (s *Store) RequeueExpiredInflightAt(nowMs int64) {

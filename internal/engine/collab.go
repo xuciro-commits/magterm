@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -20,20 +21,21 @@ import (
 )
 
 const (
-	CollabRecentActiveWindow = 60 * time.Second
-	CollabActiveWindow       = 15 * time.Minute
-	CollabOfflineWindow      = 30 * time.Minute
-	CollabConnLeaseTTL       = 22 * time.Second
-	CollabRadarActiveWindow  = 5 * time.Minute
-	CollabRadarCooldown      = 60 * time.Minute
-	CollabInflightTimeout    = 30 * time.Second
-	CollabDefaultTTL         = 30 * time.Minute
-	CollabHandoffTTL         = 24 * time.Hour
-	CollabMaxPeerHops        = 16
-	CollabPiggybackBytes     = 32 << 10
-	CollabInboxBatchBytes    = 512 << 10
-	CollabMaxBatchDeliver    = 8
-	CollabMaxExplicitDeliver = 20
+	CollabRecentActiveWindow    = 60 * time.Second
+	CollabActiveWindow          = 15 * time.Minute
+	CollabOfflineWindow         = 30 * time.Minute
+	CollabConnLeaseTTL          = 22 * time.Second
+	CollabRadarActiveWindow     = 5 * time.Minute
+	CollabRadarCooldown         = 60 * time.Minute
+	CollabInflightTimeout       = 30 * time.Second
+	CollabPeerRedeliveryTimeout = 2 * time.Minute
+	CollabDefaultTTL            = 30 * time.Minute
+	CollabHandoffTTL            = 24 * time.Hour
+	CollabMaxPeerHops           = 16
+	CollabPiggybackBytes        = 32 << 10
+	CollabInboxBatchBytes       = 512 << 10
+	CollabMaxBatchDeliver       = 8
+	CollabMaxExplicitDeliver    = 20
 )
 
 // resolveCollabMessageTTLMs assigns a 24h default TTL to owner directives and
@@ -361,8 +363,15 @@ type collabConnLease struct {
 	closedAt   int64
 }
 
+type CollabDBError struct {
+	At  int64  `json:"at"`
+	Op  string `json:"op"`
+	Err string `json:"err"`
+}
+
 type CollabRuntime struct {
 	mu            sync.Mutex
+	dbErrors      []CollabDBError
 	taskMu        sync.Mutex
 	axSem         chan struct{}
 	deliveryMu    sync.Mutex
@@ -656,9 +665,38 @@ func (s *Store) loadCollabWorkers() error {
 	return nil
 }
 
-func (s *Store) saveCollabWorker(w CollabWorker) {
-	if s == nil || s.DB == nil || w.ID == "" {
+func (s *Store) recordCollabDBError(op string, err error) {
+	if s == nil || err == nil {
 		return
+	}
+	entry := CollabDBError{At: time.Now().UnixMilli(), Op: op, Err: err.Error()}
+	s.Collab.mu.Lock()
+	s.Collab.dbErrors = append(s.Collab.dbErrors, entry)
+	if len(s.Collab.dbErrors) > 64 {
+		s.Collab.dbErrors = append([]CollabDBError(nil), s.Collab.dbErrors[len(s.Collab.dbErrors)-64:]...)
+	}
+	s.Collab.mu.Unlock()
+	log.Printf("[magterm.collab] sqlite error op=%s err=%v", op, err)
+}
+
+func (s *Store) CollabDBErrors() []CollabDBError {
+	if s == nil {
+		return nil
+	}
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	return append([]CollabDBError(nil), s.Collab.dbErrors...)
+}
+
+func (s *Store) saveCollabWorker(w CollabWorker) {
+	if err := s.saveCollabWorkerErr(w); err != nil {
+		s.recordCollabDBError("save_worker:"+w.ID, err)
+	}
+}
+
+func (s *Store) saveCollabWorkerErr(w CollabWorker) error {
+	if s == nil || s.DB == nil || w.ID == "" {
+		return nil
 	}
 	claimsRaw, _ := json.Marshal(w.Claims)
 	hc := 0
@@ -669,7 +707,7 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 	if w.ExplicitCwd {
 		expCwd = 1
 	}
-	_, _ = s.DB.Exec(`INSERT INTO collab_workers(
+	_, err := s.DB.Exec(`INSERT INTO collab_workers(
 		id, actor, slot, identity_kind, native_conv_id, conv_handle, bound_conn_id,
 		handle_confirmed, role, summary, engineer_name, engineer_gender, owner_alias, claims_json, node, cwd,
 		explicit_cwd, onboard_reminds, done_at, done_summary,
@@ -703,6 +741,7 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 		expCwd, w.OnboardReminds, w.DoneAt, w.DoneSummary,
 		w.LastTool, w.LastCommand, w.CallSeq, w.CreatedAt, w.LastSeenAt, w.DismissedAt,
 	)
+	return err
 }
 
 func (r *CollabRuntime) hasActiveWorkerOnConnLocked(actor, connID string) bool {

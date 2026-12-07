@@ -770,13 +770,15 @@ func (s Server) Handler() http.Handler {
 		if callMeta := decodeMCPCallMetaFromHTTP(r); len(callMeta) > 0 {
 			callCtx = engine.WithCollabCallMeta(callCtx, callMeta)
 		}
-		dispatchStart := time.Now()
-		v, e := LocalWithBase(s.Store, p, base)(callCtx, r.PathValue("name"), raw)
-		w.Header().Set(gatewayTimingHeader, strconv.FormatInt(time.Since(dispatchStart).Microseconds(), 10))
-		if e == nil && !p.Admin {
-			s.Store.MCP.Record(p.Name, "gateway/call", v.IsError)
-		}
-		respond(w, v, e)
+		serveWithCollabDeliveryReceipt(w, r.WithContext(callCtx), func(dw http.ResponseWriter, dr *http.Request) {
+			dispatchStart := time.Now()
+			v, e := LocalWithBase(s.Store, p, base)(dr.Context(), r.PathValue("name"), raw)
+			dw.Header().Set(gatewayTimingHeader, strconv.FormatInt(time.Since(dispatchStart).Microseconds(), 10))
+			if e == nil && !p.Admin {
+				s.Store.MCP.Record(p.Name, "gateway/call", v.IsError)
+			}
+			respond(dw, v, e)
+		})
 	}))
 
 	mux.HandleFunc("POST /api/v1/delegated-tools/{name}", s.auth(func(w http.ResponseWriter, r *http.Request, owner engine.Principal) {
@@ -830,7 +832,9 @@ func (s Server) Handler() http.Handler {
 		MaxRequestBodyBytes: 4 << 20,
 		MintSessionID:       func(*http.Request) string { return engine.MintStatelessMCPSessionID(s.Store.Dir) },
 	})
-	mux.Handle("/mcp", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) { mcpHTTP.ServeHTTP(w, r) }))
+	mux.Handle("/mcp", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		serveWithCollabDeliveryReceipt(w, r, mcpHTTP.ServeHTTP)
+	}))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, e := net.SplitHostPort(r.Host)

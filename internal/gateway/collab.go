@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"magterm/internal/engine"
@@ -166,9 +167,72 @@ func attachWorkerIdentityHeader(text string, w engine.CollabWorker) string {
 	return first
 }
 
+type collabDeliveryObserverKey struct{}
+
+type collabDeliveryObserver struct {
+	mu    sync.Mutex
+	hooks []func(aborted bool)
+}
+
+func WithCollabDeliveryObserver(ctx context.Context) (context.Context, func(aborted bool)) {
+	obs := &collabDeliveryObserver{}
+	return context.WithValue(ctx, collabDeliveryObserverKey{}, obs), func(aborted bool) {
+		obs.mu.Lock()
+		hooks := obs.hooks
+		obs.hooks = nil
+		obs.mu.Unlock()
+		for _, fn := range hooks {
+			fn(aborted)
+		}
+	}
+}
+
+type deliveryTrackingWriter struct {
+	http.ResponseWriter
+	wroteBytes  int
+	writeFailed bool
+}
+
+func (w *deliveryTrackingWriter) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	w.wroteBytes += n
+	if err != nil {
+		w.writeFailed = true
+	}
+	return n, err
+}
+
+func (w *deliveryTrackingWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func serveWithCollabDeliveryReceipt(w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request)) {
+	ctx, finalize := WithCollabDeliveryObserver(r.Context())
+	tw := &deliveryTrackingWriter{ResponseWriter: w}
+	aborted := true
+	defer func() {
+		finalize(aborted || tw.writeFailed || tw.wroteBytes == 0 || r.Context().Err() != nil)
+	}()
+	fn(tw, r.WithContext(ctx))
+	aborted = false
+}
+
 func finalizeClaimedDelivery(ctx context.Context, s *engine.Store, workerID string, claimed []engine.CollabMessage) {
 	if s == nil || len(claimed) == 0 {
 		return
+	}
+	if ctx != nil {
+		if obs, ok := ctx.Value(collabDeliveryObserverKey{}).(*collabDeliveryObserver); ok && obs != nil {
+			cp := append([]engine.CollabMessage(nil), claimed...)
+			obs.mu.Lock()
+			obs.hooks = append(obs.hooks, func(aborted bool) {
+				s.FinalizeCollabClaims(cp, workerID, aborted || ctx.Err() != nil)
+			})
+			obs.mu.Unlock()
+			return
+		}
 	}
 	s.FinalizeCollabClaims(claimed, workerID, ctx != nil && ctx.Err() != nil)
 }
@@ -231,6 +295,9 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	}
 	if rep.Structured != nil && len(claimed) > 0 {
 		rep.Structured["mail"] = claimed
+		if banner != "" {
+			rep.Structured["mail_banner"] = banner
+		}
 	}
 	hud := s.ComputeWorkerHUD(p, worker, claimedIDs, currentJobID)
 	hudStr := s.FilterWorkerHUDText(worker.ID, hud)

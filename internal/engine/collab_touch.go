@@ -258,23 +258,33 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 
 	if retirePrevID != "" && s.DB != nil {
 		var qCnt int
-		_ = s.DB.QueryRow(`SELECT COUNT(1) FROM collab_messages WHERE to_worker=? AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at>?`, retirePrevID, now).Scan(&qCnt)
-		if qCnt == 0 {
-			var retired *CollabWorker
+		if qErr := s.DB.QueryRow(`SELECT COUNT(1) FROM collab_messages WHERE to_worker=? AND (state IN ('queued','inflight') OR (state='delivered' AND ack_required=1)) AND expires_at>?`, retirePrevID, now).Scan(&qCnt); qErr != nil {
+			s.recordCollabDBError("retire_check:"+retirePrevID, qErr)
+		} else if qCnt == 0 {
+			var candidate *CollabWorker
 			s.Collab.mu.Lock()
 			if prev := s.Collab.workers[retirePrevID]; prev != nil && prev.DismissedAt == 0 && !prev.HandleConfirmed && prev.ActiveJob == "" {
-				prev.DismissedAt = now
-				prev.BoundConnID = ""
-				if prev.ConvHandle != "" {
-					delete(s.Collab.byHandle, prev.ConvHandle)
-				}
 				cp := *prev
-				retired = &cp
-				s.Collab.bumpBoardLocked()
+				cp.DismissedAt = now
+				cp.BoundConnID = ""
+				candidate = &cp
 			}
 			s.Collab.mu.Unlock()
-			if retired != nil {
-				s.saveCollabWorker(*retired)
+			if candidate != nil {
+				if saveErr := s.saveCollabWorkerErr(*candidate); saveErr != nil {
+					s.recordCollabDBError("retire_save:"+retirePrevID, saveErr)
+				} else {
+					s.Collab.mu.Lock()
+					if prev := s.Collab.workers[retirePrevID]; prev != nil && prev.DismissedAt == 0 && !prev.HandleConfirmed && prev.ActiveJob == "" {
+						prev.DismissedAt = now
+						prev.BoundConnID = ""
+						if prev.ConvHandle != "" {
+							delete(s.Collab.byHandle, prev.ConvHandle)
+						}
+						s.Collab.bumpBoardLocked()
+					}
+					s.Collab.mu.Unlock()
+				}
 			}
 		}
 	}

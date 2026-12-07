@@ -508,7 +508,7 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		mcpHTTP.ServeHTTP(w, r)
+		serveWithCollabDeliveryReceipt(w, r, mcpHTTP.ServeHTTP)
 	}
 	mux.HandleFunc("/mcp", serveMCP)
 	mux.HandleFunc("/mcp/{token}", serveMCP)
