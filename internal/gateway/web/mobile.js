@@ -27,27 +27,6 @@ const THEME_KEY = "magterm.mobile.theme";
 // Remove the previous sensitive snapshot rather than migrate it.
 try { localStorage.removeItem("magterm.mobile.snapshot_v1"); } catch {}
 
-// 工牌外壳快照：只存 id / 厂商 / 序号这类展示字段（不含目录、命令、任务文本），
-// 让断网或电脑暂未在线时先画出上一次的工牌，真实数据到达后整体替换。
-const SNAP_KEY = "magterm.mobile.cards:" + MOBILE_SCOPE;
-const SYNC_PENDING_TEXT = "等待电脑同步…";
-function saveCardSnapshot(workers) {
-  try {
-    if (!Array.isArray(workers) || !workers.length) { localStorage.removeItem(SNAP_KEY); return; }
-    localStorage.setItem(SNAP_KEY, JSON.stringify(workers.slice(0, 12).map(w => ({ id: w.id, actor: w.actor, actor_label: w.actor_label, slot: w.slot }))));
-  } catch {}
-}
-function loadCardSnapshot() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SNAP_KEY) || "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw.filter(w => w && typeof w.id === "string").slice(0, 12).map(w => ({
-      id: w.id, actor: w.actor || "", actor_label: w.actor_label || "", slot: Number(w.slot) || 0,
-      state: "idle", connection_state: "unknown", summary: SYNC_PENDING_TEXT
-    }));
-  } catch { return []; }
-}
-
 let token = "";
 try {
   token = localStorage.getItem(TOKEN_KEY) || "";
@@ -453,8 +432,6 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
   wrapEl.addEventListener("pointerdown", e => {
     ensureGlobalGyro(true);
     if (e.target.closest("button")) return;
-    // 只有卡片中间的滑动区响应拖动；其余区域与背面一律不起手势
-    if (!e.target.closest(".tcg-swipe-zone")) return;
     down = true;
     isCardGestureActive = true;
     sx = lx = e.clientX;
@@ -711,7 +688,6 @@ function clearMobileSession() {
   isCardGestureActive = false;
   deferredCollabRender = null;
   activeWorkerID = "";
-  try { localStorage.removeItem(SNAP_KEY); } catch {}
   renderAsks([]);
   renderCollab([], []);
   renderNodes([]);
@@ -1296,26 +1272,15 @@ function workerFullSignature(w) {
 function renderHeroSkeleton() {
   const stage = $("hero-card-stage");
   if (!stage || stage.children.length) return;
-  // 静态工牌外壳：框、立绘、按钮都不依赖远程数据，数据到达后整体替换
   stage.innerHTML = `
-    <div class="tcg-card-wrap" id="hero-card-placeholder" style="--card-rim:rgba(148,163,184,0.45);--card-glow:rgba(100,116,139,0.2)">
-      <div class="tcg-floating">
-        <div class="tcg-flipper">
-          <div class="tcg-face tcg-front">
-            <div class="tcg-art-layer"><img src="${esc(ALL_CARD_ARTS[0])}" alt="" decoding="async"></div>
-            <div class="tcg-vignette"></div>
-            <div class="tcg-top-stack">
-              <div class="tcg-top-bar">
-                <div class="tcg-id-chip"><span style="color:#94a3b8;font-size:12px">✦</span><span class="mono">待连接</span></div>
-                <span class="tcg-status-pill"><span>同步中</span></span>
-              </div>
-              <div class="tcg-loc-pill"><span style="font-weight:650;color:#f8fafc">家里电脑</span></div>
-            </div>
-            <div class="tcg-hud-plate">
-              <div class="tcg-task-title">${esc(SYNC_PENDING_TEXT)}</div>
-            </div>
-          </div>
-        </div>
+    <div class="skeleton-card">
+      <div class="row">
+        <span style="width:110px;height:24px;border-radius:999px;background:rgba(255,255,255,0.07)"></span>
+        <span style="width:68px;height:24px;border-radius:999px;background:rgba(16,185,129,0.14)"></span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:16px;background:rgba(255,255,255,0.04)">
+        <div style="width:72%;height:16px;border-radius:8px;background:rgba(255,255,255,0.08)"></div>
+        <div style="width:100%;height:28px;border-radius:10px;background:rgba(255,255,255,0.05)"></div>
       </div>
     </div>
   `;
@@ -1442,7 +1407,6 @@ function renderHeroStage(allWorkers, force = false) {
             <div class="tcg-vignette"></div>
             <div class="tcg-holo"></div>
             <div class="tcg-glare"></div>
-            <div class="tcg-swipe-zone"></div>
 
             <div class="tcg-top-stack">
               <div class="tcg-top-bar">
@@ -1456,7 +1420,7 @@ function renderHeroStage(allWorkers, force = false) {
                     ${isLive ? `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>` : ""}
                     <span>${esc(stInfo.text)}</span>
                   </span>
-                  <button type="button" id="hero-flip-btn" style="width:40px;height:40px;padding:0;touch-action:manipulation;border-radius:999px;background:rgba(11,15,25,0.88);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
+                  <button type="button" id="hero-flip-btn" style="width:30px;height:30px;padding:0;border-radius:999px;background:rgba(11,15,25,0.88);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
                   </button>
                 </div>
@@ -1527,7 +1491,7 @@ function renderHeroStage(allWorkers, force = false) {
                 </div>
               </div>
 
-              <div id="hero-calls" class="tcg-calls mono" data-wid="${esc(w.id)}">
+              <div class="mono" style="padding:9px 11px;border-radius:14px;background:#090d16;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;font-size:11px;line-height:1.48;word-break:break-all;max-height:110px;overflow-y:auto">
                 <div style="color:#94a3b8;margin-bottom:3px">${esc(nodeStr)} : ${esc(w.cwd || "~")}</div>
                 <div style="color:#34d399">$ ${esc(cmdStr)}</div>
               </div>
@@ -1552,19 +1516,9 @@ function renderHeroStage(allWorkers, force = false) {
     cardFlipped = !cardFlipped;
     Sound.flip();
     flipper?.classList.toggle("is-flipped", cardFlipped);
-    if (cardFlipped) loadHeroCalls(w.id);
   };
 
-  const flipBtn = $("hero-flip-btn");
-  if (flipBtn) {
-    flipBtn.addEventListener("click", toggleFlip);
-    // 按下到点击完成期间不重绘卡片，否则点击会落在被替换掉的旧按钮上
-    flipBtn.addEventListener("pointerdown", () => { isCardGestureActive = true; });
-    ["pointerup", "pointercancel"].forEach(ev => flipBtn.addEventListener(ev, () => {
-      setTimeout(() => { isCardGestureActive = false; flushDeferredCollabRender(); }, 350);
-    }));
-  }
-  if (cardFlipped) loadHeroCalls(w.id);
+  $("hero-flip-btn")?.addEventListener("click", toggleFlip);
   $("hero-back-btn")?.addEventListener("click", toggleFlip);
 
   stage.querySelectorAll("[data-quick-fill]").forEach(btn => {
@@ -1597,58 +1551,7 @@ function renderHeroStage(allWorkers, force = false) {
     const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
     const next = (cur + step + swipePool.length) % swipePool.length;
     selectSingleWorkerAndHero(swipePool[next].id, step);
-  });
-}
-
-// 背面调用列表：可折叠，标题为任务（无则命令），展开看节点、目录、命令与返回预览
-const heroCalls = { wid: "", calls: null, at: 0, flight: false, open: new Set() };
-
-function heroCallTitle(c) {
-  return c.task || c.command || (c.capability ? c.capability + (c.operation ? "/" + c.operation : "") : c.tool);
-}
-
-function renderHeroCalls() {
-  const box = $("hero-calls");
-  if (!box || box.dataset.wid !== heroCalls.wid || !heroCalls.calls || !heroCalls.calls.length) return;
-  const fmtDur = ms => ms < 1000 ? Math.max(0, ms) + " ms" : (ms / 1000).toFixed(1) + " 秒";
-  const kv = (k, v) => v ? `<div class="tcg-call-kv"><b>${k}</b><span>${esc(v)}</span></div>` : "";
-  const html = heroCalls.calls.map(c => {
-    const bad = (c.exit_code != null && c.exit_code !== 0) || (c.err_class && c.err_class !== "ok");
-    const code = c.exit_code != null ? "Exit " + c.exit_code : (c.ended ? "已返回" : "进行中");
-    const dur = c.ended ? fmtDur(c.ended - c.started) : "…";
-    const at = new Date(c.started).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    const out = c.response ? `<pre class="tcg-call-out">${esc(c.response)}${c.response_truncated ? "\n…（已截断）" : ""}</pre>` : "";
-    return `<details class="tcg-call" data-cid="${c.id}"${heroCalls.open.has(c.id) ? " open" : ""}><summary><span class="tcg-call-title">${esc(heroCallTitle(c))}</span><span class="tcg-call-meta${bad ? " bad" : ""}">${esc(code)} · ${esc(dur)}</span></summary><div class="tcg-call-body">${kv("时间", at)}${kv("任务", c.task)}${kv("节点", c.node)}${kv("目录", c.cwd)}${kv("命令", c.command)}${out}</div></details>`;
-  }).join("");
-  const top = box.scrollTop;
-  box.innerHTML = html;
-  box.scrollTop = top;
-  box.querySelectorAll("details").forEach(d => d.addEventListener("toggle", () => {
-    const id = Number(d.dataset.cid);
-    if (d.open) heroCalls.open.add(id); else heroCalls.open.delete(id);
-  }));
-}
-
-async function loadHeroCalls(wid) {
-  if (heroCalls.wid !== wid) {
-    heroCalls.wid = wid;
-    heroCalls.calls = null;
-    heroCalls.open = new Set();
-  } else {
-    renderHeroCalls();
-  }
-  const now = Date.now();
-  if (heroCalls.flight || now - heroCalls.at < 2000) return;
-  heroCalls.flight = true;
-  heroCalls.at = now;
-  try {
-    const r = await mapi("/worker-calls?id=" + encodeURIComponent(wid) + "&limit=20");
-    if (heroCalls.wid !== wid) return;
-    heroCalls.calls = r.calls || [];
-    renderHeroCalls();
-  } catch {} finally {
-    heroCalls.flight = false;
-  }
+  }, toggleFlip);
 }
 
 // Silky iOS-grade spring glide when switching cards
@@ -2105,8 +2008,6 @@ function hydrateInstantFrameZero() {
   $("conn-latency").textContent = "同步…";
   $("hero-card-stage").replaceChildren();
   renderHeroSkeleton();
-  const snap = loadCardSnapshot();
-  if (snap.length) { try { renderCollab(snap, []); } catch {} }
 }
 
 function scheduleMobileBackground(device) {
@@ -2169,7 +2070,6 @@ async function refreshStatus(forceFull = false) {
     renderPushSection(st.device || {});
     renderAsks(st.asks || []);
     renderCollab(st.workers || [], st.collab_messages || []);
-    saveCardSnapshot(st.workers || []);
     ownerInboxPanel.setCounts(st.owner_inbox_counts);
     ownerInboxPanel.refreshIfOpen();
 
@@ -2191,9 +2091,6 @@ async function refreshStatus(forceFull = false) {
       $("conn-dot").className = "dot bad";
       $("conn-text").textContent = "电脑暂未在线";
       $("conn-latency").textContent = "";
-      document.querySelectorAll("#hero-card-stage .tcg-task-title").forEach(el => {
-        if (el.textContent === SYNC_PENDING_TEXT) el.textContent = el.closest("#hero-card-placeholder") ? "电脑暂未在线" : "电脑暂未在线，显示上次状态";
-      });
     }
   } finally {
     if (needFull && epoch === sessionEpoch) fullStatusInFlight = false;
@@ -2503,8 +2400,6 @@ function registerAppShellWorker() {
 
 // Frame-0 synchronous UI hydration BEFORE async network calls!
 hydrateInstantFrameZero();
-// 外壳与立绘一次缓存：启动即注册，不等首个 /status 返回
-registerAppShellWorker();
 
 async function boot() {
   const params = new URLSearchParams(location.search);
