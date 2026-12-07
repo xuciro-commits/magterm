@@ -124,7 +124,7 @@ const Sound = {
     return this.ctx;
   },
   vib(p) {
-    if (!this.on) return;
+    if (!this.on || (navigator.userActivation && !navigator.userActivation.hasBeenActive)) return;
     try { navigator.vibrate?.(p); } catch {}
   },
   riffle(pitch = 1) {
@@ -543,14 +543,25 @@ const ALL_CARD_ARTS = [
   "./icons/card-claude-1.jpg"
 ];
 
-// Preload all 5 portraits into decoded GPU/Image memory for 0ms swipe transitions
-const preloadedImages = ALL_CARD_ARTS.map(src => {
-  const img = new Image();
-  img.decoding = "async";
-  img.src = src;
-  return img;
-});
-void preloadedImages;
+// Lazily preload remaining portraits one-by-one after initial status settles
+// so t=0ms WAN relay slots stay dedicated to /status and the visible hero card.
+const preloadedImages = [];
+let lazyPortraitPreloadStarted = false;
+function scheduleLazyPortraitPreload() {
+  if (lazyPortraitPreloadStarted) return;
+  lazyPortraitPreloadStarted = true;
+  const queue = ALL_CARD_ARTS.slice();
+  const next = () => {
+    const src = queue.shift();
+    if (!src) return;
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = img.onerror = () => setTimeout(next, 60);
+    img.src = src;
+    preloadedImages.push(img);
+  };
+  setTimeout(next, 900);
+}
 
 // Global outside-tap auto-collapse for Archived Popover!
 document.addEventListener("pointerdown", e => {
@@ -1972,6 +1983,7 @@ function selectSingleWorkerAndHero(workerId, slideDir = 1) {
   updateTargetHintUI();
   renderHeroStage(allWorkersCache, true);
   syncMiniHandSelection();
+  void loadWorkerCalls(workerId, false);
 
   const wrap = $("hero-card-wrap");
   if (wrap && !prefersReducedMotion()) {
@@ -2068,6 +2080,7 @@ function upsertMiniCard(existingBtn, w, i) {
     updateTargetHintUI();
     renderHeroStage(allWorkersCache, true);
     syncMiniHandSelection();
+    void loadWorkerCalls(w.id, false);
     if (slideDir && !prefersReducedMotion()) {
       const wrap = $("hero-card-wrap");
       if (wrap) {
@@ -2480,6 +2493,10 @@ async function refreshStatus(forceFull = false) {
     renderAsks(st.asks || []);
     renderCollab(st.workers || [], st.collab_messages || []);
     saveCardSnapshot(st.workers || [], $("conn-text")?.textContent || "家里电脑");
+    if (activeWorkerID && !workerCallsByWid.get(activeWorkerID)?.loaded) {
+      void loadWorkerCalls(activeWorkerID, false);
+    }
+    scheduleLazyPortraitPreload();
     ownerInboxPanel.setCounts(st.owner_inbox_counts);
     ownerInboxPanel.refreshIfOpen();
 
@@ -2798,22 +2815,56 @@ if ($("collab-form")) {
   };
 }
 
-// Register App-Shell Service Worker immediately on load for instant offline/5G launches
+const hadControllerAtBoot = Boolean(navigator.serviceWorker?.controller);
 let shellWorkerRegistered = false;
-function registerAppShellWorker() {
-  if (shellWorkerRegistered || !("serviceWorker" in navigator)) return;
-  shellWorkerRegistered = true;
-  navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+let swReloadTriggered = false;
+
+function maybeReloadOnShellUpgrade(revTag) {
+  if (!hadControllerAtBoot || swReloadTriggered) return;
+  const activeTag = document.activeElement?.tagName || "";
+  if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
+    toast("界面已后台更新，刷新即可生效");
+    return;
+  }
+  const reloadKey = "magterm.mobile.sw_reload:" + MOBILE_SCOPE;
+  const reloadAtKey = "magterm.mobile.sw_reload_at:" + MOBILE_SCOPE;
+  const stamp = String(revTag || "upgraded");
+  try {
+    const prevAt = Number(sessionStorage.getItem(reloadAtKey) || 0);
+    if (sessionStorage.getItem(reloadKey) === stamp || (prevAt > 0 && Date.now() - prevAt < 5000)) return;
+    sessionStorage.setItem(reloadKey, stamp);
+    sessionStorage.setItem(reloadAtKey, String(Date.now()));
+  } catch {}
+  swReloadTriggered = true;
+  location.reload();
+}
+
+if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", ev => {
-    if (ev.data?.type === "MAGTERM_SHELL_UPDATED") {
+    if (ev.data?.type === "MAGTERM_SHELL_ACTIVATED") {
+      maybeReloadOnShellUpgrade(ev.data.rev);
+    } else if (ev.data?.type === "MAGTERM_SHELL_UPDATED") {
       toast("界面已后台更新，刷新即享新版");
     }
   });
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    maybeReloadOnShellUpgrade("ctrl:" + Date.now());
+  });
 }
 
-// Frame-0 synchronous UI hydration + immediate Service Worker shell caching!
+function registerAppShellWorker() {
+  if (shellWorkerRegistered || !("serviceWorker" in navigator)) return;
+  shellWorkerRegistered = true;
+  navigator.serviceWorker.register("./sw.js", { scope: "./", updateViaCache: "none" })
+    .then(reg => { reg.update?.().catch(() => {}); })
+    .catch(() => {});
+}
+
+// Frame-0 synchronous UI hydration; defer SW precache until critical data is in flight
 hydrateInstantFrameZero();
-registerAppShellWorker();
+if (hadControllerAtBoot) {
+  setTimeout(registerAppShellWorker, 350);
+}
 
 setInterval(() => {
   if (document.hidden || !cardFlipped || activeMobileTab !== "cards" || $("app-view")?.hidden) return;
@@ -2856,7 +2907,7 @@ async function boot() {
   // Existing cookies also authenticate a relay installation after upgrade.
   // The first business request always skips remote node probes.
   await refreshStatus("lite");
-  if (!authenticated) registerAppShellWorker();
+  setTimeout(registerAppShellWorker, authenticated ? 900 : 100);
 
   setInterval(() => {
     if (!document.hidden && !$("app-view").hidden) {

@@ -52,3 +52,7 @@ release:
 .PHONY: issue-close-release
 issue-close-release:
 	@node scripts/issue-release.mjs "$(VERSION)"
+
+.PHONY: smoke-mobile
+smoke-mobile:
+	node scripts/mobile-live-smoke.mjs

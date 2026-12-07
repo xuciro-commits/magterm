@@ -25,24 +25,47 @@ function isMobileScope() {
   return p === "/m/" || /^\/m\/in_[a-zA-Z0-9_-]+\/$/.test(p);
 }
 const mobileRevision = typeof MOBILE_SHELL_REV === "string" ? MOBILE_SHELL_REV : "";
-const mobileCachePrefix = "magterm-mobile-shell-v4:" + scopeURL("./") + ":";
-const legacyScopePrefixV3 = "magterm-mobile-shell-v3:" + scopeURL("./") + ":";
+const scopeRootHref = scopeURL("./");
+const mobileCachePrefix = "magterm-mobile-shell-v5:" + scopeRootHref + ":";
+const legacyScopePrefixV4 = "magterm-mobile-shell-v4:" + scopeRootHref + ":";
+const legacyScopePrefixV3 = "magterm-mobile-shell-v3:" + scopeRootHref + ":";
 const mobileCacheName = mobileCachePrefix + mobileRevision;
 const shellURLs = new Set(MOBILE_PRECACHE_REL.map(scopeURL));
 const visualURLs = new Set(MOBILE_VISUAL_REL.map(scopeURL));
 
+async function runBounded(items, concurrency, fn) {
+  const queue = items.slice();
+  let failed = null;
+  const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    while (queue.length > 0 && !failed) {
+      const item = queue.shift();
+      if (item === undefined) break;
+      try {
+        await fn(item);
+      } catch (err) {
+        failed = err || new Error("bounded task failed");
+        break;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (failed) throw failed;
+}
+
+// Revalidate via If-None-Match (304) instead of forcing full WAN byte reload,
+// while strictly verifying X-Magterm-Shell-Revision consistency.
 async function fetchShellAsset(url) {
-  const response = await fetch(url, {cache:"reload", credentials:"omit", redirect:"error"});
+  const response = await fetch(url, { cache: "no-cache", credentials: "omit", redirect: "error" });
   if (!response.ok || response.headers.get("X-Magterm-Shell-Revision") !== mobileRevision) {
     throw new Error("mobile shell revision unavailable");
   }
   return response;
 }
 
-// Visual assets (portraits & icons) are standalone static images, not JS modules:
-// never reject a valid 200 image response when X-Magterm-Shell-Revision advances!
+// Visual assets (portraits & icons) are standalone static images (max-age=86400),
+// decoupled from JS shell revision headers so upgrades never cause 503 broken images.
 async function fetchVisualAsset(url) {
-  const response = await fetch(url, {cache:"no-cache", credentials:"omit", redirect:"error"});
+  const response = await fetch(url, { cache: "default", credentials: "omit", redirect: "error" });
   if (!response.ok) {
     throw new Error("mobile visual asset unavailable");
   }
@@ -56,7 +79,10 @@ async function fetchVisualAsset(url) {
 async function reuseCachedVisual(url) {
   const keys = await caches.keys();
   for (const k of keys) {
-    if (k !== mobileCacheName && (k.startsWith(mobileCachePrefix) || k.startsWith(legacyScopePrefixV3))) {
+    if (
+      k !== mobileCacheName &&
+      (k.startsWith(mobileCachePrefix) || k.startsWith(legacyScopePrefixV4) || k.startsWith(legacyScopePrefixV3))
+    ) {
       const oldCache = await caches.open(k);
       const hit = await oldCache.match(url);
       if (hit) return hit;
@@ -66,24 +92,44 @@ async function reuseCachedVisual(url) {
 }
 
 async function precacheVisualsBounded(cache) {
-  const queue = MOBILE_VISUAL_REL.map(scopeURL);
-  const workers = Array.from({length: 2}, async () => {
-    while (queue.length > 0) {
-      const url = queue.shift();
-      if (!url) break;
-      try {
-        const reused = await reuseCachedVisual(url);
-        if (reused) {
-          await cache.put(url, reused);
-          continue;
-        }
-        await cache.put(url, await fetchVisualAsset(url));
-      } catch {
-        // Non-fatal: runtime fetch will cache on first use.
+  const urls = MOBILE_VISUAL_REL.map(scopeURL);
+  await runBounded(urls, 2, async url => {
+    try {
+      const reused = await reuseCachedVisual(url);
+      if (reused) {
+        await cache.put(url, reused);
+        return;
       }
+      await cache.put(url, await fetchVisualAsset(url));
+    } catch {
+      // Non-fatal: runtime fetch caches visual assets on first use.
     }
   });
-  await Promise.all(workers);
+}
+
+function resolveCacheTarget(request) {
+  const url = new URL(request.url);
+  if (url.hash) return null;
+
+  // Installed Chrome/iOS PWAs launch with start_url "./?b=mboot_<ticket>".
+  // GET /m/{$} always serves identical static mobile.html bytes while client JS
+  // reads location.search, so serve cached shell HTML immediately on navigate.
+  if (request.mode === "navigate" && url.search) {
+    const rootURL = new URL(scopeRootHref);
+    if (url.origin === rootURL.origin && url.pathname === rootURL.pathname) {
+      const keys = [...url.searchParams.keys()];
+      const bVal = url.searchParams.get("b") || "";
+      if (keys.length === 1 && /^mboot_[a-zA-Z0-9_-]+$/.test(bVal)) {
+        return { cacheURL: scopeRootHref, isShell: true, isVisual: false };
+      }
+    }
+    return null;
+  }
+
+  if (url.search) return null;
+  if (shellURLs.has(url.href)) return { cacheURL: url.href, isShell: true, isVisual: false };
+  if (visualURLs.has(url.href)) return { cacheURL: url.href, isShell: false, isVisual: true };
+  return null;
 }
 
 self.addEventListener("install", event => {
@@ -91,15 +137,19 @@ self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(mobileCacheName);
     try {
-      await Promise.all(MOBILE_PRECACHE_REL.map(async rel => {
+      // Bound shell precache concurrency to 2 to match mcp_ingress warm reverse slots.
+      await runBounded(MOBILE_PRECACHE_REL, 2, async rel => {
         const url = scopeURL(rel);
         await cache.put(url, await fetchShellAsset(url));
-      }));
+      });
     } catch (error) {
       await caches.delete(mobileCacheName);
       throw error;
     }
     await precacheVisualsBounded(cache);
+    if (typeof self.skipWaiting === "function") {
+      await self.skipWaiting();
+    }
   })());
 });
 
@@ -110,34 +160,41 @@ self.addEventListener("activate", event => {
     await Promise.all(keys.filter(k =>
       k === "magterm-mobile-shell-v2" ||
       k.startsWith(legacyScopePrefixV3) ||
+      k.startsWith(legacyScopePrefixV4) ||
       (k.startsWith(mobileCachePrefix) && k !== mobileCacheName)
     ).map(k => caches.delete(k)));
     await self.clients.claim();
+    if (typeof self.clients.matchAll === "function") {
+      const clients = await self.clients.matchAll({ type: "window" });
+      for (const client of clients) {
+        try {
+          client.postMessage?.({ type: "MAGTERM_SHELL_ACTIVATED", rev: mobileRevision });
+        } catch {}
+      }
+    }
   })());
 });
 
 self.addEventListener("fetch", event => {
   if (!isMobileScope() || !mobileRevision || event.request.method !== "GET") return;
-  const url = new URL(event.request.url);
-  // Exact scope-relative allowlist, including relay prefixes. Every API,
-  // manifest, pair/boot URL, or unknown resource stays network-only.
-  const isShell = shellURLs.has(url.href);
-  const isVisual = visualURLs.has(url.href);
-  if (url.search || url.hash || (!isShell && !isVisual)) return;
+  const target = resolveCacheTarget(event.request);
+  if (!target) return;
 
   event.respondWith((async () => {
     const cache = await caches.open(mobileCacheName);
-    const hit = await cache.match(url.href);
+    const hit = await cache.match(target.cacheURL);
     if (hit) return hit;
     try {
-      const fresh = isVisual ? await fetchVisualAsset(url.href) : await fetchShellAsset(url.href);
-      await cache.put(url.href, fresh.clone());
+      const fresh = target.isVisual
+        ? await fetchVisualAsset(target.cacheURL)
+        : await fetchShellAsset(target.cacheURL);
+      await cache.put(target.cacheURL, fresh.clone());
       return fresh;
     } catch {
       try {
         return await fetch(event.request);
       } catch {
-        return new Response("界面资源暂不可用，请重新连接", {status:503});
+        return new Response("界面资源暂不可用，请重新连接", { status: 503 });
       }
     }
   })());
