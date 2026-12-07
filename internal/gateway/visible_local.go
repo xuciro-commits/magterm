@@ -130,31 +130,23 @@ func runVisibleWaitLocalPolicy(c executionCall, v SessionArgs, policy ptycore.In
 	if e != nil {
 		return ToolReply{}, e
 	}
-	st := map[string]any{"session": v.ID, "visible_interaction_v1": true, "stream": "interaction", "started": started, "wait_armed": true, "io_required": true, "interaction_policy": policy}
-	note := "keep previous interaction cursor"
+	var initSnap *ptycore.InteractionSnapshot
 	if started {
 		out, e := c.s.ReadVisible(c.ctx, c.p, v.ID, 0, policy.InitialS*1000, transportMs(c.ctx))
 		if e != nil {
 			return ToolReply{}, engine.WithEffect(e, engine.EffectUnknown)
 		}
-		rep := visibleReadReply(v.ID, out)
-		for k, x := range st {
-			if _, ok := rep.Structured[k]; !ok {
-				rep.Structured[k] = x
-			}
-		}
-		return rep, nil
+		initSnap = &out
 	}
-	return ToolReply{Text: fmt.Sprintf("session=%s state=running stream=interaction wait_armed=true %s node=local", v.ID, note), Structured: st}, nil
+	txt, st := ptycore.FormatInteractionWaitReply(v.ID, "local", started, policy, initSnap)
+	return ToolReply{Text: txt, Structured: st}, nil
 }
+
 func visibleReadReply(id string, v engine.VisibleRead) ToolReply {
-	state := "running"
-	if !v.Active {
-		state = "ended"
-	}
-	raw, _ := json.Marshal(v.Events)
-	return ToolReply{Text: fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t node=local\n%s", state, id, v.Cursor, v.NextCursor, v.More, v.Active, v.Gap, raw), Structured: map[string]any{"visible_interaction_v1": true, "state": state, "id": id, "stream": "interaction", "cursor": v.Cursor, "next_cursor": v.NextCursor, "more": v.More, "wait_armed": v.Active, "gap": v.Gap, "messages": v.Events, "io_required": v.Active}}
+	txt, st := v.FormatReply(id, "local")
+	return ToolReply{Text: txt, Structured: st}
 }
+
 func runVisibleReadLocal(c executionCall, v IOArgs) (ToolReply, error) {
 	cursor := int64(0)
 	if v.Cursor != nil {

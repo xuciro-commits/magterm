@@ -16,7 +16,6 @@ import (
 
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
-	"magterm/internal/ptycore"
 )
 
 type ToolReply struct {
@@ -565,43 +564,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 
 		ctx = withInteractionTransport(ctx, cleanedRaw)
-		visibleAction := ""
-		var visiblePolicy ptycore.InteractionPolicy
-		if name == "session" && parsedArgs.Err == nil {
-			act := strings.ToLower(strings.TrimSpace(parsedArgs.Session.Action))
-			if act == "wait-input-v2" || act == "wait-input-v3" || act == "wait-input-v4" {
-				act = "wait-input"
-			}
-			if act == "visible" || act == "wait-input" {
-				visibleAction = act
-				var args map[string]any
-				if e := json.Unmarshal(cleanedRaw, &args); e != nil {
-					return ToolReply{}, e
-				}
-				if act == "wait-input" {
-					policy, e := resolveVisiblePolicy(s, parsedArgs.Session)
-					if e != nil {
-						return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
-					}
-					// Nested gateways may narrow a policy, never enlarge the originating cap.
-					if inbound, ok := args["interaction_policy"]; ok {
-						raw, _ := json.Marshal(inbound)
-						var prior ptycore.InteractionPolicy
-						if json.Unmarshal(raw, &prior) == nil && prior.InitialS > 0 && prior.MaxS > 0 {
-							policy, e = ptycore.ResolveInteractionPolicy(min(policy.InitialS, prior.InitialS), min(policy.MaxS, prior.MaxS), s.TerminalWaitSeconds())
-							if e != nil {
-								return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
-							}
-						}
-					}
-					args["action"] = "wait-input-v4"
-					args["interaction_policy"] = policy
-					parsedArgs.Session.Action = "wait-input"
-					visiblePolicy = policy
-				}
-				cleanedRaw, _ = json.Marshal(args)
-			}
+		visibleAction, visiblePolicy, preparedRaw, visPrepErr := prepareVisibleSessionDispatch(s, name, &parsedArgs, cleanedRaw)
+		if visPrepErr != nil {
+			return ToolReply{}, visPrepErr
 		}
+		cleanedRaw = preparedRaw
 		if strings.Contains(node, "/") {
 			rep, err := dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
 			if err == nil && visibleAction != "" {
@@ -674,28 +641,14 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				if e != nil {
 					return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
 				}
-				if visibleAction != "" && !n.IsGateway() {
-					health, e := remote.Request(ctx, "GET", "/healthz", nil)
-					if e != nil {
-						return ToolReply{}, engine.WithEffect(e, engine.EffectNone)
-					}
-					var cap struct {
-						Visible     bool `json:"visible_terminal_v1"`
-						Interaction bool `json:"visible_interaction_v1"`
-						Timing      bool `json:"visible_interaction_round_v1"`
-					}
-					if json.Unmarshal(health, &cap) != nil || !cap.Visible {
-						return ToolReply{}, engine.WithEffect(errors.New("远端未声明现场可见终端能力"), engine.EffectNone)
-					}
-					if visibleAction == "wait-input" && (!cap.Interaction || !cap.Timing) {
-						return ToolReply{}, engine.WithEffect(errors.New("远端尚不支持新版持续交互计时；请升级受控端"), engine.EffectNone)
-					}
+				if e := precheckRemoteVisibleOpen(ctx, remote, n, visibleAction); e != nil {
+					return ToolReply{}, e
 				}
 				ctx = traceRemoteRoute(ctx, s, traceID, "")
 
 				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {
-					return ToolReply{}, dErr
+					return ToolReply{}, normalizeRemoteVisibleDispatchError(dErr, visibleAction)
 				}
 				s.NoteRemoteNodeResponse(targetNode)
 				if name == "jobs" && !rep.IsError {

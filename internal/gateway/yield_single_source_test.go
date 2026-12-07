@@ -22,7 +22,7 @@ func TestYieldCeilingSingleSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(b), want) {
+		if !strings.Contains(strings.NewReplacer(" ", "", "\t", "").Replace(string(b)), want) {
 			t.Fatalf("%s ceiling diverged from ptycore.MaxYieldMs=%d: missing %q", file, ptycore.MaxYieldMs, want)
 		}
 	}

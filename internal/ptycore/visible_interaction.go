@@ -1,7 +1,10 @@
 package ptycore
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -188,3 +191,99 @@ func (c *interactionClock) extend(now time.Time) bool {
 	return true
 }
 func (c *interactionClock) complete() { c.running = false; c.completed = true }
+
+// InteractionSnapshot is the unified read model shared by local engine and remote endpoint.
+type InteractionSnapshot struct {
+	Events     []InteractionEvent `json:"messages"`
+	Cursor     int64              `json:"cursor"`
+	NextCursor int64              `json:"next_cursor"`
+	More       bool               `json:"more"`
+	Active     bool               `json:"active"`
+	Gap        bool               `json:"gap"`
+}
+
+func ParseInteractionLines(raw []byte, cursor, nextCursor int64, more, active, gap bool) (InteractionSnapshot, error) {
+	out := InteractionSnapshot{
+		Events:     []InteractionEvent{},
+		Cursor:     cursor,
+		NextCursor: nextCursor,
+		More:       more,
+		Active:     active,
+		Gap:        gap,
+	}
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var event InteractionEvent
+		if err := json.Unmarshal(line, &event); err != nil {
+			return out, fmt.Errorf("现场交互记录不完整: %w", err)
+		}
+		out.Events = append(out.Events, event)
+		if event.State == "canceled" {
+			out.Active = false
+		}
+	}
+	return out, nil
+}
+
+func (s InteractionSnapshot) Ready() bool {
+	return InteractionReady(s.Events) || s.More || s.Gap || !s.Active
+}
+
+func (s InteractionSnapshot) FormatReply(id, node string) (string, map[string]any) {
+	events := s.Events
+	if events == nil {
+		events = []InteractionEvent{}
+	}
+	state := "running"
+	if !s.Active {
+		state = "ended"
+	}
+	raw, _ := json.Marshal(events)
+	hdr := fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t",
+		state, id, s.Cursor, s.NextCursor, s.More, s.Active, s.Gap)
+	if node != "" {
+		hdr += " node=" + node
+	}
+	st := map[string]any{
+		"visible_interaction_v1": true,
+		"state":                  state,
+		"id":                     id,
+		"stream":                 "interaction",
+		"cursor":                 s.Cursor,
+		"next_cursor":            s.NextCursor,
+		"more":                   s.More,
+		"wait_armed":             s.Active,
+		"io_required":            s.Active,
+		"gap":                    s.Gap,
+		"messages":               events,
+	}
+	return hdr + "\n" + string(raw), st
+}
+
+func FormatInteractionWaitReply(id, node string, started bool, policy InteractionPolicy, initial *InteractionSnapshot) (string, map[string]any) {
+	st := map[string]any{
+		"visible_interaction_v1": true,
+		"session":                id,
+		"stream":                 "interaction",
+		"started":                started,
+		"wait_armed":             true,
+		"io_required":            true,
+		"interaction_policy":     policy,
+	}
+	if started && initial != nil {
+		txt, readSt := initial.FormatReply(id, node)
+		for k, v := range st {
+			if _, exists := readSt[k]; !exists {
+				readSt[k] = v
+			}
+		}
+		return txt, readSt
+	}
+	txt := fmt.Sprintf("session=%s state=running stream=interaction wait_armed=true keep previous interaction cursor", id)
+	if node != "" {
+		txt += " node=" + node
+	}
+	return txt, st
+}

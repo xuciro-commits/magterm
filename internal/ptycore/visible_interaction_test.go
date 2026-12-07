@@ -1,8 +1,10 @@
 package ptycore
 
 import (
+	"io"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -183,5 +185,65 @@ func TestInteractionRoundStartsOnIOAndSurvivesTransportYield(t *testing.T) {
 	drain()
 	if len(events) != 3 {
 		t.Fatal(events)
+	}
+}
+
+func TestVisibleTransportEventTimerAndWindowCloseHangup(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	defer outR.Close()
+	go func() { _, _ = io.Copy(io.Discard, outR) }()
+
+	var mu sync.Mutex
+	var events []InteractionEvent
+	gotEvent := make(chan InteractionEvent, 8)
+	v := newVisiblePTY(nil, inR, outW, nil, func(e InteractionEvent) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+		gotEvent <- e
+	})
+	v.runTransport()
+	defer v.stop()
+
+	active, _ := v.nextClockTick(time.Now())
+	if active {
+		t.Fatal("idle visible session must not arm countdown timer")
+	}
+	if _, e := v.ReplyInteraction("请回复", InteractionPolicy{InitialS: 1, MaxS: 5}); e != nil {
+		t.Fatal(e)
+	}
+	stop, _ := v.BeginInteractionRead(1000)
+	select {
+	case ev := <-gotEvent:
+		if ev.State != "timed_out" {
+			t.Fatalf("expected event-driven timed_out, got %+v", ev)
+		}
+	case <-time.After(2500 * time.Millisecond):
+		t.Fatal("event-driven timer did not fire timed_out")
+	}
+	stop(false)
+
+	v.writeMu.Lock()
+	activeAfter, _ := v.nextClockTick(time.Now())
+	v.writeMu.Unlock()
+	if activeAfter {
+		t.Fatal("completed/expired round must disarm timer back to zero idle wakeups")
+	}
+
+	// Simulate user closing the visible window directly (viewer pipe EOF) without Ctrl+C.
+	_ = inW.Close()
+	select {
+	case ev := <-gotEvent:
+		if ev.State != "canceled" {
+			t.Fatalf("expected window EOF to emit canceled hangup, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("closing visible window did not emit canceled hangup event")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 || events[0].State != "timed_out" || events[1].State != "canceled" {
+		t.Fatalf("unexpected interaction events: %+v", events)
 	}
 }

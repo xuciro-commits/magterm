@@ -1,9 +1,13 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"magterm/internal/engine"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -128,3 +132,65 @@ func TestLiveIOTransportLimitDoesNotChangeRound(t *testing.T) {
 		t.Fatal("nested transport widened")
 	}
 }
+
+func TestLiveIOClearedOnTaskTerminationAndSignalReply(t *testing.T) {
+	s := &engine.Store{}
+	p := engine.Principal{Name: "actor"}
+	opened := ToolReply{Text: "session=abc state=running", Structured: map[string]any{"visible_interaction_v1": true, "wait_armed": true, "session": "abc"}}
+	observeLiveAssistance(s, p, "worker", "local", "session", []byte(`{"action":"wait-input"}`), &opened)
+	if len(s.PendingLiveIO("actor", "worker")) != 1 {
+		t.Fatal("expected pending live IO")
+	}
+	s.ClearLiveIOForTask("local", "abc")
+	if len(s.PendingLiveIO("actor", "worker")) != 0 {
+		t.Fatal("ClearLiveIOForTask did not clear local task reminder")
+	}
+
+	openedWin := ToolReply{Text: "session=xyz state=running node=win", Structured: map[string]any{"visible_interaction_v1": true, "wait_armed": true, "session": "xyz"}}
+	observeLiveAssistance(s, p, "worker", "win", "session", []byte(`{"action":"wait-input"}`), &openedWin)
+	cancelledRep := ToolReply{Text: "state=cancelled exit=-1 id=xyz node=win"}
+	observeLiveAssistance(s, p, "worker", "win", "io", []byte(`{"id":"xyz","signal":"SIGKILL"}`), &cancelledRep)
+	if len(s.PendingLiveIO("actor", "worker")) != 0 {
+		t.Fatal("terminal io reply did not clear remote live IO reminder")
+	}
+}
+
+func TestRemoteWaitInputSkipsRedundantHealthzPreflight(t *testing.T) {
+	var healthCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			healthCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "visible_terminal_v1": true})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	rem := NewRemote(srv.URL, "fixture-token")
+	relayNode := engine.Node{Name: "win", Mode: "relay"}
+	if err := precheckRemoteVisibleOpen(context.Background(), rem, relayNode, "visible"); err != nil {
+		t.Fatal(err)
+	}
+	if healthCalls.Load() != 1 {
+		t.Fatalf("expected 1 /healthz preflight when opening visible session, got %d", healthCalls.Load())
+	}
+	if err := precheckRemoteVisibleOpen(context.Background(), rem, relayNode, "wait-input"); err != nil {
+		t.Fatal(err)
+	}
+	if healthCalls.Load() != 1 {
+		t.Fatalf("expected 0 extra /healthz roundtrips on wait-input, got total %d", healthCalls.Load())
+	}
+	mapped := normalizeRemoteVisibleDispatchError(engine.WithEffect(http.ErrNotSupported, engine.EffectNone), "wait-input")
+	if mapped == nil {
+		t.Fatal("expected non-nil error")
+	}
+	legacyErr := normalizeRemoteVisibleDispatchError(engine.WithEffect(&osErrorString{"unknown session action"}, engine.EffectNone), "wait-input")
+	if legacyErr == nil || !strings.Contains(legacyErr.Error(), "请升级受控端") || engine.ErrorEffect(legacyErr) != engine.EffectNone {
+		t.Fatalf("unexpected normalized legacy error: %v (effect=%s)", legacyErr, engine.ErrorEffect(legacyErr))
+	}
+}
+
+type osErrorString struct{ s string }
+
+func (e *osErrorString) Error() string { return e.s }

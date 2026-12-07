@@ -477,6 +477,7 @@ func (s *Store) finish(id, state string, code *int, sigName, detail string, trun
 		"UPDATE jobs SET state=?,exit_code=?,signal=?,error=?,truncated=?,updated=? WHERE id=? AND state IN ('starting','running')",
 		state, code, sigName, detail, truncated, time.Now().UnixMilli(), id,
 	)
+	s.ClearLiveIOForTask("local", id)
 	if s.Broker != nil {
 		s.Broker.Publish(id)
 	}

@@ -559,6 +559,10 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				writeJSON(w, 403, map[string]string{"error": "PTY denied", "effect": "none"})
 				return
 			}
+			if act == "visible" && !ptycore.VisibleAvailable() {
+				writeEndpointErr(w, errors.New("本机没有已登录的可用桌面"), "none")
+				return
+			}
 			j, replayed, err := runner.StartWithIdempotency(JobSpec{
 				Workspace:      in.Workspace,
 				Actor:          actor,
@@ -632,39 +636,18 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				writeEndpointErr(w, e, "none")
 				return
 			}
-			st := map[string]any{"visible_interaction_v1": true, "session": in.ID, "stream": "interaction", "wait_armed": true, "started": started, "interaction_policy": policy, "io_required": true}
-			note := "keep previous interaction cursor"
+			var initSnap *ptycore.InteractionSnapshot
 			if started {
-				st["next_cursor"] = 0
-				note = "next_cursor=0"
-				{
-					events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, 0, policy.InitialS*1000, in.InteractionTransportMs)
-					if e != nil {
-						writeEndpointErr(w, e, "unknown")
-						return
-					}
-					if events == nil {
-						events = []ptycore.InteractionEvent{}
-					}
-					state := "running"
-					if !active {
-						state = "ended"
-					}
-					st["state"] = state
-					st["id"] = in.ID
-					st["cursor"] = cur
-					st["next_cursor"] = next
-					st["more"] = more
-					st["gap"] = cur != 0
-					st["wait_armed"] = active
-					st["io_required"] = active
-					st["messages"] = events
-					raw, _ := json.Marshal(events)
-					writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t\n%s", state, in.ID, cur, next, more, active, cur != 0, raw), Structured: st})
+				events, cur, next, more, active, e := runner.WaitInteraction(r.Context(), actor, in.ID, 0, policy.InitialS*1000, in.InteractionTransportMs)
+				if e != nil {
+					writeEndpointErr(w, e, "unknown")
 					return
 				}
+				snap := ptycore.InteractionSnapshot{Events: events, Cursor: cur, NextCursor: next, More: more, Active: active, Gap: cur != 0}
+				initSnap = &snap
 			}
-			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("session=%s state=running stream=interaction wait_armed=true %s; read io(stream=interaction,cursor=...); Enter continues, Ctrl+C ends", in.ID, note), Structured: st})
+			txt, st := ptycore.FormatInteractionWaitReply(in.ID, "", started, policy, initSnap)
+			writeJSON(w, 200, ToolReply{Text: txt, Structured: st})
 			return
 		case "exec":
 			if j, e := runner.Get(actor, in.ID); e == nil && j.Visible && j.HasVisibleWait() {
@@ -749,15 +732,9 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 				writeEndpointErr(w, e, "none")
 				return
 			}
-			if events == nil {
-				events = []ptycore.InteractionEvent{}
-			}
-			state := "running"
-			if !active {
-				state = "ended"
-			}
-			raw, _ := json.Marshal(events)
-			writeJSON(w, 200, ToolReply{Text: fmt.Sprintf("state=%s id=%s stream=interaction cursor=%d next_cursor=%d more=%t wait_armed=%t gap=%t\n%s", state, in.ID, cur, next, more, active, cur != cursor, raw), Structured: map[string]any{"visible_interaction_v1": true, "state": state, "id": in.ID, "stream": "interaction", "cursor": cur, "next_cursor": next, "more": more, "wait_armed": active, "io_required": active, "gap": cur != cursor, "messages": events}})
+			snap := ptycore.InteractionSnapshot{Events: events, Cursor: cur, NextCursor: next, More: more, Active: active, Gap: cur != cursor}
+			txt, st := snap.FormatReply(in.ID, "")
+			writeJSON(w, 200, ToolReply{Text: txt, Structured: st})
 			return
 		}
 		if in.Stream == "status" {

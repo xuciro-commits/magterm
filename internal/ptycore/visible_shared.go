@@ -18,9 +18,11 @@ type visiblePTY struct {
 	kill          func()
 	queue         chan []byte
 	done          chan struct{}
+	clockWake     chan struct{}
 	once          sync.Once
 	writeMu       sync.Mutex
 	interaction   bool
+	ended         bool
 	line          interactionInput
 	onInteraction func(InteractionEvent)
 	clock         interactionClock
@@ -30,16 +32,41 @@ type visiblePTY struct {
 	policy        InteractionPolicy
 }
 
+func (v *visiblePTY) signalClock() {
+	select {
+	case v.clockWake <- struct{}{}:
+	default:
+	}
+}
+
+func (v *visiblePTY) emitHangupIfActive() {
+	v.writeMu.Lock()
+	shouldEmit := v.interaction && !v.ended
+	if shouldEmit {
+		v.ended = true
+		v.clock.running = false
+	}
+	v.writeMu.Unlock()
+	if shouldEmit {
+		v.onInteraction(InteractionEvent{State: "canceled"})
+	}
+}
+
 func (v *visiblePTY) stop() {
 	v.once.Do(func() {
 		close(v.done)
-		_ = v.input.Close()
-		_ = v.output.Close()
+		if v.input != nil {
+			_ = v.input.Close()
+		}
+		if v.output != nil {
+			_ = v.output.Close()
+		}
 		if v.kill != nil {
 			v.kill()
 		}
 	})
 }
+
 func (v *visiblePTY) Read(b []byte) (int, error) {
 	n, err := v.LocalPTY.Read(b)
 	if n > 0 {
@@ -60,6 +87,7 @@ func (v *visiblePTY) Read(b []byte) (int, error) {
 	}
 	return n, err
 }
+
 func (v *visiblePTY) Write(b []byte) (int, error) {
 	v.writeMu.Lock()
 	defer v.writeMu.Unlock()
@@ -92,10 +120,10 @@ func (v *visiblePTY) ReplyInteraction(prompt string, policy ...InteractionPolicy
 		return false, errors.New("invalid interaction policy")
 	}
 	v.writeMu.Lock()
-	defer v.writeMu.Unlock()
 	started := !v.interaction
 	select {
 	case <-v.done:
+		v.writeMu.Unlock()
 		return false, io.ErrClosedPipe
 	default:
 	}
@@ -105,6 +133,7 @@ func (v *visiblePTY) ReplyInteraction(prompt string, policy ...InteractionPolicy
 	}
 	text = "\r\x1b[2K" + text
 	if e := v.display(text); e != nil {
+		v.writeMu.Unlock()
 		return false, e
 	}
 	v.interaction = true
@@ -112,6 +141,11 @@ func (v *visiblePTY) ReplyInteraction(prompt string, policy ...InteractionPolicy
 	v.lastTitle = ""
 	v.lastPrompt = ""
 	v.updateTitle(time.Now())
+	running := v.clock.running
+	v.writeMu.Unlock()
+	if running {
+		v.signalClock()
+	}
 	return started, nil
 }
 
@@ -119,13 +153,14 @@ func (v *visiblePTY) ReplyInteraction(prompt string, policy ...InteractionPolicy
 // Remote stdin continues to mean process input, and is refused during dialogue.
 func (v *visiblePTY) localInput(p []byte) error {
 	v.writeMu.Lock()
-	defer v.writeMu.Unlock()
 	if !v.interaction {
+		v.writeMu.Unlock()
 		_, e := v.LocalPTY.Write(p)
 		return e
 	}
 	v.updateTitle(time.Now())
 	var out strings.Builder
+	clockChanged := false
 	alive := v.line.feed(p, func(event InteractionEvent) {
 		now := time.Now()
 		if event.State == "extend_request" || event.State == "answered" && (strings.TrimSpace(event.Text) == "j" || strings.TrimSpace(event.Text) == "加") {
@@ -133,6 +168,7 @@ func (v *visiblePTY) localInput(p []byte) error {
 				left := v.clock.remaining(now)
 				out.WriteString(fmt.Sprintf("\r\x1b[2K[Magterm] 加时成功，剩余 %d 秒。\r\n", left))
 				v.onInteraction(InteractionEvent{State: "extended", RemainingS: left})
+				clockChanged = true
 			} else {
 				out.WriteString("\r\x1b[2K[Magterm] 本轮未等待、已到期或达到上限，不能加时。\r\n")
 			}
@@ -140,22 +176,38 @@ func (v *visiblePTY) localInput(p []byte) error {
 		}
 		if event.State == "answered" {
 			v.clock.complete()
+			clockChanged = true
 			out.WriteString("\r\x1b[2K> " + event.Text + "\r\n")
+		}
+		if event.State == "canceled" {
+			v.ended = true
+			v.clock.running = false
+			clockChanged = true
 		}
 		v.onInteraction(event)
 	}, func(string) {})
 	if !alive {
+		v.writeMu.Unlock()
+		if clockChanged {
+			v.signalClock()
+		}
 		return io.EOF
 	}
 	if out.Len() > 0 {
 		if e := v.display(out.String()); e != nil {
+			v.writeMu.Unlock()
 			return e
 		}
 		v.lastPrompt = ""
 	}
 	v.updateTitle(time.Now())
+	v.writeMu.Unlock()
+	if clockChanged {
+		v.signalClock()
+	}
 	return nil
 }
+
 func (v *visiblePTY) Close() error { v.stop(); return v.LocalPTY.Close() }
 
 // IO presence is actual outstanding reads, never inferred from a previous reply.
@@ -174,7 +226,7 @@ func (v *visiblePTY) BeginInteractionRead(waitMs int) (func(bool), time.Duration
 	}
 	v.writeMu.Lock()
 	now := time.Now()
-	if !v.clock.running {
+	if !v.clock.running && !v.ended {
 		p := v.policy
 		if p.MaxS <= 0 {
 			p = DefaultInteractionPolicy()
@@ -185,6 +237,7 @@ func (v *visiblePTY) BeginInteractionRead(waitMs int) (func(bool), time.Duration
 	v.updateTitle(now)
 	budget := max(time.Duration(0), time.Until(v.clock.limit)) + InteractionReceiptMargin
 	v.writeMu.Unlock()
+	v.signalClock()
 	var once sync.Once
 	return func(ready bool) {
 		once.Do(func() {
@@ -195,6 +248,7 @@ func (v *visiblePTY) BeginInteractionRead(waitMs int) (func(bool), time.Duration
 			v.readers--
 			v.updateTitle(time.Now())
 			v.writeMu.Unlock()
+			v.signalClock()
 		})
 	}, budget
 }
@@ -220,6 +274,7 @@ func visibleDraftTail(d []rune) string {
 	}
 	return string(d)
 }
+
 func (v *visiblePTY) updateTitle(now time.Time) {
 	if !v.interaction {
 		return
@@ -260,12 +315,38 @@ func (v *visiblePTY) updateTitle(now time.Time) {
 		_ = v.display("\r\x1b[2K" + prompt)
 	}
 }
+
 func newVisiblePTY(lp LocalPTY, input io.ReadCloser, output io.WriteCloser, kill func(), onInteraction func(InteractionEvent)) *visiblePTY {
 	if onInteraction == nil {
 		onInteraction = func(InteractionEvent) {}
 	}
-	return &visiblePTY{LocalPTY: lp, input: input, output: output, kill: kill, queue: make(chan []byte, 32), done: make(chan struct{}), onInteraction: onInteraction}
+	return &visiblePTY{
+		LocalPTY:      lp,
+		input:         input,
+		output:        output,
+		kill:          kill,
+		queue:         make(chan []byte, 32),
+		done:          make(chan struct{}),
+		clockWake:     make(chan struct{}, 1),
+		onInteraction: onInteraction,
+	}
 }
+
+func (v *visiblePTY) nextClockTick(now time.Time) (bool, time.Duration) {
+	if !v.interaction || !v.clock.running {
+		return false, 0
+	}
+	rem := v.clock.deadline.Sub(now)
+	if rem <= 0 {
+		return true, time.Millisecond
+	}
+	frac := rem % time.Second
+	if frac == 0 {
+		return true, min(time.Second, rem)
+	}
+	return true, frac
+}
+
 func (v *visiblePTY) runTransport() {
 	go func() {
 		for {
@@ -274,15 +355,24 @@ func (v *visiblePTY) runTransport() {
 				return
 			case b := <-v.queue:
 				if _, e := v.output.Write(b); e != nil {
+					v.emitHangupIfActive()
 					v.stop()
-					_ = v.LocalPTY.Signal("SIGKILL", false)
+					if v.LocalPTY != nil {
+						_ = v.LocalPTY.Signal("SIGKILL", false)
+					}
 					return
 				}
 			}
 		}
 	}()
 	go func() {
-		defer func() { v.stop(); _ = v.LocalPTY.Signal("SIGKILL", false) }()
+		defer func() {
+			v.emitHangupIfActive()
+			v.stop()
+			if v.LocalPTY != nil {
+				_ = v.LocalPTY.Signal("SIGKILL", false)
+			}
+		}()
 		var b [4096]byte
 		for {
 			n, e := v.input.Read(b[:])
@@ -295,16 +385,46 @@ func (v *visiblePTY) runTransport() {
 		}
 	}()
 	go func() {
-		t := time.NewTicker(100 * time.Millisecond)
-		defer t.Stop()
+		var timer *time.Timer
+		stopTimer := func() {
+			if timer != nil && !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		defer stopTimer()
 		for {
+			v.writeMu.Lock()
+			now := time.Now()
+			if v.interaction && v.clock.running {
+				v.updateTitle(now)
+				now = time.Now()
+			}
+			active, wait := v.nextClockTick(now)
+			v.writeMu.Unlock()
+
+			if !active {
+				stopTimer()
+				select {
+				case <-v.done:
+					return
+				case <-v.clockWake:
+					continue
+				}
+			}
+			if timer == nil {
+				timer = time.NewTimer(wait)
+			} else {
+				stopTimer()
+				timer.Reset(wait)
+			}
 			select {
 			case <-v.done:
 				return
-			case <-t.C:
-				v.writeMu.Lock()
-				v.updateTitle(time.Now())
-				v.writeMu.Unlock()
+			case <-v.clockWake:
+			case <-timer.C:
 			}
 		}
 	}()

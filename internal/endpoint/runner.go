@@ -1089,6 +1089,7 @@ func (r *Runner) WaitInteraction(ctx context.Context, actor, id string, cursor i
 			}
 			more = true
 		}
+		chunkActive := !done
 		if len(data) > 0 {
 			n := bytes.LastIndexByte(data, '\n') + 1
 			if n == 0 {
@@ -1098,20 +1099,16 @@ func (r *Runner) WaitInteraction(ctx context.Context, actor, id string, cursor i
 				end = actual + int64(n)
 				m = true
 			}
-			for _, line := range bytes.Split(data[:n], []byte{'\n'}) {
-				if len(line) == 0 {
-					continue
-				}
-				var event ptycore.InteractionEvent
-				if e = json.Unmarshal(line, &event); e != nil {
-					return errors.New("现场交互游标不是完整记录边界")
-				}
-				events = append(events, event)
+			part, pErr := ptycore.ParseInteractionLines(data[:n], actual, end, m, chunkActive, actual != next)
+			if pErr != nil {
+				return errors.New("现场交互游标不是完整记录边界")
 			}
+			events = append(events, part.Events...)
+			chunkActive = part.Active
 		}
 		next = end
 		more = more || m
-		active = !done
+		active = chunkActive
 		return nil
 	}
 	if err = read(0); err != nil {

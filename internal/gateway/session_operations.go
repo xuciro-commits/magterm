@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -227,107 +226,4 @@ func runSessionList(c executionCall, v SessionArgs) (ToolReply, error) {
 	}
 	return ToolReply{Text: strings.Join(lines, "\n")}, nil
 
-}
-
-func verifyVisibleReceipt(rep ToolReply, action string) (ToolReply, error) {
-	if rep.IsError {
-		return rep, nil
-	}
-	key := "visible_session_v1"
-	if action == "wait-input" {
-		key = "visible_interaction_v1"
-	}
-	if ok, _ := rep.Structured[key].(bool); !ok {
-		return ToolReply{}, engine.WithEffect(errors.New("远端不支持现场终端协议，或未返回明确启动回执；没有将普通会话冒充现场会话"), engine.EffectUnknown)
-	}
-	if action == "wait-input" {
-		rep = withLiveIOHint(rep)
-	}
-	return rep, nil
-}
-
-func verifyInteractionReceipt(rep ToolReply) (ToolReply, error) {
-	if rep.IsError {
-		return rep, nil
-	}
-	if ok, _ := rep.Structured["visible_interaction_v1"].(bool); !ok {
-		return ToolReply{}, engine.WithEffect(errors.New("远端不支持持续交互输出，请升级受控端"), engine.EffectNone)
-	}
-	return withLiveIOHint(rep), nil
-}
-
-// Not a one-time AX edge: live assistance must remind on every reply/empty read.
-func withLiveIOHint(rep ToolReply) ToolReply {
-	if rep.Structured == nil {
-		return rep
-	}
-	if armed, ok := rep.Structured["wait_armed"].(bool); ok && !armed {
-		return rep
-	}
-	rep.Structured["io_required"] = true
-	// Rebuild the continuation for the caller's original route; do not expose
-	// an inner gateway's local resume command or duplicate the reminder.
-	lines := strings.Split(rep.Text, "\n")
-	kept := lines[:0]
-	for _, line := range lines {
-		if !strings.HasPrefix(line, "[magterm.interaction] io_required=true") {
-			kept = append(kept, line)
-		}
-	}
-	rep.Text = strings.Join(kept, "\n")
-	delete(rep.Structured, "resume_io")
-	_, id, cursor, hasCursor, _ := parseStatusHeaderAX(rep)
-	if id == "" {
-		id, _ = rep.Structured["session"].(string)
-	}
-	if id != "" && hasCursor {
-		resume := strings.TrimSuffix(axResumeIO(rep, id, cursor, true), ")") + ",yield_ms=30000)"
-		rep.Structured["resume_io"] = resume
-		rep.Text += "\n[magterm.interaction] io_required=true resume=" + resume + "; live assistance: continue io using next_cursor; empty/extended-only reads continue the same round; timed_out ends only this round. AI chooses its own wait budget; coordinate with user. No IO = background reception. Explicitly notify before ending the host turn. No automatic host wake."
-	} else {
-		rep.Text += "\n[magterm.interaction] io_required=true; continue io using next_cursor from the last read (do not reset cursor). AI chooses its own wait budget; coordinate with user. No IO = background reception. Explicitly notify before ending the host turn. No automatic host wake."
-	}
-	return rep
-}
-
-// An AI doing other work in the same conversation must not silently leave
-// a live assistance session without IO. Cursor remains caller-owned.
-func observeLiveAssistance(s *engine.Store, p engine.Principal, worker, node, tool string, raw json.RawMessage, rep *ToolReply) {
-	if worker == "" || rep == nil {
-		return
-	}
-	var request struct {
-		ID     string `json:"id"`
-		Action string `json:"action"`
-	}
-	_ = json.Unmarshal(raw, &request)
-	if tool == "session" && request.Action == "close" {
-		s.ObserveLiveIO(p.Name, worker, node, request.ID, false)
-		return
-	}
-	if enabled, _ := rep.Structured["visible_interaction_v1"].(bool); enabled {
-		_, id, _, _, _ := parseStatusHeaderAX(*rep)
-		if id == "" {
-			id, _ = rep.Structured["session"].(string)
-		}
-		if active, ok := rep.Structured["wait_armed"].(bool); ok {
-			s.ObserveLiveIO(p.Name, worker, node, id, active)
-		}
-		return // interaction receipts already carry an explicit continuation
-	}
-	refs := s.PendingLiveIO(p.Name, worker)
-	if len(refs) == 0 {
-		return
-	}
-	if rep.Structured == nil {
-		rep.Structured = map[string]any{}
-		rep.SyntheticStructured = true
-	}
-	rep.Structured["live_io_pending"] = refs
-	if rep.Native != nil || len(rep.Contents) > 0 {
-		return
-	}
-	for _, ref := range refs {
-		rep.Text += fmt.Sprintf("\n[magterm.interaction] io_required=true: live assistance has no pending IO; after this task resume io(node=%q,id=%q,stream=\"interaction\",cursor=last_received_next_cursor,yield_ms=30000), or explicitly hang up.", ref.Node, ref.ID)
-	}
 }

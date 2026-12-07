@@ -99,3 +99,20 @@ func (s *Store) PendingLiveIO(actor, worker string) []LiveIORef {
 	})
 	return out[:min(len(out), 3)]
 }
+
+func (s *Store) ClearLiveIOForTask(node, id string) {
+	if id == "" {
+		return
+	}
+	if node == "" {
+		node = "local"
+	}
+	r := &s.Collab
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k := range r.liveIO {
+		if k.node == node && k.id == id {
+			delete(r.liveIO, k)
+		}
+	}
+}
