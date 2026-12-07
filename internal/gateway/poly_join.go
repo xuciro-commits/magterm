@@ -116,11 +116,14 @@ func buildPolyJoinScripts(jb JoinBundle, relayURL, encodedBundle string, nearby 
 	nodeInline := `eval(require("node:zlib").inflateSync(Buffer.from("` + nodeB64 + `","base64")).toString())`
 	nodeCmd := `MT_CFG="$(printf '%s' '` + cfgB64 + `' | base64 -d 2>/dev/null || printf '%s' '` + cfgB64 + `' | base64 -D)" node -e '` + nodeInline + `'`
 
-	shNative := `if command -v magterm-agent >/dev/null 2>&1; then magterm-agent join --autostart ` + encodedBundle + `; `
+	shInstall := strings.TrimSpace(buildInstallAndJoinCmdWithRole(encodedBundle, relayURL, jb.Role))
+	isNotAndroid := `[ -z "${TERMUX_VERSION:-}" ] && [ "$(uname -o 2>/dev/null || true)" != "Android" ]`
+	hasNativeUnix := `(command -v magterm-agent >/dev/null 2>&1 || [ -x "$HOME/.local/bin/magterm-agent" ] || command -v magterm >/dev/null 2>&1 || [ -x "$HOME/.local/bin/magterm" ])`
+	// Existing native installations on macOS/Linux enter the verified installer for upgrade and legacy migration.
+	shCmd := `if ` + isNotAndroid + ` && ` + hasNativeUnix + `; then ` + shInstall + `; elif command -v magterm-agent >/dev/null 2>&1; then magterm-agent join --autostart ` + encodedBundle + `; elif command -v python3 >/dev/null 2>&1; then ` + pyCmd + `; elif command -v python >/dev/null 2>&1; then ` + pyCmdFallback + `; elif command -v node >/dev/null 2>&1; then ` + nodeCmd + `; elif ` + isNotAndroid + `; then ` + shInstall + `; else echo "需要 magterm-agent/magterm、python3/python 或 node 任一运行环境（安卓 Termux 可运行 pkg install -y python）" >&2; exit 1; fi`
 	if jb.IsGatewayRole() {
-		shNative = `if command -v magterm >/dev/null 2>&1; then magterm join --autostart ` + encodedBundle + `; `
+		shCmd = shInstall
 	}
-	shCmd := shNative + `elif command -v python3 >/dev/null 2>&1; then ` + pyCmd + `; elif command -v python >/dev/null 2>&1; then ` + pyCmdFallback + `; elif command -v node >/dev/null 2>&1; then ` + nodeCmd + `; else echo "需要 magterm-agent/magterm、python3/python 或 node 任一运行环境（安卓 Termux 可运行 pkg install -y python）" >&2; exit 1; fi`
 
 	ps1Install := buildWindowsInstallAndJoinPS1WithRole(relayURL, encodedBundle, jb.Role)
 	ps1Node := `$env:MT_CFG=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + cfgB64 + `')); node -e '` + nodeInline + `'`
