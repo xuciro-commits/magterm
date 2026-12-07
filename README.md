@@ -104,7 +104,7 @@ exec(command="uname -a", cwd="/path/to/project", task="一句话说明在做什�
 **当前默认（会变，以括号里的来源为准）**
 
 - 调用明细只存在内存，重启即清空；保留条数见 [design.md §6](docs/design.md)。
-- 网关默认只监听本机；监听地址和端口看 `magterm help`，当前值用 `magterm status`。
+- 网关默认只监听本机；默认地址和端口看 `magterm help`。`magterm status` 只报版本与健康，不报监听地址。
 - 长命令让出的秒数、现场交互的等待上限，见 [design.md §3 与 §7](docs/design.md)。
 
 ## 以什么为准
