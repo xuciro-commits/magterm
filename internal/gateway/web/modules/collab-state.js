@@ -175,3 +175,13 @@ export function collabOrderWorkers(workers, savedOrder = []) {
     return String(a.id || "").localeCompare(String(b.id || ""));
   });
 }
+
+export function isTransientMobileConnText(text) {
+  const s = String(text || "").trim();
+  return !s || s === "正在连接…" || s === "等待绑定" || s.startsWith("电脑暂未在线");
+}
+
+export function normalizeMobileConnName(text, fallback = "家里电脑") {
+  const s = String(text || "").trim();
+  return isTransientMobileConnText(s) ? fallback : s;
+}

@@ -14,7 +14,9 @@ import {
   collabSendResultNotice,
   collabStateInfo,
   collabMailText,
-  collabRelativeTime
+  collabRelativeTime,
+  isTransientMobileConnText,
+  normalizeMobileConnName
 } from "./modules/collab-state.js";
 
 "use strict";
@@ -52,7 +54,7 @@ function saveCardSnapshot(workers, connName = "") {
       role: w.role || "",
       archived: !!w.archived
     }));
-    localStorage.setItem(CARD_SNAP_KEY, JSON.stringify({ conn: connName || "家里电脑", workers: slim }));
+    localStorage.setItem(CARD_SNAP_KEY, JSON.stringify({ conn: normalizeMobileConnName(connName), workers: slim }));
   } catch {}
 }
 
@@ -62,7 +64,7 @@ function loadCardSnapshot() {
     if (!parsed || !Array.isArray(parsed.workers)) return null;
     const workers = parsed.workers.filter(w => w && typeof w.id === "string").slice(0, 12);
     if (!workers.length) return null;
-    return { conn: String(parsed.conn || "家里电脑"), workers };
+    return { conn: normalizeMobileConnName(parsed.conn), workers };
   } catch {
     return null;
   }
@@ -2474,8 +2476,12 @@ async function refreshStatus(forceFull = false) {
     $("pair-view").hidden = true;
     $("app-view").hidden = false;
     $("conn-dot").className = "dot on";
-    if (!$("conn-text").textContent || $("conn-text").textContent === "正在连接…" || $("conn-text").textContent === "电脑暂未在线") {
-      $("conn-text").textContent = "家里电脑";
+    if (isTransientMobileConnText($("conn-text").textContent)) {
+      $("conn-text").textContent = normalizeMobileConnName(loadCardSnapshot()?.conn);
+    }
+    const ph = $("placeholder-task-title");
+    if (ph && ph.textContent === "电脑暂未在线，恢复后自动刷新") {
+      ph.textContent = SYNC_PLACEHOLDER_TEXT;
     }
     if ($("conn-latency").textContent === "同步…") {
       $("conn-latency").textContent = "";

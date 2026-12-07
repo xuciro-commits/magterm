@@ -69,7 +69,7 @@ test("event decoder preserves chunk boundaries and releases reader; rejects over
 });
 
 
-import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges,collabWorkerTone,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice, collabOrderWorkers} from "../internal/gateway/web/modules/collab-state.js";
+import {collabStateInfo,collabPartitionWorkers,collabMailText,collabSummary,collabSendNotice,collabRelativeTime,collabBadgeText,bindCollabBadge,refreshCollabBadges,collabWorkerTone,collabMsgStateInfo,collabSelectedTargets,collabRestoreTargets,collabSetMulti,collabPickTarget,collabRecipientPayload,collabSendResultNotice, collabOrderWorkers, isTransientMobileConnText, normalizeMobileConnName} from "../internal/gateway/web/modules/collab-state.js";
 
 test("collab badge keeps idle, unread, acknowledgement and actual wake separate",()=>{
   const base={state:"idle",connection_state:"online",reception_state:"dormant_queued",inflight:0,active_waiter:false};
@@ -237,4 +237,18 @@ test("console inputs use shared in-page formDialog, not WKWebView window.prompt"
   assert.match(board,/await formDialog\("配置同伴协作配额"/);
   assert.match(board,/await formDialog\("设置工程师姓名与职责备注"/);
   assert.match(board,/await formDialog\("绑定真实会话定位符"/);
+});
+
+test("mobile top-bar connection label recovers from offline-with-snapshot suffix and never poisons localStorage",()=>{
+  for (const transient of ["", "  ", "正在连接…", "等待绑定", "电脑暂未在线", "电脑暂未在线 · 上次状态"]) {
+    assert.equal(isTransientMobileConnText(transient), true, transient);
+    assert.equal(normalizeMobileConnName(transient), "家里电脑", transient);
+  }
+  for (const steady of ["家里电脑", "M6 MacServer", "西西的MacBook"]) {
+    assert.equal(isTransientMobileConnText(steady), false, steady);
+    assert.equal(normalizeMobileConnName(steady), steady, steady);
+  }
+  const mobileJs = readFileSync(new URL("mobile.js", web), "utf8");
+  assert.doesNotMatch(mobileJs, /conn-text.*===\s*"电脑暂未在线"/);
+  assert.match(mobileJs, /if\s*\(isTransientMobileConnText\(\$\("conn-text"\)\.textContent\)\)/);
 });
