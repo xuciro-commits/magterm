@@ -260,13 +260,15 @@ magterm.plugin("routing", ctx => {
     const all=new Map();
     for(const j of data.jobs){
       const k=groupKey(j.actor,j.node,j.id);
-      all.set(k,{key:k,actor:j.actor,node:j.node,handle:j.id,job:j,command:j.command,task:"",done:"",cwd:j.cwd,started:j.created,calls:[]});
+      all.set(k,{key:k,actor:j.actor,worker:j.worker||"",workerLabel:j.worker_label||"",node:j.node,handle:j.id,job:j,command:j.command,task:j.task||"",done:"",cwd:j.cwd,started:j.created,calls:[]});
     }
     for(const r of data.calls){
       const k=groupKey(r.actor,r.node,r.handle||"call:"+key(r));
       let c=all.get(k);
-      if(!c){c={key:k,actor:r.actor,node:r.node,handle:r.handle,command:"",task:"",done:"",cwd:"",started:r.started,calls:[]};all.set(k,c);}
+      if(!c){c={key:k,actor:r.actor,worker:r.worker||"",workerLabel:r.worker_label||"",node:r.node,handle:r.handle,command:"",task:"",done:"",cwd:"",started:r.started,calls:[]};all.set(k,c);}
       c.calls.push(r);c.started=Math.min(c.started,r.started);
+      if(!c.worker&&r.worker)c.worker=r.worker;
+      if(!c.workerLabel&&r.worker_label)c.workerLabel=r.worker_label;
       if(!c.command&&r.command)c.command=r.command;
       if(!c.task&&r.task)c.task=r.task;
       if(!c.done&&r.done)c.done=r.done;
@@ -281,9 +283,11 @@ magterm.plugin("routing", ctx => {
         if(cached)c.job=cached;
         if(!cached||["starting","running","waiting_for_human"].includes(cached.state))syncRemoteJob(c);
       }
+      c.player=c.worker||c.actor;
+      c.playerLabel=c.workerLabel||c.worker||c.actor;
       c.calls.sort((a,b)=>a.started-b.started||a.id-b.id);
       c.last=Math.max(c.job?.updated||c.started,...c.calls.map(r=>r.ended||r.started));
-      const k=JSON.stringify([c.actor,c.node,c.cwd||""]);
+      const k=JSON.stringify([c.player,c.node,c.cwd||""]);
       if(!buckets.has(k))buckets.set(k,[]);
       buckets.get(k).push(c);
     }
@@ -296,8 +300,9 @@ magterm.plugin("routing", ctx => {
         const matched=prior&&groups.find(x=>x.key===prior);
         if(matched){g=matched;}
         else if(!g||c.started-g.last>300000||prior&&g.key!==prior){
-          g={key:prior||"group:"+c.key,actor:c.actor,node:c.node,cwd:c.cwd,started:c.started,last:c.last,items:[]};groups.push(g);
+          g={key:prior||"group:"+c.player+":"+c.key,actor:c.actor,player:c.player,playerLabel:c.playerLabel,node:c.node,cwd:c.cwd,started:c.started,last:c.last,items:[]};groups.push(g);
         }
+        if(c.workerLabel)g.playerLabel=c.workerLabel;
         groupMembership.set(c.key,g.key);
         g.items.push(c);g.last=Math.max(g.last,c.last);
       }
@@ -311,12 +316,12 @@ magterm.plugin("routing", ctx => {
   function needsAttn(c){const s=c.job?.state;return c.job?(s==='waiting_for_human'||isFailed(c)):c.calls.at(-1)?.phase==='failed';}
   function isFailed(c){const s=c.job?.state;return c.job?(['failed','lost','timed_out','interrupted'].includes(s)):c.calls.at(-1)?.phase==='failed';}
   function matches(c){
-    if(rtFilter.actor!=='all'&&c.actor!==rtFilter.actor)return false;
+    if(rtFilter.actor!=='all'&&(c.player||c.actor)!==rtFilter.actor)return false;
     if(rtFilter.st==='run'&&!isActive(c))return false;
     if(rtFilter.st==='attn'&&!needsAttn(c))return false;
     if(rtFilter.st==='fail'&&!isFailed(c))return false;
     if(!rtFilter.q)return true;
-    return [c.command,c.handle,c.cwd,c.actor,c.node,c.job?.pid].filter(v=>v!==undefined&&v!==null).join(' ').toLowerCase().includes(rtFilter.q);
+    return [c.task,c.command,c.handle,c.cwd,c.playerLabel,c.worker,c.actor,c.node,c.job?.pid].filter(v=>v!==undefined&&v!==null).join(' ').toLowerCase().includes(rtFilter.q);
   }
   function taskStatus(c){
     const remErr=remoteJobErr.get(c.key);
@@ -443,7 +448,7 @@ magterm.plugin("routing", ctx => {
       actionsBox.replaceChildren(...btns);
     }
     const metaText=()=>c.job?"任务耗时 "+duration:"";
-    const kvBox=()=>{const box=el("div","rt-kv");for(const [k,v,mono] of [["任务",c.task],["完成标准",c.done],["节点",c.node||"local"],["ID",c.handle||"无执行 ID",1],["工作目录",c.cwd||"工作目录未提供",1],["超时",c.timeout?c.timeout+" 秒":"",1],["等待",c.yieldMs?c.yieldMs+" ms":"",1]]){if(!v)continue;box.append(el("span","rt-kv-k",k),el("span","rt-kv-v"+(mono?" rt-kv-mono":""),String(v)));}return box;};
+    const kvBox=()=>{const box=el("div","rt-kv");for(const [k,v,mono] of [["工牌",c.worker?(c.workerLabel&&c.workerLabel!==c.worker?c.workerLabel+" · "+c.worker:c.worker):""],["任务",c.task],["完成标准",c.done],["节点",c.node||"local"],["ID",c.handle||"无执行 ID",1],["工作目录",c.cwd||"工作目录未提供",1],["超时",c.timeout?c.timeout+" 秒":"",1],["等待",c.yieldMs?c.yieldMs+" ms":"",1]]){if(!v)continue;box.append(el("span","rt-kv-k",k),el("span","rt-kv-v"+(mono?" rt-kv-mono":""),String(v)));}return box;};
     const inputBox=()=>{const box=el("div","rt-input");box.hidden=!c.command;if(c.command)box.append(el("small","rt-meta","输入"),pre(c.command));return box;};
     async function fillCall(detail,r,alive){
       detail.replaceChildren(el("p","rt-meta","选择节点 "+(r.routed_at?fmt(r.routed_at-r.started):"未选择")+" · 调用总耗时 "+(r.ended?fmt(r.ended-r.started):"等待中")+" · 节点选择后 "+(r.ended&&r.routed_at?fmt(r.ended-r.routed_at):"—")+"（含执行与等待） · 本地等待 "+(r.waited_ms!==undefined?fmt(r.waited_ms):"未单独测量")));
@@ -567,21 +572,26 @@ magterm.plugin("routing", ctx => {
     }
     for(const n of ledger.querySelectorAll("[data-running-since]"))n.textContent=n.dataset.state+" · "+fmt(Date.now()-Number(n.dataset.runningSince));
     const groups=activityGroups(data);
-    const actors=[...new Set(groups.map(g=>g.actor).filter(Boolean))];
-    if(rtFilter.actor!=='all'&&!actors.includes(rtFilter.actor))rtFilter.actor='all';
+    const playerMap=new Map();
+    for(const g of groups){
+      const pk=g.player||g.actor;
+      if(pk&&!playerMap.has(pk))playerMap.set(pk,g.playerLabel||pk);
+    }
+    const players=[...playerMap.entries()];
+    if(rtFilter.actor!=='all'&&!playerMap.has(rtFilter.actor))rtFilter.actor='all';
     const actorBox=main?.querySelector('.rt-actor-tabs');
     if(actorBox){
-      const nextSig=actors.join('|')+'::'+rtFilter.actor;
+      const nextSig=players.map(([k,l])=>k+'='+l).join('|')+'::'+rtFilter.actor;
       if(nextSig!==actorTabsSig){
         actorTabsSig=nextSig;
-        actorBox.hidden=actors.length<=1&&rtFilter.actor==='all';
+        actorBox.hidden=players.length<=1&&rtFilter.actor==='all';
         const mk=(val,label)=>{
           const b=el('button','seg'+(rtFilter.actor===val?' active':''),label);
           b.type='button';
           b.onclick=()=>{rtFilter.actor=val;actorTabsSig='';pendingActivity=null;if(rtLast)renderActivity(rtLast);};
           return b;
         };
-        actorBox.replaceChildren(mk('all','全部 AI'),...actors.map(a=>mk(a,a)));
+        actorBox.replaceChildren(mk('all','全部工牌'),...players.map(([k,l])=>mk(k,l)));
       }
     }
     if(!activitySeeded&&groups.length){openKeys.add(groups[0].key);activitySeeded=true;}
@@ -613,7 +623,7 @@ magterm.plugin("routing", ctx => {
     const shownGroups=view.filter((g,i)=>i<60||existing.get(g.key)?.open);
     for(const g of shownGroups){
       let d=existing.get(g.key);
-      const gTitle=g.title||(g.actor+' → '+g.node+(g.cwd?' · '+g.cwd:''));
+      const gTitle=g.title||((g.playerLabel||g.player||g.actor)+' → '+g.node+(g.cwd?' · '+g.cwd:''));
       const attn=g.items.filter(needsAttn).length;
       const gInfo=g.info||(g.items.length+' 个执行实例 · '+g.items.filter(isActive).length+' 运行中'+(attn?' · 需处理 '+attn:'')+' · '+when(g.started));
       if(attn&&!rtAuto.has(g.key)){rtAuto.add(g.key);openKeys.add(g.key);if(d)d.open=true;}
@@ -692,7 +702,7 @@ magterm.plugin("routing", ctx => {
       <section class="rt"><div class="rt-head"><strong>每一次调用，都有迹可循</strong><span class="rt-live">等待连接</span></div>
       <div class="rt-summary">正在读取网关调用记录…</div><p class="rt-note rt-delivery">隧道交付：等待统计</p><div class="rt-stage"><svg class="rt-wires"></svg><div class="rt-srcs"></div><div class="rt-node rt-hub"><span class="rt-bird"></span><b>Magterm</b><small>这台电脑</small></div><div class="rt-carriers" hidden></div><div class="rt-gateways" hidden></div><div class="rt-dsts"></div><svg class="rt-sky"></svg></div>
       <div class="rt-foot"><span><i class="rt-legend-dot"></i> 请求　<i class="rt-legend-dot returned"></i> 返回　<i class="rt-legend-dot failed"></i> 失败</span><span class="rt-clock"></span></div></section>
-      <div class="ag-lead"><strong>执行记录</strong><span>按 AI、节点和工作目录归组 · 活动间隔 5 分钟 · 点开查看终端输出与每次调用</span></div><div class="rt-tools"><input type="search" class="rt-search" placeholder="搜索命令、任务号、PID、目录、AI 或节点…" aria-label="搜索执行记录"><div class="seg-tabs rt-actor-tabs" hidden aria-label="按 AI 筛选"></div><div class="seg-tabs rt-state-tabs"><button type="button" class="seg active" data-st="all">全部</button><button type="button" class="seg" data-st="run">运行中</button><button type="button" class="seg" data-st="attn">需处理</button><button type="button" class="seg" data-st="fail">失败</button></div></div><p class="rt-note rt-metrics"></p><div class="rt-ledger"></div><p class="rt-note">命令和文本可能含敏感信息，仅管理员可查看。调用明细仅本次网关运行期间最近 256 条；环境变量、输入流、任意能力参数及非文本响应不记录。历史任务复用原有日志。</p>
+      <div class="ag-lead"><strong>执行记录</strong><span>按独立工牌、节点和工作目录归组 · 活动间隔 5 分钟 · 点开查看终端输出与每次调用</span></div><div class="rt-tools"><input type="search" class="rt-search" placeholder="搜索命令、任务号、PID、目录、AI 或节点…" aria-label="搜索执行记录"><div class="seg-tabs rt-actor-tabs" hidden aria-label="按 AI 筛选"></div><div class="seg-tabs rt-state-tabs"><button type="button" class="seg active" data-st="all">全部</button><button type="button" class="seg" data-st="run">运行中</button><button type="button" class="seg" data-st="attn">需处理</button><button type="button" class="seg" data-st="fail">失败</button></div></div><p class="rt-note rt-metrics"></p><div class="rt-ledger"></div><p class="rt-note">命令和文本可能含敏感信息，仅管理员可查看。调用明细仅本次网关运行期间最近 256 条；环境变量、输入流、任意能力参数及非文本响应不记录。历史任务复用原有日志。</p>
       <p class="rt-note">飞行按实际选中的逻辑路由展示，并非逐包网络测量。节点已选择不代表进程已启动；调用已返回不代表后台任务已结束。任务生命周期见下方执行记录。</p>`,
     mount,open,close
   });

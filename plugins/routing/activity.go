@@ -9,27 +9,32 @@ import (
 )
 
 type activityTask struct {
-	ID         string `json:"id"`
-	Actor      string `json:"actor"`
-	Node       string `json:"node"`
-	Command    string `json:"command"`
-	Cwd        string `json:"cwd"`
-	State      string `json:"state"`
-	Created    int64  `json:"created"`
-	Updated    int64  `json:"updated"`
-	Exit       *int   `json:"exit,omitempty"`
-	Persistent bool   `json:"persistent,omitempty"`
-	PID        int    `json:"pid,omitempty"`
+	ID          string `json:"id"`
+	Actor       string `json:"actor"`
+	Worker      string `json:"worker,omitempty"`
+	WorkerLabel string `json:"worker_label,omitempty"`
+	Node        string `json:"node"`
+	Command     string `json:"command"`
+	Task        string `json:"task,omitempty"`
+	Cwd         string `json:"cwd"`
+	State       string `json:"state"`
+	Created     int64  `json:"created"`
+	Updated     int64  `json:"updated"`
+	Exit        *int   `json:"exit,omitempty"`
+	Persistent  bool   `json:"persistent,omitempty"`
+	PID         int    `json:"pid,omitempty"`
 }
 type activityRow struct {
 	engine.RouteCall
-	Command  string `json:"command,omitempty"`
-	Cwd      string `json:"cwd,omitempty"`
-	Action   string `json:"action,omitempty"`
-	Task     string `json:"task,omitempty"`
-	Done     string `json:"done,omitempty"`
-	TimeoutS *int64 `json:"timeout_s,omitempty"`
-	YieldMs  *int64 `json:"yield_ms,omitempty"`
+	Worker      string `json:"worker,omitempty"`
+	WorkerLabel string `json:"worker_label,omitempty"`
+	Command     string `json:"command,omitempty"`
+	Cwd         string `json:"cwd,omitempty"`
+	Action      string `json:"action,omitempty"`
+	Task        string `json:"task,omitempty"`
+	Done        string `json:"done,omitempty"`
+	TimeoutS    *int64 `json:"timeout_s,omitempty"`
+	YieldMs     *int64 `json:"yield_ms,omitempty"`
 }
 
 func intArg(d engine.RouteDetail, k string) *int64 {
@@ -64,7 +69,6 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取任务失败", 500)
 		return
 	}
-	// Keep durable pinned jobs in the bounded snapshot, even after the recent window advances.
 	var pins []string
 	if raw := r.URL.Query().Get("pins"); len(raw) <= 8192 && json.Unmarshal([]byte(raw), &pins) == nil {
 		seen := map[string]bool{}
@@ -80,25 +84,31 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 			if e != nil {
 				continue
 			}
-			actor := ""
-			if t.Process != nil {
-				actor = t.Process.Actor
-			} else if t.RPC != nil {
-				actor = t.RPC.Actor
-			}
-			if actor != fields[0] {
-				continue
-			}
 			tasks = append(tasks, t)
 			seen[t.ID()] = true
 		}
 	}
+	taskIDs := make([]string, 0, len(tasks))
+	for _, t := range tasks {
+		taskIDs = append(taskIDs, t.ID())
+	}
+	taskWorkers := store.TaskWorkers(taskIDs)
+	playerLabels := store.WorkerPlayerLabels()
+
 	jobs := make([]activityTask, 0, len(tasks))
 	for _, t := range tasks {
-		j := activityTask{ID: t.ID(), Node: t.Node(), Created: t.Created()}
+		wid := taskWorkers[t.ID()]
+		j := activityTask{
+			ID:          t.ID(),
+			Worker:      wid,
+			WorkerLabel: playerLabels[wid],
+			Node:        t.Node(),
+			Created:     t.Created(),
+		}
 		if p := t.Process; p != nil {
 			j.Actor, j.Cwd, j.State, j.Updated, j.Exit, j.Persistent = p.Actor, p.Cwd, p.State, p.Updated, p.ExitCode, p.Persistent
 			j.PID = p.PID
+			j.Task = strings.TrimSpace(p.Spec.Label)
 			j.Command = p.Spec.Command
 			if j.Command == "" {
 				j.Command = strings.Join(p.Spec.Argv, " ")
@@ -119,7 +129,19 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	calls := make([]activityRow, 0, len(rows))
 	for _, row := range rows {
 		d := row.Detail()
-		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action"), strArg(d, "task"), strArg(d, "done"), intArg(d, "timeout_s"), intArg(d, "yield_ms")})
+		wid := row.WorkerID()
+		calls = append(calls, activityRow{
+			RouteCall:   row,
+			Worker:      wid,
+			WorkerLabel: playerLabels[wid],
+			Command:     commandArg(d),
+			Cwd:         strArg(d, "cwd"),
+			Action:      strArg(d, "action"),
+			Task:        strArg(d, "task"),
+			Done:        strArg(d, "done"),
+			TimeoutS:    intArg(d, "timeout_s"),
+			YieldMs:     intArg(d, "yield_ms"),
+		})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -134,10 +156,23 @@ func jobCalls(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	actor := strings.TrimSpace(r.URL.Query().Get("actor"))
 	rows := store.Routes.SnapshotTask(actor, node, id)
+	playerLabels := store.WorkerPlayerLabels()
 	calls := make([]activityRow, 0, len(rows))
 	for _, row := range rows {
 		d := row.Detail()
-		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action"), strArg(d, "task"), strArg(d, "done"), intArg(d, "timeout_s"), intArg(d, "yield_ms")})
+		wid := row.WorkerID()
+		calls = append(calls, activityRow{
+			RouteCall:   row,
+			Worker:      wid,
+			WorkerLabel: playerLabels[wid],
+			Command:     commandArg(d),
+			Cwd:         strArg(d, "cwd"),
+			Action:      strArg(d, "action"),
+			Task:        strArg(d, "task"),
+			Done:        strArg(d, "done"),
+			TimeoutS:    intArg(d, "timeout_s"),
+			YieldMs:     intArg(d, "yield_ms"),
+		})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

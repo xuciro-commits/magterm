@@ -112,6 +112,7 @@ func runProcess(c executionCall, v ExecArgs) (ToolReply, error) {
 		StdinEOF:    !v.KeepStdin && !v.PTY && (v.Stdin != "" || v.StdinBase64 != ""),
 		Cols:        v.Cols,
 		Rows:        v.Rows,
+		Label:       strings.TrimSpace(v.Task),
 	}
 	timeoutS, err := ptycore.ResolveExecTimeout(v.TimeoutS, v.NoTimeout, v.Background, v.KeepStdin)
 	if err != nil {

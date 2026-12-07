@@ -101,6 +101,7 @@ func runSessionOpen(c executionCall, v SessionArgs) (ToolReply, error) {
 		Env:            v.Env,
 		Cols:           v.Cols,
 		Rows:           v.Rows,
+		Label:          strings.TrimSpace(v.Task),
 	}
 	j, sl, reused, err := s.SessionOpenWithIdempotency(ctx, p, spec)
 	if err != nil {

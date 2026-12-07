@@ -81,7 +81,7 @@ func runVisibleLocal(c executionCall, v SessionArgs) (ToolReply, error) {
 	if !ptycore.VisibleAvailable() {
 		return ToolReply{}, errors.New("本机没有已登录的可用桌面")
 	}
-	j, _, reused, e := c.s.SessionOpenWithIdempotency(c.ctx, c.p, engine.Spec{Node: "local", Workspace: v.Workspace, RequestID: v.RequestID, Mode: "pty", Persistent: true, Visible: true, InitialCommand: v.Command, Cwd: v.Cwd, Env: v.Env, Cols: v.Cols, Rows: v.Rows})
+	j, _, reused, e := c.s.SessionOpenWithIdempotency(c.ctx, c.p, engine.Spec{Node: "local", Workspace: v.Workspace, RequestID: v.RequestID, Mode: "pty", Persistent: true, Visible: true, InitialCommand: v.Command, Cwd: v.Cwd, Env: v.Env, Cols: v.Cols, Rows: v.Rows, Label: strings.TrimSpace(v.Task)})
 	if e != nil {
 		return ToolReply{}, e
 	}

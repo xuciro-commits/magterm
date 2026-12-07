@@ -15,7 +15,7 @@ Magterm 是个人 AI 执行网关。产品设计见 [design.md](docs/design.md)�
 
 ## 执行通道与本机部署
 
-- 本仓库内 AI 的命令执行、进程与文件查看一律走 Magterm 自己的 MCP（exec / session / io / jobs / nodes），不使用宿主自带的 Bash。用自己的产品验收自己的产品：走不通或体验差的地方就是产品摩擦，用 issue.report 如实记录，不要悄悄绕回宿主命令。
+- 本仓库内 AI 的命令执行、进程与文件查看一律走 Magterm 自己的 MCP（exec / session / io / jobs / nodes），不使用宿主自带的 Bash；每次 `exec` / `session` 执行命令均顺手带上简短中文 `task="中文步骤意图"`，方便主人与其他 AI 在执行记录与协作看板中一眼看懂当前动作。用自己的产品验收自己的产品：走不通或体验差的地方就是产品摩擦，用 issue.report 如实记录，不要悄悄绕回宿主命令。
 - MCP 本身不可用时，先如实报告并记录，再征得主人同意临时回退；不静默回退。
 - 本机热更新用 `make upgrade`（build 后 reload），不等于发版。打包脚本在新包签名不满足已装应用的签名要求时拒绝替换；社区证书的钥匙串路径与 SHA1 通过环境变量 MAGTERM_COMMUNITY_KEYCHAIN、MAGTERM_COMMUNITY_SHA1 提供，具体值由主人持有，不写入仓库。未能升级时，修复在发版前不会在运行中的网关生效，验收需注明。
 

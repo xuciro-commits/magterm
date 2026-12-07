@@ -432,6 +432,7 @@ func (t *RouteTrace) SnapshotWorker(actor, workerID string) []RouteCall {
 	return out
 }
 func (r RouteCall) Detail() RouteDetail { return r.detail }
+func (r RouteCall) WorkerID() string    { return r.workerID }
 
 type RouteDetail struct {
 	Request           map[string]json.RawMessage `json:"request,omitempty"`

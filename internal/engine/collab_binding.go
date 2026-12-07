@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -166,4 +167,88 @@ func (s *Store) ClearTrackedBgJob(workerID, taskID string) {
 	s.Collab.mu.Lock()
 	defer s.Collab.mu.Unlock()
 	s.Collab.removeBgTrackedLocked(workerID, taskID)
+}
+
+// TaskWorkers resolves durable worker ownership (worker_id) for a batch of task IDs.
+func (s *Store) TaskWorkers(taskIDs []string) map[string]string {
+	out := make(map[string]string, len(taskIDs))
+	if s == nil || len(taskIDs) == 0 {
+		return out
+	}
+	var missing []string
+	s.Collab.mu.Lock()
+	for _, raw := range taskIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, seen := out[id]; seen {
+			continue
+		}
+		if wid := s.Collab.byTask[id]; wid != "" {
+			out[id] = wid
+		} else {
+			out[id] = ""
+			missing = append(missing, id)
+		}
+	}
+	s.Collab.mu.Unlock()
+	for k, v := range out {
+		if v == "" {
+			delete(out, k)
+		}
+	}
+	if s.DB == nil || len(missing) == 0 {
+		return out
+	}
+	for start := 0; start < len(missing); start += 100 {
+		chunk := missing[start:min(start+100, len(missing))]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.DB.Query(`SELECT task_id, worker_id FROM collab_task_bindings WHERE task_id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var tid, wid string
+			if rows.Scan(&tid, &wid) == nil && wid != "" {
+				out[tid] = wid
+			}
+		}
+		rows.Close()
+	}
+	return out
+}
+
+// WorkerPlayerLabels maps each known worker_id to its human-facing badge title.
+func (s *Store) WorkerPlayerLabels() map[string]string {
+	out := map[string]string{}
+	if s == nil {
+		return out
+	}
+	s.Collab.mu.Lock()
+	s.Collab.initLocked()
+	for id, w := range s.Collab.workers {
+		if w == nil {
+			continue
+		}
+		client := strings.TrimSpace(w.ActorLabel)
+		if client == "" {
+			client = w.Actor
+		}
+		badge := id
+		if client != "" && w.Slot > 0 {
+			badge = client + " #" + strconv.Itoa(w.Slot)
+		}
+		if alias := strings.TrimSpace(w.OwnerAlias); alias != "" {
+			out[id] = alias + " (" + badge + ")"
+		} else {
+			out[id] = badge
+		}
+	}
+	s.Collab.mu.Unlock()
+	return out
 }

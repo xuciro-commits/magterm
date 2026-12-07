@@ -324,3 +324,18 @@ func (s *Store) BackdateWorkerDoneForTest(workerID string, age time.Duration) {
 		s.saveCollabWorker(*toSave)
 	}
 }
+
+func (s *Store) NextTaskTitlePrompt(workerID string) string {
+	if s == nil || workerID == "" {
+		return ""
+	}
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	s.Collab.initLocked()
+	w := s.Collab.workers[workerID]
+	if w == nil || w.DismissedAt > 0 || !isWorkerOnboarded(w) || w.DoneAt > 0 || w.taskHintCount >= 2 {
+		return ""
+	}
+	w.taskHintCount++
+	return `task_title_hint="请在每条 exec 命令带上简短中文 task="中文步骤意图"，方便主人与其他 AI 一眼看懂本步在干什么"`
+}

@@ -254,11 +254,12 @@ type CollabWorker struct {
 	WakeState       string   `json:"wake_state,omitempty"`
 	ExplicitCwd     bool     `json:"explicit_cwd,omitempty"`
 	OnboardReminds  int      `json:"onboard_reminds,omitempty"`
-	DoneAt          int64    `json:"done_at,omitempty"`
-	DoneSummary     string   `json:"done_summary,omitempty"`
-	Lifecycle       string   `json:"lifecycle,omitempty"`
-	ActivityDetail  string   `json:"activity_detail,omitempty"`
-	Archived        bool     `json:"archived,omitempty"`
+	taskHintCount   int
+	DoneAt          int64  `json:"done_at,omitempty"`
+	DoneSummary     string `json:"done_summary,omitempty"`
+	Lifecycle       string `json:"lifecycle,omitempty"`
+	ActivityDetail  string `json:"activity_detail,omitempty"`
+	Archived        bool   `json:"archived,omitempty"`
 }
 
 func (w CollabWorker) SelfHandle() string {

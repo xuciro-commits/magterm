@@ -548,8 +548,12 @@ func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
 			continue
 		}
 		peers = append(peers, pw)
-		lines = append(lines, fmt.Sprintf("peer=%s title=%q state=%s node=%s cwd=%s cmd=%q claims=%v",
-			pw.ID, pw.DisplayTitle, pw.State, pw.Node, pw.Cwd, pw.LastCommand, pw.Claims))
+		step := ""
+		if pw.Summary != "" && !strings.Contains(pw.DisplayTitle, pw.Summary) {
+			step = fmt.Sprintf(" task=%q", pw.Summary)
+		}
+		lines = append(lines, fmt.Sprintf("peer=%s title=%q%s state=%s node=%s cwd=%s cmd=%q claims=%v",
+			pw.ID, pw.DisplayTitle, step, pw.State, pw.Node, pw.Cwd, pw.LastCommand, pw.Claims))
 	}
 	if peers == nil {
 		peers = []engine.CollabWorker{}
@@ -665,8 +669,12 @@ func runCollabBoard(c *collabCall, a collabBoardArgs) (ToolReply, error) {
 	}
 	lines = append(lines, hdr)
 	for _, w := range board.Workers {
-		lines = append(lines, fmt.Sprintf("worker=%s title=%q state=%s node=%s cwd=%s queued=%d cmd=%q claims=%v",
-			w.ID, w.DisplayTitle, w.State, w.Node, w.Cwd, w.QueuedCount, w.LastCommand, w.Claims))
+		step := ""
+		if w.Summary != "" && !strings.Contains(w.DisplayTitle, w.Summary) {
+			step = fmt.Sprintf(" task=%q", w.Summary)
+		}
+		lines = append(lines, fmt.Sprintf("worker=%s title=%q%s state=%s node=%s cwd=%s queued=%d cmd=%q claims=%v",
+			w.ID, w.DisplayTitle, step, w.State, w.Node, w.Cwd, w.QueuedCount, w.LastCommand, w.Claims))
 	}
 	rep := ToolReply{
 		Text: strings.Join(lines, "\n"),

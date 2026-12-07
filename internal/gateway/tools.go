@@ -512,6 +512,11 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			observeLiveAssistance(s, p, liveIOIdentity, node, name, raw, &reply)
 			recordCollabExecutionProgress(s, p, collabWorker, name, raw, reply)
 			completeCollabDoneIfRequested(s, p, &collabWorker, name, traceRaw, &reply)
+			if name == "exec" && parsedArgs.Err == nil && parsedArgs.Exec.Capability == "" && (parsedArgs.Exec.Command != "" || len(parsedArgs.Exec.Argv) > 0) && strings.TrimSpace(parsedArgs.Exec.Task) == "" && collabReplyBanner == "" {
+				if th := s.NextTaskTitlePrompt(collabWorker.ID); th != "" {
+					collabReplyBanner = "[magterm.control] " + th
+				}
+			}
 			applyPiggybackReply(callerCtx, s, p, collabWorker, collabAllowPiggyback, collabIncludeRadar, collabReplyBanner, &reply, name == "exec" || name == "session" || name == "io")
 		}()
 		if err := CheckToolHumanGate(ctx, s, p, node, name, raw, dispatchStart); err != nil {
