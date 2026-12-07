@@ -174,6 +174,10 @@ func AnnotateAXDispatchError(tool string, raw json.RawMessage, err error) error 
 		return wrap("查找受控能力与操作示例: " + axCatalogSearchEntry)
 	}
 
+	if field, ok := unknownJSONField(msg); ok {
+		return wrap(unknownFieldHint(field, raw))
+	}
+
 	if strings.Contains(msg, "reply_to") {
 		return wrap(fmt.Sprintf("查看回复参数模板: "+axCatalogInspectFmt, "collab.reply"))
 	}
@@ -225,4 +229,51 @@ func AnnotateAXToolReplyError(tool string, raw json.RawMessage, rep *ToolReply) 
 		return
 	}
 	rep.Text = appendHeaderControlTail(rep.Text, "[magterm.control] exit=127 optional_discover="+axCatalogSearchEntry)
+}
+
+// unknownJSONField extracts the field name from encoding/json's strict-decode error.
+func unknownJSONField(msg string) (string, bool) {
+	const marker = `json: unknown field "`
+	i := strings.Index(msg, marker)
+	if i < 0 {
+		return "", false
+	}
+	rest := msg[i+len(marker):]
+	j := strings.IndexByte(rest, '"')
+	if j <= 0 {
+		return "", false
+	}
+	return rest[:j], true
+}
+
+// unknownFieldHint turns a bare strict-decode rejection into a recovery path.
+// The top-level field list is only asserted for issue/memo, whose recordEnvelope is known.
+func unknownFieldHint(field string, raw json.RawMessage) string {
+	var head struct {
+		Capability string `json:"capability"`
+		Operation  string `json:"operation"`
+	}
+	_ = json.Unmarshal(raw, &head)
+	capName := strings.TrimSpace(head.Capability)
+	op := strings.ToLower(strings.TrimSpace(head.Operation))
+	parts := []string{fmt.Sprintf("字段 %q 不被该调用接受", field)}
+	if capName == "issue" || capName == "memo" {
+		parts = []string{fmt.Sprintf("%s 调用的顶层只接受 capability、operation、handle、request_id、arguments，字段 %q 不在其中", capName, field)}
+		switch field {
+		case "friction":
+			parts = append(parts, `上报体验摩擦请改用: exec(capability="issue",operation="report",arguments={"body":"..."})`)
+		case "task":
+			parts = append(parts, `登记本会话请单独调用: exec(capability="collab",operation="checkin",arguments={"role":"..."})`)
+		case "done":
+			parts = append(parts, `交班请单独调用: exec(done="一句话小结")`)
+		default:
+			parts = append(parts, "业务参数请放进 arguments")
+		}
+	}
+	if query := strings.TrimSpace(capName + " " + op); query != "" {
+		parts = append(parts, fmt.Sprintf(`查询参数: exec(capability="catalog",operation="search",arguments={"query":%q})`, query))
+	} else {
+		parts = append(parts, "查询帮助: "+axCatalogSearchEntry)
+	}
+	return strings.Join(parts, "；")
 }

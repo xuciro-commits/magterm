@@ -375,15 +375,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		traceAuthorized = true
 		if handled, rep, err := recordDispatch(ctx, s, p, name, raw); handled {
 			setTraceNode("local")
-			return rep, err
+			return rep, AnnotateAXDispatchError(name, traceRaw, err)
 		}
 		if handled, rep, err := axSelfDispatch(ctx, s, p, name, raw); handled {
 			setTraceNode("local")
-			return rep, err
+			return rep, AnnotateAXDispatchError(name, traceRaw, err)
 		}
 		if handled, rep, err := axFeedbackDispatch(ctx, s, p, name, raw); handled {
 			setTraceNode("local")
-			return rep, err
+			return rep, AnnotateAXDispatchError(name, traceRaw, err)
 		}
 		parsedArgs := parsePrimitiveArgsOnce(name, raw)
 		statusOnly, interactionOnly := false, false
