@@ -415,6 +415,22 @@ func (t *RouteTrace) SnapshotTask(actor, node, handle string) []RouteCall {
 	}
 	return t.snapshot(actor, node, handle)
 }
+
+// SnapshotWorker returns calls bound to one worker of one actor. It reads only the
+// workerID recorded by BindAXScope; unattributed calls are never matched.
+func (t *RouteTrace) SnapshotWorker(actor, workerID string) []RouteCall {
+	if actor == "" || workerID == "" {
+		return []RouteCall{}
+	}
+	rows := t.snapshot(actor, "", "")
+	out := make([]RouteCall, 0, len(rows))
+	for _, r := range rows {
+		if r.workerID == workerID {
+			out = append(out, r)
+		}
+	}
+	return out
+}
 func (r RouteCall) Detail() RouteDetail { return r.detail }
 
 type RouteDetail struct {

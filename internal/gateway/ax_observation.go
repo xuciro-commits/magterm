@@ -273,7 +273,9 @@ func readRouteEnvelope(raw json.RawMessage) routeEnvelope {
 	var v routeEnvelope
 	// The real dispatch validates its own arguments; observation is best effort.
 	_ = json.Unmarshal(raw, &v)
-	if v.Capability == "catalog" && v.Handle == "" {
+	// Handle is only an identity anchor, so every capability may carry it in arguments.
+	// Node stays catalog-only because it also decides where the trace is routed.
+	if v.Handle == "" {
 		v.Handle = v.Arguments.Handle
 	}
 	if v.Capability == "catalog" && v.Node == "" {
