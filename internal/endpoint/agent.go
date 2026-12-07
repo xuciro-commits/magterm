@@ -223,6 +223,31 @@ func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) htt
 		}
 		writeJSON(w, 200, map[string]any{"request_id": id, "authorization": authinit.Snapshot(runner.Dir)})
 	})
+	mux.HandleFunc("POST /api/v1/human-gate", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Magterm-Execution-Actor") != "" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) == "" {
+			writeJSON(w, 403, map[string]string{"error": "仅已认证主控可执行紧急停止"})
+			return
+		}
+		var req struct {
+			Op string `json:"op"`
+		}
+		if e := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); e != nil {
+			writeJSON(w, 400, map[string]string{"error": "无效的控制请求"})
+			return
+		}
+		op := strings.ToLower(strings.TrimSpace(req.Op))
+		if op != "stop" {
+			writeJSON(w, 200, map[string]any{"stopped": false, "op": op})
+			return
+		}
+		jc, sc := runner.CancelAllWithReceipt()
+		writeJSON(w, 200, map[string]any{
+			"stopped":         true,
+			"native_receipt":  true,
+			"cancelled_jobs":  jc,
+			"closed_sessions": sc,
+		})
+	})
 	mux.HandleFunc("GET /api/v1/runtime", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, runner.RuntimeInfo())
 	})

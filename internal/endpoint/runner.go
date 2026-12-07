@@ -991,18 +991,33 @@ func (r *Runner) cancelAs(actor, id, state string) error {
 	return nil
 }
 
-func (r *Runner) CloseAll() {
+func (r *Runner) CancelAllWithReceipt() (cancelledJobs int, closedSessions int) {
 	r.mu.Lock()
-	ids := make([]string, 0, len(r.jobs))
+	type item struct {
+		id         string
+		persistent bool
+	}
+	items := make([]item, 0, len(r.jobs))
 	for id, j := range r.jobs {
 		if j.Active() {
-			ids = append(ids, id)
+			items = append(items, item{id: id, persistent: j.Persistent})
 		}
 	}
 	r.mu.Unlock()
-	for _, id := range ids {
-		_ = r.Cancel("owner", id)
+	for _, it := range items {
+		if r.Cancel("owner", it.id) == nil {
+			if it.persistent {
+				closedSessions++
+			} else {
+				cancelledJobs++
+			}
+		}
 	}
+	return cancelledJobs, closedSessions
+}
+
+func (r *Runner) CloseAll() {
+	_, _ = r.CancelAllWithReceipt()
 }
 
 func (r *Runner) List(actor string, sessionsOnly bool) []*ManagedJob {

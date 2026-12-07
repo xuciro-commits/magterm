@@ -32,13 +32,24 @@ type HumanGateStatus struct {
 	UpdatedAt int64 `json:"updated_at,omitempty"`
 }
 
+type RemoteStopReceipt struct {
+	Node           string `json:"node"`
+	Stopped        bool   `json:"stopped"`
+	Native         bool   `json:"native,omitempty"`
+	CancelledJobs  int    `json:"cancelled_jobs,omitempty"`
+	ClosedSessions int    `json:"closed_sessions,omitempty"`
+	ElapsedMs      int64  `json:"elapsed_ms"`
+	Error          string `json:"error,omitempty"`
+}
+
 type HumanGateView struct {
-	Paused      bool  `json:"paused"`
-	Stopped     bool  `json:"stopped"`
-	HumanBusy   bool  `json:"human_busy"`
-	HumanIdleMs int64 `json:"human_idle_ms"`
-	AgentRecent bool  `json:"agent_recent"`
-	UpdatedAt   int64 `json:"updated_at,omitempty"`
+	Paused         bool                `json:"paused"`
+	Stopped        bool                `json:"stopped"`
+	HumanBusy      bool                `json:"human_busy"`
+	HumanIdleMs    int64               `json:"human_idle_ms"`
+	AgentRecent    bool                `json:"agent_recent"`
+	UpdatedAt      int64               `json:"updated_at,omitempty"`
+	RemoteReceipts []RemoteStopReceipt `json:"remote_receipts,omitempty"`
 }
 
 type storeGateState struct {
@@ -187,12 +198,19 @@ func nextGateStatus(cur HumanGateStatus, op string) (HumanGateStatus, bool) {
 	}
 }
 
+type inFlightEntry struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+const maxInFlightDrainWait = 500 * time.Millisecond
+
 var (
 	inFlightGateMu  sync.Mutex
 	inFlightSeq     atomic.Uint64
-	inFlightByStore = map[string]map[uint64]context.CancelFunc{}
-	reRemoteJobLine = regexp.MustCompile(`\bid=([a-zA-Z0-9_-]+)\b`)
-	reRemoteSesLine = regexp.MustCompile(`\bsession=([a-zA-Z0-9_-]+)\b`)
+	inFlightByStore = map[string]map[uint64]*inFlightEntry{}
+	reRemoteJobLine = regexp.MustCompile(`\b(?:id|job)=([a-zA-Z0-9_-]+)\b`)
+	reRemoteSesLine = regexp.MustCompile(`\b(?:session|id)=([a-zA-Z0-9_-]+)\b`)
 )
 
 func RegisterInFlightDispatch(ctx context.Context, s *engine.Store) (context.Context, func()) {
@@ -201,22 +219,27 @@ func RegisterInFlightDispatch(ctx context.Context, s *engine.Store) (context.Con
 	}
 	key := filepath.Clean(s.Dir)
 	dctx, cancel := context.WithCancel(ctx)
+	doneCh := make(chan struct{})
+	var finishOnce sync.Once
 	id := inFlightSeq.Add(1)
 	inFlightGateMu.Lock()
 	m := inFlightByStore[key]
 	if m == nil {
-		m = map[uint64]context.CancelFunc{}
+		m = map[uint64]*inFlightEntry{}
 		inFlightByStore[key] = m
 	}
-	m[id] = cancel
+	m[id] = &inFlightEntry{cancel: cancel, done: doneCh}
 	inFlightGateMu.Unlock()
 	return dctx, func() {
-		inFlightGateMu.Lock()
-		if cur := inFlightByStore[key]; cur != nil {
-			delete(cur, id)
-		}
-		inFlightGateMu.Unlock()
-		cancel()
+		finishOnce.Do(func() {
+			inFlightGateMu.Lock()
+			if cur := inFlightByStore[key]; cur != nil {
+				delete(cur, id)
+			}
+			inFlightGateMu.Unlock()
+			cancel()
+			close(doneCh)
+		})
 	}
 }
 
@@ -227,84 +250,144 @@ func postRegisterGateCheck(s *engine.Store, p engine.Principal) error {
 	return engine.WithEffect(errors.New("智能体已被主人紧急熔断停止（请勿继续重试，等待主人恢复授权）"), engine.EffectNone)
 }
 
-func cancelInFlightDispatches(s *engine.Store) int {
+func cancelInFlightDispatches(s *engine.Store, maxWait time.Duration) int {
 	if s == nil || s.Dir == "" {
 		return 0
 	}
 	key := filepath.Clean(s.Dir)
 	inFlightGateMu.Lock()
 	cur := inFlightByStore[key]
-	var cancels []context.CancelFunc
-	for k, fn := range cur {
-		cancels = append(cancels, fn)
+	entries := make([]*inFlightEntry, 0, len(cur))
+	for k, ent := range cur {
+		entries = append(entries, ent)
 		delete(cur, k)
 	}
 	inFlightGateMu.Unlock()
-	for _, fn := range cancels {
-		fn()
+	for _, ent := range entries {
+		ent.cancel()
 	}
-	return len(cancels)
+	if len(entries) > 0 && maxWait > 0 {
+		timer := time.NewTimer(maxWait)
+		defer timer.Stop()
+		for _, ent := range entries {
+			select {
+			case <-ent.done:
+			case <-timer.C:
+				return len(entries)
+			}
+		}
+	}
+	return len(entries)
 }
 
-func stopRemoteNodeJobs(s *engine.Store, n engine.Node) {
-	if n.IsNativeSSH() {
-		return
-	}
+func stopRemoteNodeJobs(s *engine.Store, n engine.Node) RemoteStopReceipt {
+	t0 := time.Now()
+	rec := RemoteStopReceipt{Node: n.Name}
+	defer func() {
+		rec.ElapsedMs = time.Since(t0).Milliseconds()
+	}()
 	rem, err := pinnedRemote(s, n, 3500*time.Millisecond)
 	if err != nil {
-		return
+		rec.Error = err.Error()
+		return rec
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 	defer cancel()
 
-	_, _ = rem.Request(ctx, http.MethodPost, "/api/v1/human-gate", strings.NewReader(`{"op":"stop"}`))
+	rawGate, gErr := rem.Request(ctx, http.MethodPost, "/api/v1/human-gate", strings.NewReader(`{"op":"stop"}`))
+	if gErr == nil {
+		var parsed struct {
+			Stopped        bool `json:"stopped"`
+			NativeReceipt  bool `json:"native_receipt"`
+			CancelledJobs  int  `json:"cancelled_jobs"`
+			ClosedSessions int  `json:"closed_sessions"`
+		}
+		if json.Unmarshal(rawGate, &parsed) == nil && parsed.Stopped {
+			rec.Stopped = true
+			rec.Native = parsed.NativeReceipt || true
+			rec.CancelledJobs = parsed.CancelledJobs
+			rec.ClosedSessions = parsed.ClosedSessions
+			return rec
+		}
+	}
 
-	if jobsRep, jErr := rem.Dispatch(ctx, "jobs", json.RawMessage(`{"state":"active"}`)); jErr == nil {
+	var errs []string
+	if gErr != nil && !strings.Contains(gErr.Error(), "404") {
+		errs = append(errs, "human_gate: "+gErr.Error())
+	}
+	jobsRep, jErr := rem.Dispatch(ctx, "jobs", json.RawMessage(`{"state":"active"}`))
+	if jErr != nil {
+		errs = append(errs, "jobs: "+jErr.Error())
+	} else {
 		for _, line := range strings.Split(jobsRep.Text, "\n") {
 			if strings.Contains(line, "state=succeeded") || strings.Contains(line, "state=failed") || strings.Contains(line, "state=cancelled") {
 				continue
 			}
 			if m := reRemoteJobLine.FindStringSubmatch(line); len(m) == 2 {
 				rawKill, _ := json.Marshal(map[string]any{"id": m[1], "signal": "SIGKILL", "yield_ms": 150})
-				_, _ = rem.Dispatch(ctx, "io", rawKill)
+				if _, kErr := rem.Dispatch(ctx, "io", rawKill); kErr == nil {
+					rec.CancelledJobs++
+				} else {
+					errs = append(errs, "kill("+m[1]+"): "+kErr.Error())
+				}
 			}
 		}
 	}
-	if sesRep, sErr := rem.Dispatch(ctx, "session", json.RawMessage(`{"action":"list"}`)); sErr == nil {
+	sesRep, sErr := rem.Dispatch(ctx, "session", json.RawMessage(`{"action":"list"}`))
+	if sErr != nil {
+		errs = append(errs, "session_list: "+sErr.Error())
+	} else {
 		for _, line := range strings.Split(sesRep.Text, "\n") {
-			if m := reRemoteSesLine.FindStringSubmatch(line); len(m) == 2 {
-				rawClose, _ := json.Marshal(map[string]any{"action": "close", "id": m[1]})
-				_, _ = rem.Dispatch(ctx, "session", rawClose)
-			}
-		}
-	}
-}
-
-func cancelActiveAgentJobs(s *engine.Store) {
-	if s == nil {
-		return
-	}
-	abortedInFlight := cancelInFlightDispatches(s)
-	if abortedInFlight > 0 {
-		time.Sleep(40 * time.Millisecond)
-	}
-	_ = s.CancelAllTasks(engine.Admin)
-	if nodes, nErr := s.Nodes(); nErr == nil && len(nodes) > 0 {
-		var wg sync.WaitGroup
-		for _, n := range nodes {
-			if n.IsNativeSSH() {
+			if strings.Contains(line, "no active") || strings.Contains(line, "no matching") {
 				continue
 			}
-			wg.Add(1)
-			go func(node engine.Node) {
-				defer wg.Done()
-				stopRemoteNodeJobs(s, node)
-			}(n)
+			if m := reRemoteSesLine.FindStringSubmatch(line); len(m) == 2 {
+				rawClose, _ := json.Marshal(map[string]any{"action": "close", "id": m[1]})
+				if _, cErr := rem.Dispatch(ctx, "session", rawClose); cErr == nil {
+					rec.ClosedSessions++
+				} else {
+					errs = append(errs, "close("+m[1]+"): "+cErr.Error())
+				}
+			}
 		}
-		wg.Wait()
+	}
+	rec.Stopped = jErr == nil && sErr == nil && len(errs) == 0
+	if len(errs) > 0 {
+		rec.Error = strings.Join(errs, "; ")
+	}
+	return rec
+}
+
+func cancelActiveAgentJobs(s *engine.Store) []RemoteStopReceipt {
+	if s == nil {
+		return nil
+	}
+	_ = cancelInFlightDispatches(s, maxInFlightDrainWait)
+	_ = s.CancelAllTasks(engine.Admin)
+	var receipts []RemoteStopReceipt
+	if nodes, nErr := s.Nodes(); nErr == nil && len(nodes) > 0 {
+		var targets []engine.Node
+		for _, n := range nodes {
+			if !n.IsNativeSSH() {
+				targets = append(targets, n)
+			}
+		}
+		if len(targets) > 0 {
+			receipts = make([]RemoteStopReceipt, len(targets))
+			var wg sync.WaitGroup
+			for i, n := range targets {
+				wg.Add(1)
+				go func(idx int, node engine.Node) {
+					defer wg.Done()
+					receipts[idx] = stopRemoteNodeJobs(s, node)
+				}(i, n)
+			}
+			wg.Wait()
+		}
 	}
 	cleanupCuaResources(s, "", "")
 	_ = RevokeAllGlassTakeovers(s, "")
+	return receipts
 }
 
 func ControlHumanGate(s *engine.Store, op string) (HumanGateView, error) {
@@ -327,10 +410,13 @@ func ControlHumanGate(s *engine.Store, op string) (HumanGateView, error) {
 	if s != nil {
 		_ = s.Audit("admin", "human_gate."+strings.ToLower(strings.TrimSpace(op)), g.dir)
 	}
+	var receipts []RemoteStopReceipt
 	if next.Stopped {
-		cancelActiveAgentJobs(s)
+		receipts = cancelActiveAgentJobs(s)
 	}
-	return InspectHumanGate(s), nil
+	v := InspectHumanGate(s)
+	v.RemoteReceipts = receipts
+	return v, nil
 }
 
 func IsHumanGateStopped(s *engine.Store) bool {
