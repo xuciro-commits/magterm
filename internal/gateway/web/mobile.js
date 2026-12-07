@@ -432,6 +432,8 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
   wrapEl.addEventListener("pointerdown", e => {
     ensureGlobalGyro(true);
     if (e.target.closest("button")) return;
+    // 只有卡片中间的滑动区响应拖动；其余区域与背面一律不起手势
+    if (!e.target.closest(".tcg-swipe-zone")) return;
     down = true;
     isCardGestureActive = true;
     sx = lx = e.clientX;
@@ -1407,6 +1409,7 @@ function renderHeroStage(allWorkers, force = false) {
             <div class="tcg-vignette"></div>
             <div class="tcg-holo"></div>
             <div class="tcg-glare"></div>
+            <div class="tcg-swipe-zone"></div>
 
             <div class="tcg-top-stack">
               <div class="tcg-top-bar">
@@ -1420,7 +1423,7 @@ function renderHeroStage(allWorkers, force = false) {
                     ${isLive ? `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>` : ""}
                     <span>${esc(stInfo.text)}</span>
                   </span>
-                  <button type="button" id="hero-flip-btn" style="width:30px;height:30px;padding:0;border-radius:999px;background:rgba(11,15,25,0.88);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
+                  <button type="button" id="hero-flip-btn" style="width:40px;height:40px;padding:0;touch-action:manipulation;border-radius:999px;background:rgba(11,15,25,0.88);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
                   </button>
                 </div>
@@ -1491,7 +1494,7 @@ function renderHeroStage(allWorkers, force = false) {
                 </div>
               </div>
 
-              <div class="mono" style="padding:9px 11px;border-radius:14px;background:#090d16;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;font-size:11px;line-height:1.48;word-break:break-all;max-height:110px;overflow-y:auto">
+              <div id="hero-calls" class="tcg-calls mono" data-wid="${esc(w.id)}">
                 <div style="color:#94a3b8;margin-bottom:3px">${esc(nodeStr)} : ${esc(w.cwd || "~")}</div>
                 <div style="color:#34d399">$ ${esc(cmdStr)}</div>
               </div>
@@ -1516,9 +1519,19 @@ function renderHeroStage(allWorkers, force = false) {
     cardFlipped = !cardFlipped;
     Sound.flip();
     flipper?.classList.toggle("is-flipped", cardFlipped);
+    if (cardFlipped) loadHeroCalls(w.id);
   };
 
-  $("hero-flip-btn")?.addEventListener("click", toggleFlip);
+  const flipBtn = $("hero-flip-btn");
+  if (flipBtn) {
+    flipBtn.addEventListener("click", toggleFlip);
+    // 按下到点击完成期间不重绘卡片，否则点击会落在被替换掉的旧按钮上
+    flipBtn.addEventListener("pointerdown", () => { isCardGestureActive = true; });
+    ["pointerup", "pointercancel"].forEach(ev => flipBtn.addEventListener(ev, () => {
+      setTimeout(() => { isCardGestureActive = false; flushDeferredCollabRender(); }, 350);
+    }));
+  }
+  if (cardFlipped) loadHeroCalls(w.id);
   $("hero-back-btn")?.addEventListener("click", toggleFlip);
 
   stage.querySelectorAll("[data-quick-fill]").forEach(btn => {
@@ -1551,7 +1564,58 @@ function renderHeroStage(allWorkers, force = false) {
     const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
     const next = (cur + step + swipePool.length) % swipePool.length;
     selectSingleWorkerAndHero(swipePool[next].id, step);
-  }, toggleFlip);
+  });
+}
+
+// 背面调用列表：可折叠，标题为任务（无则命令），展开看节点、目录、命令与返回预览
+const heroCalls = { wid: "", calls: null, at: 0, flight: false, open: new Set() };
+
+function heroCallTitle(c) {
+  return c.task || c.command || (c.capability ? c.capability + (c.operation ? "/" + c.operation : "") : c.tool);
+}
+
+function renderHeroCalls() {
+  const box = $("hero-calls");
+  if (!box || box.dataset.wid !== heroCalls.wid || !heroCalls.calls || !heroCalls.calls.length) return;
+  const fmtDur = ms => ms < 1000 ? Math.max(0, ms) + " ms" : (ms / 1000).toFixed(1) + " 秒";
+  const kv = (k, v) => v ? `<div class="tcg-call-kv"><b>${k}</b><span>${esc(v)}</span></div>` : "";
+  const html = heroCalls.calls.map(c => {
+    const bad = (c.exit_code != null && c.exit_code !== 0) || (c.err_class && c.err_class !== "ok");
+    const code = c.exit_code != null ? "Exit " + c.exit_code : (c.ended ? "已返回" : "进行中");
+    const dur = c.ended ? fmtDur(c.ended - c.started) : "…";
+    const at = new Date(c.started).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const out = c.response ? `<pre class="tcg-call-out">${esc(c.response)}${c.response_truncated ? "\n…（已截断）" : ""}</pre>` : "";
+    return `<details class="tcg-call" data-cid="${c.id}"${heroCalls.open.has(c.id) ? " open" : ""}><summary><span class="tcg-call-title">${esc(heroCallTitle(c))}</span><span class="tcg-call-meta${bad ? " bad" : ""}">${esc(code)} · ${esc(dur)}</span></summary><div class="tcg-call-body">${kv("时间", at)}${kv("任务", c.task)}${kv("节点", c.node)}${kv("目录", c.cwd)}${kv("命令", c.command)}${out}</div></details>`;
+  }).join("");
+  const top = box.scrollTop;
+  box.innerHTML = html;
+  box.scrollTop = top;
+  box.querySelectorAll("details").forEach(d => d.addEventListener("toggle", () => {
+    const id = Number(d.dataset.cid);
+    if (d.open) heroCalls.open.add(id); else heroCalls.open.delete(id);
+  }));
+}
+
+async function loadHeroCalls(wid) {
+  if (heroCalls.wid !== wid) {
+    heroCalls.wid = wid;
+    heroCalls.calls = null;
+    heroCalls.open = new Set();
+  } else {
+    renderHeroCalls();
+  }
+  const now = Date.now();
+  if (heroCalls.flight || now - heroCalls.at < 2000) return;
+  heroCalls.flight = true;
+  heroCalls.at = now;
+  try {
+    const r = await mapi("/worker-calls?id=" + encodeURIComponent(wid) + "&limit=20");
+    if (heroCalls.wid !== wid) return;
+    heroCalls.calls = r.calls || [];
+    renderHeroCalls();
+  } catch {} finally {
+    heroCalls.flight = false;
+  }
 }
 
 // Silky iOS-grade spring glide when switching cards

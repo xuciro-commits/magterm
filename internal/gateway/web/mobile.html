@@ -555,6 +555,23 @@
       white-space: nowrap;
     }
 
+    /* 滑动只发生在卡片中间区；翻面只由右上角按钮触发 */
+    .tcg-swipe-zone { position: absolute; left: 0; right: 0; top: 17%; bottom: 38%; z-index: 5; touch-action: pan-y; }
+    .tcg-back > div:first-child { flex: 1; min-height: 0; }
+    .tcg-calls { flex: 1; min-height: 84px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 7px 9px; border-radius: 14px; background: #090d16; border: 1px solid rgba(255,255,255,0.08); color: #e2e8f0; font-size: 11px; line-height: 1.48; word-break: break-all; }
+    .tcg-call { border-bottom: 1px solid rgba(255,255,255,0.06); }
+    .tcg-call summary { cursor: pointer; list-style: none; display: flex; gap: 6px; align-items: baseline; padding: 5px 0; }
+    .tcg-call summary::-webkit-details-marker { display: none; }
+    .tcg-call summary::before { content: "▸"; color: #64748b; flex: none; }
+    .tcg-call[open] summary::before { content: "▾"; }
+    .tcg-call-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #34d399; }
+    .tcg-call-meta { flex: none; color: #94a3b8; font-size: 10px; }
+    .tcg-call-meta.bad { color: #f87171; }
+    .tcg-call-body { padding: 2px 0 7px 14px; color: #cbd5e1; }
+    .tcg-call-kv { display: flex; gap: 6px; }
+    .tcg-call-kv b { flex: none; color: #94a3b8; font-weight: 500; }
+    .tcg-call-out { margin: 4px 0 0; max-height: 120px; overflow: auto; white-space: pre-wrap; color: #e2e8f0; background: rgba(255,255,255,0.04); border-radius: 8px; padding: 6px 8px; font: inherit; }
+
     @keyframes sweepLine { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
     .tcg-cmd-beam { position: absolute; left: 0; right: 0; bottom: 0; height: 1.5px; overflow: hidden; }
     .tcg-cmd-beam > i { display: block; width: 35%; height: 100%; background: linear-gradient(90deg, transparent, #34d399, transparent); animation: sweepLine 2s ease-in-out infinite; }
