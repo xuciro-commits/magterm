@@ -259,3 +259,34 @@ func (s *Store) WorkerPlayerLabels() map[string]string {
 	s.Collab.mu.Unlock()
 	return out
 }
+
+// RecordTaskCallMeta persists optional caller-supplied task title, completion
+// criteria and wait budget alongside an already-bound task so worker call cards
+// retain full parameter headers across gateway restarts without altering Spec
+// idempotency fingerprints.
+func (s *Store) RecordTaskCallMeta(taskID, workerID, taskTitle, doneCriteria string, yieldMs *int) {
+	taskID = strings.TrimSpace(taskID)
+	workerID = strings.TrimSpace(workerID)
+	if s == nil || s.DB == nil || taskID == "" || workerID == "" {
+		return
+	}
+	taskTitle, _ = tracePreview(strings.TrimSpace(taskTitle), 2048)
+	doneCriteria, _ = tracePreview(strings.TrimSpace(doneCriteria), 2048)
+	var ym int64
+	if yieldMs != nil && *yieldMs > 0 {
+		ym = int64(*yieldMs)
+	}
+	if taskTitle == "" && doneCriteria == "" && ym == 0 {
+		return
+	}
+	s.Collab.taskMu.Lock()
+	defer s.Collab.taskMu.Unlock()
+	_, _ = s.DB.Exec(
+		`UPDATE collab_task_bindings
+		 SET task_title = CASE WHEN ? <> '' THEN ? ELSE task_title END,
+		     done_criteria = CASE WHEN ? <> '' THEN ? ELSE done_criteria END,
+		     yield_ms = CASE WHEN ? > 0 THEN ? ELSE yield_ms END
+		 WHERE task_id = ? AND worker_id = ?`,
+		taskTitle, taskTitle, doneCriteria, doneCriteria, ym, ym, taskID, workerID,
+	)
+}

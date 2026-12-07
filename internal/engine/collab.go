@@ -551,6 +551,9 @@ func (s *Store) ensureCollabTable() error {
 	ensureColumn(s.DB, "collab_workers", "engineer_gender TEXT NOT NULL DEFAULT ''")
 	ensureColumn(s.DB, "collab_messages", "delivered_seq INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_messages", "transport_seen INTEGER NOT NULL DEFAULT 0")
+	ensureColumn(s.DB, "collab_task_bindings", "task_title TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_task_bindings", "done_criteria TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_task_bindings", "yield_ms INTEGER NOT NULL DEFAULT 0")
 	if err := s.ensureAXObservationTable(); err != nil {
 		return err
 	}

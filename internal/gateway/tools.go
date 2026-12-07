@@ -528,6 +528,13 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		}
 		collabWorker = collabPlan.Worker
 		liveIOIdentity = collabWorker.ID
+		if traceID != 0 && collabWorker.ID != "" && !p.Admin && !p.Delegated {
+			op := envelope.Operation
+			if op == "" {
+				op = envelope.Action
+			}
+			s.Routes.BindAXScope(traceID, collabWorker.ID, engine.CollabSessionFromContext(callerCtxForTrace), true, envelope.Capability, op)
+		}
 		// Admin HTTP/CLI doesn't enter the AI worker registry. A supplied scoped
 		// transport session can still receive reminders without enrolling a worker.
 		if liveIOIdentity == "" && p.Admin && !p.Delegated {
@@ -602,6 +609,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			ioCheck.Node = ""
 			if traceID != 0 {
 				s.Routes.Route(traceID)
+				s.Routes.Request(traceID, traceRaw)
 			}
 			if ioCheck.Stream == "status" {
 				return statusOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: strings.TrimSpace(targetNode), collabWorker: collabWorker, dispatchStart: dispatchStart, traceID: traceID}, ioCheck)
@@ -617,6 +625,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			if v.Capability != "" || v.Operation != "" || v.Arguments != nil {
 				if traceID != 0 {
 					s.Routes.Route(traceID)
+					s.Routes.Request(traceID, traceRaw)
 				}
 				if strings.HasPrefix(v.Capability, "mcp-") {
 					return sharedMCPOperation.run(executionCall{ctx: ctx, s: s, p: p, execNode: node}, v)
@@ -650,6 +659,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, e
 				}
 				ctx = traceRemoteRoute(ctx, s, traceID, "")
+				if traceID != 0 {
+					s.Routes.Request(traceID, traceRaw)
+				}
 
 				rep, dErr := remote.Dispatch(ctx, name, cleanedRaw)
 				if dErr != nil {

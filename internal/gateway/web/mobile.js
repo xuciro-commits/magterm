@@ -27,6 +27,47 @@ const THEME_KEY = "magterm.mobile.theme";
 // Remove the previous sensitive snapshot rather than migrate it.
 try { localStorage.removeItem("magterm.mobile.snapshot_v1"); } catch {}
 
+const CARD_SNAP_KEY = "magterm.mobile.cards:" + MOBILE_SCOPE;
+const SYNC_PLACEHOLDER_TEXT = "正在同步工位状态…";
+
+function saveCardSnapshot(workers, connName = "") {
+  try {
+    if (!Array.isArray(workers) || !workers.length) {
+      localStorage.removeItem(CARD_SNAP_KEY);
+      return;
+    }
+    const slim = workers.slice(0, 12).map(w => ({
+      id: w.id,
+      actor: w.actor || "",
+      actor_label: w.actor_label || "",
+      engineer_name: w.engineer_name || "",
+      engineer_gender: w.engineer_gender || "",
+      slot: Number(w.slot) || 0,
+      node: w.node || "local",
+      state: w.state || "idle",
+      lifecycle: w.lifecycle || "",
+      connection_state: w.connection_state || "online",
+      display_title: w.display_title || "",
+      summary: w.summary || "",
+      role: w.role || "",
+      archived: !!w.archived
+    }));
+    localStorage.setItem(CARD_SNAP_KEY, JSON.stringify({ conn: connName || "家里电脑", workers: slim }));
+  } catch {}
+}
+
+function loadCardSnapshot() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CARD_SNAP_KEY) || "null");
+    if (!parsed || !Array.isArray(parsed.workers)) return null;
+    const workers = parsed.workers.filter(w => w && typeof w.id === "string").slice(0, 12);
+    if (!workers.length) return null;
+    return { conn: String(parsed.conn || "家里电脑"), workers };
+  } catch {
+    return null;
+  }
+}
+
 let token = "";
 try {
   token = localStorage.getItem(TOKEN_KEY) || "";
@@ -294,7 +335,7 @@ let isCardGestureActive = false;
 let deferredCollabRender = null;
 
 function handleGlobalGyro(ev) {
-  if (!currentCardRig || isCardGestureActive || prefersReducedMotion()) return;
+  if (!currentCardRig || isCardGestureActive || cardFlipped || prefersReducedMotion()) return;
   if (ev.gamma == null || ev.beta == null) return;
   const { wrapEl, rx, ry, run } = currentCardRig;
   if (!document.body.contains(wrapEl)) {
@@ -341,11 +382,11 @@ function flushDeferredCollabRender() {
   }
 }
 
-// Dual-regime silky spring card: smooth relative finger tracking + momentum swipe!
-function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
-  if (!wrapEl) return;
+// Dual-regime silky spring card: swipe & drag ONLY inside the middle .tcg-swipe-zone on the front face!
+function attachSpringCard(wrapEl, swipeZoneEl, onSwipeDir) {
+  if (!wrapEl || !swipeZoneEl) return;
   const rx = new Spring1D(0), ry = new Spring1D(0), dxS = new Spring1D(0), sc = new Spring1D(1);
-  let raf = 0, lastT = 0, down = false, sx = 0, sy = 0, downAt = 0, lx = 0, lt = 0, vx = 0, rawDx = 0, rawDy = 0;
+  let raf = 0, lastT = 0, down = false, activePointerId = -1, sx = 0, sy = 0, lx = 0, lt = 0, vx = 0, rawDx = 0, rawDy = 0;
 
   const run = () => {
     if (prefersReducedMotion()) {
@@ -361,12 +402,11 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
     if (!document.body.contains(wrapEl)) { raf = 0; return; }
     const dt = Math.min(0.025, Math.max(0.003, (now - lastT) / 1000));
     lastT = now;
-    // Tight finger-tracking spring while dragging, supple settle spring on release
-    const k = down ? 460 : tunerParams.stiffness;
-    const c = down ? 36 : tunerParams.damping;
+    const k = down ? 480 : tunerParams.stiffness;
+    const c = down ? 38 : tunerParams.damping;
     rx.step(dt, k, c);
     ry.step(dt, k, c);
-    dxS.step(dt, down ? 520 : k * 1.05, down ? 40 : c * 1.05);
+    dxS.step(dt, down ? 540 : k * 1.05, down ? 42 : c * 1.05);
     sc.step(dt, k * 1.25, c * 1.1);
 
     wrapEl.style.transform =
@@ -381,70 +421,9 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
     else raf = requestAnimationFrame(tick);
   };
 
-  currentCardRig = { wrapEl, rx, ry, run };
-
-  wrapEl.addEventListener("pointermove", e => {
-    if (!down && (e.pointerType === "touch" || e.target?.closest?.("button"))) return;
-
-    if (down) {
-      const t = performance.now();
-      const dtMs = Math.max(1, t - lt);
-      const instVx = (e.clientX - lx) / dtMs;
-      vx = vx * 0.45 + instVx * 0.55; // low-pass velocity filter for reliable flicks
-      lx = e.clientX; lt = t;
-      rawDx = e.clientX - sx;
-      rawDy = e.clientY - sy;
-
-      // Rubber-band damped horizontal follow + zero-snap relative tilt from touch origin
-      const dampedDx = Math.sign(rawDx) * Math.pow(Math.abs(rawDx), 0.92);
-      dxS.target = dampedDx;
-      if (!prefersReducedMotion()) {
-        const nx = Math.max(-1, Math.min(1, rawDx / 115));
-        const ny = Math.max(-1, Math.min(1, rawDy / 145));
-        ry.target = nx * tunerParams.maxTilt;
-        rx.target = -ny * tunerParams.maxTilt;
-        const px = 50 + nx * 38;
-        const py = 44 + ny * 38;
-        wrapEl.style.setProperty("--px", `${px.toFixed(1)}%`);
-        wrapEl.style.setProperty("--py", `${py.toFixed(1)}%`);
-        wrapEl.style.setProperty("--bx", `${(18 + (px / 100) * 64).toFixed(1)}%`);
-        wrapEl.style.setProperty("--by", `${(18 + (py / 100) * 64).toFixed(1)}%`);
-        wrapEl.style.setProperty("--holo-active", "0.9");
-        wrapEl.style.setProperty("--glare-alpha", "0.4");
-      }
-    } else if (!prefersReducedMotion()) {
-      // Desktop mouse hover tilt
-      const r = wrapEl.getBoundingClientRect();
-      const px = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-      const py = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
-      rx.target = (0.5 - py) * 2 * tunerParams.maxTilt;
-      ry.target = (px - 0.5) * 2 * tunerParams.maxTilt;
-      wrapEl.style.setProperty("--px", `${(px * 100).toFixed(1)}%`);
-      wrapEl.style.setProperty("--py", `${(py * 100).toFixed(1)}%`);
-      wrapEl.style.setProperty("--bx", `${(18 + px * 64).toFixed(1)}%`);
-      wrapEl.style.setProperty("--by", `${(18 + py * 64).toFixed(1)}%`);
-      wrapEl.style.setProperty("--holo-active", "0.9");
-      wrapEl.style.setProperty("--glare-alpha", "0.42");
-    }
-    run();
-  });
-
-  wrapEl.addEventListener("pointerdown", e => {
-    ensureGlobalGyro(true);
-    if (e.target.closest("button")) return;
-    down = true;
-    isCardGestureActive = true;
-    sx = lx = e.clientX;
-    sy = e.clientY;
-    downAt = lt = performance.now();
-    rawDx = rawDy = vx = 0;
-    sc.target = 0.985;
-    try { wrapEl.setPointerCapture?.(e.pointerId); } catch {}
-    run();
-  });
-
   const resetPosition = () => {
     down = false;
+    activePointerId = -1;
     isCardGestureActive = false;
     sc.target = 1;
     dxS.target = 0; rx.target = 0; ry.target = 0;
@@ -454,32 +433,97 @@ function attachSpringCard(wrapEl, onSwipeDir, onSingleTap) {
     flushDeferredCollabRender();
   };
 
-  wrapEl.addEventListener("pointerup", () => {
-    if (!down) {
-      rx.target = 0; ry.target = 0;
-      run();
+  currentCardRig = { wrapEl, rx, ry, run, resetFlat: resetPosition };
+
+  swipeZoneEl.addEventListener("pointerdown", e => {
+    if (cardFlipped) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    ensureGlobalGyro(true);
+    wrapEl.style.transition = "none";
+    wrapEl.style.opacity = "1";
+    down = true;
+    activePointerId = e.pointerId;
+    isCardGestureActive = true;
+    sx = lx = e.clientX;
+    sy = e.clientY;
+    lt = performance.now();
+    rawDx = rawDy = vx = 0;
+    sc.target = 0.986;
+    try { swipeZoneEl.setPointerCapture?.(e.pointerId); } catch {}
+    run();
+  });
+
+  swipeZoneEl.addEventListener("pointermove", e => {
+    if (!down || e.pointerId !== activePointerId) return;
+    if (cardFlipped) {
+      resetPosition();
       return;
     }
-    const swipedNext = rawDx < -64 || (rawDx < -24 && vx < -0.45);
-    const swipedPrev = rawDx > 64 || (rawDx > 24 && vx > 0.45);
-    const isTap = Math.hypot(rawDx, rawDy) < 10 && (performance.now() - downAt) < 450;
+    const t = performance.now();
+    const dtMs = Math.max(1, t - lt);
+    const instVx = (e.clientX - lx) / dtMs;
+    vx = vx * 0.42 + instVx * 0.58;
+    lx = e.clientX; lt = t;
+    rawDx = e.clientX - sx;
+    rawDy = e.clientY - sy;
+
+    const dampedDx = Math.sign(rawDx) * Math.pow(Math.abs(rawDx), 0.92);
+    dxS.target = dampedDx;
+    if (!prefersReducedMotion()) {
+      const nx = Math.max(-1, Math.min(1, rawDx / 115));
+      const ny = Math.max(-1, Math.min(1, rawDy / 145));
+      ry.target = nx * tunerParams.maxTilt;
+      rx.target = -ny * tunerParams.maxTilt;
+      const px = 50 + nx * 38;
+      const py = 44 + ny * 38;
+      wrapEl.style.setProperty("--px", `${px.toFixed(1)}%`);
+      wrapEl.style.setProperty("--py", `${py.toFixed(1)}%`);
+      wrapEl.style.setProperty("--bx", `${(18 + (px / 100) * 64).toFixed(1)}%`);
+      wrapEl.style.setProperty("--by", `${(18 + (py / 100) * 64).toFixed(1)}%`);
+      wrapEl.style.setProperty("--holo-active", "0.9");
+      wrapEl.style.setProperty("--glare-alpha", "0.4");
+    }
+    run();
+  });
+
+  swipeZoneEl.addEventListener("pointerup", e => {
+    if (!down || e.pointerId !== activePointerId) return;
+    const swipedNext = !cardFlipped && (rawDx < -56 || (rawDx < -22 && vx < -0.38));
+    const swipedPrev = !cardFlipped && (rawDx > 56 || (rawDx > 22 && vx > 0.38));
     down = false;
+    activePointerId = -1;
     isCardGestureActive = false;
     sc.target = 1;
     if (swipedNext) { onSwipeDir?.(1); flushDeferredCollabRender(); return; }
     if (swipedPrev) { onSwipeDir?.(-1); flushDeferredCollabRender(); return; }
     resetPosition();
-    if (isTap) onSingleTap?.();
   });
 
-  wrapEl.addEventListener("pointercancel", () => {
-    if (!down) return;
+  swipeZoneEl.addEventListener("pointercancel", e => {
+    if (!down || e.pointerId !== activePointerId) return;
     rawDx = rawDy = vx = 0;
     resetPosition();
   });
 
+  wrapEl.addEventListener("pointermove", e => {
+    if (down || cardFlipped || e.pointerType !== "mouse" || prefersReducedMotion()) return;
+    if (e.target?.closest?.("button")) return;
+    const r = wrapEl.getBoundingClientRect();
+    const px = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const py = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    rx.target = (0.5 - py) * 2 * tunerParams.maxTilt;
+    ry.target = (px - 0.5) * 2 * tunerParams.maxTilt;
+    wrapEl.style.setProperty("--px", `${(px * 100).toFixed(1)}%`);
+    wrapEl.style.setProperty("--py", `${(py * 100).toFixed(1)}%`);
+    wrapEl.style.setProperty("--bx", `${(18 + px * 64).toFixed(1)}%`);
+    wrapEl.style.setProperty("--by", `${(18 + py * 64).toFixed(1)}%`);
+    wrapEl.style.setProperty("--holo-active", "0.9");
+    wrapEl.style.setProperty("--glare-alpha", "0.42");
+    run();
+  });
+
   wrapEl.addEventListener("pointerleave", () => {
-    if (!down) {
+    if (!down && !cardFlipped) {
       rx.target = 0; ry.target = 0;
       wrapEl.style.setProperty("--holo-active", "0.52");
       wrapEl.style.setProperty("--glare-alpha", "0.22");
@@ -688,6 +732,9 @@ function clearMobileSession() {
   isCardGestureActive = false;
   deferredCollabRender = null;
   activeWorkerID = "";
+  cardFlipped = false;
+  resetWorkerCallsState();
+  try { localStorage.removeItem(CARD_SNAP_KEY); } catch {}
   renderAsks([]);
   renderCollab([], []);
   renderNodes([]);
@@ -1260,7 +1307,7 @@ function renderTargetPickerSheet() {
 
 function workerFullSignature(w) {
   return [
-    w.id, w.actor, w.actor_label, w.slot, w.display_title, w.role, w.summary,
+    w.id, w.engineer_name, w.engineer_gender, w.actor, w.actor_label, w.slot, w.display_title, w.role, w.summary,
     w.identity_kind, w.handle_confirmed, w.host_kind, w.locator_verified,
     (w.claims || []).join(","), w.node, w.cwd, w.state, w.lifecycle, w.archived,
     w.active_job, w.last_tool, w.last_command, w.call_seq, w.created_at,
@@ -1270,21 +1317,430 @@ function workerFullSignature(w) {
   ].join("|");
 }
 
+const FLIP_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`;
+
 function renderHeroSkeleton() {
   const stage = $("hero-card-stage");
   if (!stage || stage.children.length) return;
   stage.innerHTML = `
-    <div class="skeleton-card">
-      <div class="row">
-        <span style="width:110px;height:24px;border-radius:999px;background:rgba(255,255,255,0.07)"></span>
-        <span style="width:68px;height:24px;border-radius:999px;background:rgba(16,185,129,0.14)"></span>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:16px;background:rgba(255,255,255,0.04)">
-        <div style="width:72%;height:16px;border-radius:8px;background:rgba(255,255,255,0.08)"></div>
-        <div style="width:100%;height:28px;border-radius:10px;background:rgba(255,255,255,0.05)"></div>
+    <div id="hero-card-placeholder" class="tcg-card-wrap" style="--card-rim:rgba(56,189,248,0.42);--card-glow:rgba(56,189,248,0.18)">
+      <div class="tcg-floating">
+        <div class="tcg-flipper">
+          <div class="tcg-face tcg-front">
+            <div class="tcg-art-layer"><img src="${esc(ALL_CARD_ARTS[0])}" alt="" decoding="async"></div>
+            <div class="tcg-vignette"></div>
+            <div class="tcg-holo"></div>
+            <div class="tcg-glare"></div>
+            <div class="tcg-top-stack">
+              <div class="tcg-top-bar">
+                <div class="tcg-id-chip">
+                  <span style="color:#38bdf8;font-size:12px">✦</span>
+                  <span class="mono">待连接</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="tcg-status-pill"><span>同步中</span></span>
+                  <button type="button" class="tcg-flip-btn" disabled aria-label="查看调用过程">
+                    <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
+                  </button>
+                </div>
+              </div>
+              <div class="tcg-loc-pill">
+                <span style="font-weight:650;color:#f8fafc">家里电脑</span>
+              </div>
+            </div>
+            <div class="tcg-hud-plate">
+              <div class="tcg-task-title" id="placeholder-task-title">${esc(SYNC_PLACEHOLDER_TEXT)}</div>
+              <div class="tcg-cmd-slot mono">
+                <span style="color:#38bdf8;font-weight:700">&gt;</span>
+                <span>正在拉取最近状态…</span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   `;
+}
+
+const workerCallsByWid = new Map();
+let workerCallsInFlight = "";
+
+function resetWorkerCallsState() {
+  workerCallsByWid.clear();
+  workerCallsInFlight = "";
+}
+
+function ensureWorkerCallSlot(wid) {
+  let slot = workerCallsByWid.get(wid);
+  if (!slot) {
+    slot = { items: [], openKeys: new Set(), extraOut: new Map(), loaded: false, error: "", lastAt: 0 };
+    workerCallsByWid.set(wid, slot);
+  }
+  return slot;
+}
+
+function fmtCallDuration(ms) {
+  const n = Math.max(0, Math.round(Number(ms) || 0));
+  if (n < 1000) return n + " ms";
+  return (n / 1000).toFixed(1) + " 秒";
+}
+
+function describeWorkerCallStatus(c, now = Date.now()) {
+  if (c.active) {
+    const dur = c.started > 0 ? Math.max(0, now - c.started) : (c.duration_ms || 0);
+    const label = c.state === "waiting_for_human" ? "等待确认" : "进行中";
+    return { cls: "live", text: `${label} · ${fmtCallDuration(dur)}`, stateLabel: label };
+  }
+  const dur = fmtCallDuration(c.duration_ms ?? (c.ended && c.started ? c.ended - c.started : 0));
+  if (c.exit_code !== undefined && c.exit_code !== null) {
+    return {
+      cls: c.exit_code === 0 ? "ok" : "bad",
+      text: `Exit ${c.exit_code} · ${dur}`,
+      stateLabel: ""
+    };
+  }
+  if (c.state === "failed" || c.state === "timed_out" || c.state === "lost" || c.state === "interrupted") {
+    const map = { failed: "失败", timed_out: "已超时", lost: "已失联", interrupted: "已中断" };
+    return { cls: "bad", text: `${map[c.state] || "失败"} · ${dur}`, stateLabel: "" };
+  }
+  if (c.state === "cancelled") {
+    return { cls: "", text: `已取消 · ${dur}`, stateLabel: "" };
+  }
+  return { cls: "ok", text: `已返回 · ${dur}`, stateLabel: "" };
+}
+
+function buildCallParamRows(c) {
+  const rows = [
+    ["节点", c.node || "local", false],
+    ["ID", c.id || "", true],
+    ["目录", c.cwd || "", true],
+    ["超时", c.timeout_s ? `${c.timeout_s} 秒` : "", true],
+    ["等待", c.yield_ms ? `${c.yield_ms} ms` : "", true],
+    ["任务", c.task || "", false],
+    ["完成标准", c.done || "", false]
+  ];
+  return rows.filter(([, val]) => Boolean(val));
+}
+
+function patchPreIfChanged(preEl, text, emptyPlaceholder) {
+  if (!preEl) return;
+  const hasContent = Boolean(text);
+  const nextText = hasContent ? text : emptyPlaceholder;
+  preEl.classList.toggle("is-empty", !hasContent);
+  if (preEl.textContent !== nextText) {
+    const stickBottom = preEl.scrollTop + preEl.clientHeight >= preEl.scrollHeight - 10;
+    preEl.textContent = nextText;
+    if (stickBottom && hasContent) preEl.scrollTop = preEl.scrollHeight;
+  }
+}
+
+function upsertCallCardElement(existingDet, c, idx, wid, slot) {
+  const det = existingDet || document.createElement("details");
+  const key = String(c.key);
+  const hasTask = Boolean(c.task);
+  const titleText = c.task || c.command || (c.capability ? `${c.capability}${c.operation ? " / " + c.operation : ""}` : (c.tool || "执行调用"));
+  const st = describeWorkerCallStatus(c);
+  const extra = slot.extraOut.get(key);
+  const stdoutText = (c.stdout || "") + (extra?.stdout || "");
+  const stderrText = (c.stderr || "") + (extra?.stderr || "");
+  const hasMore = extra ? extra.more : Boolean(c.more);
+  const nextCursor = extra ? extra.cursor : Number(c.next_cursor || 0);
+
+  if (!existingDet) {
+    det.className = "tcg-cmd-card";
+    det.dataset.callKey = key;
+    det.open = slot.openKeys.has(key);
+
+    const sum = document.createElement("summary");
+    sum.className = "tcg-cmd-head";
+    const titleEl = document.createElement("span");
+    titleEl.className = "tcg-cmd-title";
+    const rightEl = document.createElement("span");
+    rightEl.className = "tcg-cmd-status";
+    sum.append(titleEl, rightEl);
+
+    const body = document.createElement("div");
+    body.className = "tcg-cmd-body";
+    body.innerHTML = `
+      <div class="tcg-cmd-kv"></div>
+      <div class="tcg-cmd-sec">
+        <div class="tcg-cmd-label">输入</div>
+        <pre class="tcg-cmd-pre mono data-cmd-in"></pre>
+      </div>
+      <div class="tcg-cmd-sec">
+        <div class="tcg-cmd-label">输出</div>
+        <pre class="tcg-cmd-pre mono data-cmd-out"></pre>
+      </div>
+      <div class="tcg-cmd-sec">
+        <div class="tcg-cmd-label">错误</div>
+        <pre class="tcg-cmd-pre mono data-cmd-err"></pre>
+      </div>
+      <button type="button" class="quiet data-cmd-more" style="align-self:flex-start" hidden>读取更多</button>
+    `;
+    det.append(sum, body);
+
+    det.addEventListener("toggle", () => {
+      if (!det.isConnected) return;
+      if (det.open) slot.openKeys.add(key);
+      else slot.openKeys.delete(key);
+    });
+  }
+
+  det.classList.toggle("is-active", !!c.active);
+  const titleEl = det.querySelector(".tcg-cmd-title");
+  if (titleEl) {
+    if (titleEl.textContent !== titleText) titleEl.textContent = titleText;
+    titleEl.title = c.command || titleText;
+    titleEl.classList.toggle("is-cmd", !hasTask);
+  }
+
+  const rightEl = det.querySelector(".tcg-cmd-status");
+  if (rightEl) {
+    rightEl.className = "tcg-cmd-status" + (st.cls ? " " + st.cls : "");
+    if (rightEl.textContent !== st.text) rightEl.textContent = st.text;
+    if (c.active && c.started > 0) {
+      rightEl.dataset.runningSince = String(c.started);
+      rightEl.dataset.stateLabel = st.stateLabel || "进行中";
+    } else {
+      delete rightEl.dataset.runningSince;
+      delete rightEl.dataset.stateLabel;
+    }
+  }
+
+  const kvBox = det.querySelector(".tcg-cmd-kv");
+  if (kvBox) {
+    const kvRows = buildCallParamRows(c);
+    const kvSig = JSON.stringify(kvRows);
+    if (kvBox.dataset.kvSig !== kvSig) {
+      kvBox.dataset.kvSig = kvSig;
+      kvBox.replaceChildren();
+      for (const [k, v, mono] of kvRows) {
+        const kEl = document.createElement("span");
+        kEl.className = "tcg-cmd-kv-k";
+        kEl.textContent = k;
+        const vEl = document.createElement("span");
+        vEl.className = "tcg-cmd-kv-v" + (mono ? " mono" : "");
+        vEl.textContent = String(v);
+        kvBox.append(kEl, vEl);
+      }
+    }
+  }
+
+  const cmdPre = det.querySelector(".data-cmd-in");
+  patchPreIfChanged(cmdPre, c.command || (c.capability ? `${c.capability}${c.operation ? " / " + c.operation : ""}` : c.tool), "（无命令输入）");
+
+  const outPre = det.querySelector(".data-cmd-out");
+  patchPreIfChanged(outPre, stdoutText, "（无文本内容）");
+
+  const errPre = det.querySelector(".data-cmd-err");
+  if (errPre) {
+    errPre.classList.toggle("has-err", Boolean(stderrText));
+    patchPreIfChanged(errPre, stderrText, "（无文本内容）");
+  }
+
+  const moreBtn = det.querySelector(".data-cmd-more");
+  if (moreBtn) {
+    moreBtn.hidden = !(hasMore && c.id);
+    moreBtn.onclick = async e => {
+      e.stopPropagation();
+      moreBtn.disabled = true;
+      try {
+        const res = await mapi(`/worker-calls/output?wid=${encodeURIComponent(wid)}&job=${encodeURIComponent(c.id)}&cursor=${encodeURIComponent(String(nextCursor))}`);
+        const prev = slot.extraOut.get(key) || { stdout: "", stderr: "", cursor: nextCursor, more: false };
+        slot.extraOut.set(key, {
+          stdout: prev.stdout + (res.stdout || ""),
+          stderr: prev.stderr + (res.stderr || ""),
+          cursor: Number(res.next_cursor || prev.cursor),
+          more: Boolean(res.more)
+        });
+        renderWorkerCalls(wid);
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        moreBtn.disabled = false;
+      }
+    };
+  }
+
+  return det;
+}
+
+function renderWorkerCalls(wid) {
+  const listEl = $("hero-calls-list");
+  if (!listEl || listEl.dataset.wid !== wid) return;
+  const slot = ensureWorkerCallSlot(wid);
+
+  if (!slot.loaded) {
+    if (!listEl.querySelector(".tcg-calls-empty")) {
+      listEl.innerHTML = `<div class="tcg-calls-empty">正在读取调用过程…</div>`;
+    }
+    return;
+  }
+
+  if (slot.error && !slot.items.length) {
+    listEl.innerHTML = `<div class="tcg-calls-empty">${esc(slot.error)}</div>`;
+    return;
+  }
+
+  if (!slot.items.length) {
+    listEl.innerHTML = `<div class="tcg-calls-empty">该工位暂无调用记录</div>`;
+    return;
+  }
+
+  listEl.querySelector(":scope > .tcg-calls-empty")?.remove();
+  const existing = new Map();
+  for (const ch of [...listEl.children]) {
+    const k = ch.dataset?.callKey;
+    if (k) existing.set(k, ch);
+  }
+  const seen = new Set();
+  slot.items.forEach((item, idx) => {
+    const k = String(item.key);
+    seen.add(k);
+    const el = upsertCallCardElement(existing.get(k), item, idx, wid, slot);
+    const refNode = listEl.children[idx];
+    if (el !== refNode) listEl.insertBefore(el, refNode || null);
+  });
+  for (const [k, node] of existing) {
+    if (!seen.has(k)) node.remove();
+  }
+}
+
+async function loadWorkerCalls(wid, force = false) {
+  if (!wid || !authenticated) return;
+  const slot = ensureWorkerCallSlot(wid);
+  renderWorkerCalls(wid);
+
+  const now = Date.now();
+  const hasActive = slot.items.some(x => x.active);
+  const minGap = force ? 0 : (hasActive ? 1100 : 2500);
+  if (workerCallsInFlight === wid || (!force && slot.loaded && now - slot.lastAt < minGap)) return;
+
+  workerCallsInFlight = wid;
+  slot.lastAt = now;
+  const epoch = sessionEpoch;
+  try {
+    const res = await mapi("/worker-calls?id=" + encodeURIComponent(wid) + "&limit=30");
+    if (epoch !== sessionEpoch) return;
+    slot.items = Array.isArray(res.calls) ? res.calls : [];
+    slot.loaded = true;
+    slot.error = "";
+    renderWorkerCalls(wid);
+  } catch (err) {
+    if (epoch !== sessionEpoch) return;
+    slot.loaded = true;
+    slot.error = err.message || "调用记录暂不可用";
+    renderWorkerCalls(wid);
+  } finally {
+    if (workerCallsInFlight === wid) workerCallsInFlight = "";
+  }
+}
+
+function syncRouteBanner(stage, route) {
+  const existing = stage.querySelector(":scope > .stage-route-banner");
+  if (route.mode === "single") {
+    existing?.remove();
+    return;
+  }
+  const banner = existing || document.createElement("div");
+  if (!existing) {
+    banner.className = "stage-route-banner";
+    banner.innerHTML = `<span class="data-rb-label"></span><span class="data-rb-sub" style="font-size:11px;color:var(--fg2)"></span>`;
+    stage.prepend(banner);
+  }
+  banner.dataset.routeMode = route.mode;
+  const lEl = banner.querySelector(".data-rb-label");
+  const sEl = banner.querySelector(".data-rb-sub");
+  if (lEl && lEl.textContent !== route.label) lEl.textContent = route.label;
+  if (sEl && sEl.textContent !== route.sub) sEl.textContent = route.sub;
+}
+
+function patchHeroCardDOM(wrap, w, idx) {
+  const isArchived = archivedSetCache.has(w.id);
+  const prof = workerVisualProfile(w, idx);
+  const stInfo = collabStateInfo(w);
+  const isExec = !!w.executing && w.connection_state !== "offline";
+  const isLive = isExec || !!w.active_waiter || w.inflight > 0;
+  const focusTags = deriveFocusTags(w, isArchived);
+  const cmdStr = w.last_command || (w.last_tool ? ("调用 " + w.last_tool) : "等待下一条指令");
+  const nodeStr = w.node === "local" ? "家里电脑" : (w.node || "本地");
+  const dirStr = shortPath(w.cwd);
+  const callSeq = Number(w.call_seq || 0);
+  const inflight = Number(w.inflight || 0);
+  const connText = connectionLabel(w.connection_state);
+  const recText = receptionLabel(w);
+  const primaryTitle = w.engineer_name || w.id;
+  const subModel = prof.model + (w.slot ? " #" + w.slot : "");
+
+  wrap.style.setProperty("--card-rim", prof.rim);
+  wrap.style.setProperty("--card-glow", prof.glow);
+
+  const flipper = wrap.querySelector("#hero-flipper");
+  if (flipper) flipper.classList.toggle("is-flipped", cardFlipped);
+
+  const artImg = wrap.querySelector(".tcg-art-layer img");
+  if (artImg && artImg.getAttribute("src") !== prof.art) artImg.setAttribute("src", prof.art);
+
+  const starEl = wrap.querySelector(".data-hero-star");
+  if (starEl) starEl.style.color = prof.accent;
+  const idEl = wrap.querySelector(".data-hero-id");
+  if (idEl && idEl.textContent !== primaryTitle) idEl.textContent = primaryTitle;
+  const modEl = wrap.querySelector(".data-hero-model");
+  if (modEl && modEl.textContent !== subModel) modEl.textContent = subModel;
+
+  const stPill = wrap.querySelector(".data-hero-status-pill");
+  if (stPill) {
+    stPill.classList.toggle("live", isLive);
+    const wave = stPill.querySelector(".data-hero-wave");
+    if (wave) wave.hidden = !isLive;
+    const stTxt = stPill.querySelector(".data-hero-status-text");
+    if (stTxt && stTxt.textContent !== stInfo.text) stTxt.textContent = stInfo.text;
+  }
+
+  const pinSvg = wrap.querySelector(".data-hero-pin");
+  if (pinSvg) pinSvg.setAttribute("stroke", prof.accent);
+  const nodeEl = wrap.querySelector(".data-hero-node");
+  if (nodeEl && nodeEl.textContent !== nodeStr) nodeEl.textContent = nodeStr;
+  const dirEl = wrap.querySelector(".data-hero-dir");
+  if (dirEl && dirEl.textContent !== dirStr) dirEl.textContent = dirStr;
+
+  const titleEl = wrap.querySelector(".data-hero-task-title");
+  const cleanTitle = cleanTaskTitle(w);
+  if (titleEl && titleEl.textContent !== cleanTitle) titleEl.textContent = cleanTitle;
+
+  const tagsRow = wrap.querySelector(".data-hero-tags");
+  if (tagsRow) {
+    const tagSig = prof.accent + "|" + focusTags.join("||");
+    if (tagsRow.dataset.tagSig !== tagSig) {
+      tagsRow.dataset.tagSig = tagSig;
+      tagsRow.innerHTML = focusTags.map(t => `
+        <span class="tcg-focus-tag">
+          <i style="width:4.5px;height:4.5px;border-radius:50%;background:${prof.accent};display:inline-block"></i>
+          <span>${esc(t)}</span>
+        </span>
+      `).join("");
+    }
+  }
+
+  const promptGt = wrap.querySelector(".data-hero-gt");
+  if (promptGt) promptGt.style.color = prof.accent;
+  const cmdEl = wrap.querySelector(".data-hero-cmd");
+  if (cmdEl && cmdEl.textContent !== cmdStr) cmdEl.textContent = cmdStr;
+  const beamEl = wrap.querySelector(".data-hero-beam");
+  if (beamEl) beamEl.hidden = !isExec;
+
+  const bIcon = wrap.querySelector(".data-back-icon");
+  if (bIcon && bIcon.getAttribute("src") !== prof.icon) bIcon.setAttribute("src", prof.icon);
+  const bId = wrap.querySelector(".data-back-id");
+  if (bId && bId.textContent !== primaryTitle) bId.textContent = primaryTitle;
+  const bSub = wrap.querySelector(".data-back-sub");
+  const backSubTxt = w.engineer_name ? w.id : ("#" + String(w.slot || (idx + 1)).padStart(2, "0"));
+  if (bSub && bSub.textContent !== backSubTxt) bSub.textContent = backSubTxt;
+  const bState = wrap.querySelector(".data-back-state");
+  if (bState && bState.textContent !== stInfo.text) bState.textContent = stInfo.text;
+  const bMeta = wrap.querySelector(".data-back-meta");
+  const metaSummary = `${connText} · ${recText} · 调用 ${callSeq} / 在途 ${inflight} · 待收 ${w.queued_count || 0}`;
+  if (bMeta && bMeta.textContent !== metaSummary) bMeta.textContent = metaSummary;
 }
 
 function renderHeroStage(allWorkers, force = false) {
@@ -1295,6 +1751,10 @@ function renderHeroStage(allWorkers, force = false) {
   if (!allWorkers.length) {
     lastHeroSig = "empty";
     currentCardRig = null;
+    if (!authenticated) {
+      renderHeroSkeleton();
+      return;
+    }
     stage.innerHTML = `<div style="padding:26px 12px;text-align:center;color:var(--muted);font-size:13px">当前暂无在线会话</div>`;
     return;
   }
@@ -1310,13 +1770,13 @@ function renderHeroStage(allWorkers, force = false) {
 
   const idx = Math.max(0, allWorkers.findIndex(x => x.id === activeWorkerID));
   const w = allWorkers[idx];
-  const isArchived = archivedSetCache.has(w.id);
   const prof = workerVisualProfile(w, idx);
   $("ambient-aura").style.background = `radial-gradient(ellipse 92% 55% at 50% 14%, ${prof.glow}, transparent 72%)`;
 
   const sig = JSON.stringify({
     layout: cardLayoutMode,
     active: activeWorkerID,
+    flipped: cardFlipped,
     routeMode: route.mode,
     routeTargets: route.targets,
     workers: allWorkers.map(workerFullSignature)
@@ -1325,15 +1785,14 @@ function renderHeroStage(allWorkers, force = false) {
   if (!force && sig === lastHeroSig) return;
   lastHeroSig = sig;
 
-  const routeBannerHtml = (route.mode !== "single")
-    ? `<div class="stage-route-banner" data-route-mode="${esc(route.mode)}">
-         <span>${esc(route.label)}</span>
-         <span style="font-size:11px;color:var(--fg2)">${esc(route.sub)}</span>
-       </div>`
-    : "";
-
   if (cardLayoutMode === "grid") {
     currentCardRig = null;
+    const routeBannerHtml = (route.mode !== "single")
+      ? `<div class="stage-route-banner" data-route-mode="${esc(route.mode)}">
+           <span class="data-rb-label">${esc(route.label)}</span>
+           <span class="data-rb-sub" style="font-size:11px;color:var(--fg2)">${esc(route.sub)}</span>
+         </div>`
+      : "";
     stage.innerHTML = routeBannerHtml + `<div class="binder-grid">${allWorkers.map((item, i) => {
       const p = workerVisualProfile(item, i);
       const st = collabStateInfo(item);
@@ -1377,25 +1836,15 @@ function renderHeroStage(allWorkers, force = false) {
     return;
   }
 
-  const stInfo = collabStateInfo(w);
-  const isExec = !!w.executing && w.connection_state !== "offline";
-  const isLive = isExec || !!w.active_waiter || w.inflight > 0;
-  const slotStr = String(w.slot || (idx + 1)).padStart(2, "0");
-  const focusTags = deriveFocusTags(w, isArchived);
-  const cmdStr = w.last_command || (w.last_tool ? ("调用 " + w.last_tool) : "等待下一条指令");
-  const nodeStr = w.node === "local" ? "家里电脑" : (w.node || "本地");
-  const dirStr = shortPath(w.cwd);
+  const existingWrap = stage.querySelector(":scope > #hero-card-wrap");
+  if (existingWrap && existingWrap.dataset.heroWid === w.id) {
+    syncRouteBanner(stage, route);
+    patchHeroCardDOM(existingWrap, w, idx);
+    if (cardFlipped) void loadWorkerCalls(w.id, false);
+    return;
+  }
 
-  const callSeq = Number(w.call_seq || 0);
-  const inflight = Number(w.inflight || 0);
-  const connText = connectionLabel(w.connection_state);
-  const recText = receptionLabel(w);
-  const lastSeenText = collabRelativeTime(w.last_seen_at) || "—";
-  const regTimeText = w.created_at
-    ? new Date(w.created_at).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })
-    : "—";
-
-  stage.innerHTML = routeBannerHtml + `
+  stage.innerHTML = `
     <div id="hero-card-wrap" data-hero-wid="${esc(w.id)}" class="tcg-card-wrap" style="--card-rim:${prof.rim};--card-glow:${prof.glow}">
       <div class="tcg-floating">
         <div id="hero-flipper" class="tcg-flipper${cardFlipped ? " is-flipped" : ""}">
@@ -1409,100 +1858,63 @@ function renderHeroStage(allWorkers, force = false) {
             <div class="tcg-holo"></div>
             <div class="tcg-glare"></div>
 
+            <!-- Middle-Only Swipe Zone (Top, Bottom & Back Never Swipe) -->
+            <div id="hero-swipe-zone" class="tcg-swipe-zone"></div>
+
             <div class="tcg-top-stack">
               <div class="tcg-top-bar">
                 <div class="tcg-id-chip">
-                  <span style="color:${prof.accent};font-size:12px">✦</span>
-                  <span style="font-weight:700">${esc(w.engineer_name || w.id)}</span>
-                  <span style="color:#94a3b8;font-weight:500;font-size:11.5px">${esc(prof.model)}${w.slot ? " #" + esc(w.slot) : ""}</span>
+                  <span class="data-hero-star" style="color:${prof.accent};font-size:12px">✦</span>
+                  <span class="data-hero-id" style="font-weight:700"></span>
+                  <span class="data-hero-model" style="color:#94a3b8;font-weight:500;font-size:11.5px"></span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px">
-                  <span class="tcg-status-pill${isLive ? " live" : ""}">
-                    ${isLive ? `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>` : ""}
-                    <span>${esc(stInfo.text)}</span>
+                  <span class="tcg-status-pill data-hero-status-pill">
+                    <svg class="data-hero-wave" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" hidden><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>
+                    <span class="data-hero-status-text"></span>
                   </span>
-                  <button type="button" id="hero-flip-btn" style="width:30px;height:30px;padding:0;border-radius:999px;background:rgba(11,15,25,0.88);border:1px solid rgba(255,255,255,0.18);color:#fff;display:grid;place-items:center" aria-label="背面">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                  <button type="button" id="hero-flip-btn" class="tcg-flip-btn" aria-label="查看调用过程" title="翻转查看调用过程">
+                    <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
                   </button>
                 </div>
               </div>
 
               <div class="tcg-loc-pill">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${prof.accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-                <span style="font-weight:650;color:#f8fafc;flex:none">${esc(nodeStr)}</span>
+                <svg class="data-hero-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${prof.accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                <span class="data-hero-node" style="font-weight:650;color:#f8fafc;flex:none"></span>
                 <span style="opacity:0.4;flex:none">·</span>
-                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;color:#cbd5e1">${esc(dirStr)}</span>
+                <span class="mono data-hero-dir" style="overflow:hidden;text-overflow:ellipsis;color:#cbd5e1"></span>
               </div>
             </div>
 
             <div class="tcg-hud-plate">
-              <div class="tcg-task-title">${esc(cleanTaskTitle(w))}</div>
-              <div class="tcg-focus-row">
-                ${focusTags.map(t => `
-                  <span class="tcg-focus-tag">
-                    <i style="width:4.5px;height:4.5px;border-radius:50%;background:${prof.accent};display:inline-block"></i>
-                    <span>${esc(t)}</span>
-                  </span>
-                `).join("")}
-              </div>
+              <div class="tcg-task-title data-hero-task-title"></div>
+              <div class="tcg-focus-row data-hero-tags"></div>
               <div class="tcg-cmd-slot mono">
-                <span style="color:${prof.accent};font-weight:700">&gt;</span>
-                <span style="overflow:hidden;text-overflow:ellipsis">${esc(cmdStr)}</span>
-                ${isExec ? `<div class="tcg-cmd-beam"><i></i></div>` : ""}
+                <span class="data-hero-gt" style="color:${prof.accent};font-weight:700">&gt;</span>
+                <span class="data-hero-cmd" style="overflow:hidden;text-overflow:ellipsis"></span>
+                <div class="tcg-cmd-beam data-hero-beam" hidden><i></i></div>
               </div>
             </div>
           </div>
 
-          <!-- BACK FACE -->
+          <!-- BACK FACE: Scrollable Collapsible Command Cards -->
           <div class="tcg-face tcg-back">
-            <div style="display:flex;flex-direction:column;gap:10px">
-              <div class="row">
-                <div style="display:flex;align-items:center;gap:6px">
-                  <img src="${esc(prof.icon)}" alt="" style="width:16px;height:16px">
-                  <strong style="font-size:14px">${esc(w.engineer_name || w.id)}</strong>
-                  <span class="mono" style="font-size:11px;color:var(--muted)">#${esc(slotStr)} · 登记 ${esc(regTimeText)}</span>
-                </div>
-                <button type="button" class="quiet" id="hero-back-btn">正面</button>
+            <div class="tcg-back-top">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0">
+                <img class="data-back-icon" src="${esc(prof.icon)}" alt="" style="width:16px;height:16px;flex:none">
+                <strong class="data-back-id" style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></strong>
+                <span class="mono data-back-sub" style="font-size:11px;color:var(--muted);flex:none"></span>
+                <span class="data-back-state" style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--fg2);flex:none"></span>
               </div>
-
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
-                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
-                  <div style="font-size:10px;color:var(--fg2)">会话状态</div>
-                  <div style="font-size:12px;font-weight:700;margin-top:1px">${esc(stInfo.text)}</div>
-                </div>
-                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
-                  <div style="font-size:10px;color:var(--fg2)">连接状态</div>
-                  <div style="font-size:12px;font-weight:700;margin-top:1px">${esc(connText)}</div>
-                </div>
-                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
-                  <div style="font-size:10px;color:var(--fg2)">接收方式</div>
-                  <div style="font-size:12px;font-weight:700;margin-top:1px">${esc(recText)}</div>
-                </div>
-                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
-                  <div style="font-size:10px;color:var(--fg2)">最近活跃</div>
-                  <div class="mono" style="font-size:12px;font-weight:700;margin-top:1px">${esc(lastSeenText)}</div>
-                </div>
-                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
-                  <div style="font-size:10px;color:var(--fg2)">累计调用 / 在途</div>
-                  <div class="mono" style="font-size:12px;font-weight:700;margin-top:1px">${callSeq} / ${inflight}</div>
-                </div>
-                <div style="padding:7px 9px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)">
-                  <div style="font-size:10px;color:var(--fg2)">待收 / 待确认</div>
-                  <div class="mono" style="font-size:12px;font-weight:700;margin-top:1px">${w.queued_count || 0} / ${w.pending_ack_count || 0}</div>
-                </div>
-              </div>
-
-              <div class="mono" style="padding:9px 11px;border-radius:14px;background:#090d16;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;font-size:11px;line-height:1.48;word-break:break-all;max-height:110px;overflow-y:auto">
-                <div style="color:#94a3b8;margin-bottom:3px">${esc(nodeStr)} : ${esc(w.cwd || "~")}</div>
-                <div style="color:#34d399">$ ${esc(cmdStr)}</div>
-              </div>
+              <button type="button" id="hero-back-btn" class="tcg-flip-btn" aria-label="返回工牌正面" title="返回工牌正面">
+                <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
+              </button>
             </div>
 
-            <div style="display:flex;flex-wrap:wrap;gap:6px">
-              ${["汇报当前进度", "先别改 main", "发测试结果"].map(phrase => `
-                <button type="button" class="quiet" data-quick-fill="${esc(phrase)}" data-quick-wid="${esc(w.id)}">${esc(phrase)}</button>
-              `).join("")}
-            </div>
+            <div class="tcg-back-meta-bar mono data-back-meta"></div>
+
+            <div id="hero-calls-list" class="tcg-calls-list" data-wid="${esc(w.id)}"></div>
           </div>
 
         </div>
@@ -1510,49 +1922,42 @@ function renderHeroStage(allWorkers, force = false) {
     </div>
   `;
 
+  syncRouteBanner(stage, route);
   const wrap = $("hero-card-wrap");
   const flipper = $("hero-flipper");
+  const swipeZone = $("hero-swipe-zone");
+  patchHeroCardDOM(wrap, w, idx);
 
-  const toggleFlip = () => {
+  const toggleFlip = e => {
+    e?.stopPropagation?.();
     cardFlipped = !cardFlipped;
     Sound.flip();
     flipper?.classList.toggle("is-flipped", cardFlipped);
+    if (cardFlipped) {
+      currentCardRig?.resetFlat?.();
+      void loadWorkerCalls(w.id, true);
+    }
   };
 
-  $("hero-flip-btn")?.addEventListener("click", toggleFlip);
-  $("hero-back-btn")?.addEventListener("click", toggleFlip);
+  for (const btnId of ["hero-flip-btn", "hero-back-btn"]) {
+    const btn = $(btnId);
+    if (!btn) continue;
+    btn.addEventListener("pointerdown", e => e.stopPropagation());
+    btn.addEventListener("click", toggleFlip);
+  }
 
-  stage.querySelectorAll("[data-quick-fill]").forEach(btn => {
-    btn.onclick = () => {
-      const targetWid = btn.getAttribute("data-quick-wid");
-      if (sel && targetWid) {
-        if (sel.multiple) {
-          collabSetMulti(sel, false);
-          $("collab-multi")?.setAttribute("aria-pressed", "false");
-        }
-        collabPickTarget(sel, targetWid);
-        activeWorkerID = targetWid;
-        stage.querySelector(".stage-route-banner")?.remove();
-        lastHeroSig = "";
-        updateTargetHintUI();
-        syncMiniHandSelection();
-      }
-      const inp = $("collab-input");
-      if (inp) {
-        inp.value = btn.getAttribute("data-quick-fill");
-        Sound.riffle(1.15);
-        inp.focus();
-      }
-    };
-  });
+  if (cardFlipped) {
+    renderWorkerCalls(w.id);
+    void loadWorkerCalls(w.id, true);
+  }
 
-  attachSpringCard(wrap, step => {
+  attachSpringCard(wrap, swipeZone, step => {
     const swipePool = primaryWorkersCache.length ? primaryWorkersCache : allWorkersCache;
     if (swipePool.length <= 1) return;
     const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
     const next = (cur + step + swipePool.length) % swipePool.length;
     selectSingleWorkerAndHero(swipePool[next].id, step);
-  }, toggleFlip);
+  });
 }
 
 // Silky iOS-grade spring glide when switching cards
@@ -2000,15 +2405,19 @@ let backgroundScheduled = false;
 let fullStatusInFlight = false;
 
 function hydrateInstantFrameZero() {
-  // Render only a generic skeleton before current authorization is confirmed.
   $("pair-view").hidden = true;
   $("app-view").hidden = false;
   setMobileReady(false);
   $("conn-dot").className = "dot warn";
-  $("conn-text").textContent = "正在连接…";
+  const snap = loadCardSnapshot();
+  $("conn-text").textContent = snap?.conn || "家里电脑";
   $("conn-latency").textContent = "同步…";
   $("hero-card-stage").replaceChildren();
-  renderHeroSkeleton();
+  if (snap?.workers?.length) {
+    renderCollab(snap.workers, []);
+  } else {
+    renderHeroSkeleton();
+  }
 }
 
 function scheduleMobileBackground(device) {
@@ -2023,7 +2432,6 @@ function scheduleMobileBackground(device) {
     if (!authenticated || sessionEpoch !== epoch) return;
     startNoticeWatcher();
     reportDeviceProfile(device);
-    registerAppShellWorker();
   }, 1500);
 }
 
@@ -2071,6 +2479,7 @@ async function refreshStatus(forceFull = false) {
     renderPushSection(st.device || {});
     renderAsks(st.asks || []);
     renderCollab(st.workers || [], st.collab_messages || []);
+    saveCardSnapshot(st.workers || [], $("conn-text")?.textContent || "家里电脑");
     ownerInboxPanel.setCounts(st.owner_inbox_counts);
     ownerInboxPanel.refreshIfOpen();
 
@@ -2088,10 +2497,12 @@ async function refreshStatus(forceFull = false) {
     if (e.status === 401) {
       saveToken("");
       showPairView("设备尚未绑定或已被解绑，请重新扫码或输入 6 位配对码。");
-    } else {
+    } else if (e.status !== 403) {
       $("conn-dot").className = "dot bad";
-      $("conn-text").textContent = "电脑暂未在线";
+      $("conn-text").textContent = allWorkersCache.length ? "电脑暂未在线 · 上次状态" : "电脑暂未在线";
       $("conn-latency").textContent = "";
+      const ph = $("placeholder-task-title");
+      if (ph && ph.textContent === SYNC_PLACEHOLDER_TEXT) ph.textContent = "电脑暂未在线，恢复后自动刷新";
     }
   } finally {
     if (needFull && epoch === sessionEpoch) fullStatusInFlight = false;
@@ -2213,6 +2624,7 @@ $("theme-btn")?.addEventListener("click", () => {
 
 $("refresh-btn").onclick = () => {
   Sound.riffle(1.1);
+  if (cardFlipped && activeWorkerID) void loadWorkerCalls(activeWorkerID, true);
   refreshStatus(true).then(() => toast("已刷新"));
 };
 
@@ -2399,8 +2811,24 @@ function registerAppShellWorker() {
   });
 }
 
-// Frame-0 synchronous UI hydration BEFORE async network calls!
+// Frame-0 synchronous UI hydration + immediate Service Worker shell caching!
 hydrateInstantFrameZero();
+registerAppShellWorker();
+
+setInterval(() => {
+  if (document.hidden || !cardFlipped || activeMobileTab !== "cards" || $("app-view")?.hidden) return;
+  const now = Date.now();
+  document.querySelectorAll("#hero-calls-list [data-running-since]").forEach(el => {
+    const since = Number(el.dataset.runningSince || 0);
+    if (since > 0) {
+      const label = el.dataset.stateLabel || "进行中";
+      el.textContent = `${label} · ${fmtCallDuration(now - since)}`;
+    }
+  });
+  if (authenticated && activeWorkerID) {
+    void loadWorkerCalls(activeWorkerID, false);
+  }
+}, 600);
 
 async function boot() {
   const params = new URLSearchParams(location.search);

@@ -132,6 +132,11 @@ func runProcess(c executionCall, v ExecArgs) (ToolReply, error) {
 	} else {
 		s.BindTaskWorker(j.ID, collabWorker.ID, j.Active(), j.Cwd)
 	}
+	ym := v.YieldMs
+	if ym == nil {
+		ym = v.WaitMs
+	}
+	s.RecordTaskCallMeta(j.ID, collabWorker.ID, v.Task, v.Done, ym)
 	*c.effect = engine.EffectUnknown
 	waitMs := 0
 	if !v.Background {

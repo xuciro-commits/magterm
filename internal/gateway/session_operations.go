@@ -113,6 +113,11 @@ func runSessionOpen(c executionCall, v SessionArgs) (ToolReply, error) {
 	} else {
 		s.BindTaskWorker(j.ID, collabWorker.ID, false, j.Cwd)
 	}
+	ym := v.YieldMs
+	if ym == nil {
+		ym = v.WaitMs
+	}
+	s.RecordTaskCallMeta(j.ID, collabWorker.ID, v.Task, v.Done, ym)
 	*c.effect = engine.EffectUnknown
 	if v.Command != "" && !reused && j.Active() {
 		waitMs := resolveYieldMs(v.YieldMs, v.WaitMs, DefaultYieldMs, dispatchStart)

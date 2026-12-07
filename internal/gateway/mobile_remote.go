@@ -1177,6 +1177,18 @@ func mountMobileCompanionRoutes(mux *http.ServeMux, store *engine.Store, baseURL
 		write(w, 200, map[string]any{"ok": true, "subscription": view})
 	}))
 
+	mux.HandleFunc("GET /m/api/worker-calls", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		calls, err := store.WorkerCalls(engine.Admin, r.URL.Query().Get("id"), limit)
+		respond(w, map[string]any{"calls": calls}, err)
+	}))
+
+	mux.HandleFunc("GET /m/api/worker-calls/output", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
+		cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
+		chunk, err := store.WorkerCallOutput(engine.Admin, r.URL.Query().Get("wid"), r.URL.Query().Get("job"), cursor)
+		respond(w, chunk, err)
+	}))
+
 	mux.HandleFunc("GET /m/api/notice-wait", withMobileAuth(func(w http.ResponseWriter, r *http.Request, dev MobileDevice) {
 		var since uint64
 		if raw := strings.TrimSpace(r.URL.Query().Get("seq")); raw != "" {

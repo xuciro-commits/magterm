@@ -13,14 +13,22 @@ function fixture(scope,revision="fixture-1"){
     async open(k){
       if(!stores.has(k))stores.set(k,new Map());
       const s=stores.get(k);
-      return {async match(k){return s.get(k)?.clone()},async put(k,v){s.set(k,v.clone())}};
+      return {async match(k){return s.get(k)?.clone()},async put(k,v){s.set(k,v.clone())},async keys(){return [...s.keys()]}};
     }
   };
   const self={registration:{scope},location:{href:new URL("sw.js",scope).href},clients:{async claim(){}},addEventListener:(k,v)=>handlers.set(k,v)};
-  vm.runInNewContext(source,{self,URL,Response,caches,MOBILE_SHELL_REV:revision,fetch:async(url,opts)=>{
-    fetches.push({url,opts});
+  vm.runInNewContext(source,{self,URL,Response,caches,MOBILE_SHELL_REV:revision,fetch:async(url,opts={})=>{
+    const reqUrl = typeof url === "string" ? url : url.url;
+    fetches.push({url: reqUrl, opts});
     if(offline)throw new Error("offline");
-    return new Response("public-shell",{headers:{"X-Magterm-Shell-Revision":servedRevision}});
+    const isImg = /\.(jpg|png|svg|webp)$/i.test(reqUrl);
+    return new Response(isImg ? "portrait-bytes" : "public-shell",{
+      status: 200,
+      headers:{
+        "Content-Type": isImg ? "image/jpeg" : "application/javascript",
+        "X-Magterm-Shell-Revision": servedRevision
+      }
+    });
   }});
   function event(kind){const pending=[];handlers.get(kind)({waitUntil:p=>pending.push(p)});return Promise.all(pending)}
   async function get(rel,method="GET"){let result;handlers.get("fetch")({request:{url:new URL(rel,scope).href,method},respondWith:p=>result=p});return result?await result:null}
@@ -32,16 +40,19 @@ for(const path of ["/m/","/m/in_fixture123/"]){
   await f.event("install");
   assert.ok(f.fetches.length>0);
   assert.ok(f.fetches.every(x=>x.opts.credentials==="omit" && x.opts.redirect==="error"));
-  const foreign="magterm-mobile-shell-v3:https://fixture.invalid/m/in_other/:other";
+  const foreign="magterm-mobile-shell-v4:https://fixture.invalid/m/in_other/:other";
   f.stores.set(foreign,new Map());f.stores.set("magterm-mobile-shell-v2",new Map());
-  f.stores.set("magterm-mobile-shell-v3:"+scope+":old",new Map());
+  f.stores.set("magterm-mobile-shell-v3:"+scope+":legacy",new Map());
+  f.stores.set("magterm-mobile-shell-v4:"+scope+":old",new Map());
   await f.event("activate");
   assert.ok(f.stores.has(foreign));
   assert.ok(!f.stores.has("magterm-mobile-shell-v2"));
-  assert.ok(!f.stores.has("magterm-mobile-shell-v3:"+scope+":old"));
+  assert.ok(!f.stores.has("magterm-mobile-shell-v3:"+scope+":legacy"));
+  assert.ok(!f.stores.has("magterm-mobile-shell-v4:"+scope+":old"));
   f.offline();
   assert.equal(await (await f.get("mobile.js")).text(),"public-shell");
-  for(const u of ["api/status","api/status?lite=1&nodes=0","api/notice-wait","api/asks","api/issues","api/boot","api/pair","manifest.webmanifest?b=fixture","?p=fixture","mobile.js?foo=1","/m/in_other/mobile.js","https://other.invalid/m/mobile.js","unknown.js"]){
+  assert.equal(await (await f.get("icons/card-gemini-1.jpg")).text(),"portrait-bytes");
+  for(const u of ["api/status","api/status?lite=1&nodes=0","api/worker-calls?id=gemini%231","api/notice-wait","api/asks","api/issues","api/boot","api/pair","manifest.webmanifest?b=fixture","?p=fixture","mobile.js?foo=1","/m/in_other/mobile.js","https://other.invalid/m/mobile.js","unknown.js"]){
     assert.equal(await f.get(u),null,u);
   }
   assert.equal(await f.get("mobile.js","POST"),null);
@@ -55,4 +66,23 @@ test("inconsistent shell generation fails installation without a partial cache",
  f.setRevision("different");
  await assert.rejects(f.event("install"),/revision unavailable/);
  assert.equal(f.stores.size,0);
+});
+test("portrait images never return 503 broken-image when server shell revision advances",async()=>{
+ const scope="https://fixture.invalid/m/in_fixture/";
+ const f=fixture(scope,"rev-1");
+ // Simulate an older cache state where portraits were evicted or not yet cached, then server upgrades to rev-2:
+ await f.event("install");
+ const cacheKey=[...f.stores.keys()][0];
+ f.stores.get(cacheKey).delete(new URL("icons/card-gemini-1.jpg",scope).href);
+ f.setRevision("rev-2");
+ const res=await f.get("icons/card-gemini-1.jpg");
+ assert.equal(res.status,200);
+ assert.equal(await res.text(),"portrait-bytes");
+ // Second fetch must come from cache with zero extra network calls even offline:
+ const countBefore=f.fetches.length;
+ f.offline();
+ const resCached=await f.get("icons/card-gemini-1.jpg");
+ assert.equal(resCached.status,200);
+ assert.equal(await resCached.text(),"portrait-bytes");
+ assert.equal(f.fetches.length,countBefore);
 });

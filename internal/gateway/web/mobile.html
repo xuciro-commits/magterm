@@ -353,7 +353,7 @@
       min-height: 290px;
       transform-style: preserve-3d;
       will-change: transform, opacity;
-      touch-action: pan-y;
+      touch-action: manipulation;
       user-select: none;
     }
 
@@ -389,10 +389,10 @@
       background: var(--card-solid);
       border: 1.5px solid var(--line-strong);
       box-shadow: 0 22px 48px -14px rgba(0, 0, 0, 0.72);
-      padding: 14px;
+      padding: 12px;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
+      gap: 8px;
     }
 
     .tcg-art-layer {
@@ -553,6 +553,229 @@
       font-size: 11px;
       color: #cbd5e1;
       white-space: nowrap;
+    }
+
+    /* Dedicated Middle Swipe Zone (Front Only; Top, Bottom & Back Never Swipe) */
+    .tcg-swipe-zone {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 88px;
+      bottom: 136px;
+      z-index: 12;
+      touch-action: none;
+      cursor: grab;
+    }
+    .tcg-swipe-zone:active { cursor: grabbing; }
+
+    /* Dedicated 44x44 Top-Right Flip Hit Target (Only Flip Entry) */
+    .tcg-flip-btn {
+      width: 44px;
+      height: 44px;
+      margin: -7px -7px -7px 0;
+      padding: 0;
+      border: none;
+      background: transparent;
+      display: grid;
+      place-items: center;
+      pointer-events: auto;
+      touch-action: manipulation;
+      position: relative;
+      z-index: 30;
+      cursor: pointer;
+      flex: none;
+    }
+    .tcg-flip-btn:active { transform: none; }
+    .tcg-flip-pill {
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      background: rgba(11, 15, 25, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #f8fafc;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.65);
+      transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background 0.16s ease;
+    }
+    html[data-theme="light"] .tcg-back .tcg-flip-pill {
+      background: rgba(15, 23, 42, 0.08);
+      border-color: var(--line-strong);
+      color: var(--fg);
+      box-shadow: none;
+    }
+    .tcg-flip-btn:active .tcg-flip-pill {
+      transform: scale(0.9);
+      border-color: rgba(56, 189, 248, 0.65);
+    }
+
+    /* Back-Face Worker Invocation / Command Cards (Aligned 1-to-1 with Desktop Command Cards) */
+    .tcg-back-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex: none;
+    }
+    .tcg-back-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 9px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      font-size: 11px;
+      color: var(--fg2);
+      flex: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tcg-calls-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      touch-action: pan-y;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-right: 2px;
+      user-select: text;
+    }
+    .tcg-calls-empty {
+      margin: auto 0;
+      padding: 20px 12px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .tcg-cmd-card {
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: var(--field-bg);
+      overflow: hidden;
+      flex: none;
+    }
+    .tcg-cmd-card.is-active {
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .tcg-cmd-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 10px;
+      cursor: pointer;
+      list-style: none;
+      min-width: 0;
+      touch-action: manipulation;
+      user-select: none;
+    }
+    .tcg-cmd-head::-webkit-details-marker { display: none; }
+    .tcg-cmd-head::before {
+      content: "›";
+      display: block;
+      flex: none;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1;
+      transition: transform 0.15s ease;
+    }
+    .tcg-cmd-card[open] > .tcg-cmd-head::before {
+      transform: rotate(90deg);
+    }
+    .tcg-cmd-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--fg);
+    }
+    .tcg-cmd-title.is-cmd {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .tcg-cmd-status {
+      flex: none;
+      font-size: 10.5px;
+      font-weight: 650;
+      color: var(--muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .tcg-cmd-status.ok { color: #34d399; }
+    html[data-theme="light"] .tcg-cmd-status.ok { color: #059669; }
+    .tcg-cmd-status.bad { color: #f87171; }
+    html[data-theme="light"] .tcg-cmd-status.bad { color: #dc2626; }
+    .tcg-cmd-status.live { color: #fbbf24; }
+    html[data-theme="light"] .tcg-cmd-status.live { color: #d97706; }
+
+    .tcg-cmd-body {
+      padding: 8px 10px 10px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .tcg-cmd-kv {
+      display: grid;
+      grid-template-columns: max-content 1fr;
+      gap: 3px 10px;
+      font-size: 11px;
+      min-width: 0;
+    }
+    .tcg-cmd-kv:empty { display: none; }
+    .tcg-cmd-kv-k { color: var(--muted); }
+    .tcg-cmd-kv-v { min-width: 0; overflow-wrap: anywhere; color: var(--fg); }
+    .tcg-cmd-sec {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .tcg-cmd-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .tcg-cmd-pre {
+      margin: 0;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: rgba(5, 8, 15, 0.72);
+      border: 1px solid var(--line);
+      color: var(--fg);
+      font-size: 11px;
+      line-height: 1.48;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 140px;
+      overflow: auto;
+      touch-action: pan-y;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    html[data-theme="light"] .tcg-cmd-pre {
+      background: #f1f5f9;
+    }
+    .tcg-cmd-pre.is-empty {
+      color: var(--muted);
+      padding: 5px 9px;
+    }
+    .tcg-cmd-pre.has-err {
+      border-color: rgba(248, 113, 113, 0.36);
+      color: #fca5a5;
+    }
+    html[data-theme="light"] .tcg-cmd-pre.has-err {
+      color: #b91c1c;
     }
 
     @keyframes sweepLine { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
