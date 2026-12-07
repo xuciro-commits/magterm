@@ -235,6 +235,6 @@ test("console inputs use shared in-page formDialog, not WKWebView window.prompt"
   }
   const board=readFileSync(new URL("modules/collab-board.js",web),"utf8");
   assert.match(board,/await formDialog\("配置同伴协作配额"/);
-  assert.match(board,/await formDialog\("设置会话工牌备注"/);
+  assert.match(board,/await formDialog\("设置工程师姓名与职责备注"/);
   assert.match(board,/await formDialog\("绑定真实会话定位符"/);
 });

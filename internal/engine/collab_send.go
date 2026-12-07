@@ -187,57 +187,71 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 			return CollabMessage{}, "", WithEffect(fmt.Errorf("目标工位「%s」已被下线移除；请先调用 collab/board 查看当前在岗工位", toWorker), EffectNone)
 		}
 	default:
-		toActor = target
-		if !validName.MatchString(toActor) {
-			return CollabMessage{}, "", WithEffect(errors.New("目标 AI 名称无效"), EffectNone)
-		}
 		s.Collab.mu.Lock()
 		s.Collab.initLocked()
-		activeWaiterSet := map[string]bool{}
-		for _, wt := range s.Collab.waiters {
-			if wt.workerID != "" && wt.listening {
-				activeWaiterSet[wt.workerID] = true
-			}
-		}
-		var onlineCands, offlineCands []*CollabWorker
-		for _, w := range s.Collab.workers {
-			if w.Actor != toActor || w.DismissedAt > 0 {
-				continue
-			}
-			st := s.Collab.computeWorkerStateLocked(w, activeWaiterSet[w.ID], now)
-			if st == "offline" {
-				offlineCands = append(offlineCands, w)
-			} else {
-				onlineCands = append(onlineCands, w)
-			}
-		}
-		if len(onlineCands) > 1 {
-			sort.Slice(onlineCands, func(i, j int) bool { return onlineCands[i].Slot < onlineCands[j].Slot })
-			var desc []string
-			for _, cw := range onlineCands {
-				d := cw.DisplayTitle
-				if cw.Cwd != "" {
-					d += " (" + cw.Cwd + ")"
-				}
-				desc = append(desc, d)
-			}
-			s.Collab.mu.Unlock()
-			return CollabMessage{}, "", WithEffect(fmt.Errorf("客户端「%s」当前有 %d 个独立对话工位同时在岗：%s；为防止跨会话串线，请明确指定具体工位 ID（如 to=%q）", toActor, len(onlineCands), strings.Join(desc, "、"), onlineCands[0].ID), EffectNone)
-		}
-		if len(onlineCands) == 1 {
-			toWorker = onlineCands[0].ID
-		} else if len(offlineCands) == 1 {
-			toWorker = offlineCands[0].ID
-		} else if len(offlineCands) > 1 {
-			sort.Slice(offlineCands, func(i, j int) bool { return offlineCands[i].Slot < offlineCands[j].Slot })
-			var desc []string
-			for _, cw := range offlineCands {
-				desc = append(desc, cw.DisplayTitle)
-			}
-			s.Collab.mu.Unlock()
-			return CollabMessage{}, "", WithEffect(fmt.Errorf("客户端「%s」存在多个历史工位（%s），请明确指定具体工位 ID（如 to=%q）", toActor, strings.Join(desc, "、"), offlineCands[0].ID), EffectNone)
-		}
+		personaMatch, personaErr := s.Collab.resolveWorkerByEngineerNameLocked(target, now)
 		s.Collab.mu.Unlock()
+		if personaErr != nil {
+			return CollabMessage{}, "", personaErr
+		}
+		if personaMatch != nil {
+			toActor = personaMatch.Actor
+			toWorker = personaMatch.ID
+		} else {
+			toActor = target
+			if !validName.MatchString(toActor) {
+				return CollabMessage{}, "", WithEffect(errors.New("目标 AI 名称无效"), EffectNone)
+			}
+		}
+		if toWorker == "" {
+			s.Collab.mu.Lock()
+			s.Collab.initLocked()
+			activeWaiterSet := map[string]bool{}
+			for _, wt := range s.Collab.waiters {
+				if wt.workerID != "" && wt.listening {
+					activeWaiterSet[wt.workerID] = true
+				}
+			}
+			var onlineCands, offlineCands []*CollabWorker
+			for _, w := range s.Collab.workers {
+				if w.Actor != toActor || w.DismissedAt > 0 {
+					continue
+				}
+				st := s.Collab.computeWorkerStateLocked(w, activeWaiterSet[w.ID], now)
+				if st == "offline" {
+					offlineCands = append(offlineCands, w)
+				} else {
+					onlineCands = append(onlineCands, w)
+				}
+			}
+			if len(onlineCands) > 1 {
+				sort.Slice(onlineCands, func(i, j int) bool { return onlineCands[i].Slot < onlineCands[j].Slot })
+				var desc []string
+				for _, cw := range onlineCands {
+					d := cw.DisplayTitle
+					if cw.Cwd != "" {
+						d += " (" + cw.Cwd + ")"
+					}
+					desc = append(desc, d)
+				}
+				s.Collab.mu.Unlock()
+				return CollabMessage{}, "", WithEffect(fmt.Errorf("客户端「%s」当前有 %d 个独立对话工位同时在岗：%s；为防止跨会话串线，请明确指定具体工位 ID（如 to=%q）", toActor, len(onlineCands), strings.Join(desc, "、"), onlineCands[0].ID), EffectNone)
+			}
+			if len(onlineCands) == 1 {
+				toWorker = onlineCands[0].ID
+			} else if len(offlineCands) == 1 {
+				toWorker = offlineCands[0].ID
+			} else if len(offlineCands) > 1 {
+				sort.Slice(offlineCands, func(i, j int) bool { return offlineCands[i].Slot < offlineCands[j].Slot })
+				var desc []string
+				for _, cw := range offlineCands {
+					desc = append(desc, cw.DisplayTitle)
+				}
+				s.Collab.mu.Unlock()
+				return CollabMessage{}, "", WithEffect(fmt.Errorf("客户端「%s」存在多个历史工位（%s），请明确指定具体工位 ID（如 to=%q）", toActor, strings.Join(desc, "、"), offlineCands[0].ID), EffectNone)
+			}
+			s.Collab.mu.Unlock()
+		}
 	}
 
 	if toActor != "*" && toActor != "owner" {

@@ -42,6 +42,8 @@ type CollabScopeArgs struct {
 }
 type collabCheckinArgs struct {
 	CollabScopeArgs
+	Name        string   `json:"name,omitempty"`
+	Gender      string   `json:"gender,omitempty"`
 	Summary     string   `json:"summary,omitempty"`
 	Claims      []string `json:"claims,omitempty"`
 	HostKind    string   `json:"host_kind,omitempty"`
@@ -114,7 +116,7 @@ func defineCollabReadOnly[A any](help operationSpec, run func(*collabCall, A) (T
 }
 
 var collabOperations = []collabOperation{
-	defineCollabOperation(operationSpec{"collab.checkin", "Describe current task / 登记任务", "checkin onboarding 入职 工牌 登记", `exec(capability="collab",operation="checkin",arguments={"role":"..."})`}, runCollabCheckin),
+	defineCollabOperation(operationSpec{"collab.checkin", "Describe current task / 登记任务", "checkin onboarding 入职 工牌 登记", `exec(capability="collab",operation="checkin",arguments={"role":"...","name":"可选工程师姓名","gender":"female|male"})`}, runCollabCheckin),
 	defineCollabOperation(operationSpec{"collab.done", "Finish a task / 交班", "done finish handoff 完工 交班", `exec(capability="collab",operation="done",arguments={"summary":"...","issue":"#9"})`}, runCollabDone),
 	defineCollabOperation(operationSpec{"collab.board", "See coworkers / 查看工牌", "board coworkers agents 工牌 同伴 在岗", `exec(capability="collab",operation="board",arguments={})`}, runCollabBoard),
 	defineCollabOperation(operationSpec{"collab.send", "Send a message / 发消息", "send message question task review note 发信 发消息 提问", `exec(capability="collab",operation="send",arguments={"to":"WORKER_ID","kind":"note","body":"..."}) — note: FYI; question/task/review: reply expected; ACK is receipt only.`}, runCollabSend, operationSpec{"collab.multito", "Send to selected coworkers / 多人 @ 指定会话", "多人@ 多人 at 多艾特 指定多人 多选 multiple recipients mention multi recipient to_workers", `exec(capability="collab",operation="send",request_id="unique-id",arguments={"to_workers":["chatgpt#1","gemini#1"],"kind":"note","body":"..."}) — exact worker IDs from board, max 16 distinct recipients, one atomic send, independent message IDs and receipts. Do not combine to or reply_to. Reuse request_id only for the same intended send.`}, operationSpec{"collab.broadcast", "Broadcast to eligible coworkers / 在岗广播", "broadcast all group multicast 多人 群发 广播 全员", `exec(capability="collab",operation="send",arguments={"to":"*","kind":"note","body":"..."}) — all eligible current coworkers, independent delivery and ACK. Use to="cwd:/absolute/path" for a directory-scoped broadcast. For selected workers, inspect collab.multito; for one recipient, use its worker ID. Sending does not prove receipt.`}),

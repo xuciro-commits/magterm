@@ -225,6 +225,8 @@ type CollabWorker struct {
 	HandleConfirmed bool     `json:"handle_confirmed,omitempty"`
 	Role            string   `json:"role,omitempty"`
 	Summary         string   `json:"summary,omitempty"`
+	EngineerName    string   `json:"engineer_name,omitempty"`
+	EngineerGender  string   `json:"engineer_gender,omitempty"`
 	OwnerAlias      string   `json:"owner_alias,omitempty"`
 	Claims          []string `json:"claims,omitempty"`
 	Node            string   `json:"node"`
@@ -323,6 +325,8 @@ type CollabCheckinSpec struct {
 	StatelessHTTP bool
 	Worker        string
 	Handle        string
+	Name          string
+	Gender        string
 	Role          string
 	Summary       string
 	Claims        []string
@@ -388,6 +392,7 @@ type CollabRuntime struct {
 	peerSeenOrder map[string][]string
 	causalSeq     atomic.Uint64
 	nextWaiterSeq uint64
+	personaCursor int
 	boardSeq      uint64
 	boardWake     chan struct{}
 }
@@ -533,6 +538,8 @@ func (s *Store) ensureCollabTable() error {
 	ensureColumn(s.DB, "collab_workers", "onboard_reminds INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_workers", "done_at INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_workers", "done_summary TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_workers", "engineer_name TEXT NOT NULL DEFAULT ''")
+	ensureColumn(s.DB, "collab_workers", "engineer_gender TEXT NOT NULL DEFAULT ''")
 	ensureColumn(s.DB, "collab_messages", "delivered_seq INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(s.DB, "collab_messages", "transport_seen INTEGER NOT NULL DEFAULT 0")
 	if err := s.ensureAXObservationTable(); err != nil {
@@ -558,11 +565,12 @@ func (s *Store) loadCollabWorkers() error {
 
 	rows, err := s.DB.Query(`SELECT cw.id, cw.actor, COALESCE(m.label, cw.actor), cw.slot, cw.identity_kind,
 		cw.native_conv_id, cw.conv_handle, cw.bound_conn_id, cw.handle_confirmed, cw.role, cw.summary,
-		cw.owner_alias, cw.claims_json, cw.node, cw.cwd, cw.explicit_cwd, cw.onboard_reminds, cw.done_at, cw.done_summary,
+		cw.engineer_name, cw.engineer_gender, cw.owner_alias, cw.claims_json, cw.node, cw.cwd, cw.explicit_cwd, cw.onboard_reminds, cw.done_at, cw.done_summary,
 		cw.last_tool, cw.last_command,
 		cw.call_seq, cw.created_at, cw.last_seen_at, cw.dismissed_at
 		FROM collab_workers cw
-		LEFT JOIN client_metadata m ON m.name = cw.actor`)
+		LEFT JOIN client_metadata m ON m.name = cw.actor
+		ORDER BY cw.created_at ASC, cw.id ASC`)
 	if err != nil {
 		return err
 	}
@@ -573,7 +581,7 @@ func (s *Store) loadCollabWorkers() error {
 		var claimsRaw string
 		if sErr := rows.Scan(&w.ID, &w.Actor, &w.ActorLabel, &w.Slot, &w.IdentityKind,
 			&w.NativeConvID, &w.ConvHandle, &w.BoundConnID, &hc, &w.Role, &w.Summary,
-			&w.OwnerAlias, &claimsRaw, &w.Node, &w.Cwd, &expCwd, &w.OnboardReminds, &w.DoneAt, &w.DoneSummary,
+			&w.EngineerName, &w.EngineerGender, &w.OwnerAlias, &claimsRaw, &w.Node, &w.Cwd, &expCwd, &w.OnboardReminds, &w.DoneAt, &w.DoneSummary,
 			&w.LastTool, &w.LastCommand,
 			&w.CallSeq, &w.CreatedAt, &w.LastSeenAt, &w.DismissedAt); sErr != nil {
 			continue
@@ -622,6 +630,29 @@ func (s *Store) loadCollabWorkers() error {
 			s.Collab.byHandle[cp.ConvHandle] = cp.ID
 		}
 	}
+	var backfilled []CollabWorker
+	for _, w := range loaded {
+		live := s.Collab.workers[w.ID]
+		if live == nil || live.DismissedAt > 0 {
+			continue
+		}
+		if strings.TrimSpace(live.EngineerName) == "" {
+			p := s.Collab.assignDefaultPersonaLocked(live.ID, live.ID, live.EngineerGender)
+			live.EngineerName = p.Name
+			live.EngineerGender = p.Gender
+			backfilled = append(backfilled, *live)
+		} else if strings.TrimSpace(live.EngineerGender) == "" {
+			if rg := rosterGenderForName(live.EngineerName); rg != "" {
+				live.EngineerGender = rg
+			} else {
+				live.EngineerGender = "female"
+			}
+			backfilled = append(backfilled, *live)
+		}
+	}
+	for _, bw := range backfilled {
+		s.saveCollabWorker(bw)
+	}
 	return nil
 }
 
@@ -640,10 +671,10 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 	}
 	_, _ = s.DB.Exec(`INSERT INTO collab_workers(
 		id, actor, slot, identity_kind, native_conv_id, conv_handle, bound_conn_id,
-		handle_confirmed, role, summary, owner_alias, claims_json, node, cwd,
+		handle_confirmed, role, summary, engineer_name, engineer_gender, owner_alias, claims_json, node, cwd,
 		explicit_cwd, onboard_reminds, done_at, done_summary,
 		last_tool, last_command, call_seq, created_at, last_seen_at, dismissed_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET
 		identity_kind=excluded.identity_kind,
 		native_conv_id=excluded.native_conv_id,
@@ -652,6 +683,8 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 		handle_confirmed=excluded.handle_confirmed,
 		role=excluded.role,
 		summary=excluded.summary,
+		engineer_name=excluded.engineer_name,
+		engineer_gender=excluded.engineer_gender,
 		owner_alias=excluded.owner_alias,
 		claims_json=excluded.claims_json,
 		node=excluded.node,
@@ -666,7 +699,7 @@ func (s *Store) saveCollabWorker(w CollabWorker) {
 		last_seen_at=excluded.last_seen_at,
 		dismissed_at=excluded.dismissed_at WHERE excluded.call_seq>=collab_workers.call_seq`,
 		w.ID, w.Actor, w.Slot, w.IdentityKind, w.NativeConvID, w.ConvHandle, w.BoundConnID,
-		hc, w.Role, w.Summary, w.OwnerAlias, string(claimsRaw), w.Node, w.Cwd,
+		hc, w.Role, w.Summary, w.EngineerName, w.EngineerGender, w.OwnerAlias, string(claimsRaw), w.Node, w.Cwd,
 		expCwd, w.OnboardReminds, w.DoneAt, w.DoneSummary,
 		w.LastTool, w.LastCommand, w.CallSeq, w.CreatedAt, w.LastSeenAt, w.DismissedAt,
 	)
@@ -886,18 +919,21 @@ func (r *CollabRuntime) allocWorkerLocked(actor, lbl, node, kind, nativeID, conn
 	r.nextSlot[actor] = slot
 	wid := fmt.Sprintf("%s#%d", actor, slot)
 	ch := mintConvHandle()
+	persona := r.assignDefaultPersonaLocked("", wid, "")
 	w := &CollabWorker{
-		ID:           wid,
-		Actor:        actor,
-		ActorLabel:   lbl,
-		Slot:         slot,
-		IdentityKind: kind,
-		NativeConvID: nativeID,
-		ConvHandle:   ch,
-		BoundConnID:  connID,
-		Node:         node,
-		CreatedAt:    now,
-		LastSeenAt:   now,
+		ID:             wid,
+		Actor:          actor,
+		ActorLabel:     lbl,
+		Slot:           slot,
+		EngineerName:   persona.Name,
+		EngineerGender: persona.Gender,
+		IdentityKind:   kind,
+		NativeConvID:   nativeID,
+		ConvHandle:     ch,
+		BoundConnID:    connID,
+		Node:           node,
+		CreatedAt:      now,
+		LastSeenAt:     now,
 	}
 	r.workers[wid] = w
 	r.byHandle[ch] = wid
@@ -929,6 +965,7 @@ func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[strin
 	var toSave *CollabWorker
 	s.Collab.mu.Lock()
 	if live := s.Collab.workers[w.ID]; live != nil {
+		s.Collab.applyCheckinPersonaLocked(live, spec.Name, spec.Gender)
 		live.DoneAt = 0
 		live.DoneSummary = ""
 		if r := truncateCollabLine(spec.Role, 32); r != "" {

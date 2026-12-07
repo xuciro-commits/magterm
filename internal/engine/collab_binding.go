@@ -243,9 +243,16 @@ func (s *Store) WorkerPlayerLabels() map[string]string {
 		if client != "" && w.Slot > 0 {
 			badge = client + " #" + strconv.Itoa(w.Slot)
 		}
-		if alias := strings.TrimSpace(w.OwnerAlias); alias != "" {
+		eng := strings.TrimSpace(w.EngineerName)
+		alias := strings.TrimSpace(w.OwnerAlias)
+		switch {
+		case eng != "" && alias != "" && !strings.EqualFold(eng, alias):
+			out[id] = eng + " · " + alias + " (" + badge + ")"
+		case eng != "":
+			out[id] = eng + " · " + badge
+		case alias != "":
 			out[id] = alias + " (" + badge + ")"
-		} else {
+		default:
 			out[id] = badge
 		}
 	}

@@ -173,7 +173,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const kind = ({ native: "原生会话", handle: "会话票据", connection: "连接级" })[w.identity_kind] || w.identity_kind || "";
     const claims = Array.isArray(w.claims) ? w.claims.join("\n") : "";
     return [
-      sec("会话身份", [["客户端", w.actor], ["会话 ID", w.id], ["身份级别", kind ? kind + (w.identity_kind === "handle" ? (w.handle_confirmed ? "（已确认）" : "（未确认）") : "") : ""], ["用户备注", w.owner_alias], ["登记角色", w.role], ["宿主", w.host_kind ? w.host_kind + (w.locator_verified ? " · 已绑定" : " · 尚未绑定") : "尚未绑定"]]),
+      sec("会话身份", [["工程师", w.engineer_name ? w.engineer_name + (w.engineer_gender === "male" ? "（男）" : w.engineer_gender === "female" ? "（女）" : "") : ""], ["客户端", w.actor], ["会话 ID", w.id], ["身份级别", kind ? kind + (w.identity_kind === "handle" ? (w.handle_confirmed ? "（已确认）" : "（未确认）") : "") : ""], ["用户备注", w.owner_alias], ["登记角色", w.role], ["宿主", w.host_kind ? w.host_kind + (w.locator_verified ? " · 已绑定" : " · 尚未绑定") : "尚未绑定"]]),
       sec("执行状态", [["生命周期", collabLifecycleText(w)], ["命令执行", w.executing ? "正在执行" : "未在执行"], ["MCP 连接", collabConnText(w)], ...(w.active_waiter ? [["监听通道", "等待中"]] : []), ["最近调用", collabAgo(w.last_seen_at)], ["最近工具", w.last_tool], ["进行中的工具调用", w.inflight > 0 ? w.inflight : ""], ["当前任务编号", w.active_job], ["活动详情", w.activity_detail], ["入职提醒", w.lifecycle === "onboarding" && w.onboard_reminds ? w.onboard_reminds + " 次" : ""]]),
       sec("信箱", [["待领取", w.queued_count || 0], ["待确认", w.pending_ack_count || 0], ["接收方式", collabReceptionText(w)], ["宿主激活", collabWakeLabel(w)]]),
       sec("命令与目录", [["最近记录的命令", w.last_command ? "$ " + w.last_command : ""], ["工作目录", w.cwd], ["关注文件", claims]]),
@@ -189,7 +189,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   function collabOutstandingItems(workers, messages) {
     const items = [];
     for (const w of workers) {
-      const name = w.display_title || w.id;
+      const modelBadge = (w.actor_label || w.actor || "AI") + (w.slot ? " #" + w.slot : "");
+      const name = w.engineer_name ? (w.engineer_name + " (" + modelBadge + ")") : (w.display_title || w.id);
       if (w.wake_pending && w.wake_state === "uncertain") items.push({tone: "error", text: name + " 的唤醒结果不确定，请勿重复启动", worker: w});
       else if (w.wake_pending && w.wake_state === "manual_notified") items.push({tone: "attention", text: name + " 等你手动唤醒", worker: w});
       if (w.queued_count) items.push({tone: "attention", text: name + " 有 " + w.queued_count + " 条消息待领取", worker: w});
@@ -254,10 +255,12 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     if(budgetBox){
       const budgets=collabBoard.budgets||[];
       budgetBox.replaceChildren();budgetBox.hidden=!budgets.length;
+      const byId=new Map(workers.map(w=>[w.id,w]));
+      const fmtParty=id=>{const w=byId.get(id);return w?.engineer_name?(w.engineer_name+" ("+id+")"):id;};
       for(const b of budgets){
         const line=node("div",undefined,"collab-msg-row");
         const label=b.rounds===0?"已关闭":b.expires_at<=Date.now()?"已到期":b.messages_used>=b.rounds*2?"已用完":"有效";
-        line.append(node("span",b.a+" ↔ "+b.b+" · 消息 "+b.messages_used+"/"+(b.rounds*2)+" · 唤醒 "+b.wakes_used+"/"+b.rounds+" · "+label));
+        line.append(node("span",fmtParty(b.a)+" ↔ "+fmtParty(b.b)+" · 消息 "+b.messages_used+"/"+(b.rounds*2)+" · 唤醒 "+b.wakes_used+"/"+b.rounds+" · "+label));
         const renew=node("button","续签","quiet");renew.type="button";renew.disabled=!b.rounds;
         renew.onclick=async()=>{try{await api("/collab/budget/renew","POST",{a:b.a,b:b.b,generation:b.generation});await refreshCollabBoard();}catch(e){showError(e);}};
         line.append(renew);budgetBox.append(line);
@@ -267,8 +270,10 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     if(budgetBtn)budgetBtn.onclick=async()=>{
       if(workers.length<2){toast("需要两个已确认身份的会话");return;}
       const opts=workers.map(w=>{
-        const note=String(w.owner_alias||w.role||w.actor_label||"").trim();
-        return {value:w.id,label:note?w.id+" · "+note.slice(0,28):w.id};
+        const badge=(w.actor_label||w.actor||"AI")+(w.slot?" #"+w.slot:"");
+        const lead=w.engineer_name?(w.engineer_name+" · "+badge):badge;
+        const note=String(w.owner_alias||w.role||"").trim();
+        return {value:w.id,label:note?lead+" · "+note.slice(0,22):lead};
       });
       const vals=await formDialog("配置同伴协作配额",[
         {key:"a",label:"第一个会话工牌",value:opts[0].value,options:opts},
@@ -301,17 +306,25 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
 
     const buildWorkerChip = w => {
       const client = w.actor_label || w.actor || "AI";
-      const name = client + (w.slot ? " #" + w.slot : "");
+      const modelBadge = client + (w.slot ? " #" + w.slot : "");
+      const name = w.engineer_name || modelBadge;
+      const genderPrefix = w.engineer_gender === "male" ? "男 · " : w.engineer_gender === "female" ? "女 · " : "";
       const offline = w.state === "offline" || w.lifecycle === "disconnected";
       const chip = node("div", undefined, "collab-worker-chip" + (offline ? " offline" : ""));
 
       const aliasAction = async () => {
-        const vals = await formDialog("设置会话工牌备注", [
-          { key: "alias", label: "工牌「" + w.id + "」备注名（留空恢复默认）", value: w.owner_alias || w.role || "" }
+        const vals = await formDialog("设置工程师姓名与职责备注", [
+          { key: "engineer_name", label: "工程师姓名（留空则由系统名册重新分配不重名姓名）", value: w.engineer_name || "" },
+          { key: "engineer_gender", label: "性别设定", value: w.engineer_gender || "female", options: [{ value: "female", label: "女工程师" }, { value: "male", label: "男工程师" }] },
+          { key: "alias", label: "职责备注（可选）", value: w.owner_alias || "" }
         ], { confirmText: "保存" });
         if (!vals) return;
         try {
-          await api("/collab/workers/" + encodeURIComponent(w.id), "PATCH", { owner_alias: String(vals.alias || "").trim() });
+          await api("/collab/workers/" + encodeURIComponent(w.id), "PATCH", {
+            engineer_name: String(vals.engineer_name || "").trim(),
+            engineer_gender: String(vals.engineer_gender || "").trim(),
+            owner_alias: String(vals.alias || "").trim()
+          });
           await refreshCollabBoard();
         } catch (e) { showError(e); }
       };
@@ -345,7 +358,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
           box.append(linkRow);
         }
         const acts = node("div", undefined, "collab-detail-acts");
-        const aliasBtn = node("button", w.owner_alias ? "改备注" : "备注", "chip-btn");
+        const aliasBtn = node("button", "改名 / 备注", "chip-btn");
         aliasBtn.type = "button";
         aliasBtn.onclick = () => aliasAction();
         const bindBtn = node("button", w.locator_verified ? "重新定位" : "绑定会话", "chip-btn");
@@ -426,7 +439,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       const who = node("div", undefined, "collab-w-who");
       const nameRow = node("div", undefined, "collab-w-namerow");
       nameRow.append(node("span", name, "collab-w-name"));
-      if (w.owner_alias) nameRow.append(node("span", w.owner_alias, "collab-alias"));
+      if (w.engineer_name) nameRow.append(node("span", genderPrefix + modelBadge, "collab-alias"));
+      if (w.owner_alias && w.owner_alias !== w.engineer_name) nameRow.append(node("span", w.owner_alias, "collab-alias"));
       who.append(nameRow, node("div", friendlyNodeName(w.node || "local") + (w.cwd ? " · " + collabShortDir(w.cwd) : ""), "collab-w-sub"));
       idwrap.append(avatar, who);
       const disBtn = node("button", "×", "collab-dismiss-btn");
@@ -635,8 +649,14 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       const fromIsOwner = m.from_kind === "owner";
       const toIsOwner = m.to_actor === "owner";
       const toIsAll = m.to_actor === "*";
-      const fromStr = fromIsOwner ? (m.from_actor?.startsWith("mobile:") ? "手机端" : "主人") : ((m.from_worker || m.from_actor) + (m.from_role ? (" (" + m.from_role + ")") : ""));
-      const toStr = toIsOwner ? "主人" : (m.to_worker || (toIsAll ? (m.to_cwd ? ("目录广播 " + m.to_cwd) : "全部在岗 AI") : m.to_actor));
+      const workerById = new Map(workers.map(w => [w.id, w]));
+      const fmtMsgWorker = (wid, fallbackActor, role) => {
+        const w = wid ? workerById.get(wid) : null;
+        if (w?.engineer_name) return w.engineer_name + " (" + ((w.actor_label || w.actor || "AI") + (w.slot ? " #" + w.slot : "")) + ")";
+        return (wid || fallbackActor) + (role ? (" (" + role + ")") : "");
+      };
+      const fromStr = fromIsOwner ? (m.from_actor?.startsWith("mobile:") ? "手机端" : "主人") : fmtMsgWorker(m.from_worker, m.from_actor, m.from_role);
+      const toStr = toIsOwner ? "主人" : (m.to_worker ? fmtMsgWorker(m.to_worker, m.to_actor, "") : (toIsAll ? (m.to_cwd ? ("目录广播 " + m.to_cwd) : "全部在岗 AI") : m.to_actor));
       const fromActor = fromIsOwner ? "" : (m.from_actor || String(m.from_worker || "").split("#")[0]);
       const toActor = (toIsOwner || toIsAll) ? "" : (m.to_actor || String(m.to_worker || "").split("#")[0]);
       const fromWrap = node("span", undefined, "collab-msg-party");
@@ -845,7 +865,8 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
   const collabMentionState = { items: [], index: 0, open: false };
 
   function collabWorkerLabel(w) {
-    return (w.actor_label || w.actor || "AI") + (w.slot ? " #" + w.slot : "");
+    const badge = (w.actor_label || w.actor || "AI") + (w.slot ? " #" + w.slot : "");
+    return w.engineer_name ? (w.engineer_name + " · " + badge) : badge;
   }
 
   function renderCollabMentionChips() {
@@ -891,7 +912,7 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     const needle = q.query.toLowerCase();
     const items = (collabBoard.workers || []).filter(w =>
       /^.+#[1-9]\d*$/.test(w.id) && !collabMentions.includes(w.id) &&
-      (!needle || [w.id, w.actor_label, w.actor, w.owner_alias, w.summary, w.cwd].some(v => String(v || "").toLowerCase().includes(needle)))
+      (!needle || [w.engineer_name, w.id, w.actor_label, w.actor, w.owner_alias, w.summary, w.cwd].some(v => String(v || "").toLowerCase().includes(needle)))
     ).slice(0, 8);
     collabMentionState.items = items;
     collabMentionState.index = Math.min(collabMentionState.index, Math.max(items.length - 1, 0));

@@ -512,6 +512,8 @@ func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
 		StatelessHTTP: engine.CollabStatelessHTTP(ctx),
 		Worker:        explicitWorker,
 		Handle:        convHandle,
+		Name:          a.Name,
+		Gender:        a.Gender,
 		Role:          role,
 		Summary:       summary,
 		Claims:        claims,
@@ -542,7 +544,7 @@ func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
 	board, _ := s.CollabBoard(p, false, 0)
 	var peers []engine.CollabWorker
 	var lines []string
-	lines = append(lines, fmt.Sprintf("state=ok op=checkin worker=%s identity=%s title=%q cwd=%s peers=%d", w.ID, w.IdentityKind, w.DisplayTitle, w.Cwd, max(0, len(board.Workers)-1)))
+	lines = append(lines, fmt.Sprintf("state=ok op=checkin worker=%s name=%q gender=%s identity=%s title=%q cwd=%s peers=%d", w.ID, w.EngineerName, w.EngineerGender, w.IdentityKind, w.DisplayTitle, w.Cwd, max(0, len(board.Workers)-1)))
 	for _, pw := range board.Workers {
 		if pw.ID == w.ID {
 			continue
@@ -552,8 +554,8 @@ func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
 		if pw.Summary != "" && !strings.Contains(pw.DisplayTitle, pw.Summary) {
 			step = fmt.Sprintf(" task=%q", pw.Summary)
 		}
-		lines = append(lines, fmt.Sprintf("peer=%s title=%q%s state=%s node=%s cwd=%s cmd=%q claims=%v",
-			pw.ID, pw.DisplayTitle, step, pw.State, pw.Node, pw.Cwd, pw.LastCommand, pw.Claims))
+		lines = append(lines, fmt.Sprintf("peer=%s name=%q gender=%s title=%q%s state=%s node=%s cwd=%s cmd=%q claims=%v",
+			pw.ID, pw.EngineerName, pw.EngineerGender, pw.DisplayTitle, step, pw.State, pw.Node, pw.Cwd, pw.LastCommand, pw.Claims))
 	}
 	if peers == nil {
 		peers = []engine.CollabWorker{}
@@ -673,8 +675,8 @@ func runCollabBoard(c *collabCall, a collabBoardArgs) (ToolReply, error) {
 		if w.Summary != "" && !strings.Contains(w.DisplayTitle, w.Summary) {
 			step = fmt.Sprintf(" task=%q", w.Summary)
 		}
-		lines = append(lines, fmt.Sprintf("worker=%s title=%q%s state=%s node=%s cwd=%s queued=%d cmd=%q claims=%v",
-			w.ID, w.DisplayTitle, step, w.State, w.Node, w.Cwd, w.QueuedCount, w.LastCommand, w.Claims))
+		lines = append(lines, fmt.Sprintf("worker=%s name=%q gender=%s title=%q%s state=%s node=%s cwd=%s queued=%d cmd=%q claims=%v",
+			w.ID, w.EngineerName, w.EngineerGender, w.DisplayTitle, step, w.State, w.Node, w.Cwd, w.QueuedCount, w.LastCommand, w.Claims))
 	}
 	rep := ToolReply{
 		Text: strings.Join(lines, "\n"),
@@ -1262,13 +1264,15 @@ func (s Server) registerCollabAdminRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("PATCH /api/v1/collab/workers/{id}", admin(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		var req struct {
-			OwnerAlias string `json:"owner_alias"`
+			EngineerName   *string `json:"engineer_name"`
+			EngineerGender *string `json:"engineer_gender"`
+			OwnerAlias     *string `json:"owner_alias"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			fail(w, err)
 			return
 		}
-		worker, err := s.Store.SetWorkerOwnerAlias(r.PathValue("id"), req.OwnerAlias)
+		worker, err := s.Store.SetWorkerPersona(r.PathValue("id"), req.EngineerName, req.EngineerGender, req.OwnerAlias)
 		respond(w, map[string]any{"worker": worker}, err)
 	}))
 

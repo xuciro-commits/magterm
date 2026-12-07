@@ -1204,7 +1204,8 @@ function renderTargetPickerSheet() {
       <img class="picker-thumb" src="${esc(prof.art)}" alt="">
       <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
         <div style="display:flex;align-items:center;gap:6px">
-          <strong class="mono" style="font-size:13px">${esc(w.id)}</strong>
+          <strong style="font-size:13px">${esc(w.engineer_name || w.id)}</strong>
+          ${w.engineer_name ? `<span class="mono" style="font-size:11px;color:var(--muted)">${esc(prof.model)} #${esc(w.slot || "")}</span>` : ""}
           <span style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.08);color:var(--fg2)">${esc(isArc ? "已归档" : st.text)}</span>
         </div>
         <div style="font-size:12px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cleanTaskTitle(w))}</div>
@@ -1343,7 +1344,7 @@ function renderHeroStage(allWorkers, force = false) {
           <div class="tcg-vignette"></div>
           <div class="tcg-holo" style="--holo-active:0.35"></div>
           <div style="position:relative;z-index:10;padding:8px;display:flex;justify-content:space-between;align-items:center">
-            <span class="mono" style="padding:2px 8px;border-radius:999px;background:rgba(0,0,0,0.72);color:#fff;font-size:10px;font-weight:700">${esc(item.id)}</span>
+            <span style="padding:2px 8px;border-radius:999px;background:rgba(0,0,0,0.72);color:#fff;font-size:10.5px;font-weight:700">${esc(item.engineer_name || item.id)}</span>
             <span style="padding:2px 7px;border-radius:999px;background:rgba(0,0,0,0.72);color:#e2e8f0;font-size:9.5px">${esc(isArc ? "已归档" : st.text)}</span>
           </div>
           <div style="position:absolute;left:7px;right:7px;bottom:7px;z-index:10;padding:8px;border-radius:13px;background:rgba(8,10,18,0.9);border:1px solid rgba(255,255,255,0.12)">
@@ -1412,8 +1413,8 @@ function renderHeroStage(allWorkers, force = false) {
               <div class="tcg-top-bar">
                 <div class="tcg-id-chip">
                   <span style="color:${prof.accent};font-size:12px">✦</span>
-                  <span class="mono">${esc(w.id)}</span>
-                  <span style="color:#94a3b8;font-weight:500;font-size:11.5px">${esc(prof.model)}</span>
+                  <span style="font-weight:700">${esc(w.engineer_name || w.id)}</span>
+                  <span style="color:#94a3b8;font-weight:500;font-size:11.5px">${esc(prof.model)}${w.slot ? " #" + esc(w.slot) : ""}</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px">
                   <span class="tcg-status-pill${isLive ? " live" : ""}">
@@ -1458,7 +1459,7 @@ function renderHeroStage(allWorkers, force = false) {
               <div class="row">
                 <div style="display:flex;align-items:center;gap:6px">
                   <img src="${esc(prof.icon)}" alt="" style="width:16px;height:16px">
-                  <strong class="mono" style="font-size:14px">${esc(w.id)}</strong>
+                  <strong style="font-size:14px">${esc(w.engineer_name || w.id)}</strong>
                   <span class="mono" style="font-size:11px;color:var(--muted)">#${esc(slotStr)} · 登记 ${esc(regTimeText)}</span>
                 </div>
                 <button type="button" class="quiet" id="hero-back-btn">正面</button>
