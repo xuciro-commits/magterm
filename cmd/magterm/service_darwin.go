@@ -484,27 +484,41 @@ func reload() error {
 }
 
 func refreshDesktopTrayAfterReload() {
-	oldPID := desktopTrayPID()
-	if oldPID <= 0 {
-		return
-	}
 	exe, err := preferredServiceExecutable()
 	if err != nil || exe == "" {
 		return
 	}
-	_ = syscall.Kill(oldPID, syscall.SIGTERM)
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if desktopTrayPID() == 0 {
-			break
+	hadWindow := false
+	if winPID := desktopWindowPID(); winPID > 0 {
+		hadWindow = true
+		_ = syscall.Kill(winPID, syscall.SIGTERM)
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if desktopWindowPID() == 0 {
+				break
+			}
+			time.Sleep(60 * time.Millisecond)
 		}
-		time.Sleep(60 * time.Millisecond)
 	}
-	cmd := exec.Command(exe, "desktop", "--tray")
-	cmd.Env = append(os.Environ(), "MAGTERM_HOME="+engine.DefaultDir())
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if cmd.Start() == nil {
-		go func() { _ = cmd.Wait() }()
+	if oldPID := desktopTrayPID(); oldPID > 0 {
+		_ = syscall.Kill(oldPID, syscall.SIGTERM)
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if desktopTrayPID() == 0 {
+				break
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
+		cmd := exec.Command(exe, "desktop", "--tray")
+		cmd.Env = append(os.Environ(), "MAGTERM_HOME="+engine.DefaultDir())
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if cmd.Start() == nil {
+			go func() { _ = cmd.Wait() }()
+		}
+	}
+	if hadWindow {
+		_ = os.Setenv("MAGTERM_DESKTOP_BACKGROUND", "1")
+		_ = launchDesktopWindow()
 	}
 }
 
