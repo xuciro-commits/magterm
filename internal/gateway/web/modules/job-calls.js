@@ -38,7 +38,7 @@ export function createJobCalls({api, root, getMe}) {
     root.append(node("div", "调用明细 · " + calls.length + " 次", "job-call-h"));
     for (const r of calls) {
       const code = r.exit_code !== undefined && r.exit_code !== null ? "Exit " + r.exit_code : (r.ended ? "已返回" : "等待中");
-      const label = r.tool + " · " + code + " · " + (r.ended ? fmt(r.ended - r.started) : "等待中");
+      const label = r.tool + (r.task ? " · " + r.task : "") + " · " + code + " · " + (r.ended ? fmt(r.ended - r.started) : "等待中");
       if (calls.length === 1) {
         const box = node("div", undefined, "job-call");
         box.append(node("div", label, "job-call-title"));

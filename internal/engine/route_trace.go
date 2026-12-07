@@ -452,7 +452,7 @@ func (t *RouteTrace) Request(id uint64, raw json.RawMessage) {
 	}
 	dst := map[string]json.RawMessage{}
 	budget := 16384
-	for _, k := range []string{"node", "workspace", "cwd", "command", "argv", "action", "id", "request_id", "cursor", "stream", "encoding", "yield_ms", "wait_ms", "background", "pty", "keep_stdin", "timeout_s", "signal", "eof", "capability", "operation", "cols", "rows"} {
+	for _, k := range []string{"node", "workspace", "cwd", "command", "argv", "action", "id", "request_id", "cursor", "stream", "encoding", "yield_ms", "wait_ms", "background", "pty", "keep_stdin", "timeout_s", "signal", "eof", "capability", "operation", "cols", "rows", "task", "done"} {
 		v, ok := src[k]
 		if !ok {
 			continue

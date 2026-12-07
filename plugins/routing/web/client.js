@@ -260,14 +260,16 @@ magterm.plugin("routing", ctx => {
     const all=new Map();
     for(const j of data.jobs){
       const k=groupKey(j.actor,j.node,j.id);
-      all.set(k,{key:k,actor:j.actor,node:j.node,handle:j.id,job:j,command:j.command,cwd:j.cwd,started:j.created,calls:[]});
+      all.set(k,{key:k,actor:j.actor,node:j.node,handle:j.id,job:j,command:j.command,task:"",done:"",cwd:j.cwd,started:j.created,calls:[]});
     }
     for(const r of data.calls){
       const k=groupKey(r.actor,r.node,r.handle||"call:"+key(r));
       let c=all.get(k);
-      if(!c){c={key:k,actor:r.actor,node:r.node,handle:r.handle,command:"",cwd:"",started:r.started,calls:[]};all.set(k,c);}
+      if(!c){c={key:k,actor:r.actor,node:r.node,handle:r.handle,command:"",task:"",done:"",cwd:"",started:r.started,calls:[]};all.set(k,c);}
       c.calls.push(r);c.started=Math.min(c.started,r.started);
       if(!c.command&&r.command)c.command=r.command;
+      if(!c.task&&r.task)c.task=r.task;
+      if(!c.done&&r.done)c.done=r.done;
       if(!c.cwd&&r.cwd)c.cwd=r.cwd;
     }
     const buckets=new Map();
@@ -410,7 +412,8 @@ magterm.plugin("routing", ctx => {
   }
   function commandCard(c){
     let state=taskStatus(c), duration=c.job?fmt((isActive(c)?Date.now():c.job.updated)-c.job.created):"";
-    const title=el("span","rt-command-title",c.command||(c.job?.persistent?"交互会话":c.calls[0]?.tool||"执行任务"));
+    const title=el("span","rt-command-title"+(c.task?" rt-task-title":""),c.task||c.command||(c.job?.persistent?"交互会话":c.calls[0]?.tool||"执行任务"));
+    title.title=c.command||"";
     const right=el("span","rt-command-status "+(isActive(c)?"pending":c.job?.state==="succeeded"?"ok":isFailed(c)?"bad":"pending"),state+(duration?" · "+duration:""));
     const pinBtn=el('button','quiet rt-pin','置顶');pinBtn.type='button';
     const d=accordion(c.key,'rt-command',[title,right,pinBtn]);
@@ -431,7 +434,8 @@ magterm.plugin("routing", ctx => {
       }
       actionsBox.replaceChildren(...btns);
     }
-    const metaText=()=>[c.cwd||"工作目录未提供",c.handle?"ID "+c.handle:"无执行 ID",c.job?"任务耗时 "+duration:""].filter(Boolean).join(" · ");
+    const metaText=()=>c.job?"任务耗时 "+duration:"";
+    const kvBox=()=>{const box=el("div","rt-kv");for(const [k,v,mono] of [["任务",c.task],["完成标准",c.done],["节点",c.node||"local"],["ID",c.handle||"无执行 ID",1],["工作目录",c.cwd||"工作目录未提供",1],["命令",c.command,1]]){if(!v)continue;box.append(el("span","rt-kv-k",k),el("span","rt-kv-v"+(mono?" rt-kv-mono":""),v));}return box;};
     async function fillCall(detail,r,alive){
       detail.replaceChildren(el("p","rt-meta","选择节点 "+(r.routed_at?fmt(r.routed_at-r.started):"未选择")+" · 调用总耗时 "+(r.ended?fmt(r.ended-r.started):"等待中")+" · 节点选择后 "+(r.ended&&r.routed_at?fmt(r.ended-r.routed_at):"—")+"（含执行与等待） · 本地等待 "+(r.waited_ms!==undefined?fmt(r.waited_ms):"未单独测量")));
       if(!r.routed){detail.append(el("p","rt-note","未授权或未选择节点；没有请求内容。"));return;}
@@ -454,7 +458,7 @@ magterm.plugin("routing", ctx => {
           item.dataset.key=k;
           fillCall(item,r,()=>item.isConnected);
         }else{
-          item=accordion(k,"rt-invocation",[el("span","",r.tool+(r.command?" · "+r.command:"")+" · "+when(r.started)),el("span","rt-meta",callLabel(r,c)+" · "+(r.ended?fmt(r.ended-r.started):"等待中"))]);
+          item=accordion(k,"rt-invocation",[el("span","",r.tool+((r.task||r.command)?" · "+(r.task||r.command):"")+" · "+when(r.started)),el("span","rt-meta",callLabel(r,c)+" · "+(r.ended?fmt(r.ended-r.started):"等待中"))]);
           item.dataset.key=k;
           const detail=el("div","rt-command-body");
           item.append(detail);
@@ -494,7 +498,7 @@ magterm.plugin("routing", ctx => {
         outputRefresh=null;
         liveReaders.delete(c.key);
         callsBox=el("div","rt-calls");
-        actionsBox=el('div','rt-actions');content.replaceChildren(el('div','rt-meta',metaText()),actionsBox,callsBox);syncActions();
+        actionsBox=el('div','rt-actions');content.replaceChildren(kvBox(),el('div','rt-meta',metaText()),actionsBox,callsBox);syncActions();
         renderedCalls=JSON.stringify(c.calls);
         renderCalls();
         if(c.job&&!c.job.id.startsWith("mcpjob-"))await buildOutput(token);
@@ -510,7 +514,8 @@ magterm.plugin("routing", ctx => {
       const before=JSON.stringify(c), wasActive=isActive(c);
       if(before===JSON.stringify(next))return;
       c=next;state=taskStatus(c);duration=c.job?fmt((isActive(c)?Date.now():c.job.updated)-c.job.created):"";
-      title.textContent=c.command||(c.job?.persistent?"交互会话":c.calls[0]?.tool||"执行任务");
+      title.textContent=c.task||c.command||(c.job?.persistent?"交互会话":c.calls[0]?.tool||"执行任务");
+      title.title=c.command||"";title.classList.toggle("rt-task-title",Boolean(c.task));
       right.textContent=state+(duration?" · "+duration:"");
       right.className="rt-command-status "+(isActive(c)?"pending":c.job?.state==="succeeded"?"ok":isFailed(c)?"bad":"pending");
       if(c.job&&isActive(c)){right.dataset.runningSince=String(c.job.created);right.dataset.state=state;}
@@ -518,6 +523,7 @@ magterm.plugin("routing", ctx => {
       if(d.open){
         const meta=content.querySelector(":scope > .rt-meta");
         if(meta)meta.textContent=metaText();
+        const kv=content.querySelector(":scope > .rt-kv");if(kv)kv.replaceWith(kvBox());
         if(outputRefresh&&wasActive&&!isActive(c)){liveReaders.delete(c.key);outputRefresh().catch(()=>{});}
         show();
       }
