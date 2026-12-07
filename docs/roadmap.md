@@ -1,6 +1,6 @@
 # Magterm · 演进路线与架构边界
 
-> 当前版本基线：`v1.2.27`（历史版本交付与验收明细统一归档于 [docs/releases/](releases/)；四层晶体结构与六条一票否决门禁见 [crystal-architecture.md](crystal-architecture.md)；具体未完待办只在 [plan.md](plan.md) 维护，做完即删）。
+> 架构基线说明：本文档只定义长期稳定的核心结构、工程不变量与架构红线，不记录具体版本号或阶段性流水账。版本发布明细统一归档于 [docs/releases/](releases/)；四层晶体结构与六条一票否决门禁见 [crystal-architecture.md](crystal-architecture.md)；当前交付门禁见 [plan.md](plan.md)，具体任务唯一台账为本地原生 Issues。
 
 Magterm 是个人 AI 执行网关，不是通用业务平台。始终围绕 **Agent ↔ Gateway ↔ Equipment** 三实体、双向连接桥和 `exec · session · io · jobs · nodes` 五个正交执行原语，追求 **快、方便、稳、所有地方都能到**。
 
@@ -33,17 +33,9 @@ Magterm Core
 
 ## 三、架构红线（确定不做）
 
-秉承 [design.md](design.md) **「刀柄认主，刀刃锋利」** 原则，连接认证把外人挡在门外，进门后不替宿主演保姆式沙箱：
+秉承 [design.md](design.md) 信任与极简原则，连接认证把外人挡在门外，进门后不替宿主演保姆式沙箱：
 
 1. **不在 Go 内核塞入音视频编解码与 WebRTC / ICE 协议栈**：远程画面接管通过外部可选 Sidecar（如 `glass`）按需协同。
 2. **不新增第六个顶层公共 MCP 原语，也不将已证伪的文件编辑快照塞入内核**：人类协助、协同对讲、事项治理与能力目录统一收敛在既有五原语与动态目录发现内。
 3. **不搞企业多租户 RBAC、动作扣费账本与逐条 Passkey 审批墙**：企业版车队管理不在个人版主仓维护。
 4. **不重复造外部原生驱动已具备的底层轮子**：直接透传复用 `cua-driver` 内置的作用域令牌、批处理观察差分与后台虚拟屏能力。
-
-## 四、当前收敛状态（架构封顶与待办清零）
-
-内核架构、五原语契约与本轮收敛计划已 **全面封顶清零**（详见 [plan.md](plan.md)）：
-
-1. **正式制品性能与热路径封顶**：`v1.2.27` O01 三轮静默（CPU `0.03%`、`0 B` 磁盘增量）、1/3 窗口零轮询、Python 串行 P95 四段归因、网关普通原语单次解码与 `TouchWorker` 读写解耦全部达标。
-2. **全轨迹能力挖掘与生产飞轮闭环**：离线只读筛子已覆盖 `jobs + mcp_jobs + route_task_metrics` 全轨迹；父子工作区根路径包含发现已打通，生产库首批三项资产已完成核验签注、零剧透自然命中与增量 `observed_use` 回填。
-3. **跨平台自启动、SPKI 钉扎与双端移动自愈闭环**：同工作区新工牌首次入场单次提醒、macOS `launchd` 与 Linux `systemd --user` 正向注册/崩溃自拉起/零残留卸载、Linux OpenSSL 短码 SPKI 正向下载，以及 iOS/Android 双端单屏牌桌切网重连与 `HumanGate` 放行均已实测通过。
