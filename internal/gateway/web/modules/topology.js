@@ -415,8 +415,44 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
       };
       acts.append(delBtn);
     }
-    card.append(acts, outPre);
+    card.append(renderAuthorization({...v,name:v.name}),acts, outPre);
     box.append(card);
+  }
+
+  // Authorization is distinct from transport connectivity; an old or
+  // offline endpoint is never inferred to be authorized.
+  function renderAuthorization(n){
+    const box=node("div",undefined,"node-authinit");
+    const a=n.online&&!n.stale?n.runtime?.authorization:null;
+    const states={ready:"已就绪",pending_restart:"待重启生效",partial:"部分就绪",requesting:"授权申请中",not_applicable:"无需桌面授权",unknown:"未检测"};
+    const labels={granted:"已验证",pending_restart:"待重启生效",not_verified:"未就绪",unknown:"未验证",not_applicable:"不适用"};
+    const results={requesting:"申请中",pending_restart:"已开启，重启常驻端生效",timeout:"等待超时",skipped:"已跳过",request_failed:"申请失败",selfcheck_failed:"实际自检失败",interrupted:"申请中断",previous_prompt_pending:"上一次系统弹窗未结束",verified:"自检通过",unsupported:"不支持申请"};
+    box.append(node("div","初始化授权 · "+(a?states[a.state]||"未检测":n.online?"未检测（旧端或 SSH）":"离线，无法确认"),"node-auth-title"));
+    if(!a)return box;
+    for(const it of a.items||[]){
+      const row=node("div",undefined,"node-auth-row");
+      const title=node("span",it.title);title.title=it.detail||"";
+      const status=node("span",labels[it.state]||"未验证","node-auth-state"+(it.state==="granted"?" verified":""));
+      row.append(title,status);
+      if(it.last_result&&it.state!=="granted")status.title=results[it.last_result]||it.last_result;
+      if(it.can_request&&it.state!=="granted"&&getMe()?.admin){
+        const b=node("button",it.last_result==="requesting"?"申请中":"申请授权","ag-link");
+        b.type="button";b.disabled=a.state==="requesting";
+        b.onclick=async()=>{
+          b.disabled=true;
+          try{
+            if(!await confirmDialog("将在「"+(n.label||n.name)+"」桌面上弹出「"+it.title+"」系统授权窗口，需有人在屏幕前点击允许（无人值守时无法自动完成）。现在发起？"))return;
+            const res=await api("/nodes/permissions?node="+encodeURIComponent(n.name),"POST",{item:it.id});
+            toast(res?.request_id?"已发起申请，请设备用户在系统提示中选择允许或拒绝。":"权限已就绪，无需申请。");
+            await refreshFleet(false);
+          }catch(e){showError(e);}finally{b.disabled=false;}
+        };
+        row.append(b);
+      }
+      if(it.last_result&&it.state!=="granted")row.append(node("span",results[it.last_result]||"","node-auth-result"));
+      box.append(row);
+    }
+    return box;
   }
 
   function renderNodesMatrix(force=true) {
@@ -535,7 +571,7 @@ export function createTopology({api, friendlyNodeName, paints, panel, refresh, r
       detail.append(node("summary", "查看显卡、实时网速与后台占用"), mRow2, ownTitle, ownRow);
       detail.ontoggle = () => { if (detail.open) deviceMetricsExpanded.add(n.name); else deviceMetricsExpanded.delete(n.name); };
       mBox.append(detail);
-      card.append(mBox);
+      card.append(mBox,renderAuthorization(n));
 
       const foot = node("div", undefined, "node-card-foot");
       if (getMe()?.admin && (n.is_local || ["ssh", "reliable_ssh"].includes(n.mode))) {

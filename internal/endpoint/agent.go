@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"magterm/internal/authinit"
 	"magterm/internal/ptycore"
 	"magterm/internal/relay"
 	"magterm/internal/version"
@@ -200,7 +201,27 @@ type httpStartSpec struct {
 func NewHandler(runner *Runner, onSelfUninstall func(allowExit bool) string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		authinit.Wake(runner.Dir)
 		writeJSON(w, 200, map[string]any{"status": "ok", "role": "endpoint", "version": version.AgentVersion, "visible_terminal_v1": ptycore.VisibleAvailable(), "visible_interaction_v1": ptycore.VisibleAvailable(), "visible_interaction_round_v1": ptycore.VisibleAvailable()})
+	})
+	mux.HandleFunc("POST /api/v1/nodes/permissions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Magterm-Execution-Actor") != "" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) == "" {
+			writeJSON(w, 403, map[string]string{"error": "仅已认证主控可申请权限"})
+			return
+		}
+		var req struct {
+			Item string `json:"item"`
+		}
+		if e := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); e != nil || req.Item == "all" || req.Item == "" {
+			writeJSON(w, 400, map[string]string{"error": "仅支持单项授权申请"})
+			return
+		}
+		id, e := authinit.Queue(runner.Dir, req.Item)
+		if e != nil {
+			writeEndpointErr(w, e, "none")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"request_id": id, "authorization": authinit.Snapshot(runner.Dir)})
 	})
 	mux.HandleFunc("GET /api/v1/runtime", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, runner.RuntimeInfo())
@@ -1117,7 +1138,7 @@ func CleanRuntimeResidue(dir string) {
 		return
 	}
 	clean := filepath.Clean(dir)
-	for _, rel := range []string{"service.log", filepath.Join("run", "daemon.info"), filepath.Join("run", "daemon.lock"), filepath.Join("run", "relay.ready"), filepath.Join("run", "windows-task.owned")} {
+	for _, rel := range []string{"service.log", filepath.Join("run", "daemon.info"), filepath.Join("run", "daemon.lock"), filepath.Join("run", "relay.ready"), filepath.Join("run", "windows-task.owned"), filepath.Join("run", "authorization.request"), filepath.Join("run", "authorization.receipt"), filepath.Join("run", "authorization.skip")} {
 		_ = os.Remove(filepath.Join(clean, rel))
 	}
 	_ = os.Remove(filepath.Join(clean, "run"))

@@ -755,3 +755,5 @@ to{opacity: 1;}
 details.job-call > summary { cursor: pointer; }
 .job-call-meta { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
 html.is-admin:not(.is-remote-node) #jobs .filter-bar, html.is-admin:not(.is-remote-node) #job-pinned, html.is-admin:not(.is-remote-node) #job-list, html.is-admin:not(.is-remote-node) #jobs-empty { display: none !important; }
+
+.node-authinit{padding:8px 0;border-top:1px solid var(--line);display:grid;gap:5px;font-size:12px}.node-auth-title{font-weight:600}.node-auth-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.node-auth-state{color:var(--muted);margin-left:auto}.node-auth-state.verified{color:var(--ok,#299667)}.node-auth-result{font-size:11px;color:var(--muted)}

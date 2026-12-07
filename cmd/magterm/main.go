@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"magterm/internal/authinit"
 	"magterm/internal/engine"
 	"magterm/internal/gateway"
 	"magterm/internal/mcp"
@@ -341,6 +342,8 @@ func run(args []string) error {
 		return runAgent()
 	case "leave":
 		return gateway.LeaveJoinedBundle(engine.DefaultDir())
+	case "_initialize-authorization":
+		return authinit.Initialize(engine.DefaultDir())
 	case "permissions":
 		return runPermissions(args[1:])
 	case "install":
@@ -694,6 +697,7 @@ func runAgent() error {
 	go func() { _ = engine.LoginEnv() }()
 	ctx, cancel := signal.NotifyContext(context.Background(), daemonNotifySignals()...)
 	defer cancel()
+	go authinit.Run(ctx, store.Dir)
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
@@ -805,6 +809,7 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 	ctx, cancel := signal.NotifyContext(context.Background(), daemonNotifySignals()...)
 	defer cancel()
 
+	go authinit.Run(ctx, store.Dir)
 	targetPath, isAppBundle := detectUpgradeTarget()
 	appPath := ""
 	if isAppBundle {

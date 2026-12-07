@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"magterm/internal/authinit"
 	"magterm/internal/ptycore"
 	"magterm/internal/version"
 )
@@ -370,15 +371,16 @@ func NewRunner(dir string) *Runner {
 }
 
 type RuntimeSummary struct {
-	Hostname       string `json:"hostname"`
-	OS             string `json:"os"`
-	Arch           string `json:"arch"`
-	CPUs           int    `json:"cpus"`
-	Shell          string `json:"shell"`
-	Version        string `json:"version"`
-	ActiveJobs     int    `json:"active_jobs"`
-	ActiveSessions int    `json:"active_sessions"`
-	MaxActive      int    `json:"max_active"`
+	Authorization  *authinit.Status `json:"authorization,omitempty"`
+	Hostname       string           `json:"hostname"`
+	OS             string           `json:"os"`
+	Arch           string           `json:"arch"`
+	CPUs           int              `json:"cpus"`
+	Shell          string           `json:"shell"`
+	Version        string           `json:"version"`
+	ActiveJobs     int              `json:"active_jobs"`
+	ActiveSessions int              `json:"active_sessions"`
+	MaxActive      int              `json:"max_active"`
 }
 
 func (r *Runner) RuntimeInfo() RuntimeSummary {
@@ -395,6 +397,7 @@ func (r *Runner) RuntimeInfo() RuntimeSummary {
 	}
 	r.mu.Unlock()
 	return RuntimeSummary{
+		Authorization:  authinit.Snapshot(r.Dir),
 		Hostname:       host,
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,

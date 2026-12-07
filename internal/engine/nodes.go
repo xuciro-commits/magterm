@@ -19,31 +19,38 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"magterm/internal/authinit"
 	"magterm/internal/relay"
 )
 
 const DefaultScopedMCPPort = 18781
 
 type RuntimeSummary struct {
-	Hostname      string `json:"hostname"`
-	OS            string `json:"os"`
-	Arch          string `json:"arch"`
-	CPUs          int    `json:"cpus"`
-	Shell         string `json:"shell"`
-	Version       string `json:"version"`
-	ActiveJobs    int    `json:"active_jobs"`
-	ActiveSession int    `json:"active_sessions"`
-	MaxActive     int    `json:"max_active"`
+	Authorization *authinit.Status `json:"authorization,omitempty"`
+	Hostname      string           `json:"hostname"`
+	OS            string           `json:"os"`
+	Arch          string           `json:"arch"`
+	CPUs          int              `json:"cpus"`
+	Shell         string           `json:"shell"`
+	Version       string           `json:"version"`
+	ActiveJobs    int              `json:"active_jobs"`
+	ActiveSession int              `json:"active_sessions"`
+	MaxActive     int              `json:"max_active"`
 }
 
 func (s *Store) RuntimeInfo() RuntimeSummary {
 	host, _ := os.Hostname()
+	var authorization *authinit.Status
+	if s != nil {
+		authorization = authinit.Snapshot(s.Dir)
+	}
 	var activeJobs, activeSessions int
 	if s != nil && s.DB != nil {
 		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE node='local' AND state IN ('starting','running')").Scan(&activeJobs)
 		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE node='local' AND persistent=1 AND state IN ('starting','running')").Scan(&activeSessions)
 	}
 	return RuntimeSummary{
+		Authorization: authorization,
 		Hostname:      host,
 		OS:            runtime.GOOS,
 		Arch:          runtime.GOARCH,

@@ -86,5 +86,7 @@ SWAPPED=1
 mv -f "$TMP/next" "$TARGET"
 "$TARGET" join --autostart "$B"
 COMMITTED=1
+# Authorization is independent of the successfully committed installation.
+if [ -t 0 ] || [ -c /dev/tty ]; then "$TARGET" _initialize-authorization || echo "初始化授权未完成，连接保留；可从设备卡片重试。" >&2; fi
 printf 'Magterm %s installed; check controller for online registration.\n' "$V"
 )

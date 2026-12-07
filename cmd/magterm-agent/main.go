@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"magterm/internal/authinit"
 	"magterm/internal/endpoint"
 	"magterm/internal/ptycore"
 	"magterm/internal/version"
@@ -45,6 +46,8 @@ func run(args []string) error {
 	}
 	dir := ptycore.DefaultDir()
 	switch args[0] {
+	case "_initialize-authorization":
+		return authinit.Initialize(dir)
 	case "_terminal-view":
 		return ptycore.RunVisibleTerminalView(args[1:]...)
 	case "_terminal-wait":
@@ -193,6 +196,7 @@ func runAgentDaemon(dir string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	go authinit.Run(ctx, dir)
 	runner := endpoint.NewRunner(dir)
 	endpoint.RunDaemonLoop(ctx, runner, func(allowExit bool) string {
 		if !endpoint.CanCleanEndpointHome(dir) {

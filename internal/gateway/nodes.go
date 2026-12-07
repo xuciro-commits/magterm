@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"magterm/internal/authinit"
 	"magterm/internal/engine"
 	"magterm/internal/mcp"
 )
@@ -129,7 +130,65 @@ func (s Server) proxyNodeHTTP(w http.ResponseWriter, r *http.Request, p engine.P
 	return true
 }
 
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	code           int
+	intercepted404 bool
+}
+
+func (w *statusCaptureWriter) WriteHeader(statusCode int) {
+	w.code = statusCode
+	if statusCode == http.StatusNotFound {
+		w.intercepted404 = true
+		return
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *statusCaptureWriter) Write(b []byte) (int, error) {
+	if w.intercepted404 {
+		return len(b), nil
+	}
+	return w.ResponseWriter.Write(b)
+}
+
 func (s Server) registerNodes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/nodes/permissions", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
+		if !p.IsOwner() {
+			fail(w, engine.ErrDenied)
+			return
+		}
+		name := r.URL.Query().Get("node")
+		if !isLocalNode(name) {
+			rec := &statusCaptureWriter{ResponseWriter: w}
+			if s.proxyNodeHTTP(rec, r, p, name, "/api/v1/nodes/permissions") {
+				if rec.intercepted404 {
+					write(w, 400, map[string]string{"error": "对方受控端版本较旧，尚不支持从主控卡片发起系统授权；请先升级该受控端或在对方电脑本地开启"})
+				}
+				return
+			}
+			write(w, 400, map[string]string{"error": "SSH 或旧执行器不支持远端系统授权申请；请使用原生受控端"})
+			return
+		}
+		var req struct {
+			Item string `json:"item"`
+		}
+		if e := decode(w, r, &req); e != nil {
+			fail(w, e)
+			return
+		}
+		if req.Item == "all" || req.Item == "" {
+			write(w, 400, map[string]string{"error": "仅支持单项授权申请"})
+			return
+		}
+		id, e := authinit.Queue(s.Store.Dir, req.Item)
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		write(w, 200, map[string]any{"request_id": id, "authorization": authinit.Snapshot(s.Store.Dir)})
+	}))
+
 	mux.HandleFunc("GET /api/v1/runtime", s.auth(func(w http.ResponseWriter, r *http.Request, p engine.Principal) {
 		node := r.URL.Query().Get("node")
 		if s.proxyNodeHTTP(w, r, p, node, "/api/v1/runtime") {

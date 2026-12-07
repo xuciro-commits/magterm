@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -47,6 +48,7 @@ var (
 
 	cgPreflightScreenCaptureAccess func() bool
 	cgRequestScreenCaptureAccess   func() bool
+	cgPreflightPostEventAccess     func() bool
 
 	secStaticCodeCreateWithPath   func(path uintptr, flags uint32, staticCode *uintptr) int32
 	secCodeCopySigningInformation func(code uintptr, flags uint32, info *uintptr) int32
@@ -108,6 +110,9 @@ func loadFrameworks() error {
 		}
 		purego.RegisterLibFunc(&cgPreflightScreenCaptureAccess, cg, "CGPreflightScreenCaptureAccess")
 		purego.RegisterLibFunc(&cgRequestScreenCaptureAccess, cg, "CGRequestScreenCaptureAccess")
+		if sym, e := purego.Dlsym(cg, "CGPreflightPostEventAccess"); e == nil {
+			purego.RegisterFunc(&cgPreflightPostEventAccess, sym)
+		}
 
 		sec, err := purego.Dlopen("/System/Library/Frameworks/Security.framework/Security", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		if err == nil {
@@ -331,4 +336,48 @@ func OpenSettings(item string) (string, error) {
 		return "", err
 	}
 	return url, nil
+}
+
+// RequestItem prompts only the requested permission; the caller must
+// independently recheck authorization and bound the wait.
+func RequestItem(item string) error {
+	if err := loadFrameworks(); err != nil {
+		return err
+	}
+	switch item {
+	case "accessibility":
+		if axIsProcessTrusted() {
+			return nil
+		}
+		// AXIsProcessTrustedWithOptions(Prompt=true) triggers macOS's native sheet
+		// (with its own "Open System Settings" button) and immediately returns false.
+		// Do not launch System Settings simultaneously on top of the native sheet.
+		_ = requestAccessibilityPrompt()
+		return nil
+	case "screen_capture":
+		if cgPreflightScreenCaptureAccess() {
+			return nil
+		}
+		t0 := time.Now()
+		if cgRequestScreenCaptureAccess() {
+			return nil
+		}
+		// If macOS suppressed a repeat native Screen Capture prompt (returns false
+		// instantaneously without UI), open the Screen Recording settings pane.
+		if time.Since(t0) < 250*time.Millisecond && !cgPreflightScreenCaptureAccess() {
+			_, err := OpenSettings(item)
+			return err
+		}
+		return nil
+	case "full_disk_access":
+		_, err := OpenSettings(item)
+		return err
+	default:
+		return fmt.Errorf("未知授权项 %q", item)
+	}
+}
+
+// InputPostReady checks native event-post permission without moving the cursor.
+func InputPostReady() bool {
+	return loadFrameworks() == nil && axIsProcessTrusted() && (cgPreflightPostEventAccess == nil || cgPreflightPostEventAccess())
 }

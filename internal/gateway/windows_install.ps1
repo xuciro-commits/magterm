@@ -137,6 +137,7 @@ try {
     Write-Host 'Removed legacy Magterm endpoint executable; preserved historical controller data.'
   }
   if($backup){Remove-Item -LiteralPath $backup -Force}
+  try { & $target _initialize-authorization; if($LASTEXITCODE -ne 0){Write-Warning "初始化授权未完成；连接保留，可从设备卡片重试。"} } catch {Write-Warning "初始化授权未完成；连接保留，可从设备卡片重试。"}
   Write-Host "Magterm $version installed; check controller for online registration."
 } catch {
   if($mutating -and !$joined){

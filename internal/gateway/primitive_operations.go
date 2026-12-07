@@ -442,6 +442,13 @@ func runFleet(c executionCall, v NodesArgs) (ToolReply, error) {
 		if v.ObservedAt > 0 {
 			lines[len(lines)-1] += fmt.Sprintf(" observed_age_ms=%d", max(int64(0), time.Now().UnixMilli()-v.ObservedAt))
 		}
+		if v.Online && !v.Stale && v.Runtime != nil && v.Runtime.Authorization != nil {
+			a := v.Runtime.Authorization
+			lines[len(lines)-1] += fmt.Sprintf(" authorization=%s", a.State)
+			for _, it := range a.Items {
+				lines[len(lines)-1] += fmt.Sprintf(" %s=%s", it.ID, it.State)
+			}
+		}
 		if v.Stale {
 			lines[len(lines)-1] += " stale=true"
 		}

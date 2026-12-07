@@ -23,3 +23,5 @@ func Inspect(_ bool) (Status, error) {
 func OpenSettings(_ string) (string, error) {
 	return "", errors.New("仅 macOS 支持打开系统隐私与安全性设置面板")
 }
+
+func RequestItem(string) error { return errors.New("仅 macOS 支持此系统授权请求") }
