@@ -270,6 +270,8 @@ magterm.plugin("routing", ctx => {
       if(!c.command&&r.command)c.command=r.command;
       if(!c.task&&r.task)c.task=r.task;
       if(!c.done&&r.done)c.done=r.done;
+      if(!c.timeout&&r.timeout_s)c.timeout=r.timeout_s;
+      if(!c.yieldMs&&r.yield_ms)c.yieldMs=r.yield_ms;
       if(!c.cwd&&r.cwd)c.cwd=r.cwd;
     }
     const buckets=new Map();
@@ -441,7 +443,8 @@ magterm.plugin("routing", ctx => {
       actionsBox.replaceChildren(...btns);
     }
     const metaText=()=>c.job?"任务耗时 "+duration:"";
-    const kvBox=()=>{const box=el("div","rt-kv");for(const [k,v,mono] of [["任务",c.task],["完成标准",c.done],["节点",c.node||"local"],["ID",c.handle||"无执行 ID",1],["工作目录",c.cwd||"工作目录未提供",1],["命令",c.command,1]]){if(!v)continue;box.append(el("span","rt-kv-k",k),el("span","rt-kv-v"+(mono?" rt-kv-mono":""),v));}return box;};
+    const kvBox=()=>{const box=el("div","rt-kv");for(const [k,v,mono] of [["任务",c.task],["完成标准",c.done],["节点",c.node||"local"],["ID",c.handle||"无执行 ID",1],["工作目录",c.cwd||"工作目录未提供",1],["超时",c.timeout?c.timeout+" 秒":"",1],["等待",c.yieldMs?c.yieldMs+" ms":"",1]]){if(!v)continue;box.append(el("span","rt-kv-k",k),el("span","rt-kv-v"+(mono?" rt-kv-mono":""),String(v)));}return box;};
+    const inputBox=()=>{const box=el("div","rt-input");box.hidden=!c.command;if(c.command)box.append(el("small","rt-meta","输入"),pre(c.command));return box;};
     async function fillCall(detail,r,alive){
       detail.replaceChildren(el("p","rt-meta","选择节点 "+(r.routed_at?fmt(r.routed_at-r.started):"未选择")+" · 调用总耗时 "+(r.ended?fmt(r.ended-r.started):"等待中")+" · 节点选择后 "+(r.ended&&r.routed_at?fmt(r.ended-r.routed_at):"—")+"（含执行与等待） · 本地等待 "+(r.waited_ms!==undefined?fmt(r.waited_ms):"未单独测量")));
       if(!r.routed){detail.append(el("p","rt-note","未授权或未选择节点；没有请求内容。"));return;}
@@ -481,7 +484,7 @@ magterm.plugin("routing", ctx => {
     async function buildOutput(token){
       const stdout=pre(""),stderr=pre(""),next=el("button","secondary","读取更多"),note=el("p","rt-note"),out=el("div","rt-output");
       next.type="button";next.hidden=true;note.hidden=true;
-      out.append(el("small","rt-meta","终端输出 · stdout"),stdout,el("small","rt-meta","stderr"),stderr,next,note);
+      out.append(el("small","rt-meta","输出"),stdout,el("small","rt-meta","错误"),stderr,next,note);
       content.append(out);
       const render=async(append=true)=>{
         const v=await loadOutput(c,append);
@@ -504,7 +507,7 @@ magterm.plugin("routing", ctx => {
         outputRefresh=null;
         liveReaders.delete(c.key);
         callsBox=el("div","rt-calls");
-        actionsBox=el('div','rt-actions');content.replaceChildren(kvBox(),el('div','rt-meta',metaText()),actionsBox,callsBox);syncActions();
+        actionsBox=el('div','rt-actions');content.replaceChildren(kvBox(),inputBox(),el('div','rt-meta',metaText()),actionsBox,callsBox);syncActions();
         renderedCalls=JSON.stringify(c.calls);
         renderCalls();
         if(c.job&&!c.job.id.startsWith("mcpjob-"))await buildOutput(token);
@@ -530,6 +533,7 @@ magterm.plugin("routing", ctx => {
         const meta=content.querySelector(":scope > .rt-meta");
         if(meta)meta.textContent=metaText();
         const kv=content.querySelector(":scope > .rt-kv");if(kv)kv.replaceWith(kvBox());
+        const inp=content.querySelector(":scope > .rt-input");if(inp)inp.replaceWith(inputBox());
         if(outputRefresh&&wasActive&&!isActive(c)){liveReaders.delete(c.key);outputRefresh().catch(()=>{});}
         show();
       }

@@ -23,11 +23,21 @@ type activityTask struct {
 }
 type activityRow struct {
 	engine.RouteCall
-	Command string `json:"command,omitempty"`
-	Cwd     string `json:"cwd,omitempty"`
-	Action  string `json:"action,omitempty"`
-	Task    string `json:"task,omitempty"`
-	Done    string `json:"done,omitempty"`
+	Command  string `json:"command,omitempty"`
+	Cwd      string `json:"cwd,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Task     string `json:"task,omitempty"`
+	Done     string `json:"done,omitempty"`
+	TimeoutS *int64 `json:"timeout_s,omitempty"`
+	YieldMs  *int64 `json:"yield_ms,omitempty"`
+}
+
+func intArg(d engine.RouteDetail, k string) *int64 {
+	var v int64
+	if json.Unmarshal(d.Request[k], &v) != nil {
+		return nil
+	}
+	return &v
 }
 
 func strArg(d engine.RouteDetail, k string) string {
@@ -109,7 +119,7 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	calls := make([]activityRow, 0, len(rows))
 	for _, row := range rows {
 		d := row.Detail()
-		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action"), strArg(d, "task"), strArg(d, "done")})
+		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action"), strArg(d, "task"), strArg(d, "done"), intArg(d, "timeout_s"), intArg(d, "yield_ms")})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -127,7 +137,7 @@ func jobCalls(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	calls := make([]activityRow, 0, len(rows))
 	for _, row := range rows {
 		d := row.Detail()
-		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action"), strArg(d, "task"), strArg(d, "done")})
+		calls = append(calls, activityRow{row, commandArg(d), strArg(d, "cwd"), strArg(d, "action"), strArg(d, "task"), strArg(d, "done"), intArg(d, "timeout_s"), intArg(d, "yield_ms")})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
