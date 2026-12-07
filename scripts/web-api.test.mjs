@@ -227,3 +227,14 @@ test("desktop and mobile destructive actions use the shared in-page confirmation
   assert.match(topology,/await confirmDialog\("确定从服务器/);
   assert.match(topology,/正在移除/);
 });
+
+test("console inputs use shared in-page formDialog, not WKWebView window.prompt",()=>{
+  for(const file of ["app.js","mobile.js",...readdirSync(new URL("modules/",web)).filter(x=>x.endsWith(".js")).map(x=>"modules/"+x)]){
+    const js=readFileSync(new URL(file,web),"utf8");
+    assert.doesNotMatch(js,/\b(?:window\.)?prompt\s*\(/,file);
+  }
+  const board=readFileSync(new URL("modules/collab-board.js",web),"utf8");
+  assert.match(board,/await formDialog\("配置同伴协作配额"/);
+  assert.match(board,/await formDialog\("设置会话工牌备注"/);
+  assert.match(board,/await formDialog\("绑定真实会话定位符"/);
+});

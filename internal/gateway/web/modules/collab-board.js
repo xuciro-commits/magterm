@@ -1,6 +1,6 @@
 import {collabPartitionWorkers,collabOrderWorkers,collabSummary,bindCollabBadge,collabMsgStateInfo,collabSendResultNotice} from "./collab-state.js";
 import {createOwnerInboxPanel} from "./owner-inbox.js";
-import {node,brandIcon,confirmDialog} from "./dom.js";
+import {node,brandIcon,confirmDialog,formDialog} from "./dom.js";
 import {agentPresets} from "./agents.js";
 
 function collabClientPreset(actor) {
@@ -265,14 +265,21 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
     }
     const budgetBtn=$("collab-budget-btn");
     if(budgetBtn)budgetBtn.onclick=async()=>{
-      const ids=workers.map(w=>w.id);
-      if(ids.length<2){toast("需要两个已确认身份的会话");return;}
-      const a=prompt("第一个工牌",ids[0]);if(a===null)return;
-      const b=prompt("第二个工牌",ids.find(x=>x!==a)||"");if(b===null)return;
-      const n=prompt("允许协作轮数（每轮两条消息，最多一次主动续接；0 关闭，默认8小时）","30");if(n===null)return;
-      const rounds=Number(n);
-      if(!Number.isInteger(rounds)||rounds<0||rounds>100){toast("请输入0–100整数");return;}
-      try{await api("/collab/budget","PUT",{a:a.trim(),b:b.trim(),rounds,ttl_s:28800});await refreshCollabBoard();}catch(e){showError(e);}
+      if(workers.length<2){toast("需要两个已确认身份的会话");return;}
+      const opts=workers.map(w=>{
+        const note=String(w.owner_alias||w.role||w.actor_label||"").trim();
+        return {value:w.id,label:note?w.id+" · "+note.slice(0,28):w.id};
+      });
+      const vals=await formDialog("配置同伴协作配额",[
+        {key:"a",label:"第一个会话工牌",value:opts[0].value,options:opts},
+        {key:"b",label:"第二个会话工牌",value:(opts.find(x=>x.value!==opts[0].value)||opts[0]).value,options:opts},
+        {key:"rounds",label:"允许协作轮数（每轮两条消息，最多一次主动续接；0 关闭，默认 8 小时）",type:"number",value:"30",min:0,max:100}
+      ],{confirmText:"保存配额"});
+      if(!vals)return;
+      const a=String(vals.a||"").trim(),b=String(vals.b||"").trim(),rounds=Number(vals.rounds);
+      if(!a||!b||a===b){toast("请选择两个不同的会话工牌");return;}
+      if(!Number.isInteger(rounds)||rounds<0||rounds>100){toast("请输入 0–100 整数");return;}
+      try{await api("/collab/budget","PUT",{a,b,rounds,ttl_s:28800});toast(rounds>0?"已开启协作配额":"已关闭协作配额");await refreshCollabBoard();}catch(e){showError(e);}
     };
 
     const emptyHint = $("collab-empty");
@@ -299,19 +306,25 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
       const chip = node("div", undefined, "collab-worker-chip" + (offline ? " offline" : ""));
 
       const aliasAction = async () => {
-        const next = prompt("给会话工牌「" + w.id + "」起个好认的备注名（留空恢复默认）：", w.owner_alias || w.role || "");
-        if (next === null) return;
+        const vals = await formDialog("设置会话工牌备注", [
+          { key: "alias", label: "工牌「" + w.id + "」备注名（留空恢复默认）", value: w.owner_alias || w.role || "" }
+        ], { confirmText: "保存" });
+        if (!vals) return;
         try {
-          await api("/collab/workers/" + encodeURIComponent(w.id), "PATCH", { owner_alias: next.trim() });
+          await api("/collab/workers/" + encodeURIComponent(w.id), "PATCH", { owner_alias: String(vals.alias || "").trim() });
           await refreshCollabBoard();
         } catch (e) { showError(e); }
       };
       const bindAction = async () => {
-        const kindInput=prompt("宿主类型：chatgpt-web / gemini-macos / codex-cli / claude-cli / gemini-cli",w.host_kind||"chatgpt-web");if(kindInput===null)return;
-        const value=prompt("确认此工牌的真实会话定位符（对话 URL、AX 标识或 CLI 会话 UUID）",w.host_locator||"");
-        if(value===null||!value.trim())return;
-        const locator=value.trim(), kind=kindInput.trim();
-        try {await api("/collab/workers/"+encodeURIComponent(w.id)+"/locator","PUT",{host_kind:kind,host_locator:locator});await refreshCollabBoard();}catch(e){showError(e);}
+        const knownKinds = ["chatgpt-web", "gemini-macos", "codex-cli", "claude-cli", "gemini-cli"];
+        if (w.host_kind && !knownKinds.includes(w.host_kind)) knownKinds.unshift(w.host_kind);
+        const vals = await formDialog("绑定真实会话定位符", [
+          { key: "kind", label: "宿主类型", value: w.host_kind || "chatgpt-web", options: knownKinds },
+          { key: "locator", label: "真实会话定位符（对话 URL、AX 标识或 CLI 会话 UUID）", value: w.host_locator || "" }
+        ], { confirmText: "绑定" });
+        if (!vals || !String(vals.locator || "").trim()) return;
+        const locator = String(vals.locator).trim(), kind = String(vals.kind || "").trim();
+        try { await api("/collab/workers/" + encodeURIComponent(w.id) + "/locator", "PUT", { host_kind: kind, host_locator: locator }); await refreshCollabBoard(); } catch (e) { showError(e); }
       };
 
       const popBody = () => {

@@ -1,4 +1,4 @@
-import {active, brandIcon, formatDuration, node, stateLabel, confirmDialog} from "./dom.js";
+import {active, brandIcon, formatDuration, node, stateLabel, confirmDialog, formDialog} from "./dom.js";
 import {eventFrames} from "./events.js";
 
 export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, nodePath, panel, refresh, showError, toast, getMe, getToken, getActiveNode, getCurrentPanel, getJobs, getWorkspaces}) {
@@ -424,7 +424,8 @@ export function createTaskView({api, clearError, fillSelect, jobCalls, jobView, 
   }
   $("resize-pty-btn").onclick = async () => {
     if (!selected) return;
-    const val = prompt("输入伪终端列×行（例如 140x40）：", "140x40");
+    const res = await formDialog("调整伪终端窗口尺寸", [{ key: "size", label: "列×行（例如 140x40）", value: "140x40" }], { confirmText: "调整" });
+    const val = res ? res.size : "";
     if (!val) return;
     const m = val.trim().match(/^(\d+)\s*[xX×,]\s*(\d+)$/);
     if (!m) { showError(new Error("格式示例：140x40")); return; }

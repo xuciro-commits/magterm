@@ -79,3 +79,85 @@ export function confirmDialog(message, { confirmText = "确定", cancelText = "�
     okBtn.focus();
   });
 }
+
+// Native HTML <dialog> form helper that works reliably inside macOS WKWebView
+// (where window.prompt silently returns null without WKUIDelegate).
+export function formDialog(title, fields, { confirmText = "确定", cancelText = "取消" } = {}) {
+  return new Promise(resolve => {
+    const dlg = document.createElement("dialog");
+    dlg.style.cssText = "padding:18px 20px;border-radius:12px;border:1px solid var(--line,#333);background:var(--card,#1c1c1e);color:var(--fg,#f2f2f7);max-width:440px;width:calc(100vw - 32px);box-shadow:0 16px 40px rgba(0,0,0,.45);";
+    const form = document.createElement("form");
+    form.method = "dialog";
+    form.style.cssText = "margin:0;display:flex;flex-direction:column;gap:12px;";
+    if (title) {
+      const hd = node("div", String(title), undefined);
+      hd.style.cssText = "font-size:14.5px;font-weight:600;color:var(--fg,#f2f2f7);margin-bottom:2px;";
+      form.append(hd);
+    }
+    const controls = new Map();
+    let firstInput = null;
+    for (const f of fields || []) {
+      const wrap = node("label", undefined, undefined);
+      wrap.style.cssText = "display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--muted,#a1a1aa);";
+      if (f.label) wrap.append(node("span", String(f.label)));
+      let ctl;
+      if (Array.isArray(f.options)) {
+        ctl = document.createElement("select");
+        for (const opt of f.options) {
+          const val = typeof opt === "object" ? String(opt.value ?? "") : String(opt);
+          const text = typeof opt === "object" ? String(opt.label ?? val) : String(opt);
+          const o = document.createElement("option");
+          o.value = val;
+          o.textContent = text;
+          if (val === String(f.value ?? "")) o.selected = true;
+          ctl.append(o);
+        }
+      } else {
+        ctl = document.createElement("input");
+        ctl.type = f.type || "text";
+        ctl.value = String(f.value ?? "");
+        if (f.placeholder) ctl.placeholder = String(f.placeholder);
+        if (f.min !== undefined) ctl.min = String(f.min);
+        if (f.max !== undefined) ctl.max = String(f.max);
+      }
+      ctl.style.cssText = "padding:8px 10px;border-radius:8px;border:1px solid var(--line,#3a3a3c);background:var(--bg,#111113);color:var(--fg,#f2f2f7);font-size:13px;width:100%;box-sizing:border-box;";
+      wrap.append(ctl);
+      form.append(wrap);
+      controls.set(f.key, ctl);
+      if (!firstInput) firstInput = ctl;
+    }
+    const acts = node("div", undefined, undefined);
+    acts.style.cssText = "display:flex;justify-content:flex-end;gap:8px;margin-top:4px;";
+    const cancelBtn = node("button", cancelText, "quiet");
+    cancelBtn.type = "button";
+    const okBtn = node("button", confirmText, "primary");
+    okBtn.type = "submit";
+    let settled = false;
+    const finish = val => {
+      if (settled) return;
+      settled = true;
+      try { if (dlg.open) dlg.close(); } catch {}
+      dlg.remove();
+      resolve(val);
+    };
+    cancelBtn.onclick = () => finish(null);
+    form.onsubmit = e => {
+      e.preventDefault();
+      const out = {};
+      for (const [k, ctl] of controls.entries()) out[k] = ctl.value;
+      finish(out);
+    };
+    dlg.addEventListener("cancel", e => { e.preventDefault(); finish(null); });
+    dlg.addEventListener("click", e => { if (e.target === dlg) finish(null); });
+    acts.append(cancelBtn, okBtn);
+    form.append(acts);
+    dlg.append(form);
+    document.body.append(dlg);
+    if (typeof dlg.showModal === "function") {
+      dlg.showModal();
+    } else {
+      dlg.setAttribute("open", "");
+    }
+    if (firstInput) firstInput.focus();
+  });
+}
