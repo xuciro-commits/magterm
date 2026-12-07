@@ -220,6 +220,13 @@ func RegisterInFlightDispatch(ctx context.Context, s *engine.Store) (context.Con
 	}
 }
 
+func postRegisterGateCheck(s *engine.Store, p engine.Principal) error {
+	if p.Admin || !IsHumanGateStopped(s) {
+		return nil
+	}
+	return engine.WithEffect(errors.New("智能体已被主人紧急熔断停止（请勿继续重试，等待主人恢复授权）"), engine.EffectNone)
+}
+
 func cancelInFlightDispatches(s *engine.Store) int {
 	if s == nil || s.Dir == "" {
 		return 0

@@ -427,6 +427,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			}
 			ctx, finish := RegisterInFlightDispatch(ctx, s)
 			defer finish()
+			if err := postRegisterGateCheck(s, p); err != nil {
+				return ToolReply{}, err
+			}
 			return catalogDispatch(ctx, s, p, catalogReq)
 		}
 		defer func() {
@@ -542,6 +545,9 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		var finishInFlight func()
 		ctx, finishInFlight = RegisterInFlightDispatch(ctx, s)
 		defer finishInFlight()
+		if err := postRegisterGateCheck(s, p); err != nil {
+			return ToolReply{}, err
+		}
 		if isCatalog {
 			return catalogDispatch(ctx, s, p, catalogReq)
 		}
