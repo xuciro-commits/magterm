@@ -27,6 +27,27 @@ const THEME_KEY = "magterm.mobile.theme";
 // Remove the previous sensitive snapshot rather than migrate it.
 try { localStorage.removeItem("magterm.mobile.snapshot_v1"); } catch {}
 
+// 工牌外壳快照：只存 id / 厂商 / 序号这类展示字段（不含目录、命令、任务文本），
+// 让断网或电脑暂未在线时先画出上一次的工牌，真实数据到达后整体替换。
+const SNAP_KEY = "magterm.mobile.cards:" + MOBILE_SCOPE;
+const SYNC_PENDING_TEXT = "等待电脑同步…";
+function saveCardSnapshot(workers) {
+  try {
+    if (!Array.isArray(workers) || !workers.length) { localStorage.removeItem(SNAP_KEY); return; }
+    localStorage.setItem(SNAP_KEY, JSON.stringify(workers.slice(0, 12).map(w => ({ id: w.id, actor: w.actor, actor_label: w.actor_label, slot: w.slot }))));
+  } catch {}
+}
+function loadCardSnapshot() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SNAP_KEY) || "[]");
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(w => w && typeof w.id === "string").slice(0, 12).map(w => ({
+      id: w.id, actor: w.actor || "", actor_label: w.actor_label || "", slot: Number(w.slot) || 0,
+      state: "idle", connection_state: "unknown", summary: SYNC_PENDING_TEXT
+    }));
+  } catch { return []; }
+}
+
 let token = "";
 try {
   token = localStorage.getItem(TOKEN_KEY) || "";
@@ -690,6 +711,7 @@ function clearMobileSession() {
   isCardGestureActive = false;
   deferredCollabRender = null;
   activeWorkerID = "";
+  try { localStorage.removeItem(SNAP_KEY); } catch {}
   renderAsks([]);
   renderCollab([], []);
   renderNodes([]);
@@ -1274,15 +1296,26 @@ function workerFullSignature(w) {
 function renderHeroSkeleton() {
   const stage = $("hero-card-stage");
   if (!stage || stage.children.length) return;
+  // 静态工牌外壳：框、立绘、按钮都不依赖远程数据，数据到达后整体替换
   stage.innerHTML = `
-    <div class="skeleton-card">
-      <div class="row">
-        <span style="width:110px;height:24px;border-radius:999px;background:rgba(255,255,255,0.07)"></span>
-        <span style="width:68px;height:24px;border-radius:999px;background:rgba(16,185,129,0.14)"></span>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:16px;background:rgba(255,255,255,0.04)">
-        <div style="width:72%;height:16px;border-radius:8px;background:rgba(255,255,255,0.08)"></div>
-        <div style="width:100%;height:28px;border-radius:10px;background:rgba(255,255,255,0.05)"></div>
+    <div class="tcg-card-wrap" id="hero-card-placeholder" style="--card-rim:rgba(148,163,184,0.45);--card-glow:rgba(100,116,139,0.2)">
+      <div class="tcg-floating">
+        <div class="tcg-flipper">
+          <div class="tcg-face tcg-front">
+            <div class="tcg-art-layer"><img src="${esc(ALL_CARD_ARTS[0])}" alt="" decoding="async"></div>
+            <div class="tcg-vignette"></div>
+            <div class="tcg-top-stack">
+              <div class="tcg-top-bar">
+                <div class="tcg-id-chip"><span style="color:#94a3b8;font-size:12px">✦</span><span class="mono">待连接</span></div>
+                <span class="tcg-status-pill"><span>同步中</span></span>
+              </div>
+              <div class="tcg-loc-pill"><span style="font-weight:650;color:#f8fafc">家里电脑</span></div>
+            </div>
+            <div class="tcg-hud-plate">
+              <div class="tcg-task-title">${esc(SYNC_PENDING_TEXT)}</div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   `;
@@ -2072,6 +2105,8 @@ function hydrateInstantFrameZero() {
   $("conn-latency").textContent = "同步…";
   $("hero-card-stage").replaceChildren();
   renderHeroSkeleton();
+  const snap = loadCardSnapshot();
+  if (snap.length) { try { renderCollab(snap, []); } catch {} }
 }
 
 function scheduleMobileBackground(device) {
@@ -2134,6 +2169,7 @@ async function refreshStatus(forceFull = false) {
     renderPushSection(st.device || {});
     renderAsks(st.asks || []);
     renderCollab(st.workers || [], st.collab_messages || []);
+    saveCardSnapshot(st.workers || []);
     ownerInboxPanel.setCounts(st.owner_inbox_counts);
     ownerInboxPanel.refreshIfOpen();
 
@@ -2155,6 +2191,9 @@ async function refreshStatus(forceFull = false) {
       $("conn-dot").className = "dot bad";
       $("conn-text").textContent = "电脑暂未在线";
       $("conn-latency").textContent = "";
+      document.querySelectorAll("#hero-card-stage .tcg-task-title").forEach(el => {
+        if (el.textContent === SYNC_PENDING_TEXT) el.textContent = el.closest("#hero-card-placeholder") ? "电脑暂未在线" : "电脑暂未在线，显示上次状态";
+      });
     }
   } finally {
     if (needFull && epoch === sessionEpoch) fullStatusInFlight = false;
@@ -2464,6 +2503,8 @@ function registerAppShellWorker() {
 
 // Frame-0 synchronous UI hydration BEFORE async network calls!
 hydrateInstantFrameZero();
+// 外壳与立绘一次缓存：启动即注册，不等首个 /status 返回
+registerAppShellWorker();
 
 async function boot() {
   const params = new URLSearchParams(location.search);

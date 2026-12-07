@@ -52,6 +52,11 @@ self.addEventListener("install", event => {
       await caches.delete(mobileCacheName);
       throw error;
     }
+    // 立绘与图标同样只取一次；失败不阻断安装，首次使用时再按需补缓存
+    await Promise.all(MOBILE_VISUAL_REL.map(async rel => {
+      const url = scopeURL(rel);
+      try { await cache.put(url, await fetchPublicAsset(url)); } catch {}
+    }));
   })());
 });
 
