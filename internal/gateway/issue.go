@@ -84,6 +84,9 @@ func buildIssueOperations() []memoOperation {
 			return c.store.ListMemosContext(c.ctx, c.principal, a.issueFilter())
 		}),
 		defineMemoOperation(operationSpec{"issue.get", "Read an Issue / 查看 Issue", "issue get detail timeline comment relation 详情 时间线 关联", `exec(capability="issue",operation="get",arguments={"id":"#9"}) — accepts #N, N, or mm_...; returns detail, relations, and timeline.`}, true, func(c memoCall, a issueGetRequest) (any, error) {
+			if axID := strings.ToUpper(strings.TrimSpace(a.ID)); strings.HasPrefix(axID, "AX-F") {
+				return c.store.ReadAXObservation(c.ctx, c.principal, axID)
+			}
 			return c.store.GetIssue(c.ctx, c.principal, a.ID, a.BeforeSeq)
 		}),
 		defineMemoOperation(operationSpec{"issue.update", "Claim, review, link or update an Issue / 领取、审核、关联或处理 Issue", "issue claim assign review link unlink edit comment ready release close reopen label 领取 审核 关联 一起做 评论 发版 关闭 重开", `exec(capability="issue",operation="claim|link|unlink|comment|ready|close|update",arguments={"id":"#9",...}) — id accepts #N, N, or mm_...; actions claim|unclaim|assign(owner)|review(owner: approved|deferred|rejected)|link(relation_kind: batch|depends_on|duplicate|related, target_id)|unlink(target_id)|edit|comment|ready(fix_commit,evidence)|close(reason,evidence)|reopen|released.`}, false, func(c memoCall, a issueUpdateRequest) (any, error) {
@@ -101,7 +104,7 @@ func buildIssueOperations() []memoOperation {
 			ctx, cancel := context.WithTimeout(c.ctx, 2*time.Second)
 			defer cancel()
 			o, reused, e := c.store.RecordAXObservationContext(ctx, c.principal, in)
-			return map[string]any{"id": o.ID, "recorded": e == nil, "reused": reused}, e
+			return map[string]any{"id": o.ID, "recorded": e == nil, "reused": reused, "read_with": "issue.get id=" + o.ID}, e
 		}),
 	}
 
