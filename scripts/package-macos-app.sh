@@ -24,7 +24,14 @@ chmod 0755 "$STAGE_APP/Contents/MacOS/magterm"
 
 ICON_SOURCE="$ROOT_DIR/internal/gateway/web/favicon.svg"
 ICON_DIR="$(mktemp -d)"
-trap 'rm -rf "$ICON_DIR"' EXIT
+TMP_COMMUNITY_KEYCHAIN=""
+cleanup_packaging() {
+  if [[ -n "$TMP_COMMUNITY_KEYCHAIN" ]]; then
+    security delete-keychain "$TMP_COMMUNITY_KEYCHAIN" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$ICON_DIR"
+}
+trap cleanup_packaging EXIT
 mkdir -p "$ICON_DIR/AppIcon.iconset"
 swift "$ROOT_DIR/scripts/render-macos-icon.swift" "$ICON_SOURCE" "$ICON_DIR"
 iconutil -c icns "$ICON_DIR/AppIcon.iconset" -o "$STAGE_APP/Contents/Resources/AppIcon.icns"
@@ -86,6 +93,32 @@ if [[ "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" == 1 ]]; then
     echo "Official distribution requires an explicit Developer ID Application identity" >&2; exit 1
   fi
   SIGN_OPTIONS=(--options runtime --timestamp)
+fi
+if [[ -z "${MAGTERM_COMMUNITY_KEYCHAIN:-}" && -z "${MAGTERM_SIGN_IDENTITY:-}" && "${MAGTERM_REQUIRE_DEVELOPER_ID:-0}" != 1 ]]; then
+  COMMUNITY_DIR="${MAGTERM_COMMUNITY_SIGNING_DIR:-$HOME/.config/magterm-release-signing}"
+  COMMUNITY_CERT="$ROOT_DIR/scripts/signing/community.pem"
+  WANT_COMMUNITY=0
+  if [[ "${MAGTERM_USE_COMMUNITY_SIGNING:-0}" == 1 ]]; then
+    WANT_COMMUNITY=1
+  elif [[ -d "$DEST_APP" ]]; then
+    DEST_SIG="$(codesign -d --verbose=4 "$DEST_APP" 2>&1 || true)"
+    if grep -qx 'Authority=Magterm Community Code Signing' <<< "$DEST_SIG"; then
+      WANT_COMMUNITY=1
+    fi
+  fi
+  if [[ "$WANT_COMMUNITY" == 1 && -f "$COMMUNITY_DIR/community.p12" && -f "$COMMUNITY_DIR/community.password" && -f "$COMMUNITY_CERT" ]]; then
+    MAGTERM_COMMUNITY_SHA1="$(openssl x509 -in "$COMMUNITY_CERT" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)"
+    TMP_COMMUNITY_KEYCHAIN="$ICON_DIR/community.keychain-db"
+    TMP_KC_PW="$(openssl rand -hex 24)"
+    P12_PW="$(tr -d '\r\n' < "$COMMUNITY_DIR/community.password")"
+    security create-keychain -p "$TMP_KC_PW" "$TMP_COMMUNITY_KEYCHAIN"
+    security set-keychain-settings -lut 300 "$TMP_COMMUNITY_KEYCHAIN"
+    security unlock-keychain -p "$TMP_KC_PW" "$TMP_COMMUNITY_KEYCHAIN"
+    security import "$COMMUNITY_DIR/community.p12" -k "$TMP_COMMUNITY_KEYCHAIN" -P "$P12_PW" -T /usr/bin/codesign >/dev/null
+    security set-key-partition-list -S apple-tool:,apple: -s -k "$TMP_KC_PW" "$TMP_COMMUNITY_KEYCHAIN" >/dev/null
+    unset P12_PW TMP_KC_PW
+    MAGTERM_COMMUNITY_KEYCHAIN="$TMP_COMMUNITY_KEYCHAIN"
+  fi
 fi
 if [[ -n "${MAGTERM_COMMUNITY_KEYCHAIN:-}" ]]; then
   : "${MAGTERM_COMMUNITY_SHA1:?}"
