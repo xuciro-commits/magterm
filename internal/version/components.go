@@ -4,9 +4,9 @@ package version
 // Advance a component only when its own implementation changes. Release tags
 // identify a signed distribution snapshot and are not compatibility checks.
 const (
-	AgentVersion  = "1.2.35"
+	AgentVersion  = "1.2.36"
 	RelayVersion  = "1.2.28"
 	RelayProtocol = "2"
 	// AgentRelease selects an immutable, signed distribution containing AgentVersion.
-	AgentRelease = "1.2.35"
+	AgentRelease = "1.2.36"
 )
