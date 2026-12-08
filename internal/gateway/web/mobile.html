@@ -324,7 +324,11 @@
     }
 
     /* =========================================================================
-       SILKY 120HZ 3D COLLECTOR CARD (Zero GPU Blur Thrashing Inside 3D Surface)
+       SILKY 120HZ 3D COLLECTOR CARD (4-Layer Isolated Compositor Architecture)
+       Layer 1: .tcg-card-wrap  -> Horizontal swipe & spring handoff
+       Layer 2: .tcg-tilt-rig   -> Gyroscope / pointer 3D tilt (rotateX/rotateY)
+       Layer 3: .tcg-flipper    -> Crisp 180deg click-to-flip slab
+       Layer 4: .tcg-face       -> Clipped 2D GPU faces + multi-plane parallax
        ========================================================================= */
     body.tuner-open #hero-card-stage {
       transform: translateY(-24px) scale(0.84);
@@ -332,10 +336,11 @@
     }
 
     #hero-card-stage {
+      position: relative;
       flex: 1;
       min-height: 0;
-      perspective: 1200px;
-      transform-style: preserve-3d;
+      perspective: 1180px;
+      -webkit-perspective: 1180px;
       display: flex;
       flex-direction: column;
       justify-content: center;
@@ -352,13 +357,47 @@
       max-height: 510px;
       min-height: 290px;
       transform-style: preserve-3d;
-      will-change: transform, opacity;
-      touch-action: manipulation;
+      -webkit-transform-style: preserve-3d;
+      will-change: transform;
+      touch-action: pan-y;
       user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: grab;
+    }
+    .tcg-card-wrap:active { cursor: grabbing; }
+
+    .tcg-ghost-card {
+      position: absolute !important;
+      z-index: 40;
+      pointer-events: none !important;
+      will-change: transform, opacity;
     }
 
-    .tcg-floating { width: 100%; height: 100%; transform-style: preserve-3d; }
-    .tcg-flipper { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; }
+    .tcg-tilt-rig {
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+      -webkit-transform-style: preserve-3d;
+      will-change: transform;
+    }
+
+    .tcg-flipper {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+      -webkit-transform-style: preserve-3d;
+      will-change: transform;
+      transform: rotateY(0deg);
+      transition: transform 0.5s cubic-bezier(0.2, 0.95, 0.3, 1);
+    }
+    .tcg-flipper.is-flipped {
+      transform: rotateY(180deg);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .tcg-flipper { transition-duration: 0.01ms; }
+    }
 
     .tcg-face {
       position: absolute;
@@ -367,15 +406,9 @@
       backface-visibility: hidden;
       -webkit-backface-visibility: hidden;
       overflow: hidden;
-      will-change: transform, opacity;
-      transition: transform 0.46s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
     }
-    .tcg-flipper:not(.is-flipped) .tcg-front { transform: rotateY(0deg); opacity: 1; pointer-events: auto; visibility: visible; }
-    .tcg-flipper:not(.is-flipped) .tcg-back  { transform: rotateY(-180deg); opacity: 0; pointer-events: none; visibility: hidden; }
-    .tcg-flipper.is-flipped .tcg-front      { transform: rotateY(180deg); opacity: 0; pointer-events: none; visibility: hidden; }
-    .tcg-flipper.is-flipped .tcg-back       { transform: rotateY(0deg); opacity: 1; pointer-events: auto; visibility: visible; }
-
     .tcg-front {
+      transform: rotateY(0deg) translateZ(0.6px);
       background: #0a0e17;
       border: 1.5px solid var(--card-rim, rgba(56, 189, 248, 0.52));
       box-shadow:
@@ -384,8 +417,8 @@
         inset 0 0 0 1px rgba(255, 255, 255, 0.12);
       color: #f8fafc;
     }
-
     .tcg-back {
+      transform: rotateY(180deg) translateZ(0.6px);
       background: var(--card-solid);
       border: 1.5px solid var(--line-strong);
       box-shadow: 0 22px 48px -14px rgba(0, 0, 0, 0.72);
@@ -393,24 +426,35 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+      cursor: default;
     }
+    .tcg-flipper:not(.is-flipped) .tcg-back { pointer-events: none; }
+    .tcg-flipper.is-flipped .tcg-front { pointer-events: none; }
 
+    /* Deep Recessed Multi-Plane Portrait Layer (Pure 2D GPU Translate + 24px Bleed) */
     .tcg-art-layer {
       position: absolute;
-      inset: -10px;
+      inset: -24px;
       z-index: 2;
       pointer-events: none;
       will-change: transform;
-      transform: translate3d(var(--char-x, 0px), var(--char-y, 0px), 12px) scale(1.04);
+      transform: translate3d(var(--char-x, 0px), var(--char-y, 0px), 0) scale(1.1);
     }
-    .tcg-art-layer img { width: 100%; height: 100%; object-fit: cover; object-position: center top; }
+    .tcg-art-layer img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center top;
+      pointer-events: none;
+      -webkit-user-drag: none;
+    }
 
     .tcg-vignette {
       position: absolute;
       inset: 0;
       z-index: 4;
       pointer-events: none;
-      background: linear-gradient(180deg, rgba(7,10,18,0.5) 0%, transparent 28%, transparent 54%, rgba(7,10,18,0.92) 100%);
+      background: linear-gradient(180deg, rgba(7,10,18,0.52) 0%, transparent 28%, transparent 52%, rgba(7,10,18,0.93) 100%);
     }
 
     .tcg-holo {
@@ -418,7 +462,7 @@
       inset: 0;
       z-index: 8;
       pointer-events: none;
-      opacity: calc(var(--holo-active, 0.55) * var(--cfg-holo-intensity, 0.62));
+      opacity: calc(var(--holo-active, 0.55) * var(--cfg-holo-intensity, 0.64));
       mix-blend-mode: color-dodge;
       background-image:
         repeating-linear-gradient(
@@ -430,7 +474,7 @@
           rgba(188, 118, 255, 0.28) 56%,
           rgba(255, 92, 148, 0.28) 70%
         ),
-        radial-gradient(circle at var(--px, 50%) var(--py, 35%), rgba(255,255,255,0.68) 0%, rgba(255,255,255,0.12) 34%, transparent 66%);
+        radial-gradient(circle at var(--px, 50%) var(--py, 35%), rgba(255,255,255,0.7) 0%, rgba(255,255,255,0.12) 34%, transparent 66%);
       background-size: 260% 260%, 100% 100%;
       background-position: var(--bx, 50%) var(--by, 50%), center;
       -webkit-mask-image: radial-gradient(ellipse 34% 25% at 54% 28%, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.95) 76%);
@@ -442,13 +486,23 @@
       inset: 0;
       z-index: 9;
       pointer-events: none;
-      opacity: var(--glare-alpha, 0.22);
+      opacity: var(--glare-alpha, 0.24);
       mix-blend-mode: soft-light;
-      background: radial-gradient(280px circle at var(--px, 50%) var(--py, 30%), rgba(255,255,255,0.86), rgba(255,255,255,0.14) 38%, transparent 72%);
+      background: radial-gradient(280px circle at var(--px, 50%) var(--py, 30%), rgba(255,255,255,0.88), rgba(255,255,255,0.14) 38%, transparent 72%);
     }
 
-    /* GPU-Composited Dark Obsidian Glass Pills (Zero Backdrop-Filter Lag) */
-    .tcg-top-stack { position: relative; z-index: 15; padding: 12px 12px 0; display: flex; flex-direction: column; gap: 7px; pointer-events: none; }
+    /* Foreground Counter-Parallax HUD Planes */
+    .tcg-top-stack {
+      position: relative;
+      z-index: 15;
+      padding: 12px 12px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      pointer-events: none;
+      will-change: transform;
+      transform: translate3d(var(--hud-x, 0px), var(--hud-y, 0px), 0);
+    }
     .tcg-top-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .tcg-top-bar button { pointer-events: auto; }
 
@@ -463,6 +517,7 @@
       box-shadow: 0 6px 16px -4px rgba(0, 0, 0, 0.65);
       font-size: 12.5px;
       font-weight: 700;
+      min-width: 0;
     }
 
     .tcg-loc-pill {
@@ -493,6 +548,7 @@
       font-size: 11.5px;
       font-weight: 700;
       color: #e2e8f0;
+      white-space: nowrap;
     }
     .tcg-status-pill.live {
       background: linear-gradient(180deg, rgba(16, 185, 129, 0.34), rgba(6, 95, 70, 0.62));
@@ -514,6 +570,9 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+      pointer-events: none;
+      will-change: transform;
+      transform: translate3d(var(--hud-x, 0px), var(--hud-y, 0px), 0);
     }
 
     .tcg-task-title {
@@ -555,20 +614,70 @@
       white-space: nowrap;
     }
 
-    /* Dedicated Middle Swipe Zone (Front Only; Top, Bottom & Back Never Swipe) */
-    .tcg-swipe-zone {
-      position: absolute;
-      left: 0;
-      right: 0;
-      top: 88px;
-      bottom: 136px;
-      z-index: 12;
-      touch-action: none;
-      cursor: grab;
+    /* Optical Gravity Ball (Spirit-Level Gyroscope Indicator & 1-Tap Calibrator) */
+    .tcg-gravity-btn {
+      width: 38px;
+      height: 44px;
+      margin: -7px -2px -7px 0;
+      padding: 0;
+      border: none;
+      background: transparent;
+      display: grid;
+      place-items: center;
+      pointer-events: auto;
+      touch-action: manipulation;
+      position: relative;
+      z-index: 30;
+      cursor: pointer;
+      flex: none;
     }
-    .tcg-swipe-zone:active { cursor: grabbing; }
+    .tcg-gravity-orb {
+      position: relative;
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      background:
+        radial-gradient(circle at 35% 28%, rgba(255, 255, 255, 0.16), transparent 52%),
+        radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.92) 0%, rgba(6, 9, 18, 0.96) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      box-shadow:
+        inset 0 1px 3px rgba(0, 0, 0, 0.75),
+        0 4px 12px -2px rgba(0, 0, 0, 0.65);
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.14s ease;
+    }
+    .tcg-gravity-orb::before {
+      content: "";
+      position: absolute;
+      inset: 5px;
+      border-radius: 999px;
+      border: 1px dashed rgba(255, 255, 255, 0.14);
+      pointer-events: none;
+    }
+    .tcg-gravity-btn.is-live .tcg-gravity-orb {
+      border-color: var(--card-rim, rgba(56, 189, 248, 0.62));
+      box-shadow:
+        inset 0 1px 3px rgba(0, 0, 0, 0.75),
+        0 0 14px -3px var(--card-glow, rgba(56, 189, 248, 0.48)),
+        0 4px 12px -2px rgba(0, 0, 0, 0.65);
+    }
+    .tcg-gravity-btn:active .tcg-gravity-orb {
+      transform: scale(0.91);
+    }
+    .tcg-gravity-dot {
+      width: 8.5px;
+      height: 8.5px;
+      border-radius: 999px;
+      background: radial-gradient(circle at 32% 32%, #ffffff 0%, var(--card-accent, #38bdf8) 58%, rgba(14, 165, 233, 0.85) 100%);
+      box-shadow: 0 0 9px 1px var(--card-accent, #38bdf8);
+      will-change: transform;
+      transform: translate3d(var(--gball-x, 0px), var(--gball-y, 0px), 0);
+      pointer-events: none;
+    }
 
-    /* Dedicated 44x44 Top-Right Flip Hit Target (Only Flip Entry) */
+    /* Top-Right Flip Indicator Button (Card Face Also Supports Tap-to-Flip) */
     .tcg-flip-btn {
       width: 44px;
       height: 44px;

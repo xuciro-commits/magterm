@@ -115,6 +115,7 @@ try {
   const navStart = Date.now();
   await page.goto(adminBefore.pair_url, { waitUntil: "domcontentloaded" });
   const domLoadedMs = Date.now() - navStart;
+  await page.locator("#hero-card-stage .tcg-card-wrap").waitFor({ state: "visible", timeout: 3000 });
   const frameZeroBox = await page.locator("#hero-card-stage .tcg-card-wrap").boundingBox();
   assert.ok(frameZeroBox && frameZeroBox.width >= 260 && frameZeroBox.height >= 360, "首屏未立即画出静态工牌外壳");
 
@@ -155,29 +156,16 @@ try {
     await page.screenshot({ path: join(opts.outDir, "1-live-front.png") });
   }
 
-  // 3. Single Flip Entry: top, middle, and bottom taps on front MUST NEVER flip
+  // 3. Interaction #2 — Tap / Click to Flip (Front Face -> Back Face -> Expand Details -> Flip Back)
   const cardBox = await page.locator("#hero-card-wrap").boundingBox();
   const isFlipped = () => page.evaluate(() => document.querySelector("#hero-flipper")?.classList.contains("is-flipped") === true);
 
-  await page.touchscreen.tap(cardBox.x + 70, cardBox.y + 26); // Top-left ID chip
-  await page.waitForTimeout(120);
-  assert.equal(await isFlipped(), false, "点击卡片顶部左侧不应翻面");
+  // Tapping front face (middle portrait) flips smoothly to back face
+  await page.touchscreen.tap(cardBox.x + cardBox.width * 0.5, cardBox.y + cardBox.height * 0.48);
+  await page.waitForTimeout(540);
+  assert.equal(await isFlipped(), true, "点击卡片正面应顺畅翻到背面");
 
-  await page.touchscreen.tap(cardBox.x + cardBox.width * 0.5, cardBox.y + cardBox.height * 0.48); // Middle portrait
-  await page.waitForTimeout(120);
-  assert.equal(await isFlipped(), false, "点击卡片中间区域不应翻面");
-
-  await page.touchscreen.tap(cardBox.x + cardBox.width * 0.5, cardBox.y + cardBox.height - 42); // Bottom HUD plate
-  await page.waitForTimeout(120);
-  assert.equal(await isFlipped(), false, "点击卡片下半部任务区不应翻面");
-
-  const flipBtnBox = await page.locator("#hero-flip-btn").boundingBox();
-  assert.ok(flipBtnBox && flipBtnBox.width >= 44 && flipBtnBox.height >= 44, `右上角翻面热区不足 44x44: ${JSON.stringify(flipBtnBox)}`);
-  await page.touchscreen.tap(flipBtnBox.x + flipBtnBox.width / 2, flipBtnBox.y + flipBtnBox.height / 2);
-  await page.waitForTimeout(520);
-  assert.equal(await isFlipped(), true, "点击右上角翻面图标未成功翻面");
-
-  // 4. Back-Face 3-Block Collapsible Invocation Cards
+  // 4. Back-Face 3-Block Collapsible Invocation Cards (Expanding details must NEVER flip back)
   await page.waitForFunction(() => {
     const list = document.querySelector("#hero-calls-list");
     return Boolean(list && (list.querySelectorAll("details.tcg-cmd-card").length > 0 || list.textContent.includes("暂无调用记录")));
@@ -194,7 +182,7 @@ try {
     assert.equal(await firstCard.evaluate(el => el.open), false, "调用卡片默认应处于折叠态");
     const sumBox = await firstCard.locator("summary").boundingBox();
     await page.touchscreen.tap(sumBox.x + sumBox.width * 0.4, sumBox.y + sumBox.height * 0.5);
-    await page.waitForTimeout(160);
+    await page.waitForTimeout(180);
     assert.equal(await firstCard.evaluate(el => el.open), true, "点击调用摘要应展开详情");
     assert.equal(await isFlipped(), true, "在背面点击展开调用详情绝不能翻回正面");
 
@@ -213,52 +201,98 @@ try {
     }
   }
 
-  // Back-face swipe must NOT switch worker
-  const widBeforeBackSwipe = await page.locator("#hero-card-wrap").getAttribute("data-hero-wid");
-  await touchSwipe(page, cardBox.x + cardBox.width * 0.8, cardBox.y + cardBox.height * 0.5, cardBox.x + cardBox.width * 0.18, cardBox.y + cardBox.height * 0.5);
-  await page.waitForTimeout(150);
-  assert.equal(await page.locator("#hero-card-wrap").getAttribute("data-hero-wid"), widBeforeBackSwipe, "背面左右滑动不应切换工位");
-
-  // Flip back via #hero-back-btn
+  // Flip back to front via #hero-back-btn (44x44 hit target)
   const backBtnBox = await page.locator("#hero-back-btn").boundingBox();
+  assert.ok(backBtnBox && backBtnBox.width >= 44 && backBtnBox.height >= 44, `背面翻回按钮热区不足 44x44: ${JSON.stringify(backBtnBox)}`);
   await page.touchscreen.tap(backBtnBox.x + backBtnBox.width / 2, backBtnBox.y + backBtnBox.height / 2);
-  await page.waitForTimeout(520);
+  await page.waitForTimeout(540);
   assert.equal(await isFlipped(), false, "点击背面右上角按钮应回到正面");
 
-  // 4b. Vertical swipe in the front middle zone must NOT flip the card and must NOT switch worker; only the top-right button flips
+  // Also verify #hero-flip-btn and back-header tap flip cleanly
+  const flipBtnBox = await page.locator("#hero-flip-btn").boundingBox();
+  assert.ok(flipBtnBox && flipBtnBox.width >= 44 && flipBtnBox.height >= 44, `正面翻面按钮热区不足 44x44: ${JSON.stringify(flipBtnBox)}`);
+  await page.touchscreen.tap(flipBtnBox.x + flipBtnBox.width / 2, flipBtnBox.y + flipBtnBox.height / 2);
+  await page.waitForTimeout(540);
+  assert.equal(await isFlipped(), true, "点击正面右上角翻面图标应翻到背面");
+
+  // Tapping back-face top header bar (outside .tcg-cmd-card) also flips back to front
+  const backTopBox = await page.locator(".tcg-back-top").boundingBox();
+  await page.touchscreen.tap(backTopBox.x + 28, backTopBox.y + backTopBox.height / 2);
+  await page.waitForTimeout(540);
+  assert.equal(await isFlipped(), false, "点击背面顶部空白栏应翻回正面");
+
+  // 5. Interaction #3 — Gravity Ball & Phone Gravity Portrait Parallax Sway
+  const gravBox = await page.locator("#hero-gravity-ball").boundingBox();
+  assert.ok(gravBox && gravBox.width >= 36 && gravBox.height >= 40, `重力球触控区异常: ${JSON.stringify(gravBox)}`);
+
+  const gravityParallax = await page.evaluate(async () => {
+    const fireOri = (beta, gamma) => {
+      const ev = new Event("deviceorientation");
+      Object.defineProperty(ev, "beta", { value: beta });
+      Object.defineProperty(ev, "gamma", { value: gamma });
+      window.dispatchEvent(ev);
+    };
+    // Frame 1: natural handheld baseline (e.g. 64 deg upright in hand — must NOT peg/saturate!)
+    fireOri(64, 0);
+    await new Promise(r => setTimeout(r, 40));
+    // Frame 2..6: tilt phone right (+15 deg gamma) and down (+13 deg beta)
+    for (let i = 0; i < 5; i++) {
+      fireOri(77, 15);
+      await new Promise(r => setTimeout(r, 45));
+    }
+    await new Promise(r => setTimeout(r, 180));
+    const wrap = document.querySelector("#hero-card-wrap");
+    const tiltRig = wrap?.querySelector(".tcg-tilt-rig");
+    const gBtn = document.querySelector("#hero-gravity-ball");
+    const parsePx = prop => parseFloat(wrap?.style.getPropertyValue(prop) || "0");
+    return {
+      isLive: gBtn?.classList.contains("is-live") === true,
+      gballX: parsePx("--gball-x"),
+      gballY: parsePx("--gball-y"),
+      charX: parsePx("--char-x"),
+      charY: parsePx("--char-y"),
+      hudX: parsePx("--hud-x"),
+      hudY: parsePx("--hud-y"),
+      tiltTransform: tiltRig?.style.transform || ""
+    };
+  });
+
+  assert.equal(gravityParallax.isLive, true, "收到重力方向事件后重力球应点亮 is-live");
+  assert.ok(gravityParallax.gballX > 3.5 && gravityParallax.gballY > 3.5, `重力球未按手机重力方向偏移: ${JSON.stringify(gravityParallax)}`);
+  assert.ok(Math.abs(gravityParallax.charX) > 10 && Math.abs(gravityParallax.charY) > 7, `立绘未随手机重力产生明显视差晃动: ${JSON.stringify(gravityParallax)}`);
+  assert.ok(Math.sign(gravityParallax.charX) === -Math.sign(gravityParallax.hudX), `立绘与前景 HUD 未形成反向多层景深视差: ${JSON.stringify(gravityParallax)}`);
+
+  // Tapping gravity ball recalibrates baseline without flipping the card
+  await page.touchscreen.tap(gravBox.x + gravBox.width / 2, gravBox.y + gravBox.height / 2);
+  await page.waitForTimeout(200);
+  assert.equal(await isFlipped(), false, "点击重力球用于校准基准，不应触发翻面");
+
+  // 5b. Interaction #1 — Full-Card Silky Horizontal Swipe (Zero DOM Teardown & Axis Lock)
+  await page.evaluate(() => { window.__cardNodeBeforeSwipe = document.querySelector("#hero-card-wrap"); });
   const widBeforeVSwipe = await page.locator("#hero-card-wrap").getAttribute("data-hero-wid");
-  const zoneBox = await page.locator("#hero-swipe-zone").boundingBox();
-  await touchSwipe(page, zoneBox.x + zoneBox.width * 0.5, zoneBox.y + zoneBox.height * 0.85, zoneBox.x + zoneBox.width * 0.5, zoneBox.y + zoneBox.height * 0.1);
-  await page.waitForTimeout(520);
-  assert.equal(await isFlipped(), false, "正面中部纵向滑动不应翻面");
+  await touchSwipe(page, cardBox.x + cardBox.width * 0.5, cardBox.y + cardBox.height * 0.78, cardBox.x + cardBox.width * 0.5, cardBox.y + cardBox.height * 0.22);
+  await page.waitForTimeout(260);
+  assert.equal(await isFlipped(), false, "纵向滑动不应误触翻面");
   assert.equal(await page.locator("#hero-card-wrap").getAttribute("data-hero-wid"), widBeforeVSwipe, "纵向滑动不应切换工位");
 
-  // 5. Middle-Only Swipe on Front Face
   const primaryCount = await page.locator("#collab-workers > .worker-pill").count();
   const widStart = await page.locator("#hero-card-wrap").getAttribute("data-hero-wid");
-  // Top swipe -> no switch
-  await touchSwipe(page, cardBox.x + cardBox.width * 0.82, cardBox.y + 28, cardBox.x + cardBox.width * 0.16, cardBox.y + 28);
-  await page.waitForTimeout(140);
-  assert.equal(await page.locator("#hero-card-wrap").getAttribute("data-hero-wid"), widStart, "正面顶部滑动不应切换工位");
-
-  // Bottom HUD swipe -> no switch
-  await touchSwipe(page, cardBox.x + cardBox.width * 0.82, cardBox.y + cardBox.height - 40, cardBox.x + cardBox.width * 0.16, cardBox.y + cardBox.height - 40);
-  await page.waitForTimeout(140);
-  assert.equal(await page.locator("#hero-card-wrap").getAttribute("data-hero-wid"), widStart, "正面底部滑动不应切换工位");
-
   let widAfterMidSwipe = widStart;
   if (primaryCount > 1) {
-    const swipeZoneBox = await page.locator("#hero-swipe-zone").boundingBox();
+    // Horizontal swipe anywhere on card (including lower HUD region where swipe used to be dead!) switches worker smoothly
     await touchSwipe(
       page,
-      swipeZoneBox.x + swipeZoneBox.width * 0.84,
-      swipeZoneBox.y + swipeZoneBox.height * 0.5,
-      swipeZoneBox.x + swipeZoneBox.width * 0.12,
-      swipeZoneBox.y + swipeZoneBox.height * 0.5
+      cardBox.x + cardBox.width * 0.84,
+      cardBox.y + cardBox.height * 0.78,
+      cardBox.x + cardBox.width * 0.12,
+      cardBox.y + cardBox.height * 0.78
     );
-    await page.waitForTimeout(520);
+    await page.waitForTimeout(320);
     widAfterMidSwipe = await page.locator("#hero-card-wrap").getAttribute("data-hero-wid");
-    assert.notEqual(widAfterMidSwipe, widStart, "正面中部滑动区应丝滑切换到下一工位");
+    assert.notEqual(widAfterMidSwipe, widStart, "横向滑动卡片任意区域应丝滑切换到下一工位");
+    assert.equal(await isFlipped(), false, "横向滑动切卡绝不能误触翻面");
+    const sameDomNode = await page.evaluate(() => document.querySelector("#hero-card-wrap") === window.__cardNodeBeforeSwipe);
+    assert.equal(sameDomNode, true, "横滑切卡必须原地复用 #hero-card-wrap DOM 节点以保证 120fps 零闪断");
   }
 
   // 6. Wait for Service Worker v5 activation & verify installed Chrome App (?b=mboot_...) 0ms cache launch!

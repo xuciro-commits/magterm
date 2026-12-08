@@ -24,7 +24,8 @@ const $ = id => document.getElementById(id);
 const MOBILE_SCOPE = new URL("./", location.href).pathname;
 const TOKEN_KEY = "magterm.mobile.token:" + MOBILE_SCOPE;
 const LEGACY_TOKEN_KEY = "magterm.mobile.token";
-const TUNER_KEY = "magterm.mobile.tuner";
+const TUNER_KEY = "magterm.mobile.tuner.v2";
+try { localStorage.removeItem("magterm.mobile.tuner"); } catch {}
 const THEME_KEY = "magterm.mobile.theme";
 // Remove the previous sensitive snapshot rather than migrate it.
 try { localStorage.removeItem("magterm.mobile.snapshot_v1"); } catch {}
@@ -280,22 +281,22 @@ function stepFx() {
 }
 
 /* =========================================================================
-   3. SILKY 120HZ SPRING PHYSICS, RELATIVE TOUCH TILT & SINGLETON GYRO
+   3. SILKY 120HZ CARD ENGINE: 1) SWIPE  2) TAP-TO-FLIP  3) GRAVITY BALL & PARALLAX
    ========================================================================= */
 const TUNER_DEFAULTS = {
-  stiffness: 260,
+  stiffness: 255,
   damping: 22,
-  maxTilt: 13,
-  holoIntensity: 0.62,
-  parallaxDepth: 16,
+  maxTilt: 14.5,
+  holoIntensity: 0.64,
+  parallaxDepth: 20,
   handFanAngle: 5.2,
   hudOpacity: 0.9
 };
 
 const TUNER_PRESETS = {
-  crisp: { stiffness: 360, damping: 26, maxTilt: 14, holoIntensity: 0.65, parallaxDepth: 18, handFanAngle: 5.2, hudOpacity: 0.9 },
-  silky: { stiffness: 195, damping: 18, maxTilt: 15, holoIntensity: 0.58, parallaxDepth: 20, handFanAngle: 5.6, hudOpacity: 0.88 },
-  vivid: { stiffness: 260, damping: 21, maxTilt: 18, holoIntensity: 0.92, parallaxDepth: 24, handFanAngle: 6.2, hudOpacity: 0.84 }
+  crisp: { stiffness: 360, damping: 26, maxTilt: 14.5, holoIntensity: 0.65, parallaxDepth: 20, handFanAngle: 5.2, hudOpacity: 0.9 },
+  silky: { stiffness: 195, damping: 18, maxTilt: 15.5, holoIntensity: 0.6, parallaxDepth: 22, handFanAngle: 5.6, hudOpacity: 0.88 },
+  vivid: { stiffness: 260, damping: 21, maxTilt: 18, holoIntensity: 0.92, parallaxDepth: 26, handFanAngle: 6.2, hudOpacity: 0.84 }
 };
 
 const tunerParams = { ...TUNER_DEFAULTS };
@@ -327,51 +328,168 @@ class Spring1D {
     this.x += this.v * dt;
     return this.x;
   }
-  settled() { return Math.abs(this.target - this.x) < 0.03 && Math.abs(this.v) < 0.06; }
+  settled() { return Math.abs(this.target - this.x) < 0.025 && Math.abs(this.v) < 0.05; }
 }
 
 let gyroListenerBound = false;
+let motionListenerBound = false;
 let gyroPermissionAsked = false;
+let gyroLive = false;
+let lastOrientationEventAt = 0;
+let gyroBaseOri = null;
+let gyroBaseAcc = null;
+let lastGravityVec = { gx: 0, gy: 0 };
 let currentCardRig = null;
 let isCardGestureActive = false;
 let deferredCollabRender = null;
 
-function handleGlobalGyro(ev) {
-  if (!currentCardRig || isCardGestureActive || cardFlipped || prefersReducedMotion()) return;
-  if (ev.gamma == null || ev.beta == null) return;
-  const { wrapEl, rx, ry, run } = currentCardRig;
+function clamp(v, lo, hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function getScreenAngleDeg() {
+  const so = window.screen?.orientation?.angle;
+  if (typeof so === "number" && Number.isFinite(so)) return so;
+  const wo = window.orientation;
+  return (typeof wo === "number" && Number.isFinite(wo)) ? wo : 0;
+}
+
+function rotateToScreenAxes(x, y) {
+  const ang = ((getScreenAngleDeg() % 360) + 360) % 360;
+  if (ang === 90) return { x: y, y: -x };
+  if (ang === 270) return { x: -y, y: x };
+  if (ang === 180) return { x: -x, y: -y };
+  return { x, y };
+}
+
+function resetGyroBaseline() {
+  gyroBaseOri = null;
+  gyroBaseAcc = null;
+  lastGravityVec = { gx: 0, gy: 0 };
+}
+
+function markGyroLive() {
+  if (gyroLive) return;
+  gyroLive = true;
+  $("hero-gravity-ball")?.classList.add("is-live");
+}
+
+function applyGravityVector(rawGx, rawGy) {
+  if (!currentCardRig || prefersReducedMotion()) return;
+  const { wrapEl, rx, ry, gbx, gby, run } = currentCardRig;
   if (!document.body.contains(wrapEl)) {
     currentCardRig = null;
     return;
   }
-  const gx = Math.max(-1, Math.min(1, ev.gamma / 26));
-  const gy = Math.max(-1, Math.min(1, (ev.beta - 42) / 26));
+  markGyroLive();
+  let gx = clamp(rawGx, -1, 1);
+  let gy = clamp(rawGy, -1, 1);
+  const mag = Math.hypot(gx, gy);
+  const ballGx = mag > 1 ? gx / mag : gx;
+  const ballGy = mag > 1 ? gy / mag : gy;
+  lastGravityVec = { gx: ballGx, gy: ballGy };
+
+  // Gravity ball always tracks real physical gravity direction smoothly
+  gbx.target = ballGx;
+  gby.target = ballGy;
+
+  // When actively swiping or reading back-face logs, keep card tilt neutral
+  if (isCardGestureActive || cardFlipped) {
+    run();
+    return;
+  }
+
   ry.target = gx * tunerParams.maxTilt;
   rx.target = -gy * tunerParams.maxTilt;
-  const px = Math.max(0, Math.min(100, 50 + gx * 38));
-  const py = Math.max(0, Math.min(100, 44 + gy * 38));
+  const px = clamp(50 + gx * 40, 2, 98);
+  const py = clamp(44 + gy * 40, 2, 98);
   wrapEl.style.setProperty("--px", `${px.toFixed(1)}%`);
   wrapEl.style.setProperty("--py", `${py.toFixed(1)}%`);
-  wrapEl.style.setProperty("--bx", `${(18 + (px / 100) * 64).toFixed(1)}%`);
-  wrapEl.style.setProperty("--by", `${(18 + (py / 100) * 64).toFixed(1)}%`);
-  wrapEl.style.setProperty("--holo-active", "0.84");
+  wrapEl.style.setProperty("--bx", `${(16 + (px / 100) * 68).toFixed(1)}%`);
+  wrapEl.style.setProperty("--by", `${(16 + (py / 100) * 68).toFixed(1)}%`);
+  wrapEl.style.setProperty("--holo-active", "0.88");
+  wrapEl.style.setProperty("--glare-alpha", "0.38");
   run();
 }
 
-function ensureGlobalGyro(fromUserGesture = false) {
-  if (gyroListenerBound || prefersReducedMotion()) return;
-  if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-    if (!fromUserGesture || gyroPermissionAsked) return;
-    gyroPermissionAsked = true;
-    DeviceOrientationEvent.requestPermission().then(st => {
-      if (st === "granted" && !gyroListenerBound) {
-        gyroListenerBound = true;
-        window.addEventListener("deviceorientation", handleGlobalGyro, { passive: true });
-      }
-    }).catch(() => {});
-  } else if (typeof window.DeviceOrientationEvent !== "undefined") {
+// Relative baseline calibration (pokemon-cards-css style) + gentle posture drift adaptation:
+// works identically whether phone is flat on desk (0..15deg), handheld (45deg), or upright in bed (80deg).
+function handleGlobalGyro(ev) {
+  if (ev.gamma == null || ev.beta == null) return;
+  const beta = Number(ev.beta);
+  const gamma = Number(ev.gamma);
+  if (!Number.isFinite(beta) || !Number.isFinite(gamma)) return;
+  lastOrientationEventAt = performance.now();
+
+  const scr = rotateToScreenAxes(gamma, beta);
+  if (!gyroBaseOri) {
+    gyroBaseOri = {
+      x: clamp(scr.x, -18, 18) * 0.45,
+      y: scr.y
+    };
+  } else if (!isCardGestureActive) {
+    // Slow horizon recentering so changing sitting/lying posture never saturates
+    gyroBaseOri.x += (scr.x - gyroBaseOri.x) * 0.0045;
+    gyroBaseOri.y += (scr.y - gyroBaseOri.y) * 0.0045;
+  }
+
+  const dx = scr.x - gyroBaseOri.x;
+  const dy = scr.y - gyroBaseOri.y;
+  // Full parallax & gravity-ball deflection at +/- 15.5 degrees of wrist tilt
+  applyGravityVector(dx / 15.5, dy / 15.5);
+}
+
+// Accelerometer gravity fallback for WebViews/devices without fused deviceorientation
+function handleGlobalMotion(ev) {
+  if (performance.now() - lastOrientationEventAt < 450) return;
+  const acc = ev.accelerationIncludingGravity;
+  if (!acc || acc.x == null || acc.y == null) return;
+  const ax = Number(acc.x);
+  const ay = Number(acc.y);
+  if (!Number.isFinite(ax) || !Number.isFinite(ay)) return;
+
+  const scr = rotateToScreenAxes(-ax, ay);
+  if (!gyroBaseAcc) {
+    gyroBaseAcc = { x: clamp(scr.x, -3, 3) * 0.45, y: scr.y };
+  } else if (!isCardGestureActive) {
+    gyroBaseAcc.x += (scr.x - gyroBaseAcc.x) * 0.006;
+    gyroBaseAcc.y += (scr.y - gyroBaseAcc.y) * 0.006;
+  }
+  applyGravityVector((scr.x - gyroBaseAcc.x) / 2.7, (scr.y - gyroBaseAcc.y) / 2.7);
+}
+
+function bindMotionListeners() {
+  if (!gyroListenerBound && typeof window.DeviceOrientationEvent !== "undefined") {
     gyroListenerBound = true;
     window.addEventListener("deviceorientation", handleGlobalGyro, { passive: true });
+  }
+  if (!motionListenerBound && typeof window.DeviceMotionEvent !== "undefined") {
+    motionListenerBound = true;
+    window.addEventListener("devicemotion", handleGlobalMotion, { passive: true });
+  }
+}
+
+function ensureGlobalGyro(fromUserGesture = false) {
+  if ((gyroListenerBound && motionListenerBound) || prefersReducedMotion()) return;
+  const needOriPerm = typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function";
+  const needMotPerm = typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function";
+  if (needOriPerm || needMotPerm) {
+    if (!fromUserGesture || gyroPermissionAsked) return;
+    gyroPermissionAsked = true;
+    const reqs = [];
+    if (needOriPerm) reqs.push(DeviceOrientationEvent.requestPermission().catch(() => "denied"));
+    if (needMotPerm) reqs.push(DeviceMotionEvent.requestPermission().catch(() => "denied"));
+    Promise.all(reqs).then(results => {
+      if (results.some(st => st === "granted")) {
+        resetGyroBaseline();
+        bindMotionListeners();
+      } else {
+        // Allow retry if user explicitly taps the gravity ball later
+        gyroPermissionAsked = false;
+      }
+    });
+  } else {
+    bindMotionListeners();
   }
 }
 ensureGlobalGyro(false);
@@ -384,15 +502,90 @@ function flushDeferredCollabRender() {
   }
 }
 
-// Dual-regime silky spring card: swipe & drag ONLY inside the middle .tcg-swipe-zone on the front face!
-function attachSpringCard(wrapEl, swipeZoneEl, onSwipeDir) {
-  if (!wrapEl || !swipeZoneEl) return;
+function spawnOutgoingCardGhost(stage, wrapEl, slideDir) {
+  if (!stage || !wrapEl || prefersReducedMotion()) return;
+  // Cap active ghosts so rapid chained swipes stay lightweight
+  stage.querySelectorAll(":scope > .tcg-ghost-card").forEach(g => g.remove());
+  const rect = wrapEl.getBoundingClientRect();
+  const stageRect = stage.getBoundingClientRect();
+  if (rect.width < 40 || rect.height < 40) return;
+
+  const startDx = currentCardRig ? currentCardRig.dxS.x : 0;
+  const ghost = wrapEl.cloneNode(true);
+  ghost.removeAttribute("id");
+  ghost.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
+  ghost.classList.add("tcg-ghost-card");
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  ghost.style.left = `${(rect.left - stageRect.left - startDx).toFixed(1)}px`;
+  ghost.style.top = `${(rect.top - stageRect.top).toFixed(1)}px`;
+  ghost.style.transition = "none";
+  ghost.style.opacity = "0.94";
+  ghost.style.transform = `translate3d(${startDx.toFixed(1)}px, 0px, 0) rotateZ(${(startDx * 0.03).toFixed(2)}deg) scale(0.985)`;
+  stage.appendChild(ghost);
+
+  const exitX = -slideDir * Math.max(280, rect.width * 0.92);
+  const exitRot = -slideDir * 9.5;
+  requestAnimationFrame(() => {
+    ghost.style.transition = "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease-out";
+    ghost.style.opacity = "0";
+    ghost.style.transform = `translate3d(${exitX.toFixed(1)}px, 10px, 0) rotateZ(${exitRot}deg) scale(0.92)`;
+    setTimeout(() => ghost.remove(), 255);
+  });
+}
+
+// Clean 3-interaction state machine on persistent #hero-card-wrap:
+// 1) Horizontal Swipe anywhere on card -> switches worker with cross-glide spring handoff
+// 2) Tap / Click on card -> flips 180deg (back-face command cards expand without flipping)
+// 3) Gravity Ball + Multi-plane Portrait Parallax -> live 120Hz spring response
+function attachCardInteractions(wrapEl, { onSwipeStep, onToggleFlip }) {
+  if (!wrapEl || wrapEl._cardBound) return;
+  wrapEl._cardBound = true;
+
+  const tiltEl = wrapEl.querySelector(".tcg-tilt-rig");
   const rx = new Spring1D(0), ry = new Spring1D(0), dxS = new Spring1D(0), sc = new Spring1D(1);
-  let raf = 0, lastT = 0, down = false, activePointerId = -1, sx = 0, sy = 0, lx = 0, lt = 0, vx = 0, rawDx = 0, rawDy = 0;
+  const gbx = new Spring1D(lastGravityVec.gx), gby = new Spring1D(lastGravityVec.gy);
+
+  let raf = 0, lastT = 0;
+  let gestureMode = "IDLE"; // "IDLE" | "PENDING" | "SWIPE_X" | "SCROLL_Y"
+  let activePointerId = -1;
+  let sx = 0, sy = 0, lx = 0, lt = 0, vx = 0, rawDx = 0, rawDy = 0, maxTravel = 0;
+  let suppressClickUntil = 0;
+  let tStartX = 0, tStartY = 0, touchAxis = "";
+
+  const applyFrameStyles = () => {
+    const rz = dxS.x * 0.028;
+    wrapEl.style.transform = `translate3d(${dxS.x.toFixed(2)}px, 0px, 0) rotateZ(${rz.toFixed(2)}deg) scale(${sc.x.toFixed(3)})`;
+
+    if (tiltEl) {
+      const bankY = ry.x + dxS.x * 0.04;
+      tiltEl.style.transform = `rotateX(${rx.x.toFixed(2)}deg) rotateY(${bankY.toFixed(2)}deg)`;
+    }
+
+    const maxT = Math.max(1, tunerParams.maxTilt);
+    const depth = Math.max(14, tunerParams.parallaxDepth);
+    const nx = clamp((ry.x + dxS.x * 0.03) / maxT, -1.3, 1.3);
+    const ny = clamp(-rx.x / maxT, -1.3, 1.3);
+
+    // Multi-plane opposite-direction parallax: recessed portrait vs floating foreground HUD
+    wrapEl.style.setProperty("--char-x", `${(-nx * depth).toFixed(2)}px`);
+    wrapEl.style.setProperty("--char-y", `${(-ny * depth * 0.78).toFixed(2)}px`);
+    wrapEl.style.setProperty("--hud-x", `${(nx * depth * 0.24).toFixed(2)}px`);
+    wrapEl.style.setProperty("--hud-y", `${(ny * depth * 0.22).toFixed(2)}px`);
+
+    // Gravity ball orb dot orbit (+/- 8.2px circular spirit-level cavity)
+    let bx = gbx.x, by = gby.x;
+    const bMag = Math.hypot(bx, by);
+    if (bMag > 1) { bx /= bMag; by /= bMag; }
+    wrapEl.style.setProperty("--gball-x", `${(bx * 8.2).toFixed(2)}px`);
+    wrapEl.style.setProperty("--gball-y", `${(by * 8.2).toFixed(2)}px`);
+  };
 
   const run = () => {
     if (prefersReducedMotion()) {
-      wrapEl.style.transform = `translate3d(${dxS.target.toFixed(1)}px,0,0)`;
+      dxS.x = dxS.target; rx.x = rx.target; ry.x = ry.target; sc.x = sc.target;
+      gbx.x = gbx.target; gby.x = gby.target;
+      applyFrameStyles();
       return;
     }
     if (raf) return;
@@ -402,135 +595,281 @@ function attachSpringCard(wrapEl, swipeZoneEl, onSwipeDir) {
 
   const tick = now => {
     if (!document.body.contains(wrapEl)) { raf = 0; return; }
-    const dt = Math.min(0.025, Math.max(0.003, (now - lastT) / 1000));
+    const dt = Math.min(0.025, Math.max(0.002, (now - lastT) / 1000));
     lastT = now;
-    const k = down ? 480 : tunerParams.stiffness;
-    const c = down ? 38 : tunerParams.damping;
+
+    const dragging = gestureMode === "SWIPE_X";
+    const k = dragging ? 680 : tunerParams.stiffness;
+    const c = dragging ? 46 : tunerParams.damping;
+
     rx.step(dt, k, c);
     ry.step(dt, k, c);
-    dxS.step(dt, down ? 540 : k * 1.05, down ? 42 : c * 1.05);
+    dxS.step(dt, dragging ? 760 : k * 1.12, dragging ? 52 : c * 1.08);
     sc.step(dt, k * 1.25, c * 1.1);
+    gbx.step(dt, 320, 26);
+    gby.step(dt, 320, 26);
 
-    wrapEl.style.transform =
-      `translate3d(${dxS.x.toFixed(2)}px,0,0) rotateX(${rx.x.toFixed(2)}deg) rotateY(${(ry.x + dxS.x * 0.045).toFixed(2)}deg) rotateZ(${(dxS.x * 0.028).toFixed(2)}deg) scale(${sc.x.toFixed(3)})`;
+    applyFrameStyles();
 
-    const maxT = Math.max(1, tunerParams.maxTilt);
-    const depth = tunerParams.parallaxDepth;
-    wrapEl.style.setProperty("--char-x", `${(-(ry.x / maxT) * depth).toFixed(1)}px`);
-    wrapEl.style.setProperty("--char-y", `${((rx.x / maxT) * depth * 0.72).toFixed(1)}px`);
-
-    if (!down && rx.settled() && ry.settled() && dxS.settled() && sc.settled()) raf = 0;
+    const active = dragging || !rx.settled() || !ry.settled() || !dxS.settled() || !sc.settled() || !gbx.settled() || !gby.settled();
+    if (!active) raf = 0;
     else raf = requestAnimationFrame(tick);
   };
 
-  const resetPosition = () => {
-    down = false;
+  const settleNeutral = () => {
+    gestureMode = "IDLE";
     activePointerId = -1;
     isCardGestureActive = false;
     sc.target = 1;
-    dxS.target = 0; rx.target = 0; ry.target = 0;
-    wrapEl.style.setProperty("--holo-active", "0.52");
-    wrapEl.style.setProperty("--glare-alpha", "0.22");
+    dxS.target = 0;
+    if (cardFlipped || !gyroLive) {
+      rx.target = 0;
+      ry.target = 0;
+      if (!gyroLive) { gbx.target = 0; gby.target = 0; }
+    } else {
+      ry.target = lastGravityVec.gx * tunerParams.maxTilt;
+      rx.target = -lastGravityVec.gy * tunerParams.maxTilt;
+    }
+    wrapEl.style.setProperty("--holo-active", gyroLive && !cardFlipped ? "0.82" : "0.52");
+    wrapEl.style.setProperty("--glare-alpha", gyroLive && !cardFlipped ? "0.34" : "0.22");
     run();
     flushDeferredCollabRender();
   };
 
-  currentCardRig = { wrapEl, rx, ry, run, resetFlat: resetPosition };
+  const glideInFrom = (slideDir = 1) => {
+    gestureMode = "IDLE";
+    activePointerId = -1;
+    isCardGestureActive = false;
+    if (prefersReducedMotion()) {
+      dxS.x = dxS.target = 0;
+      applyFrameStyles();
+      return;
+    }
+    dxS.x = slideDir * 142;
+    dxS.v = -slideDir * 340;
+    dxS.target = 0;
+    sc.x = 0.968;
+    sc.target = 1;
+    rx.target = cardFlipped ? 0 : (-lastGravityVec.gy * tunerParams.maxTilt);
+    ry.target = cardFlipped ? 0 : (lastGravityVec.gx * tunerParams.maxTilt);
+    run();
+  };
 
-  swipeZoneEl.addEventListener("pointerdown", e => {
-    if (cardFlipped) return;
+  const nudgePreview = () => {
+    if (prefersReducedMotion()) return;
+    ry.v += 115;
+    rx.v -= 80;
+    gbx.v += 5.5;
+    gby.v += 4.2;
+    sc.x = 0.985;
+    sc.target = 1;
+    run();
+  };
+
+  currentCardRig = {
+    wrapEl, rx, ry, dxS, gbx, gby, run,
+    resetFlat: settleNeutral,
+    glideInFrom,
+    nudgePreview
+  };
+
+  // Mobile browser horizontal lock without blocking native vertical scroll:
+  // passive:false touchmove calls preventDefault() ONLY after horizontal swipe intent locks.
+  wrapEl.addEventListener("touchstart", e => {
+    ensureGlobalGyro(true);
+    if (e.touches.length !== 1 || (cardFlipped && e.target?.closest?.(".tcg-cmd-pre"))) {
+      touchAxis = "y";
+      return;
+    }
+    touchAxis = "";
+    tStartX = e.touches[0].clientX;
+    tStartY = e.touches[0].clientY;
+  }, { passive: true });
+
+  wrapEl.addEventListener("touchmove", e => {
+    if (e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - tStartX;
+    const dy = e.touches[0].clientY - tStartY;
+    if (!touchAxis && (Math.abs(dx) > 7 || Math.abs(dy) > 7)) {
+      touchAxis = Math.abs(dx) > Math.abs(dy) * 1.12 ? "x" : "y";
+    }
+    if (touchAxis === "x" && e.cancelable) {
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  wrapEl.addEventListener("pointerdown", e => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     ensureGlobalGyro(true);
-    wrapEl.style.transition = "none";
-    wrapEl.style.opacity = "1";
-    down = true;
+    if (cardFlipped && e.target?.closest?.(".tcg-cmd-pre")) return;
+
+    gestureMode = "PENDING";
     activePointerId = e.pointerId;
-    isCardGestureActive = true;
     sx = lx = e.clientX;
     sy = e.clientY;
     lt = performance.now();
-    rawDx = rawDy = vx = 0;
-    sc.target = 0.986;
-    try { swipeZoneEl.setPointerCapture?.(e.pointerId); } catch {}
-    run();
+    rawDx = rawDy = vx = maxTravel = 0;
   });
 
-  swipeZoneEl.addEventListener("pointermove", e => {
-    if (!down || e.pointerId !== activePointerId) return;
-    if (cardFlipped) {
-      resetPosition();
+  wrapEl.addEventListener("pointermove", e => {
+    if (gestureMode === "IDLE") {
+      // Desktop hover parallax & gravity ball preview
+      if (!cardFlipped && e.pointerType === "mouse" && !prefersReducedMotion()) {
+        const r = wrapEl.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          const px = clamp((e.clientX - r.left) / r.width, 0, 1);
+          const py = clamp((e.clientY - r.top) / r.height, 0, 1);
+          const nx = (px - 0.5) * 2;
+          const ny = (py - 0.5) * 2;
+          rx.target = -ny * tunerParams.maxTilt;
+          ry.target = nx * tunerParams.maxTilt;
+          gbx.target = nx;
+          gby.target = ny;
+          wrapEl.style.setProperty("--px", `${(px * 100).toFixed(1)}%`);
+          wrapEl.style.setProperty("--py", `${(py * 100).toFixed(1)}%`);
+          wrapEl.style.setProperty("--bx", `${(16 + px * 68).toFixed(1)}%`);
+          wrapEl.style.setProperty("--by", `${(16 + py * 68).toFixed(1)}%`);
+          wrapEl.style.setProperty("--holo-active", "0.9");
+          wrapEl.style.setProperty("--glare-alpha", "0.42");
+          run();
+        }
+      }
       return;
     }
-    const t = performance.now();
-    const dtMs = Math.max(1, t - lt);
+
+    if (e.pointerId !== activePointerId || gestureMode === "SCROLL_Y") return;
+
+    const now = performance.now();
+    const dtMs = Math.max(1, now - lt);
     const instVx = (e.clientX - lx) / dtMs;
-    vx = vx * 0.42 + instVx * 0.58;
-    lx = e.clientX; lt = t;
+    vx = vx * 0.4 + instVx * 0.6;
+    lx = e.clientX;
+    lt = now;
     rawDx = e.clientX - sx;
     rawDy = e.clientY - sy;
+    const adx = Math.abs(rawDx);
+    const ady = Math.abs(rawDy);
+    maxTravel = Math.max(maxTravel, Math.hypot(rawDx, rawDy));
 
-    const dampedDx = Math.sign(rawDx) * Math.pow(Math.abs(rawDx), 0.92);
-    dxS.target = dampedDx;
-    if (!prefersReducedMotion()) {
-      const nx = Math.max(-1, Math.min(1, rawDx / 115));
-      const ny = Math.max(-1, Math.min(1, rawDy / 145));
+    if (gestureMode === "PENDING") {
+      if (adx < 7 && ady < 7) return;
+      if (adx > ady * 1.12) {
+        gestureMode = "SWIPE_X";
+        isCardGestureActive = true;
+        sc.target = 0.986;
+        try { wrapEl.setPointerCapture?.(e.pointerId); } catch {}
+      } else {
+        gestureMode = "SCROLL_Y";
+        suppressClickUntil = performance.now() + 260;
+        return;
+      }
+    }
+
+    // Active SWIPE_X 1:1 tracking
+    const poolLen = (primaryWorkersCache.length ? primaryWorkersCache : allWorkersCache).length;
+    const resistance = poolLen > 1 ? 0.94 : 0.36;
+    dxS.target = rawDx * resistance;
+
+    if (!cardFlipped && !prefersReducedMotion()) {
+      const nx = clamp(rawDx / 120, -1, 1);
+      const ny = clamp(rawDy / 150, -1, 1);
       ry.target = nx * tunerParams.maxTilt;
       rx.target = -ny * tunerParams.maxTilt;
+      gbx.target = nx;
+      gby.target = ny;
       const px = 50 + nx * 38;
       const py = 44 + ny * 38;
       wrapEl.style.setProperty("--px", `${px.toFixed(1)}%`);
       wrapEl.style.setProperty("--py", `${py.toFixed(1)}%`);
-      wrapEl.style.setProperty("--bx", `${(18 + (px / 100) * 64).toFixed(1)}%`);
-      wrapEl.style.setProperty("--by", `${(18 + (py / 100) * 64).toFixed(1)}%`);
-      wrapEl.style.setProperty("--holo-active", "0.9");
-      wrapEl.style.setProperty("--glare-alpha", "0.4");
+      wrapEl.style.setProperty("--bx", `${(16 + (px / 100) * 68).toFixed(1)}%`);
+      wrapEl.style.setProperty("--by", `${(16 + (py / 100) * 68).toFixed(1)}%`);
+      wrapEl.style.setProperty("--holo-active", "0.92");
+      wrapEl.style.setProperty("--glare-alpha", "0.42");
     }
     run();
   });
 
-  swipeZoneEl.addEventListener("pointerup", e => {
-    if (!down || e.pointerId !== activePointerId) return;
-    const swipedNext = !cardFlipped && (rawDx < -56 || (rawDx < -22 && vx < -0.38));
-    const swipedPrev = !cardFlipped && (rawDx > 56 || (rawDx > 22 && vx > 0.38));
-    down = false;
+  wrapEl.addEventListener("pointerup", e => {
+    if (e.pointerId !== activePointerId) return;
+    const wasSwipe = gestureMode === "SWIPE_X";
+    const movedTooMuch = maxTravel > 10 || gestureMode === "SCROLL_Y";
+    if (wasSwipe || movedTooMuch) {
+      suppressClickUntil = performance.now() + 280;
+    }
+
+    const poolLen = (primaryWorkersCache.length ? primaryWorkersCache : allWorkersCache).length;
+    const swipedNext = wasSwipe && poolLen > 1 && (rawDx < -52 || (rawDx < -18 && vx < -0.32));
+    const swipedPrev = wasSwipe && poolLen > 1 && (rawDx > 52 || (rawDx > 18 && vx > 0.32));
+
+    gestureMode = "IDLE";
     activePointerId = -1;
     isCardGestureActive = false;
     sc.target = 1;
-    if (swipedNext) { onSwipeDir?.(1); flushDeferredCollabRender(); return; }
-    if (swipedPrev) { onSwipeDir?.(-1); flushDeferredCollabRender(); return; }
-    resetPosition();
-  });
 
-  swipeZoneEl.addEventListener("pointercancel", e => {
-    if (!down || e.pointerId !== activePointerId) return;
-    rawDx = rawDy = vx = 0;
-    resetPosition();
-  });
-
-  wrapEl.addEventListener("pointermove", e => {
-    if (down || cardFlipped || e.pointerType !== "mouse" || prefersReducedMotion()) return;
-    if (e.target?.closest?.("button")) return;
-    const r = wrapEl.getBoundingClientRect();
-    const px = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    const py = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
-    rx.target = (0.5 - py) * 2 * tunerParams.maxTilt;
-    ry.target = (px - 0.5) * 2 * tunerParams.maxTilt;
-    wrapEl.style.setProperty("--px", `${(px * 100).toFixed(1)}%`);
-    wrapEl.style.setProperty("--py", `${(py * 100).toFixed(1)}%`);
-    wrapEl.style.setProperty("--bx", `${(18 + px * 64).toFixed(1)}%`);
-    wrapEl.style.setProperty("--by", `${(18 + py * 64).toFixed(1)}%`);
-    wrapEl.style.setProperty("--holo-active", "0.9");
-    wrapEl.style.setProperty("--glare-alpha", "0.42");
-    run();
-  });
-
-  wrapEl.addEventListener("pointerleave", () => {
-    if (!down && !cardFlipped) {
-      rx.target = 0; ry.target = 0;
-      wrapEl.style.setProperty("--holo-active", "0.52");
-      wrapEl.style.setProperty("--glare-alpha", "0.22");
-      run();
+    if (swipedNext) {
+      onSwipeStep?.(1);
+      flushDeferredCollabRender();
+      return;
     }
+    if (swipedPrev) {
+      onSwipeStep?.(-1);
+      flushDeferredCollabRender();
+      return;
+    }
+    settleNeutral();
+  });
+
+  wrapEl.addEventListener("pointercancel", e => {
+    if (e.pointerId !== activePointerId) return;
+    rawDx = rawDy = vx = 0;
+    settleNeutral();
+  });
+
+  wrapEl.addEventListener("pointerleave", e => {
+    if (e.pointerType === "mouse" && gestureMode === "IDLE" && !cardFlipped) {
+      settleNeutral();
+    }
+  });
+
+  // Capture-phase click guard prevents swipe release from ever triggering a flip or toggle
+  wrapEl.addEventListener("click", e => {
+    if (performance.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  // Tap-to-Flip handler:
+  // - Gravity ball button recalibrates baseline & activates iOS motion sensor without flipping
+  // - Front face: tap anywhere (or #hero-flip-btn) flips to Back face
+  // - Back face: tap header, meta bar, #hero-back-btn, or blank area flips back to Front face;
+  //   tapping inside .tcg-cmd-card expands/collapses command logs naturally without flipping!
+  wrapEl.addEventListener("click", e => {
+    if (performance.now() < suppressClickUntil) return;
+    const target = e.target;
+    if (target?.closest?.("#hero-gravity-ball")) {
+      e.stopPropagation();
+      gyroPermissionAsked = false;
+      resetGyroBaseline();
+      ensureGlobalGyro(true);
+      Sound.riffle(1.18);
+      nudgePreview();
+      return;
+    }
+    if (target?.closest?.("#hero-flip-btn, #hero-back-btn")) {
+      e.stopPropagation();
+      onToggleFlip?.();
+      return;
+    }
+    if (!cardFlipped) {
+      onToggleFlip?.();
+      return;
+    }
+    // On back face: preserve <details class="tcg-cmd-card"> expansion, "读取更多", and text selection
+    if (target?.closest?.(".tcg-cmd-card, button, a, input, textarea, select")) return;
+    const selText = window.getSelection?.()?.toString?.() || "";
+    if (selText.length > 0) return;
+    onToggleFlip?.();
   });
 }
 
@@ -1332,12 +1671,14 @@ function workerFullSignature(w) {
 
 const FLIP_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`;
 
+const GRAVITY_ORB_HTML = `<span class="tcg-gravity-orb"><span class="tcg-gravity-dot"></span></span>`;
+
 function renderHeroSkeleton() {
   const stage = $("hero-card-stage");
   if (!stage || stage.children.length) return;
   stage.innerHTML = `
-    <div id="hero-card-placeholder" class="tcg-card-wrap" style="--card-rim:rgba(56,189,248,0.42);--card-glow:rgba(56,189,248,0.18)">
-      <div class="tcg-floating">
+    <div id="hero-card-placeholder" class="tcg-card-wrap" style="--card-rim:rgba(56,189,248,0.42);--card-glow:rgba(56,189,248,0.18);--card-accent:#38bdf8">
+      <div class="tcg-tilt-rig">
         <div class="tcg-flipper">
           <div class="tcg-face tcg-front">
             <div class="tcg-art-layer"><img src="${esc(ALL_CARD_ARTS[0])}" alt="" decoding="async"></div>
@@ -1350,8 +1691,11 @@ function renderHeroSkeleton() {
                   <span style="color:#38bdf8;font-size:12px">✦</span>
                   <span class="mono">待连接</span>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px">
+                <div style="display:flex;align-items:center;gap:5px">
                   <span class="tcg-status-pill"><span>同步中</span></span>
+                  <button type="button" class="tcg-gravity-btn" disabled aria-label="重力球感应">
+                    ${GRAVITY_ORB_HTML}
+                  </button>
                   <button type="button" class="tcg-flip-btn" disabled aria-label="查看调用过程">
                     <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
                   </button>
@@ -1669,6 +2013,9 @@ function syncRouteBanner(stage, route) {
 }
 
 function patchHeroCardDOM(wrap, w, idx) {
+  const prevWid = wrap.dataset.heroWid || "";
+  wrap.dataset.heroWid = w.id;
+
   const isArchived = archivedSetCache.has(w.id);
   const prof = workerVisualProfile(w, idx);
   const stInfo = collabStateInfo(w);
@@ -1687,9 +2034,13 @@ function patchHeroCardDOM(wrap, w, idx) {
 
   wrap.style.setProperty("--card-rim", prof.rim);
   wrap.style.setProperty("--card-glow", prof.glow);
+  wrap.style.setProperty("--card-accent", prof.accent);
 
   const flipper = wrap.querySelector("#hero-flipper");
   if (flipper) flipper.classList.toggle("is-flipped", cardFlipped);
+
+  const gBtn = wrap.querySelector("#hero-gravity-ball");
+  if (gBtn) gBtn.classList.toggle("is-live", gyroLive);
 
   const artImg = wrap.querySelector(".tcg-art-layer img");
   if (artImg && artImg.getAttribute("src") !== prof.art) artImg.setAttribute("src", prof.art);
@@ -1754,6 +2105,26 @@ function patchHeroCardDOM(wrap, w, idx) {
   const bMeta = wrap.querySelector(".data-back-meta");
   const metaSummary = `${connText} · ${recText} · 调用 ${callSeq} / 在途 ${inflight} · 待收 ${w.queued_count || 0}`;
   if (bMeta && bMeta.textContent !== metaSummary) bMeta.textContent = metaSummary;
+
+  const callsList = wrap.querySelector("#hero-calls-list");
+  if (callsList && callsList.dataset.wid !== w.id) {
+    callsList.dataset.wid = w.id;
+    callsList.replaceChildren();
+    if (cardFlipped || prevWid !== w.id) renderWorkerCalls(w.id);
+  }
+}
+
+function toggleHeroCardFlip() {
+  const flipper = $("hero-flipper");
+  if (!flipper) return;
+  cardFlipped = !cardFlipped;
+  Sound.flip();
+  flipper.classList.toggle("is-flipped", cardFlipped);
+  currentCardRig?.resetFlat?.();
+  if (cardFlipped && activeWorkerID) {
+    renderWorkerCalls(activeWorkerID);
+    void loadWorkerCalls(activeWorkerID, true);
+  }
 }
 
 function renderHeroStage(allWorkers, force = false) {
@@ -1849,132 +2220,118 @@ function renderHeroStage(allWorkers, force = false) {
     return;
   }
 
-  const existingWrap = stage.querySelector(":scope > #hero-card-wrap");
-  if (existingWrap && existingWrap.dataset.heroWid === w.id) {
-    syncRouteBanner(stage, route);
-    patchHeroCardDOM(existingWrap, w, idx);
-    if (cardFlipped) void loadWorkerCalls(w.id, false);
-    return;
-  }
+  // Persistent DOM card reuse: never destroy #hero-card-wrap across updates or swipes!
+  let wrap = stage.querySelector(":scope > #hero-card-wrap");
+  if (!wrap) {
+    stage.innerHTML = `
+      <div id="hero-card-wrap" data-hero-wid="${esc(w.id)}" class="tcg-card-wrap" style="--card-rim:${prof.rim};--card-glow:${prof.glow};--card-accent:${prof.accent}">
+        <div class="tcg-tilt-rig">
+          <div id="hero-flipper" class="tcg-flipper${cardFlipped ? " is-flipped" : ""}">
 
-  stage.innerHTML = `
-    <div id="hero-card-wrap" data-hero-wid="${esc(w.id)}" class="tcg-card-wrap" style="--card-rim:${prof.rim};--card-glow:${prof.glow}">
-      <div class="tcg-floating">
-        <div id="hero-flipper" class="tcg-flipper${cardFlipped ? " is-flipped" : ""}">
+            <!-- FRONT FACE: Tap anywhere to flip, Swipe horizontally anywhere to switch, Gravity Ball + Multi-plane Parallax -->
+            <div class="tcg-face tcg-front">
+              <div class="tcg-art-layer">
+                <img src="${esc(prof.art)}" alt="" decoding="async">
+              </div>
+              <div class="tcg-vignette"></div>
+              <div class="tcg-holo"></div>
+              <div class="tcg-glare"></div>
 
-          <!-- FRONT FACE -->
-          <div class="tcg-face tcg-front">
-            <div class="tcg-art-layer">
-              <img src="${esc(prof.art)}" alt="" decoding="async">
-            </div>
-            <div class="tcg-vignette"></div>
-            <div class="tcg-holo"></div>
-            <div class="tcg-glare"></div>
-
-            <!-- Middle-Only Swipe Zone (Top, Bottom & Back Never Swipe) -->
-            <div id="hero-swipe-zone" class="tcg-swipe-zone"></div>
-
-            <div class="tcg-top-stack">
-              <div class="tcg-top-bar">
-                <div class="tcg-id-chip">
-                  <span class="data-hero-star" style="color:${prof.accent};font-size:12px">✦</span>
-                  <span class="data-hero-id" style="font-weight:700"></span>
-                  <span class="data-hero-model" style="color:#94a3b8;font-weight:500;font-size:11.5px"></span>
+              <div class="tcg-top-stack">
+                <div class="tcg-top-bar">
+                  <div class="tcg-id-chip">
+                    <span class="data-hero-star" style="color:${prof.accent};font-size:12px">✦</span>
+                    <span class="data-hero-id" style="font-weight:700"></span>
+                    <span class="data-hero-model" style="color:#94a3b8;font-weight:500;font-size:11.5px"></span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:4px">
+                    <span class="tcg-status-pill data-hero-status-pill">
+                      <svg class="data-hero-wave" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" hidden><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>
+                      <span class="data-hero-status-text"></span>
+                    </span>
+                    <button type="button" id="hero-gravity-ball" class="tcg-gravity-btn${gyroLive ? " is-live" : ""}" aria-label="重力球感应与校准" title="重力球：随手机重力滚动并驱动立绘晃动（点按可校准水平基准）">
+                      ${GRAVITY_ORB_HTML}
+                    </button>
+                    <button type="button" id="hero-flip-btn" class="tcg-flip-btn" aria-label="查看调用过程" title="点击翻面查看调用过程">
+                      <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
+                    </button>
+                  </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px">
-                  <span class="tcg-status-pill data-hero-status-pill">
-                    <svg class="data-hero-wave" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" hidden><line x1="2" y1="9" x2="2" y2="6"/><line x1="6" y1="9" x2="6" y2="3"/><line x1="10" y1="9" x2="10" y2="5"/></svg>
-                    <span class="data-hero-status-text"></span>
-                  </span>
-                  <button type="button" id="hero-flip-btn" class="tcg-flip-btn" aria-label="查看调用过程" title="翻转查看调用过程">
-                    <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
-                  </button>
+
+                <div class="tcg-loc-pill">
+                  <svg class="data-hero-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${prof.accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                  <span class="data-hero-node" style="font-weight:650;color:#f8fafc;flex:none"></span>
+                  <span style="opacity:0.4;flex:none">·</span>
+                  <span class="mono data-hero-dir" style="overflow:hidden;text-overflow:ellipsis;color:#cbd5e1"></span>
                 </div>
               </div>
 
-              <div class="tcg-loc-pill">
-                <svg class="data-hero-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${prof.accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-                <span class="data-hero-node" style="font-weight:650;color:#f8fafc;flex:none"></span>
-                <span style="opacity:0.4;flex:none">·</span>
-                <span class="mono data-hero-dir" style="overflow:hidden;text-overflow:ellipsis;color:#cbd5e1"></span>
+              <div class="tcg-hud-plate">
+                <div class="tcg-task-title data-hero-task-title"></div>
+                <div class="tcg-focus-row data-hero-tags"></div>
+                <div class="tcg-cmd-slot mono">
+                  <span class="data-hero-gt" style="color:${prof.accent};font-weight:700">&gt;</span>
+                  <span class="data-hero-cmd" style="overflow:hidden;text-overflow:ellipsis"></span>
+                  <div class="tcg-cmd-beam data-hero-beam" hidden><i></i></div>
+                </div>
               </div>
             </div>
 
-            <div class="tcg-hud-plate">
-              <div class="tcg-task-title data-hero-task-title"></div>
-              <div class="tcg-focus-row data-hero-tags"></div>
-              <div class="tcg-cmd-slot mono">
-                <span class="data-hero-gt" style="color:${prof.accent};font-weight:700">&gt;</span>
-                <span class="data-hero-cmd" style="overflow:hidden;text-overflow:ellipsis"></span>
-                <div class="tcg-cmd-beam data-hero-beam" hidden><i></i></div>
+            <!-- BACK FACE: Scrollable Collapsible Command Cards -->
+            <div class="tcg-face tcg-back">
+              <div class="tcg-back-top">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0">
+                  <img class="data-back-icon" src="${esc(prof.icon)}" alt="" style="width:16px;height:16px;flex:none">
+                  <strong class="data-back-id" style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></strong>
+                  <span class="mono data-back-sub" style="font-size:11px;color:var(--muted);flex:none"></span>
+                  <span class="data-back-state" style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--fg2);flex:none"></span>
+                </div>
+                <button type="button" id="hero-back-btn" class="tcg-flip-btn" aria-label="返回工牌正面" title="点击翻回工牌正面">
+                  <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
+                </button>
               </div>
+
+              <div class="tcg-back-meta-bar mono data-back-meta"></div>
+
+              <div id="hero-calls-list" class="tcg-calls-list" data-wid="${esc(w.id)}"></div>
             </div>
+
           </div>
-
-          <!-- BACK FACE: Scrollable Collapsible Command Cards -->
-          <div class="tcg-face tcg-back">
-            <div class="tcg-back-top">
-              <div style="display:flex;align-items:center;gap:6px;min-width:0">
-                <img class="data-back-icon" src="${esc(prof.icon)}" alt="" style="width:16px;height:16px;flex:none">
-                <strong class="data-back-id" style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></strong>
-                <span class="mono data-back-sub" style="font-size:11px;color:var(--muted);flex:none"></span>
-                <span class="data-back-state" style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--fg2);flex:none"></span>
-              </div>
-              <button type="button" id="hero-back-btn" class="tcg-flip-btn" aria-label="返回工牌正面" title="返回工牌正面">
-                <span class="tcg-flip-pill">${FLIP_ICON_SVG}</span>
-              </button>
-            </div>
-
-            <div class="tcg-back-meta-bar mono data-back-meta"></div>
-
-            <div id="hero-calls-list" class="tcg-calls-list" data-wid="${esc(w.id)}"></div>
-          </div>
-
         </div>
       </div>
-    </div>
-  `;
+    `;
+    wrap = $("hero-card-wrap");
+    attachCardInteractions(wrap, {
+      onSwipeStep(step) {
+        const swipePool = primaryWorkersCache.length ? primaryWorkersCache : allWorkersCache;
+        if (swipePool.length <= 1) return;
+        const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
+        const next = (cur + step + swipePool.length) % swipePool.length;
+        selectSingleWorkerAndHero(swipePool[next].id, step);
+      },
+      onToggleFlip() {
+        toggleHeroCardFlip();
+      }
+    });
+  }
 
   syncRouteBanner(stage, route);
-  const wrap = $("hero-card-wrap");
-  const flipper = $("hero-flipper");
-  const swipeZone = $("hero-swipe-zone");
   patchHeroCardDOM(wrap, w, idx);
-
-  const toggleFlip = e => {
-    e?.stopPropagation?.();
-    cardFlipped = !cardFlipped;
-    Sound.flip();
-    flipper?.classList.toggle("is-flipped", cardFlipped);
-    if (cardFlipped) {
-      currentCardRig?.resetFlat?.();
-      void loadWorkerCalls(w.id, true);
-    }
-  };
-
-  for (const btnId of ["hero-flip-btn", "hero-back-btn"]) {
-    const btn = $(btnId);
-    if (!btn) continue;
-    btn.addEventListener("pointerdown", e => e.stopPropagation());
-    btn.addEventListener("click", toggleFlip);
-  }
-
   if (cardFlipped) {
     renderWorkerCalls(w.id);
-    void loadWorkerCalls(w.id, true);
+    void loadWorkerCalls(w.id, false);
   }
-
-  attachSpringCard(wrap, swipeZone, step => {
-    const swipePool = primaryWorkersCache.length ? primaryWorkersCache : allWorkersCache;
-    if (swipePool.length <= 1) return;
-    const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
-    const next = (cur + step + swipePool.length) % swipePool.length;
-    selectSingleWorkerAndHero(swipePool[next].id, step);
-  });
 }
 
-// Silky iOS-grade spring glide when switching cards
+// Continuous cross-glide spring handoff when switching cards (outgoing ghost + incoming 120Hz spring)
 function selectSingleWorkerAndHero(workerId, slideDir = 1) {
+  const stage = $("hero-card-stage");
+  const existingWrap = stage?.querySelector(":scope > #hero-card-wrap");
+  const changed = workerId !== activeWorkerID;
+  if (changed && existingWrap && slideDir !== 0) {
+    spawnOutgoingCardGhost(stage, existingWrap, slideDir);
+  }
+
   const sel = $("collab-target");
   activeWorkerID = workerId;
   cardFlipped = false;
@@ -1987,17 +2344,8 @@ function selectSingleWorkerAndHero(workerId, slideDir = 1) {
   syncMiniHandSelection();
   void loadWorkerCalls(workerId, false);
 
-  const wrap = $("hero-card-wrap");
-  if (wrap && !prefersReducedMotion()) {
-    wrap.style.transition = "none";
-    wrap.style.opacity = "0.45";
-    wrap.style.transform = `translate3d(${slideDir * 64}px, 3px, 0) rotateZ(${slideDir * 2.8}deg) scale(0.955)`;
-    requestAnimationFrame(() => {
-      wrap.style.transition = "transform 0.32s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease-out";
-      wrap.style.opacity = "1";
-      wrap.style.transform = "translate3d(0, 0, 0) rotateZ(0deg) scale(1)";
-      setTimeout(() => { if (wrap) wrap.style.transition = ""; }, 340);
-    });
+  if (changed && slideDir !== 0) {
+    currentCardRig?.glideInFrom?.(slideDir);
   }
 }
 
@@ -2069,32 +2417,29 @@ function upsertMiniCard(existingBtn, w, i) {
   btn.onclick = () => {
     const sel = $("collab-target");
     const prevHero = activeWorkerID;
-    const slideDir = w.id !== prevHero ? 1 : 0;
-    activeWorkerID = w.id;
-    cardFlipped = false;
-    Sound.riffle(1.1);
-    if (sel) collabPickTarget(sel, w.id);
-    // When picking an archived card in single-select mode, automatically fold the popover!
+    const pool = primaryWorkersCache.length ? primaryWorkersCache : allWorkersCache;
+    const prevIdx = pool.findIndex(x => x.id === prevHero);
+    const nextIdx = pool.findIndex(x => x.id === w.id);
+    const slideDir = w.id === prevHero ? 0 : (nextIdx >= prevIdx ? 1 : -1);
+
     const parentFold = btn.closest("details.archived-drawer");
     if (parentFold && (!sel || !sel.multiple)) {
       parentFold.open = false;
     }
-    updateTargetHintUI();
-    renderHeroStage(allWorkersCache, true);
-    syncMiniHandSelection();
-    void loadWorkerCalls(w.id, false);
-    if (slideDir && !prefersReducedMotion()) {
-      const wrap = $("hero-card-wrap");
-      if (wrap) {
-        wrap.style.transition = "none";
-        wrap.style.transform = "translate3d(0, 10px, 0) scale(0.97)";
-        requestAnimationFrame(() => {
-          wrap.style.transition = "transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)";
-          wrap.style.transform = "translate3d(0, 0, 0) scale(1)";
-          setTimeout(() => { if (wrap) wrap.style.transition = ""; }, 300);
-        });
-      }
+
+    if (sel && sel.multiple) {
+      activeWorkerID = w.id;
+      cardFlipped = false;
+      Sound.riffle(1.1);
+      collabPickTarget(sel, w.id);
+      updateTargetHintUI();
+      renderHeroStage(allWorkersCache, true);
+      syncMiniHandSelection();
+      void loadWorkerCalls(w.id, false);
+      if (slideDir !== 0) currentCardRig?.glideInFrom?.(slideDir);
+      return;
     }
+    selectSingleWorkerAndHero(w.id, slideDir);
   };
   return btn;
 }
