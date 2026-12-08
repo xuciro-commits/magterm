@@ -288,6 +288,17 @@ func unknownFieldHint(field string, raw json.RawMessage) string {
 		default:
 			parts = append(parts, "业务参数请放进 arguments")
 		}
+	} else if capName == "collab" {
+		switch field {
+		case "text", "content", "message":
+			parts = append(parts, `collab/send 消息正文请使用 arguments={"to":"...","body":"..."}`)
+		case "title":
+			parts = append(parts, `collab/checkin 会话职责请使用 arguments={"role":"...","summary":"..."}`)
+		case "ack_ids", "ids", "id":
+			parts = append(parts, `collab/ack 签收列表请放入 arguments={"message_ids":["cm_..."]}（或顶层 ack_ids）`)
+		default:
+			parts = append(parts, "collab 业务参数请放入 arguments，可用字段请查 catalog/search")
+		}
 	} else if capName != "" {
 		parts = append(parts, "exec 的 command/argv 形态与 capability+operation 形态互斥；capability+operation 的业务参数放进 arguments，该能力可用的顶层字段请用 catalog/inspect 核对；登记会话请单独调用 collab/checkin")
 	}

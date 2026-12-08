@@ -211,7 +211,10 @@ func resolve(p Principal, w Workspace, s Spec) (Spec, error) {
 	}
 	real, err := filepath.EvalSymlinks(target)
 	if err != nil {
-		return s, err
+		if errors.Is(err, os.ErrNotExist) {
+			return s, WithEffect(fmt.Errorf("%w: 初始工作目录不存在 (%s)；workspace=%q allowed_root=%q default_cwd=%q", ErrNotFound, target, w.Name, w.Root, w.Root), EffectNone)
+		}
+		return s, WithEffect(err, EffectNone)
 	}
 	rel, err := filepath.Rel(w.Root, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
