@@ -37,19 +37,3 @@ func TestUnknownFieldHintOmitsShapeAdviceWithoutCapability(t *testing.T) {
 		t.Fatalf("shape advice must only appear on capability calls:\n%s", got)
 	}
 }
-
-// #44: radar is non-urgent; it must leave mail untouched and trail the body.
-func TestSplitRadarBannerKeepsMailAndMovesRadar(t *testing.T) {
-	mail := "[magterm.mail id=cm_1 from=owner]\nhello\n[/magterm.mail]"
-	radar := "[magterm.radar] 同目录同伴 chatgpt#1 活跃"
-	gotMail, gotRadar := splitRadarBanner(mail + "\n" + radar)
-	if gotMail != mail || gotRadar != radar {
-		t.Fatalf("split mismatch: mail=%q radar=%q", gotMail, gotRadar)
-	}
-	if m, r := splitRadarBanner(mail); m != mail || r != "" {
-		t.Fatalf("banner without radar must pass through: %q %q", m, r)
-	}
-	if m, r := splitRadarBanner(radar); m != "" || r != radar {
-		t.Fatalf("radar-only banner: %q %q", m, r)
-	}
-}

@@ -278,13 +278,12 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 			rep.Structured["handle"] = worker.SelfHandle()
 		}
 	}
-	claimed, banner, mailErr := s.ClaimPiggybackEnvelope(p, worker, includeRadar)
+	claimed, banner, radarTail, mailErr := s.ClaimPiggybackEnvelopeParts(p, worker, includeRadar)
 	if mailErr != nil {
 		banner = "[magterm.control] mail_delivery=unavailable; retry collab/inbox"
 	}
 	// Non-urgent peer radar must not push the execution result down: mail and
 	// control stay in front, radar lines trail the body.
-	banner, radarTail := splitRadarBanner(banner)
 	appendRadar := func() {
 		if radarTail == "" {
 			return
@@ -338,7 +337,11 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	}
 	if includeRadar {
 		if peerJoined := s.NextPeerArrivalHint(p, worker); peerJoined != "" {
-			controlTail = append(controlTail, peerJoined)
+			// Non-urgent arrival news trails the body together with the radar.
+			if radarTail != "" {
+				radarTail += "\n"
+			}
+			radarTail += "[magterm.radar] " + peerJoined
 		}
 	}
 	if hint := s.CollabControlHint(worker, p.AllowsCollab()); hint != "" {
@@ -380,23 +383,6 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 		rep.Text = combined
 	}
 	appendRadar()
-}
-
-// splitRadarBanner separates collision-radar lines from the mail banner so the
-// caller can place them after the execution body. Mail blocks are untouched.
-func splitRadarBanner(banner string) (mail, radar string) {
-	if !strings.Contains(banner, "[magterm.radar]") {
-		return banner, ""
-	}
-	var keep, tail []string
-	for _, line := range strings.Split(banner, "\n") {
-		if strings.HasPrefix(line, "[magterm.radar]") {
-			tail = append(tail, line)
-		} else {
-			keep = append(keep, line)
-		}
-	}
-	return strings.Join(keep, "\n"), strings.Join(tail, "\n")
 }
 
 func collabWakeContext(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, graceIfQueued time.Duration) (context.Context, func(), *bool) {

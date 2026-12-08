@@ -42,7 +42,7 @@ func TestStatusWaitHintNotOfferedForInteractionStream(t *testing.T) {
 		t.Fatalf("unexpected status wait: %q", got)
 	}
 	remote := ToolReply{Structured: map[string]any{"node": "win1"}}
-	if got := axStatusWaitIO(remote, "job1"); got != `io(node="win1",id="job1",stream="status",yield_ms=15000)` {
-		t.Fatalf("remote node must be preserved: %q", got)
+	if got := axStatusWaitIO(remote, "job1"); got != "" {
+		t.Fatalf("remote jobs may sit on endpoints without status receipts; must not offer it: %q", got)
 	}
 }

@@ -177,7 +177,7 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		case "human":
 			call = fmt.Sprintf("exec(node=%q,capability=\"human\",operation=\"ask\",arguments={\"prompt\":\"...\"})", v.Node)
 		case "collab":
-			call = "exec(handle=\"ch_...\",capability=\"collab\",operation=\"board\") — handle is a top-level exec field, reuse the one returned by checkin"
+			call = "exec(capability=\"collab\",operation=\"board\") — if already registered, add the handle returned by checkin as a top-level exec field (not inside arguments); omit it on the first call"
 		}
 		out = append(out, &catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: v.State, Call: call, Terms: v.ID + " " + terms})
 	}

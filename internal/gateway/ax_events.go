@@ -126,6 +126,10 @@ func axStatusWaitIO(rep ToolReply, jobID string) string {
 		return ""
 	}
 	base := axResumeIO(rep, jobID, 0, false)
+	// Older remote endpoints reject stream=status; only offer it for local jobs.
+	if strings.Contains(base, "node=") {
+		return ""
+	}
 	return strings.TrimSuffix(base, ")") + fmt.Sprintf(`,stream="status",yield_ms=%d)`, MaxMCPYieldMs)
 }
 
@@ -285,7 +289,7 @@ func unknownFieldHint(field string, raw json.RawMessage) string {
 			parts = append(parts, "业务参数请放进 arguments")
 		}
 	} else if capName != "" {
-		parts = append(parts, fmt.Sprintf("exec 有两种互斥形态：command/argv（可带 node、cwd、task、done）与 capability+operation（业务参数放进 arguments）；字段 %q 若属于前一种形态，请勿与 capability 混用，协作登记请单独调用 collab/checkin", field))
+		parts = append(parts, "exec 的 command/argv 形态与 capability+operation 形态互斥；capability+operation 的业务参数放进 arguments，该能力可用的顶层字段请用 catalog/inspect 核对；登记会话请单独调用 collab/checkin")
 	}
 	if query := strings.TrimSpace(capName + " " + op); query != "" {
 		parts = append(parts, fmt.Sprintf(`查询参数: exec(capability="catalog",operation="search",arguments={"query":%q})`, query))
