@@ -78,3 +78,13 @@ func verifyItem(it Item) bool {
 func requestPermission(string) error {
 	return errors.New("Linux 桌面授权由登录会话和桌面门户控制；不自动修改 Xauthority 或系统安全策略")
 }
+
+func desktopSessionState() string {
+	if os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("XDG_SESSION_TYPE") == "wayland" {
+		return "wayland"
+	}
+	if os.Getenv("DISPLAY") == "" {
+		return "unsupported"
+	}
+	return "not_verified"
+}

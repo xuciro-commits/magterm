@@ -53,9 +53,9 @@ var ownerOperations []ownerOperation
 
 func buildOwnerOperations() []ownerOperation {
 	return []ownerOperation{
-		defineOwnerOperation(operationSpec{"human.ask", "Ask owner / 向主人提问", "human ask owner question 人工 提问", `exec(capability="human",operation="ask",arguments={"prompt":"..."})`}, false, runHumanAsk, "", "help", "request_help"),
-		defineOwnerOperation(operationSpec{"human.confirm", "Request confirmation / 请求确认", "human confirm owner 人工 确认", `exec(capability="human",operation="confirm",arguments={"prompt":"..."})`}, false, runHumanAsk),
-		defineOwnerOperation(operationSpec{"human.handoff", "Hand off to owner / 人工接管", "human handoff owner 人工 接管", `exec(capability="human",operation="handoff",arguments={"prompt":"..."})`}, false, runHumanAsk),
+		defineOwnerOperation(operationSpec{"human.ask", "Ask owner / 向主人提问", "human ask owner question 人工 提问 主人 提醒 协助 验证码 输入验证码 主人发消息提醒协助 用户输入 ask user assistance", `exec(capability="human",operation="ask",arguments={"prompt":"..."})`}, false, runHumanAsk, "", "help", "request_help"),
+		defineOwnerOperation(operationSpec{"human.confirm", "Request confirmation / 请求确认", "human confirm owner 人工 确认 主人确认 审批 重要操作", `exec(capability="human",operation="confirm",arguments={"prompt":"..."})`}, false, runHumanAsk),
+		defineOwnerOperation(operationSpec{"human.handoff", "Hand off to owner / 人工接管", "human handoff owner 人工 接管 人工操作 交还控制", `exec(capability="human",operation="handoff",arguments={"prompt":"..."})`}, false, runHumanAsk),
 
 		defineOwnerOperation(operationSpec{"glass.status", "Inspect takeover availability / 查询接管状态", "glass status 远程 接管 状态", `exec(capability="glass",operation="status")`}, true, runGlassStatus),
 		defineOwnerOperation(operationSpec{"glass.request_takeover", "Request visual takeover / 请求画面接管", "glass takeover handoff 远程 画面 接管 扫码", `exec(capability="glass",operation="request_takeover",arguments={"prompt":"...","duration":"30m"}) — owner-only private link.`}, false, runGlassTakeover, "handoff"),

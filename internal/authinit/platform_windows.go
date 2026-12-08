@@ -88,3 +88,13 @@ func verifyItem(it Item) bool {
 func requestPermission(string) error {
 	return errors.New("Windows 普通桌面无需通用系统授权；请登录并解锁当前桌面，不自动提升管理员权限")
 }
+
+func desktopSessionState() string {
+	if !ptycore.VisibleAvailable() {
+		return "unsupported"
+	}
+	if desktopAccess() {
+		return "ready"
+	}
+	return "not_verified"
+}

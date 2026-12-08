@@ -11,3 +11,5 @@ func verifyItem(Item) bool { return false }
 func requestPermission(string) error {
 	return errors.New("当前平台不支持原生系统授权申请")
 }
+
+func desktopSessionState() string { return "unsupported" }

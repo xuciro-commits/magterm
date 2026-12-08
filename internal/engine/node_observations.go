@@ -122,6 +122,15 @@ func cloneNodeView(v NodeView) NodeView {
 	v.Workspaces = slices.Clone(v.Workspaces)
 	if v.Runtime != nil {
 		r := *v.Runtime
+		if r.NativeTools != nil {
+			t := *r.NativeTools
+			r.NativeTools = &t
+		}
+		if r.Authorization != nil {
+			a := *r.Authorization
+			a.Items = slices.Clone(a.Items)
+			r.Authorization = &a
+		}
 		v.Runtime = &r
 	}
 	return v

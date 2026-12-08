@@ -70,7 +70,7 @@ var helpProjection = sync.OnceValue(func() []catalogItem {
 	out := make([]catalogItem, len(catalogHelp))
 	for i, h := range catalogHelp {
 		call, _, _ := strings.Cut(h.example, " — ")
-		out[i] = capability.PrepareCatalogItem(catalogItem{Kind: "help", ID: h.key, Title: h.title, Call: call, Terms: h.terms})
+		out[i] = capability.PrepareCatalogItem(catalogItem{Kind: "help", ID: h.key, Title: h.title, Call: call, Terms: h.terms, Layer: discoveryLayer("help", h.key)})
 	}
 	return out
 })

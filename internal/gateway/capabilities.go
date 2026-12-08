@@ -717,13 +717,17 @@ type NodesArgs struct {
 }
 
 func filteredCapabilityViews(s *engine.Store, p engine.Principal, v NodesArgs) ([]capabilityView, error) {
-	views, e := capabilityViews(s, p)
+	fresh, e := s.CurrentPrincipal(p)
+	if e != nil {
+		return nil, e
+	}
+	views, e := capabilityViews(s, fresh)
 	if e != nil {
 		return nil, e
 	}
 	filtered := []capabilityView{}
 	for _, x := range views {
-		if (v.Node == "" || x.Node == v.Node) && (v.Capability == "" || x.ID == v.Capability) && x.Enabled {
+		if (v.Node == "" || x.Node == v.Node) && (v.Capability == "" || x.ID == v.Capability) && x.Enabled && p.AllowsNode(x.Node) && fresh.AllowsNode(x.Node) {
 			filtered = append(filtered, x)
 		}
 	}
@@ -741,11 +745,46 @@ func runNodeDiscover(ctx context.Context, s *engine.Store, p engine.Principal, v
 	if e != nil {
 		return ToolReply{}, e
 	}
+	var native []*catalogItem
+	if v.Node != "" {
+		n, err := observeDiscoveryNode(ctx, s, p, v.Node)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		fresh, err := s.CurrentPrincipalContext(ctx, p)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		filtered, err = filteredCapabilityViews(s, fresh, v)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		for i := range filtered {
+			f := projectCapabilityState(filtered[i], &n)
+			filtered[i].State = f.state
+		}
+		native = nativeCatalogItems(v.Node, n)
+		if v.Capability != "" {
+			rows := native[:0]
+			for _, it := range native {
+				if it.ID == catalogID("builtin", v.Node, v.Capability) {
+					rows = append(rows, it)
+				}
+			}
+			native = rows
+		}
+	}
 	b, _ := json.Marshal(filtered)
+	nb, _ := json.Marshal(native)
 	sb, _ := json.Marshal(scope)
-	return ToolReply{Text: capabilityInstructions + "\nexecution_scope=" + string(sb) + "\n" + string(b), Structured: map[string]any{"capabilities": filtered, "execution_scope": scope}}, nil
+	return ToolReply{Text: capabilityInstructions + "\nexecution_scope=" + string(sb) + "\n" + string(b) + "\nnative_alternatives=" + string(nb), Structured: map[string]any{"capabilities": filtered, "execution_scope": scope, "native_alternatives": native}}, nil
 }
 func runNodeDescribe(ctx context.Context, s *engine.Store, p engine.Principal, v NodesArgs) (ToolReply, error) {
+	if v.Node != "" {
+		if rep, ok, e := inspectNative(ctx, s, p, v.Node, v.Capability); ok {
+			return rep, e
+		}
+	}
 	filtered, e := filteredCapabilityViews(s, p, v)
 	if e != nil {
 		return ToolReply{}, e
@@ -757,6 +796,16 @@ func runNodeDescribe(ctx context.Context, s *engine.Store, p engine.Principal, v
 		return ToolReply{}, engine.ErrDenied
 	}
 	x := filtered[0]
+	if x.ID == "cua-driver" && x.ProxyAllowed {
+		n, err := observeDiscoveryNode(ctx, s, p, v.Node)
+		if err != nil {
+			return ToolReply{}, err
+		}
+		f := projectCapabilityState(x, &n)
+		if f.state == discoveryAbsent || f.state == discoveryUnsupported || f.state == discoveryStale {
+			return ToolReply{Text: fmt.Sprintf(`node=%s state=%s: %s; use nodes(action="search",node=%q,query="native desktop screenshot")`, v.Node, f.state, f.detail, v.Node), Structured: map[string]any{"state": f.state, "node": v.Node}}, nil
+		}
+	}
 	out := map[string]any{"capability": x, "guide": x.Descriptor.Guide}
 	text := x.Descriptor.Guide
 	if x.ID == "glass" || x.ID == "human" {
