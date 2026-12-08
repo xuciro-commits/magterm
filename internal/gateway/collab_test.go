@@ -339,6 +339,9 @@ func TestC04_CollisionRadarSingleShotAndCooldown(t *testing.T) {
 	if !strings.Contains(r1.Text, "[magterm.radar]") || !strings.Contains(r1.Text, "chatgpt#1(前端)") || !strings.Contains(r1.Text, wsDir) {
 		t.Fatalf("expected collision radar on first shared-cwd command, got: %s", r1.Text)
 	}
+	if hdr, rad := strings.Index(r1.Text, "exit="), strings.Index(r1.Text, "[magterm.radar]"); hdr < 0 || rad < hdr {
+		t.Fatalf("radar must trail the execution header, not precede it: %s", r1.Text)
+	}
 
 	r2, err := Local(st, claudeP)(engine.WithCollabSession(ctx, "s2"), "exec", json.RawMessage(`{"command":"pwd"}`))
 	if err != nil {

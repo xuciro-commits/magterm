@@ -282,6 +282,19 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	if mailErr != nil {
 		banner = "[magterm.control] mail_delivery=unavailable; retry collab/inbox"
 	}
+	// Non-urgent peer radar must not push the execution result down: mail and
+	// control stay in front, radar lines trail the body.
+	banner, radarTail := splitRadarBanner(banner)
+	appendRadar := func() {
+		if radarTail == "" {
+			return
+		}
+		if rep.Text != "" {
+			rep.Text += "\n" + radarTail
+		} else {
+			rep.Text = radarTail
+		}
+	}
 	finalizeClaimedDelivery(ctx, s, worker.ID, claimed)
 
 	claimedIDs := make([]string, 0, len(claimed))
@@ -351,11 +364,13 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	if len(tailBlocks) > 0 {
 		if len(prefixes) == 0 && rep.Text != "" {
 			rep.Text = appendHeaderControlTail(rep.Text, strings.Join(tailBlocks, " "))
+			appendRadar()
 			return
 		}
 		prefixes = append(prefixes, tailBlocks...)
 	}
 	if len(prefixes) == 0 {
+		appendRadar()
 		return
 	}
 	combined := strings.Join(prefixes, "\n")
@@ -364,6 +379,24 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	} else {
 		rep.Text = combined
 	}
+	appendRadar()
+}
+
+// splitRadarBanner separates collision-radar lines from the mail banner so the
+// caller can place them after the execution body. Mail blocks are untouched.
+func splitRadarBanner(banner string) (mail, radar string) {
+	if !strings.Contains(banner, "[magterm.radar]") {
+		return banner, ""
+	}
+	var keep, tail []string
+	for _, line := range strings.Split(banner, "\n") {
+		if strings.HasPrefix(line, "[magterm.radar]") {
+			tail = append(tail, line)
+		} else {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, "\n"), strings.Join(tail, "\n")
 }
 
 func collabWakeContext(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, graceIfQueued time.Duration) (context.Context, func(), *bool) {

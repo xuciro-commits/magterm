@@ -269,6 +269,8 @@ func unknownFieldHint(field string, raw json.RawMessage) string {
 		default:
 			parts = append(parts, "业务参数请放进 arguments")
 		}
+	} else if capName != "" {
+		parts = append(parts, fmt.Sprintf("exec 有两种互斥形态：command/argv（可带 node、cwd、task、done）与 capability+operation（业务参数放进 arguments）；字段 %q 若属于前一种形态，请勿与 capability 混用，协作登记请单独调用 collab/checkin", field))
 	}
 	if query := strings.TrimSpace(capName + " " + op); query != "" {
 		parts = append(parts, fmt.Sprintf(`查询参数: exec(capability="catalog",operation="search",arguments={"query":%q})`, query))
