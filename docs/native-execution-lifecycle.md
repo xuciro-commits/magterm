@@ -17,6 +17,12 @@
 
 macOS 的 `open -a` 可能复用原窗口；同用户 launchd 服务按域和 label 检查、停止。Windows 的 Start-Process 不保证脱离 Job Object；按已获授权的现有 SCM 服务或交互用户任务处理，锁屏、安全桌面、提权边界不绕过。Linux 的 `systemd-run --user` 临时服务应有 RuntimeMaxSec 和唯一 unit；无用户服务管理器则如实说明限制。xdg-open 仅提交桌面启动请求。具体候选命令在已有目录的 native-launch inspect 中按系统披露。
 
+## Windows 纯受控端普通命令的进程树（#46）
+
+非 PTY 命令以挂起状态创建，绑定仅属于本次任务、启用 KILL_ON_JOB_CLOSE 的 Windows Job Object 后才恢复初始线程。绑定或恢复失败时终止并回收该命令，不退化成单 PID 管理。任务超时、主动取消、终止信号、Runner 关闭与正常父进程退出均收口这个 Job Object；不按名称扫描系统进程。已明确授权、由 OS 服务管理器受理的独立实例不属于该普通命令的进程树。
+
 ## 验收
 
 `go test ./internal/endpoint -run '^TestNativeLifecycleManagedJobs$' -count=1` 检查短任务超时不留下后续写入、长任务有限等待与完整回读。真实系统管理器验收须显式设置 `MAGTERM_TEST_NATIVE_BROKER=1`，运行 `go test ./internal/endpoint -run '^TestNativeLifecycleSystemBroker$' -v -count=1`。使用唯一测试实例，不注册开机启动，有限运行期和精确清理。系统管理器不具备条件时明确 skip，不能作为真机通过；Mac 本地 GUI 域、Linux 用户系统管理器和 Windows 交互任务分别记录实际证据。物理重启/系统授权提示必须另做真机门禁。
+
+Windows 真机另运行 `go test ./internal/endpoint -run "^TestManagedTreeWindowsLifecycle$" -v -count=1`，必须实际建立子进程后验证超时、取消、Runner 关闭、父进程先正常退出、显式终止五条路径均不发生后续写入。交叉编译不替代此门禁。

@@ -18,7 +18,7 @@ var nodeOperations []nodeOperation
 
 func buildNodeOperations() []nodeOperation {
 	return []nodeOperation{
-		{action: "discover", help: operationSpec{"node.discover", "Discover available capabilities / 发现可用能力", "discover capability availability 节点 能力 发现", `nodes(action="discover") — catalog/search is the short path for ordinary tool discovery.`}, run: runNodeDiscover},
+		{action: "discover", help: operationSpec{"node.discover", "Inspect execution scope and capabilities / 查询授权执行范围与能力", "discover capability availability scope workspace allowed_roots allowed_nodes default_cwd execution_scope 节点 能力 发现 授权范围 权限范围 工作区 允许目录 获准目录 可用目录 可访问目录 可执行目录 哪些目录 目录范围 执行目录 默认目录", `nodes(action="discover") — returns execution_scope (allowed_nodes, allowed_roots, default_cwd); target node may be specified. catalog/search is the short path for ordinary tool discovery.`}, run: runNodeDiscover},
 		{action: "describe", help: operationSpec{"node.describe", "Inspect a capability / 查看能力详情", "describe capability schema 详情 能力 参数", `nodes(action="describe",node="NODE",capability="CAPABILITY",operation="OP") — live downstream schema where applicable.`}, run: runNodeDescribe},
 
 		{action: "protocol", help: operationSpec{"node.protocol", "Inspect protocol / 查询协议", "protocol schema hash 版本 协议", `nodes(action="protocol")`}, run: runNodeProtocol},

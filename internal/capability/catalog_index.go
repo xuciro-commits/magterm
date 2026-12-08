@@ -7,6 +7,8 @@ import (
 	"hash"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // CatalogItem is the immutable discovery projection for one visible item.
@@ -121,6 +123,28 @@ func (v *CatalogItem) Score(q string, terms []string) int {
 		} else if strings.Contains(all, x) {
 			score += 4
 		}
+	}
+	// Canonical operation help declares its own action/object vocabulary.
+	// Prefer the longest matching complete semantic phrase over a pile of
+	// overlapping Chinese bigrams. This separates read-output, send-input,
+	// execution and status without a list of query-specific exceptions.
+	// Limit this to the small trusted help projection; downstream tool and
+	// skill descriptions retain the existing indexed ranking.
+	if score > 0 && v.Kind == "help" {
+		best := 0
+		for _, phrase := range strings.Fields(strings.ToLower(v.Terms)) {
+			n := utf8.RuneCountInString(phrase)
+			if n < 3 || !strings.ContainsFunc(phrase, func(r rune) bool { return unicode.Is(unicode.Han, r) }) || !strings.Contains(q, phrase) {
+				continue
+			}
+			if n > 6 {
+				n = 6
+			}
+			if weight := 12 + n*10; weight > best {
+				best = weight
+			}
+		}
+		score += best
 	}
 	return score
 }

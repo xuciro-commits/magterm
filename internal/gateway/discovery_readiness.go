@@ -256,7 +256,13 @@ func projectCapabilityState(v capabilityView, n *discoveryNode) discoveryFact {
 		return discoveryFact{n.state, "目标设备状态未确认"}
 	}
 	if v.State == "stale" {
-		return discoveryFact{discoveryStale, "旧探测已过期；需重新验证"}
+		// A binding's cached version probe is not a lease on the actor's
+		// existing proxy grant. Fresh CUA executable/proxy observation can
+		// recover discovery without rewriting the administrator's probe or
+		// claiming that the separate CUA permission subject is ready.
+		if v.ID != "cua-driver" || n == nil || n.runtime == nil || n.runtime.NativeTools == nil {
+			return discoveryFact{discoveryStale, "旧探测已过期；在已授权节点 inspect 重新检查，缺少实时探测时由管理员在 Library 能力卡片刷新"}
+		}
 	}
 	if v.State == "missing" {
 		return discoveryFact{discoveryAbsent, "未发现程序"}
