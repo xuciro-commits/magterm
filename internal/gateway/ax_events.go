@@ -119,6 +119,16 @@ func axResumeIO(rep ToolReply, jobID string, cursor int64, hasCursor bool) strin
 	return "io(" + args + ")"
 }
 
+// axStatusWaitIO renders the status-only terminal wait for a job. It is not
+// offered for interaction streams, which have no terminal status receipt.
+func axStatusWaitIO(rep ToolReply, jobID string) string {
+	if stream, _ := rep.Structured["stream"].(string); stream == "interaction" {
+		return ""
+	}
+	base := axResumeIO(rep, jobID, 0, false)
+	return strings.TrimSuffix(base, ")") + fmt.Sprintf(`,stream="status",yield_ms=%d)`, MaxMCPYieldMs)
+}
+
 func computeAXExecutionEdgeHints(s *engine.Store, worker engine.CollabWorker, rep ToolReply) ([]string, string) {
 	if s == nil || worker.ID == "" {
 		return nil, ""
@@ -135,11 +145,16 @@ func computeAXExecutionEdgeHints(s *engine.Store, worker engine.CollabWorker, re
 		}
 	case "running":
 		if s.MarkAXJobEdgeOnce(worker.ID, jobID, "running") {
+			hint := "job_yielded=true resume=" + axResumeIO(rep, jobID, 0, false)
 			if hasCursor {
-				hints = append(hints, "job_yielded=true resume="+axResumeIO(rep, jobID, nextCursor, true))
-			} else {
-				hints = append(hints, "job_yielded=true resume="+axResumeIO(rep, jobID, 0, false))
+				hint = "job_yielded=true resume=" + axResumeIO(rep, jobID, nextCursor, true)
 			}
+			// Long silent tasks only need the final state: point at the bounded
+			// status wait (still capped at 15s) instead of repeated output polling.
+			if done := axStatusWaitIO(rep, jobID); done != "" {
+				hint += " until_done=" + done
+			}
+			hints = append(hints, hint)
 		}
 	}
 	return hints, jobID
