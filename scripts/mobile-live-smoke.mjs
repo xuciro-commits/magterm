@@ -140,8 +140,13 @@ try {
   assert.equal(directImgCheck.status, 200, "直接请求立绘返回非 200");
   assert.match(directImgCheck.contentType, /^image\/jpeg/i, "立绘 Content-Type 异常");
 
-  const imgStats = await page.evaluate(() => {
+  const imgStats = await page.evaluate(async () => {
     const imgs = [...document.querySelectorAll("#hero-card-wrap .tcg-art-layer img, #collab-workers img.mini-art")];
+    await Promise.all(imgs.map(i => i.complete ? null : new Promise(res => {
+      i.addEventListener("load", res, { once: true });
+      i.addEventListener("error", res, { once: true });
+      setTimeout(res, 6000);
+    })));
     return imgs.map(i => ({ src: i.getAttribute("src"), complete: i.complete, w: i.naturalWidth, h: i.naturalHeight }));
   });
   assert.ok(imgStats.length >= 1 && imgStats.every(x => x.complete && x.w > 0 && x.h > 0), `存在破图立绘: ${JSON.stringify(imgStats)}`);
