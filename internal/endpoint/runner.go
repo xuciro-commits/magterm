@@ -265,7 +265,7 @@ type ManagedJob struct {
 	Rows               uint16
 	pty                ptycore.LocalPTY
 	stdinW             io.WriteCloser
-	cmd                *exec.Cmd
+	tree               *ptycore.ManagedCommand
 	buf                *chunkBuf
 }
 
@@ -681,7 +681,6 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		}
 		cmd.Dir = cwd
 		cmd.Env = envList
-		ptycore.SetPgidAttr(cmd)
 		stdinPipe, err := cmd.StdinPipe()
 		if err != nil {
 			return failSpawn(err)
@@ -693,14 +692,15 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		}
 		cmd.Stdout = outW
 		cmd.Stderr = outW
-		if err := cmd.Start(); err != nil {
+		tree, err := ptycore.StartManagedCommand(cmd)
+		if err != nil {
 			_ = stdinPipe.Close()
 			_ = outR.Close()
 			_ = outW.Close()
 			return failSpawn(err)
 		}
 		_ = outW.Close()
-		job.cmd = cmd
+		job.tree = tree
 		job.stdinW = stdinPipe
 		if cmd.Process != nil {
 			job.PID = cmd.Process.Pid
@@ -729,6 +729,10 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 		}()
 		go func() {
 			wErr := cmd.Wait()
+			if closeErr := tree.Close(); closeErr != nil {
+				job.buf.appendBytes([]byte("\n[magterm] " + closeErr.Error() + "\n"))
+				wErr = errors.Join(wErr, closeErr)
+			}
 			job.mu.Lock()
 			job.exited = true
 			if job.stdinW != nil {
@@ -745,7 +749,8 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 			code := 0
 			if cmd.ProcessState != nil {
 				code = cmd.ProcessState.ExitCode()
-			} else if wErr != nil {
+			}
+			if code == 0 && wErr != nil {
 				code = 1
 			}
 			job.mu.Lock()
@@ -773,7 +778,11 @@ func (r *Runner) StartWithIdempotency(sp JobSpec) (*ManagedJob, bool, error) {
 	}
 	r.mu.Unlock()
 	if sp.TimeoutS > 0 {
-		timer := time.AfterFunc(time.Duration(sp.TimeoutS)*time.Second, func() { _ = r.cancelAs(job.Actor, job.ID, "timed_out") })
+		timer := time.AfterFunc(time.Duration(sp.TimeoutS)*time.Second, func() {
+			if err := r.cancelAs(job.Actor, job.ID, "timed_out"); err != nil {
+				job.buf.appendBytes([]byte("\n[magterm] timeout cancellation failed: " + err.Error() + "\n"))
+			}
+		})
 		go func() {
 			for {
 				done, ch, unreg := job.buf.subscribeDone()
@@ -950,17 +959,17 @@ func (r *Runner) Signal(actor, id, sig string) error {
 		return nil
 	}
 	lp := j.pty
-	pid := j.PID
+	tree := j.tree
 	pers := j.Persistent
 	j.Updated = time.Now().UnixMilli()
 	j.mu.Unlock()
 	if lp != nil {
 		return lp.Signal(sig, pers)
 	}
-	if pid <= 0 {
+	if tree == nil {
 		return nil
 	}
-	return ptycore.SignalProcessGroup(pid, sig)
+	return tree.Signal(sig)
 }
 
 func (r *Runner) Cancel(actor, id string) error {
@@ -977,18 +986,21 @@ func (r *Runner) cancelAs(actor, id, state string) error {
 		j.mu.Unlock()
 		return nil
 	}
+	lp := j.pty
+	if lp == nil && j.tree != nil {
+		if err := j.tree.Terminate(); err != nil {
+			j.mu.Unlock()
+			return err
+		}
+	}
 	j.State = state
 	j.CancelRequested = true
 	j.Updated = time.Now().UnixMilli()
-	lp := j.pty
-	pid := j.PID
 	pers := j.Persistent
 	j.mu.Unlock()
 	if lp != nil {
 		_ = lp.Signal("SIGTERM", pers)
 		_ = lp.Close()
-	} else if pid > 0 {
-		ptycore.KillProcessGroup(pid)
 	}
 	return nil
 }
