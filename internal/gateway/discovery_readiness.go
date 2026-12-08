@@ -264,7 +264,7 @@ func projectCapabilityState(v capabilityView, n *discoveryNode) discoveryFact {
 	if n != nil && n.runtime != nil && n.runtime.NativeTools != nil {
 		t := n.runtime.NativeTools
 		if v.ID == "cua-driver" {
-			if n.runtime.OS != "darwin" && v.Node != "local" {
+			if !t.CUA && n.runtime.OS != "darwin" && v.Node != "local" {
 				return discoveryFact{discoveryUnsupported, "CUA Driver 适用于 macOS"}
 			}
 			if !t.CUA && v.Node != "local" {

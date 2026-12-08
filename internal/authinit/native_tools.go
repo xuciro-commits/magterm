@@ -1,8 +1,10 @@
 package authinit
 
 import (
+	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 )
 
 // NativeTools contains only bounded, fixed executable availability probes.
@@ -27,10 +29,22 @@ func ObserveNativeTools(proxy bool) *NativeTools {
 		}
 		return false
 	}
-	t := &NativeTools{CUAProxy: proxy, Desktop: desktopSessionState(), Browser: has("agent-browser", "agent-browser.exe", "agent-browser.cmd", "/opt/homebrew/bin/agent-browser", "/usr/local/bin/agent-browser")}
+	hasFile := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir()
+	}
+	t := &NativeTools{
+		CUAProxy: proxy,
+		Desktop:  desktopSessionState(),
+		Browser:  has("agent-browser", "agent-browser.exe", "agent-browser.cmd", "/opt/homebrew/bin/agent-browser", "/usr/local/bin/agent-browser"),
+	}
+	if env := strings.TrimSpace(os.Getenv("MAGTERM_CUA_BIN")); env != "" {
+		t.CUA = hasFile(env)
+	} else if runtime.GOOS == "darwin" {
+		t.CUA = has("cua-driver", "/opt/homebrew/bin/cua-driver", "/usr/local/bin/cua-driver", "/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
+	}
 	switch runtime.GOOS {
 	case "darwin":
-		t.CUA = has("cua-driver", "/opt/homebrew/bin/cua-driver", "/usr/local/bin/cua-driver", "/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
 		t.Capture = has("/usr/sbin/screencapture")
 		t.Input = has("/usr/bin/osascript")
 		t.Launch = has("/usr/bin/open", "/bin/launchctl")
