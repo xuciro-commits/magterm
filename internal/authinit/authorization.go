@@ -324,9 +324,9 @@ func process(ctx context.Context, dir string, req request, check checker, verify
 				rec.Results[id] = "verified"
 			}
 		}
-		_ = atomicJSON(receiptPath(dir), rec)
-		_ = os.Remove(requestPath(dir))
 		_ = os.Remove(skipPath(dir))
+		_ = os.Remove(requestPath(dir))
+		_ = atomicJSON(receiptPath(dir), rec)
 		invalidateSnapshot(dir)
 	}()
 	for _, it := range check() {
@@ -487,6 +487,8 @@ func runWithDeps(
 				var previous receipt
 				if readJSON(receiptPath(dir), &previous) == nil && previous.ID == req.ID {
 					// Do not replay a consumed request after restart, even if the user never answered.
+					_ = os.Remove(skipPath(dir))
+					_ = os.Remove(requestPath(dir))
 					if !previous.Done {
 						if previous.Current != "" {
 							previous.Results[previous.Current] = "interrupted"
@@ -496,8 +498,6 @@ func runWithDeps(
 						previous.Items = check()
 						_ = atomicJSON(receiptPath(dir), previous)
 					}
-					_ = os.Remove(requestPath(dir))
-					_ = os.Remove(skipPath(dir))
 					invalidateSnapshot(dir)
 				} else {
 					process(ctx, dir, req, check, verify, p, launch)
