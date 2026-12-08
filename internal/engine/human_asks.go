@@ -141,6 +141,7 @@ WHERE j.state = ? AND a.expires_at <= ?`, StateWaitingForHuman, now)
 		}
 	}
 	if len(notified) > 0 {
+		s.CancelHumanAskReminders(notified)
 		broadcastHumanAskChange()
 		notifyHumanAsksTerminated(s, notified)
 	}
@@ -344,6 +345,7 @@ WHERE j.actor=? AND j.state=? AND a.expires_at > ?`,
 		ExpiresAt:  expiresAt,
 		State:      StateWaitingForHuman,
 	}
+	s.ScheduleHumanAskReminder(rec)
 	return j, rec, false, nil
 }
 
@@ -453,6 +455,7 @@ func (s *Store) AnswerHumanAsk(jobID string, approved bool, replyText, answeredB
 	if err := tx.Commit(); err != nil {
 		return HumanAskRecord{}, false, err
 	}
+	s.CancelHumanAskReminders([]string{jobID})
 	broadcastHumanAskChange()
 	rec, err := s.GetHumanAsk(jobID)
 	return rec, true, err

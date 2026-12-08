@@ -67,6 +67,19 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
         const label = d.label || "手机设备";
         const details = [d.model, d.platform].filter(Boolean).filter(x => x !== label);
         who.append(node("strong", details.length ? label + " · " + details.join(" / ") : label), node("div", statusText, "cap-muted"));
+        const acts = node("div", undefined, "row");
+        if (d.push_subscribed && d.push_sub_id) {
+          const testBtn = node("button", "测试此设备", "quiet");
+          testBtn.type = "button";
+          testBtn.onclick = async () => {
+            testBtn.disabled = true;
+            try {
+              const r = await api("/web-push/test", "POST", { subscription_id: d.push_sub_id });
+              toast(r.service_accepted ? "推送网关已接收该设备测试通知（请在手机锁屏核实实际展示）" : "该设备推送网关未接收，请检查订阅与网络");
+            } catch (e) { showError(e); } finally { testBtn.disabled = false; }
+          };
+          acts.append(testBtn);
+        }
         const del = node("button", "解除绑定", "quiet");
         del.type = "button";
         del.onclick = async () => {
@@ -77,7 +90,8 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
             toast("已解除该手机绑定并收回访问权限");
           } catch (e) { showError(e); }
         };
-        row.append(who, del);
+        acts.append(del);
+        row.append(who, acts);
         devBox.append(row);
       }
     }
@@ -153,14 +167,24 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
     syncMobileBadges();
     if (!list) return;
     list.replaceChildren();
-    const devLabels = new Set((mobileRemoteState?.devices || []).filter(d => d.push_subscribed).map(d => d.label));
+    const boundSubIDs = new Set((mobileRemoteState?.devices || []).filter(d => d.push_subscribed && d.push_sub_id).map(d => d.push_sub_id));
     for (const s of subs) {
-      if (devLabels.has(s.label)) continue;
+      if (boundSubIDs.has(s.id)) continue;
       const row = node("div", undefined, "cap-row");
       const who = node("div", undefined, "cap-who");
       let host = s.endpoint;
       try { host = new URL(s.endpoint).host; } catch {}
       who.append(node("strong", s.label || s.id), node("div", "推送通道 " + host, "cap-muted"));
+      const acts = node("div", undefined, "row");
+      const testBtn = node("button", "测试此订阅", "quiet");
+      testBtn.type = "button";
+      testBtn.onclick = async () => {
+        testBtn.disabled = true;
+        try {
+          const r = await api("/web-push/test", "POST", { subscription_id: s.id });
+          toast(r.service_accepted ? "推送网关已接收该订阅测试通知（请在设备锁屏核实实际展示）" : "该订阅推送网关未接收");
+        } catch (e) { showError(e); } finally { testBtn.disabled = false; }
+      };
       const del = node("button", "移除", "quiet");
       del.type = "button";
       del.onclick = async () => {
@@ -170,7 +194,8 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
           await refreshWebPushConfig();
         } catch (e) { showError(e); }
       };
-      row.append(who, del);
+      acts.append(testBtn, del);
+      row.append(who, acts);
       list.append(row);
     }
   }
@@ -208,8 +233,8 @@ export function createMobileRemote({api, toast, showError, refresh, getMe}) {
   if ($("web-push-test-btn")) {
     $("web-push-test-btn").onclick = async () => {
       try {
-        const r = await api("/web-push/test", "POST");
-        toast(r.delivered ? ("推送服务已接收 " + r.delivered + " 条测试通知，请在手机锁屏核实") : "仅网页提醒或推送失败，请检查手机订阅与网络");
+        const r = await api("/web-push/test", "POST", { broadcast: true });
+        toast(r.service_accepted ? ("全局广播：推送服务已接收 " + r.push_accepted + "/" + r.push_attempted + " 条（非真机锁屏回执，请在各设备锁屏核实）") : "仅网页提醒或推送网关未接收，请检查手机订阅与网络");
         await refreshWebPushConfig();
       } catch (e) { showError(e); }
     };

@@ -40,6 +40,7 @@ type MobileDeviceView struct {
 	Label          string `json:"label"`
 	CreatedAt      int64  `json:"created_at"`
 	LastSeenAt     int64  `json:"last_seen_at"`
+	PushSubID      string `json:"push_sub_id,omitempty"`
 	PushSubscribed bool   `json:"push_subscribed"`
 	PushChannel    string `json:"push_channel,omitempty"`
 	Model          string `json:"model,omitempty"`
@@ -534,6 +535,22 @@ func revokeMobileDevice(dir, deviceID string) error {
 	return err
 }
 
+func findMobileDeviceByID(dir, deviceID string) (MobileDevice, bool) {
+	deviceID = strings.TrimSpace(deviceID)
+	if dir == "" || deviceID == "" {
+		return MobileDevice{}, false
+	}
+	mobileMu.Lock()
+	st := loadMobileStateLocked(dir)
+	mobileMu.Unlock()
+	for _, d := range st.Devices {
+		if d.ID == deviceID {
+			return d, true
+		}
+	}
+	return MobileDevice{}, false
+}
+
 func listMobileDeviceViews(dir string) []MobileDeviceView {
 	subs := ListWebPushSubscriptions(dir)
 	subMap := map[string]string{}
@@ -550,6 +567,7 @@ func listMobileDeviceViews(dir string) []MobileDeviceView {
 			Label:          d.Label,
 			CreatedAt:      d.CreatedAt,
 			LastSeenAt:     d.LastSeenAt,
+			PushSubID:      d.PushSubID,
 			PushSubscribed: d.PushSubID != "" && subMap[d.PushSubID] != "",
 			PushChannel:    subMap[d.PushSubID],
 			Model:          d.Model,

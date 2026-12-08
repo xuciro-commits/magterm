@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -43,6 +44,42 @@ func init() {
 	humanAskHook = func(s *engine.Store, ask engine.HumanAskRecord) {
 		_, _ = DispatchHumanAskWebPush(s, ask)
 	}
+	engine.SetOwnerReminderDispatcher(dispatchOwnerUnhandledReminders)
+}
+
+func dispatchOwnerUnhandledReminders(s *engine.Store, items []engine.OwnerReminderItem) {
+	if s == nil || len(items) == 0 || strings.TrimSpace(s.Dir) == "" {
+		return
+	}
+	var title, body, jobID string
+	if len(items) == 1 {
+		it := items[0]
+		title = it.Title
+		body = it.Body
+		if it.Kind == "human_ask" {
+			jobID = it.TargetID
+		}
+	} else {
+		title = fmt.Sprintf("Magterm · %d 项待处理事项已满 5 分钟", len(items))
+		parts := make([]string, 0, min(len(items), 4))
+		for i := 0; i < len(items) && i < 4; i++ {
+			parts = append(parts, fmt.Sprintf("[%s] %s", items[i].Actor, items[i].Body))
+		}
+		if len(items) > 4 {
+			parts = append(parts, fmt.Sprintf("…另有 %d 项", len(items)-4))
+		}
+		body = strings.Join(parts, "；")
+	}
+	var notice MobileNotice
+	if IsMobileRemoteEnabled(s.Dir) {
+		notice = RecordMobileNotice(s.Dir, "owner_reminder", title, body, jobID)
+	} else {
+		notice = MobileNotice{ID: "rem_" + fmt.Sprint(time.Now().UnixNano()), Kind: "owner_reminder", Title: title, Body: body, JobID: jobID, CreatedAt: time.Now().UnixMilli()}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	accepted, attempted := dispatchMobileNotice(ctx, s.Dir, notice, "")
+	_ = s.Audit("webpush", "webpush.owner_reminder", fmt.Sprintf("items=%d accepted=%d attempted=%d", len(items), accepted, attempted))
 }
 
 type vapidKeyFile struct {
@@ -670,6 +707,33 @@ func (s Server) registerWebPushRoutes(mux *http.ServeMux) {
 			fail(w, engine.WithEffect(engine.ErrDenied, engine.EffectNone))
 			return
 		}
+		var req struct {
+			SubscriptionID string `json:"subscription_id"`
+			DeviceID       string `json:"device_id"`
+			Broadcast      bool   `json:"broadcast"`
+		}
+		rawBody, rErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
+		if rErr != nil {
+			fail(w, engine.WithEffect(rErr, engine.EffectNone))
+			return
+		}
+		trimmedBody := strings.TrimSpace(string(rawBody))
+		hasExplicitBody := trimmedBody != ""
+		if hasExplicitBody {
+			dec := json.NewDecoder(strings.NewReader(trimmedBody))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				fail(w, engine.WithEffect(err, engine.EffectNone))
+				return
+			}
+		}
+		req.SubscriptionID = strings.TrimSpace(req.SubscriptionID)
+		req.DeviceID = strings.TrimSpace(req.DeviceID)
+		if req.SubscriptionID != "" && req.DeviceID != "" {
+			fail(w, engine.WithEffect(errors.New("subscription_id 与 device_id 请只指定其一"), engine.EffectNone))
+			return
+		}
+
 		webPushMu.Lock()
 		subs := append([]WebPushSubscription(nil), loadSubscriptionsLocked(s.Store.Dir)...)
 		webPushMu.Unlock()
@@ -678,9 +742,62 @@ func (s Server) registerWebPushRoutes(mux *http.ServeMux) {
 			fail(w, engine.WithEffect(errors.New("尚未绑定任何手机或浏览器推送订阅"), engine.EffectNone))
 			return
 		}
-		notice := RecordMobileNotice(s.Store.Dir, "test", "Magterm · 手机通知测试", "当 AI 遇到验证码、扫码或需要确认时，你的手机会第一时间收到提醒。", "")
-		accepted, attempted := dispatchMobileNotice(r.Context(), s.Store.Dir, notice, "")
-		write(w, 200, map[string]any{"ok": accepted > 0 || len(devs) > 0, "delivered": accepted, "push_accepted": accepted, "push_attempted": attempted, "paired_devices": len(devs), "notice_id": notice.ID})
+
+		targetSub := ""
+		scope := "broadcast_all"
+		if req.DeviceID != "" {
+			dev, ok := findMobileDeviceByID(s.Store.Dir, req.DeviceID)
+			if !ok {
+				fail(w, engine.WithEffect(errors.New("未找到指定的已绑定手机设备"), engine.EffectNone))
+				return
+			}
+			if strings.TrimSpace(dev.PushSubID) == "" {
+				fail(w, engine.WithEffect(errors.New("该手机设备尚未开启锁屏推送订阅"), engine.EffectNone))
+				return
+			}
+			targetSub = strings.TrimSpace(dev.PushSubID)
+			scope = "single"
+		} else if req.SubscriptionID != "" {
+			targetSub = req.SubscriptionID
+			scope = "single"
+		} else if hasExplicitBody && !req.Broadcast {
+			fail(w, engine.WithEffect(errors.New("禁止空目标意外广播；请指定 subscription_id / device_id，或显式设置 broadcast=true 广播全部设备"), engine.EffectNone))
+			return
+		}
+
+		if targetSub != "" {
+			found := false
+			for _, sub := range subs {
+				if sub.ID == targetSub {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fail(w, engine.WithEffect(errors.New("未找到指定的真实推送订阅 ID"), engine.EffectNone))
+				return
+			}
+		}
+
+		title := "Magterm · 手机通知测试（单设备）"
+		if scope == "broadcast_all" {
+			title = "Magterm · 手机通知测试（全部设备）"
+		}
+		notice := RecordMobileNotice(s.Store.Dir, "test", title, "推送网关已受理测试消息；真机锁屏是否展示取决于系统通知权限与省电策略。", "")
+		accepted, attempted := dispatchMobileNotice(r.Context(), s.Store.Dir, notice, targetSub)
+		write(w, 200, map[string]any{
+			"ok":               accepted > 0 || (scope == "broadcast_all" && len(devs) > 0),
+			"scope":            scope,
+			"subscription_id":  targetSub,
+			"delivered":        accepted,
+			"push_accepted":    accepted,
+			"push_attempted":   attempted,
+			"service_accepted": accepted > 0,
+			"display_verified": false,
+			"receipt_note":     "推送服务已接收不等于真机锁屏已显示，请在目标设备锁屏界面核实",
+			"paired_devices":   len(devs),
+			"notice_id":        notice.ID,
+		})
 	}))
 	mux.HandleFunc("POST /api/v1/human-asks/{id}/push-reply", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

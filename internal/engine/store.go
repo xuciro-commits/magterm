@@ -248,6 +248,7 @@ type Store struct {
 	Broker                  *StreamBroker
 	ownsMux                 bool
 	sudoFileVault           bool
+	OwnerReminders          *OwnerReminderScheduler
 }
 
 func DefaultDir() string {
@@ -464,6 +465,12 @@ func Open(dir string) (*Store, error) {
 	s.Andon = NewAutoAndon(s, AutoAndonConfig{})
 	s.Andon.Start()
 	s.Routes.SetFinishHook(s.Andon.Observe)
+	s.OwnerReminders = NewOwnerReminderScheduler(s, DefaultOwnerReminderDelay)
+	if err = s.OwnerReminders.Start(); err != nil {
+		s.Andon.Close()
+		db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -494,6 +501,9 @@ func OpenWorker(dir string) (*Store, error) {
 
 func (s *Store) Close() error {
 	s.Routes.SetFinishHook(nil)
+	if s.OwnerReminders != nil {
+		s.OwnerReminders.Close()
+	}
 	if s.Andon != nil {
 		s.Andon.Close()
 	}

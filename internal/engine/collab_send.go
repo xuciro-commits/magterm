@@ -582,6 +582,9 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 	if err := tx.Commit(); err != nil {
 		return CollabMessage{}, "", err
 	}
+	if origMsg != nil && origMsg.ToActor == "owner" {
+		s.CancelOwnerMessageReminders([]string{origMsg.ID}, false)
+	}
 
 	s.maintainCollabWakeLifecycle(now)
 	deliveryState := "dormant_queued"
@@ -590,6 +593,7 @@ func (s *Store) sendSingleOrBroadcastCollabLocked(sender Principal, fromSource s
 		s.Collab.mu.Lock()
 		s.Collab.bumpBoardLocked()
 		s.Collab.mu.Unlock()
+		s.ScheduleCollabOwnerMessage(msg)
 	} else if s.notifyCollabTarget(toActor, toWorker, toCwd, fromWorker) > 0 {
 		deliveryState = "woke_waiter"
 	} else {

@@ -99,6 +99,7 @@ func (s *Store) AcknowledgeOwnerMessages(p Principal, ids []string) ([]string, e
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.CancelOwnerMessageReminders(acked, true)
 	if changed {
 		s.Collab.mu.Lock()
 		s.Collab.bumpBoardLocked()
@@ -176,6 +177,7 @@ func (s *Store) DismissOwnerPendingReplies(p Principal, ids []string) ([]string,
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.CancelOwnerMessageReminders(resolved, false)
 	if changed {
 		s.Collab.mu.Lock()
 		s.Collab.bumpBoardLocked()
