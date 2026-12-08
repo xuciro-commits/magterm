@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 
 	"magterm/internal/engine"
@@ -83,44 +82,6 @@ func compactMemoWriteReceipt(m engine.Memo) engine.Memo {
 		m.BodyOmitted = true
 	}
 	return m
-}
-
-func summarizeRecordWriteText(projected any) string {
-	formatMemo := func(m engine.Memo, reused *bool) string {
-		parts := []string{"id=" + m.ID}
-		if m.Seq > 0 {
-			parts = append(parts, fmt.Sprintf("seq=%d", m.Seq))
-		}
-		if m.Status != "" {
-			parts = append(parts, "status="+m.Status)
-		}
-		if reused != nil {
-			parts = append(parts, fmt.Sprintf("reused=%t", *reused))
-		}
-		if m.BodyOmitted {
-			parts = append(parts, fmt.Sprintf("body_bytes=%d", m.BodyBytes))
-		}
-		return strings.Join(parts, " ")
-	}
-	switch v := projected.(type) {
-	case engine.Memo:
-		return formatMemo(v, nil)
-	case map[string]any:
-		var reusedPtr *bool
-		if r, ok := v["reused"].(bool); ok {
-			reusedPtr = &r
-		}
-		for _, k := range []string{"issue", "memo"} {
-			if m, ok := v[k].(engine.Memo); ok {
-				return formatMemo(m, reusedPtr)
-			}
-		}
-		b, err := json.Marshal(v)
-		if err == nil && len(b) <= 320 {
-			return string(b)
-		}
-	}
-	return ""
 }
 
 func compactRecordWriteValue(readOnly bool, value any) any {
@@ -248,19 +209,11 @@ func recordDispatch(ctx context.Context, s *engine.Store, p engine.Principal, to
 		return true, ToolReply{}, err
 	}
 	projected := compactRecordWriteValue(op.readOnly, value)
-	textLine := "state=ok op=" + v.Capability + "/" + requested
-	if !op.readOnly {
-		if summary := summarizeRecordWriteText(projected); summary != "" {
-			textLine += " " + summary
-		}
-	} else {
-		b, err := json.Marshal(projected)
-		if err != nil {
-			return true, ToolReply{}, err
-		}
-		textLine += "\n" + string(b)
+	b, err := json.Marshal(projected)
+	if err != nil {
+		return true, ToolReply{}, err
 	}
-	rep := ToolReply{Text: textLine, Structured: map[string]any{"result": projected}}
+	rep := ToolReply{Text: "state=ok op=" + v.Capability + "/" + requested + "\n" + string(b), Structured: map[string]any{"result": projected}}
 	if op.readOnly {
 		rep.Effect = engine.EffectNone
 	}

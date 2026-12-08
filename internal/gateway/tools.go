@@ -874,6 +874,9 @@ func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, rea
 		}
 		rep, err := d(ctx, name, raw)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, nil, err
+			}
 			return classifyToolDispatchError(err).MCPResult(), nil, nil
 		}
 		return rep.MCPResult(), nil, nil

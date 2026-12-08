@@ -201,6 +201,9 @@ func materializeRemoteTypedReply(ctx context.Context, remote Remote, tool string
 	if json.Unmarshal(cleanedRaw, &req) != nil || (!typedEncoding(req.Encoding) && !strings.EqualFold(req.Encoding, "base64")) {
 		return rep, nil
 	}
+	if strings.EqualFold(req.Encoding, "base64") && strings.Contains(rep.Text, "stdout_base64=") {
+		return rep, nil
+	}
 	if typedEncoding(req.Encoding) && (req.PTY || req.KeepStdin) {
 		return ToolReply{}, engine.WithEffect(errors.New("typed output requires non-PTY exec"), engine.EffectNone)
 	}
@@ -257,7 +260,7 @@ func materializeRemoteTypedReply(ctx context.Context, remote Remote, tool string
 	}
 	if strings.EqualFold(req.Encoding, "base64") {
 		return ToolReply{
-			Text:        hdr + "\n[stdout:base64]\n" + base64.StdEncoding.EncodeToString(buf.Bytes()),
+			Text:        hdr + "\nstdout_base64=" + base64.StdEncoding.EncodeToString(buf.Bytes()),
 			Effect:      rep.Effect,
 			ProcessExit: rep.ProcessExit,
 		}, nil
@@ -373,6 +376,10 @@ func hasNonSyntheticControlKeys(st map[string]any) bool {
 func measureRouteCompletion(rep ToolReply, err error, args int, discovery bool) engine.RouteCompletion {
 	c := engine.RouteCompletion{ArgumentBytes: args, Discovery: discovery, Failed: err != nil || rep.IsError}
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			c.RPCErrorBytes = len(err.Error())
+			return c
+		}
 		rep = classifyToolDispatchError(err)
 	}
 	result := rep.MCPResult()
