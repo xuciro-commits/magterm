@@ -279,7 +279,7 @@ func projectCapabilityState(v capabilityView, n *discoveryNode) discoveryFact {
 			return discoveryFact{discoveryAbsent, "目标端未发现浏览器工具"}
 		}
 	}
-	if n != nil && n.runtime != nil && n.runtime.NativeTools != nil && v.State == "ready" && v.ID != "cua-driver" {
+	if v.State == "ready" && v.ID != "cua-driver" && (n == nil || (n.runtime != nil && n.runtime.NativeTools != nil)) {
 		return discoveryFact{discoveryReady, "已有工具探测；调用时仍需实时授权"}
 	}
 	return discoveryFact{discoveryUnverified, "尚无足够证据确认工具及前置权限"}
@@ -369,7 +369,9 @@ func catalogItemsForQuery(ctx context.Context, s *engine.Store, p engine.Princip
 			}
 			f := projectCapabilityState(v, observation)
 			it.State = f.state
-			if f.state != discoveryReady {
+			if f.state == discoveryReady {
+				it.Call = builtinReadyCall(v)
+			} else {
 				it.Summary = catalogShort(f.detail, 100)
 				it.Call = fmt.Sprintf(`nodes(action="inspect",id=%q)`, it.ID)
 			}

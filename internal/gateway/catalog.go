@@ -175,21 +175,12 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 			collab = true
 		}
 		terms := map[string]string{"agent-browser": "web browser 浏览器 网页 网站 表单", "cua-driver": "desktop window screenshot click 桌面 窗口 截图 软件", "human": "owner confirm ask 人工 确认 验证码", "glass": "screen takeover remote 屏幕 接管 远程", "collab": "message peer collaboration 消息 协作 回复"}[v.ID]
-		call := fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("builtin", v.Node, v.ID))
-		switch v.ID {
-		case "agent-browser":
-			call = fmt.Sprintf("exec(node=%q,argv=[\"agent-browser\",\"--session\",\"NAME\",\"snapshot\",\"-i\"])", v.Node)
-		case "glass":
-			call = fmt.Sprintf("exec(node=%q,capability=\"glass\",operation=\"status\")", v.Node)
-		case "human":
-			call = fmt.Sprintf("exec(node=%q,capability=\"human\",operation=\"ask\",arguments={\"prompt\":\"...\"})", v.Node)
-		case "collab":
-			call = "exec(capability=\"collab\",operation=\"board\") — if already registered, add the handle returned by checkin as a top-level exec field (not inside arguments); omit it on the first call"
-		}
-		if projectCapabilityState(v, nil).state != discoveryReady {
+		f := projectCapabilityState(v, nil)
+		call := builtinReadyCall(v)
+		if f.state != discoveryReady {
 			call = fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("builtin", v.Node, v.ID))
 		}
-		out = append(out, &catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: projectCapabilityState(v, nil).state, Call: call, Terms: v.ID + " " + terms, Layer: discoveryLayer("builtin", v.ID)})
+		out = append(out, &catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: f.state, Call: call, Terms: v.ID + " " + terms, Layer: discoveryLayer("builtin", v.ID)})
 	}
 	all, e := s.MCPServerCatalog(fresh, node)
 	if e != nil {
@@ -957,4 +948,19 @@ func catalogSummary(s *engine.Store, p engine.Principal) string {
 		counts[v.Kind]++
 	}
 	return fmt.Sprintf("catalog: builtin=%d mcp=%d skills=%d help=%d; %s", counts["builtin"], counts["mcp"], counts["skill"], counts["help"], catalogEntryHint)
+}
+
+func builtinReadyCall(v capabilityView) string {
+	switch v.ID {
+	case "agent-browser":
+		return fmt.Sprintf("exec(node=%q,argv=[\"agent-browser\",\"--session\",\"NAME\",\"snapshot\",\"-i\"])", v.Node)
+	case "glass":
+		return fmt.Sprintf("exec(node=%q,capability=\"glass\",operation=\"status\")", v.Node)
+	case "human":
+		return fmt.Sprintf("exec(node=%q,capability=\"human\",operation=\"ask\",arguments={\"prompt\":\"...\"})", v.Node)
+	case "collab":
+		return "exec(capability=\"collab\",operation=\"board\") — if already registered, add the handle returned by checkin as a top-level exec field (not inside arguments); omit it on the first call"
+	default:
+		return fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("builtin", v.Node, v.ID))
+	}
 }
