@@ -56,7 +56,3 @@ issue-close-release:
 .PHONY: smoke-mobile
 smoke-mobile:
 	node scripts/mobile-live-smoke.mjs
-
-.PHONY: flywheel
-flywheel:
-	@node scripts/flywheel.mjs --mine
