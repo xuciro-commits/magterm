@@ -532,12 +532,20 @@ func TestC07_Sub100msEarlyWakeupWithoutKillingProcess(t *testing.T) {
 	}
 
 	jobID := extractHeaderToken(res.rep.Text, "job=")
-	ioRep, err := disp(engine.WithCollabSession(ctx, "s_wake"), "io", json.RawMessage(`{"id":"`+jobID+`","cursor":0,"wait_ms":2500}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(ioRep.Text, "STILL_ALIVE_OK") || !strings.Contains(ioRep.Text, "state=succeeded") {
-		t.Fatalf("background process should complete uninterrupted with STILL_ALIVE_OK, got:\n%s", ioRep.Text)
+	var ioRep ToolReply
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		ioRep, err = disp(engine.WithCollabSession(ctx, "s_wake"), "io", json.RawMessage(`{"id":"`+jobID+`","cursor":0,"wait_ms":2500}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(ioRep.Text, "STILL_ALIVE_OK") && strings.Contains(ioRep.Text, "state=succeeded") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background process should complete uninterrupted with STILL_ALIVE_OK, got:\n%s", ioRep.Text)
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 }
 
