@@ -504,6 +504,7 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			TimeoutS    *int              `json:"timeout_s"`
 			WaitMs      *int              `json:"wait_ms"`
 			YieldMs     *int              `json:"yield_ms"`
+			Encoding    string            `json:"encoding"`
 			Cols        uint16            `json:"cols"`
 			Rows        uint16            `json:"rows"`
 		}
@@ -568,7 +569,12 @@ func dispatchExecTool(w http.ResponseWriter, r *http.Request, runner *Runner, ac
 			hdr = fmt.Sprintf("exit=%d state=%s job=%s next_cursor=%d more=%t", *v.ExitCode, v.State, j.ID, next, more)
 		}
 		txt := hdr
-		if len(data) > 0 {
+		isTyped := false
+		switch strings.ToLower(strings.TrimSpace(in.Encoding)) {
+		case "image", "audio", "resource", "resource_link", "json", "base64":
+			isTyped = true
+		}
+		if len(data) > 0 && (!isTyped || (v.State != "running" && v.State != "succeeded")) {
 			txt += "\n" + string(data)
 		}
 		writeJSON(w, 200, ToolReply{Text: txt, IsError: v.State != "running" && v.State != "succeeded", Effect: v.Effect, ProcessExit: v.ExitCode})

@@ -668,6 +668,14 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return ToolReply{}, normalizeRemoteVisibleDispatchError(dErr, visibleAction)
 				}
 				s.NoteRemoteNodeResponse(targetNode)
+				normalizeRemoteEndpointReply(&rep)
+				if name == "exec" || name == "io" {
+					var mErr error
+					rep, mErr = materializeRemoteTypedReply(ctx, remote, name, cleanedRaw, rep)
+					if mErr != nil {
+						return ToolReply{}, mErr
+					}
+				}
 				if name == "jobs" && !rep.IsError {
 					var jv JobsArgs
 					_ = json.Unmarshal(cleanedRaw, &jv)
@@ -866,10 +874,7 @@ func addPrimitive[In any](server *mcp.Server, d Dispatch, name, desc string, rea
 		}
 		rep, err := d(ctx, name, raw)
 		if err != nil {
-			if ef := engine.ErrorEffect(err); ef != "" {
-				return (ToolReply{Text: err.Error(), IsError: true, Effect: ef}).MCPResult(), nil, nil
-			}
-			return nil, nil, err
+			return classifyToolDispatchError(err).MCPResult(), nil, nil
 		}
 		return rep.MCPResult(), nil, nil
 	})
