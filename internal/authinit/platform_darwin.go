@@ -68,3 +68,10 @@ func verifyItem(it Item) bool {
 	}
 	return it.State == "granted"
 }
+
+func desktopSessionState() string {
+	if !ptycore.VisibleAvailable() {
+		return "unsupported"
+	}
+	return tcc.ConsoleSessionState()
+}

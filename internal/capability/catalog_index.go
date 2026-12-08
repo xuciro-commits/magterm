@@ -18,6 +18,7 @@ type CatalogItem struct {
 	Title                                   string          `json:"title"`
 	Summary                                 string          `json:"summary,omitempty"`
 	Node                                    string          `json:"node,omitempty"`
+	Layer                                   string          `json:"layer,omitempty"`
 	State                                   string          `json:"state,omitempty"`
 	Call                                    string          `json:"call,omitempty"`
 	Schema                                  json.RawMessage `json:"input_schema,omitempty"`
@@ -76,6 +77,7 @@ func (w *CatalogHashWriter) rawItem(v *CatalogItem) {
 	w.String(v.Summary)
 	w.String(v.Node)
 	w.String(v.State)
+	w.String(v.Layer)
 	w.String(v.Call)
 	w.String(v.Terms)
 	w.Int(v.Revision)
@@ -163,7 +165,7 @@ func NewCatalogIndex(items []CatalogItem) *CatalogIndex {
 		v.prepare(w)
 		// Account for owned projection strings, struct, map entries and backing
 		// slices conservatively; the limit is an estimate, not an RSS claim.
-		x.bytes += 320 + len(v.Kind) + len(v.ID) + len(v.Title) + len(v.Summary) + len(v.Node) + len(v.State) + len(v.Call) + len(v.Schema) + len(v.Terms) + len(v.titleLower) + len(v.idLower) + len(v.headline) + len(v.haystack)
+		x.bytes += 320 + len(v.Kind) + len(v.ID) + len(v.Title) + len(v.Summary) + len(v.Node) + len(v.State) + len(v.Layer) + len(v.Call) + len(v.Schema) + len(v.Terms) + len(v.titleLower) + len(v.idLower) + len(v.headline) + len(v.haystack)
 		x.exact[v.titleLower] = append(x.exact[v.titleLower], uint16(i))
 		if v.idLower != v.titleLower {
 			x.exact[v.idLower] = append(x.exact[v.idLower], uint16(i))

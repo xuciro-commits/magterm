@@ -26,16 +26,17 @@ import (
 const DefaultScopedMCPPort = 18781
 
 type RuntimeSummary struct {
-	Authorization *authinit.Status `json:"authorization,omitempty"`
-	Hostname      string           `json:"hostname"`
-	OS            string           `json:"os"`
-	Arch          string           `json:"arch"`
-	CPUs          int              `json:"cpus"`
-	Shell         string           `json:"shell"`
-	Version       string           `json:"version"`
-	ActiveJobs    int              `json:"active_jobs"`
-	ActiveSession int              `json:"active_sessions"`
-	MaxActive     int              `json:"max_active"`
+	NativeTools   *authinit.NativeTools `json:"native_tools,omitempty"`
+	Authorization *authinit.Status      `json:"authorization,omitempty"`
+	Hostname      string                `json:"hostname"`
+	OS            string                `json:"os"`
+	Arch          string                `json:"arch"`
+	CPUs          int                   `json:"cpus"`
+	Shell         string                `json:"shell"`
+	Version       string                `json:"version"`
+	ActiveJobs    int                   `json:"active_jobs"`
+	ActiveSession int                   `json:"active_sessions"`
+	MaxActive     int                   `json:"max_active"`
 }
 
 func (s *Store) RuntimeInfo() RuntimeSummary {
@@ -50,6 +51,7 @@ func (s *Store) RuntimeInfo() RuntimeSummary {
 		_ = s.DB.QueryRow("SELECT count(*) FROM jobs WHERE node='local' AND persistent=1 AND state IN ('starting','running')").Scan(&activeSessions)
 	}
 	return RuntimeSummary{
+		NativeTools:   authinit.ObserveNativeTools(true),
 		Authorization: authorization,
 		Hostname:      host,
 		OS:            runtime.GOOS,
@@ -517,6 +519,11 @@ func (s *Store) NodeHTTPClient(n Node, timeout time.Duration) *http.Client {
 		c.Transport = pinnedRelayTransport{store: s, node: n}
 	}
 	return c
+}
+
+// ObserveNode uses the existing bounded on-demand observation cache.
+func (s *Store) ObserveNode(ctx context.Context, n Node) NodeView {
+	return s.observedNode(ctx, n, false)
 }
 
 func (s *Store) ProbeOneNode(ctx context.Context, n Node) NodeView {

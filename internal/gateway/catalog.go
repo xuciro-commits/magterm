@@ -104,6 +104,13 @@ func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, han
 		if _, ok := catalogOperationByName(v.Action); !ok {
 			return r, false, false, nil
 		}
+		if v.Action == "inspect" && v.Node != "" && v.ID == "" && v.Capability != "" {
+			if _, ok := descriptor(v.Capability); ok {
+				v.ID = catalogID("builtin", v.Node, v.Capability)
+			} else if _, ok := nativeGuideByID(v.Capability); ok {
+				v.ID = catalogID("builtin", v.Node, v.Capability)
+			}
+		}
 		return catalogRequest{Action: v.Action, Query: v.Query, Kind: v.Kind, Node: v.Node, ID: v.ID, Operation: v.Operation, Limit: v.Limit, Cursor: v.Cursor}, true, len(v.AckIDs) != 0 || v.Handle != "", nil
 	case "exec":
 		var v ExecArgs
@@ -179,7 +186,10 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		case "collab":
 			call = "exec(capability=\"collab\",operation=\"board\")"
 		}
-		out = append(out, &catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: v.State, Call: call, Terms: v.ID + " " + terms})
+		if projectCapabilityState(v, nil).state != discoveryReady {
+			call = fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("builtin", v.Node, v.ID))
+		}
+		out = append(out, &catalogItem{Kind: "builtin", ID: catalogID("builtin", v.Node, v.ID), Title: catalogShort(v.Descriptor.Name, 80), Summary: catalogShort(v.Descriptor.Description, 120), Node: v.Node, State: projectCapabilityState(v, nil).state, Call: call, Terms: v.ID + " " + terms, Layer: discoveryLayer("builtin", v.ID)})
 	}
 	all, e := s.MCPServerCatalog(fresh, node)
 	if e != nil {
@@ -189,7 +199,7 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 		if !allowed(v.Node) {
 			continue
 		}
-		out = append(out, &catalogItem{Kind: "mcp", ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", Call: fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("mcp", v.ID)), Terms: v.ID + " " + v.Name, Revision: v.Revision})
+		out = append(out, &catalogItem{Kind: "mcp", Layer: discoveryLayer("mcp", v.ID), ID: catalogID("mcp", v.ID), Title: catalogShort(v.Name, 80), Summary: "Inspect to discover tools / 展开工具", Node: v.Node, State: "unexpanded", Call: fmt.Sprintf("nodes(action=%q,id=%q)", "inspect", catalogID("mcp", v.ID)), Terms: v.ID + " " + v.Name, Revision: v.Revision})
 	}
 	if allowed("local") {
 		assets, e := s.ListPrecipitatedAssets(context.Background(), fresh, fresh.Workspace, true)
@@ -236,6 +246,7 @@ func assetCatalogItem(a engine.PrecipitatedAsset) catalogItem {
 	}
 	return catalogItem{
 		Kind:     "asset",
+		Layer:    discoveryLayer("asset", a.ID),
 		ID:       catalogID("asset", a.ID),
 		Title:    catalogShort(a.Title, 80),
 		Summary:  catalogShort(verPrefix+a.Summary, 120),
@@ -248,7 +259,7 @@ func assetCatalogItem(a engine.PrecipitatedAsset) catalogItem {
 }
 
 func skillCatalogItem(v engine.SkillCatalogEntry) catalogItem {
-	return catalogItem{Kind: "skill", ID: catalogID("skill", v.URI), Title: catalogShort(v.Name, 80), Summary: catalogShort(v.Description, 120), Call: fmt.Sprintf("nodes(action=%q,uri=%q)", "skills/read", v.URI), Terms: v.Description}
+	return catalogItem{Kind: "skill", Layer: discoveryLayer("skill", v.Name), ID: catalogID("skill", v.URI), Title: catalogShort(v.Name, 80), Summary: catalogShort(v.Description, 120), Call: fmt.Sprintf("nodes(action=%q,uri=%q)", "skills/read", v.URI), Terms: v.Description}
 }
 func catalogSkillIndex(s *engine.Store, p engine.Principal) (*capability.CatalogIndex, []catalogItem, error) {
 	for i := 0; i < 2; i++ {
@@ -371,7 +382,7 @@ func catalogCached(s *engine.Store, p engine.Principal, server catalogItem) (*ca
 }
 
 func catalogToolItem(server catalogItem, resource, name, description string, schema json.RawMessage) catalogItem {
-	return catalogItem{Kind: "tool", ID: catalogID("tool", resource, name), Title: catalogShort(name, 80), Summary: catalogShort(description, 120), Node: server.Node, Call: catalogToolCall(server.Node, resource, name), Schema: schema, Terms: server.Title + " " + description, Revision: server.Revision}
+	return catalogItem{Kind: "tool", Layer: discoveryLayer("tool", name), ID: catalogID("tool", resource, name), Title: catalogShort(name, 80), Summary: catalogShort(description, 120), Node: server.Node, Call: catalogToolCall(server.Node, resource, name), Schema: schema, Terms: server.Title + " " + description, Revision: server.Revision}
 }
 
 func catalogProbe(ctx context.Context, s *engine.Store, p engine.Principal, server catalogItem) (*capability.CatalogIndex, bool) {
@@ -450,7 +461,7 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 		return rep, err
 	}
 
-	items, e := catalogLocalBase(s, p, r.Node, false)
+	items, e := catalogItemsForQuery(ctx, s, p, r)
 	if e != nil {
 		return ToolReply{}, e
 	}
@@ -532,7 +543,7 @@ func catalogSearch(ctx context.Context, s *engine.Store, p engine.Principal, r c
 		wg.Wait()
 		cancel()
 		// Never retain an earlier authorized server set after downstream I/O.
-		items, e = catalogLocalBase(s, p, r.Node, false)
+		items, e = catalogItemsForQuery(ctx, s, p, r)
 		if e != nil {
 			return ToolReply{}, e
 		}
@@ -787,6 +798,9 @@ func catalogInspect(ctx context.Context, s *engine.Store, p engine.Principal, r 
 		parts, err := catalogParts(r.ID, kind, 2)
 		if err != nil || !allowed(parts[0]) {
 			return ToolReply{}, engine.ErrNotFound
+		}
+		if rep, handled, e := inspectNative(ctx, s, fresh, parts[0], parts[1]); handled {
+			return rep, e
 		}
 		return discoverCapabilities(ctx, s, fresh, NodesArgs{Action: "describe", Node: parts[0], Capability: parts[1], Operation: r.Operation})
 	case "asset":

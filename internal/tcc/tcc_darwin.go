@@ -25,8 +25,9 @@ const (
 )
 
 var (
-	initOnce sync.Once
-	initErr  error
+	cgSessionCopyCurrentDictionary func() uintptr
+	initOnce                       sync.Once
+	initErr                        error
 
 	responsibilityGetPID func(pid int32) int32
 	procPIDPath          func(pid int32, buf *byte, bufSize uint32) int32
@@ -39,6 +40,7 @@ var (
 	cfRelease          func(cf uintptr)
 
 	symCFBooleanTrue      uintptr
+	symCFBooleanFalse     uintptr
 	symCFDictKeyCallBacks uintptr
 	symCFDictValCallBacks uintptr
 
@@ -82,6 +84,7 @@ func loadFrameworks() error {
 			initErr = err
 			return
 		}
+		symCFBooleanFalse, _ = purego.Dlsym(cf, "kCFBooleanFalse")
 		if symCFDictKeyCallBacks, err = purego.Dlsym(cf, "kCFTypeDictionaryKeyCallBacks"); err != nil {
 			initErr = err
 			return
@@ -109,6 +112,9 @@ func loadFrameworks() error {
 			return
 		}
 		purego.RegisterLibFunc(&cgPreflightScreenCaptureAccess, cg, "CGPreflightScreenCaptureAccess")
+		if sym, e := purego.Dlsym(cg, "CGSessionCopyCurrentDictionary"); e == nil {
+			purego.RegisterFunc(&cgSessionCopyCurrentDictionary, sym)
+		}
 		purego.RegisterLibFunc(&cgRequestScreenCaptureAccess, cg, "CGRequestScreenCaptureAccess")
 		if sym, e := purego.Dlsym(cg, "CGPreflightPostEventAccess"); e == nil {
 			purego.RegisterFunc(&cgPreflightPostEventAccess, sym)
@@ -380,4 +386,46 @@ func RequestItem(item string) error {
 // InputPostReady checks native event-post permission without moving the cursor.
 func InputPostReady() bool {
 	return loadFrameworks() == nil && axIsProcessTrusted() && (cgPreflightPostEventAccess == nil || cgPreflightPostEventAccess())
+}
+
+// ConsoleSessionState reports only evidence available from the system's
+// session dictionary. The lock indicator is not a stable public contract;
+// its absence is not proof of an unlocked desktop.
+func ConsoleSessionState() string {
+	if loadFrameworks() != nil || cgSessionCopyCurrentDictionary == nil {
+		return "not_verified"
+	}
+	d := cgSessionCopyCurrentDictionary()
+	if d == 0 {
+		return "unsupported"
+	}
+	defer cfRelease(d)
+	truth := derefPtr(symCFBooleanTrue)
+	var falsity uintptr
+	if symCFBooleanFalse != 0 {
+		falsity = derefPtr(symCFBooleanFalse)
+	}
+	value := func(k string) uintptr {
+		raw := append([]byte(k), 0)
+		key := cfStringCreateUTF8(0, &raw[0], kCFStringEncodingUTF8)
+		runtime.KeepAlive(raw)
+		if key == 0 {
+			return 0
+		}
+		defer cfRelease(key)
+		return cfDictionaryGetVal(d, key)
+	}
+	if truth == 0 {
+		return "not_verified"
+	}
+	if v := value("CGSSessionScreenIsLocked"); v == truth {
+		return "locked"
+	}
+	// Explicit false console/login keys indicate the normal desktop is absent.
+	for _, k := range []string{"kCGSSessionOnConsoleKey", "kCGSessionOnConsoleKey", "kCGSSessionLoginDoneKey", "kCGSessionLoginDoneKey"} {
+		if v := value(k); falsity != 0 && v == falsity {
+			return "unsupported"
+		}
+	}
+	return "not_verified"
 }
