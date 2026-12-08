@@ -802,12 +802,22 @@ func runNodeDescribe(ctx context.Context, s *engine.Store, p engine.Principal, v
 			return ToolReply{}, err
 		}
 		f := projectCapabilityState(x, &n)
+		if e := cuaNodeAccess(s, p, v.Node); e != nil {
+			return ToolReply{}, e
+		}
 		if f.state == discoveryAbsent || f.state == discoveryUnsupported || f.state == discoveryStale {
 			return ToolReply{Text: fmt.Sprintf(`node=%s state=%s: %s; use nodes(action="search",node=%q,query="native desktop screenshot")`, v.Node, f.state, f.detail, v.Node), Structured: map[string]any{"state": f.state, "node": v.Node}}, nil
 		}
+		// The response reflects fresh observation, not the old binding probe.
+		// Enumerating the granted proxy's tools is a read-only availability
+		// check; it never grants or verifies screen/AX access by itself.
+		x.State = f.state
 	}
 	out := map[string]any{"capability": x, "guide": x.Descriptor.Guide}
 	text := x.Descriptor.Guide
+	if x.ID == "cua-driver" && x.ProxyAllowed {
+		text += "\nstate=" + x.State + "；实时目录枚举不等于 CUA 屏幕/辅助功能授权已就绪，按具体操作只读验证。"
+	}
 	if x.ID == "glass" || x.ID == "human" {
 		guide, err := describeOwnerOperation(x.ID, v.Operation, out)
 		if err != nil {
