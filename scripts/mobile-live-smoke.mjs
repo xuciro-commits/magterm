@@ -225,6 +225,18 @@ try {
   await page.waitForTimeout(520);
   assert.equal(await isFlipped(), false, "点击背面右上角按钮应回到正面");
 
+  // 4b. Vertical swipe in the front middle zone flips the card without switching worker
+  const widBeforeVFlip = await page.locator("#hero-card-wrap").getAttribute("data-hero-wid");
+  const zoneBox = await page.locator("#hero-swipe-zone").boundingBox();
+  await touchSwipe(page, zoneBox.x + zoneBox.width * 0.5, zoneBox.y + zoneBox.height * 0.85, zoneBox.x + zoneBox.width * 0.5, zoneBox.y + zoneBox.height * 0.1);
+  await page.waitForTimeout(520);
+  assert.equal(await isFlipped(), true, "正面中部纵向滑动应翻面");
+  assert.equal(await page.locator("#hero-card-wrap").getAttribute("data-hero-wid"), widBeforeVFlip, "纵向滑动翻面不应切换工位");
+  const backBtnBox2 = await page.locator("#hero-back-btn").boundingBox();
+  await page.touchscreen.tap(backBtnBox2.x + backBtnBox2.width / 2, backBtnBox2.y + backBtnBox2.height / 2);
+  await page.waitForTimeout(520);
+  assert.equal(await isFlipped(), false, "纵向滑动翻面后应能用按钮回到正面");
+
   // 5. Middle-Only Swipe on Front Face
   const primaryCount = await page.locator("#collab-workers > .worker-pill").count();
   const widStart = await page.locator("#hero-card-wrap").getAttribute("data-hero-wid");

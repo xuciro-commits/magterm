@@ -385,7 +385,7 @@ function flushDeferredCollabRender() {
 }
 
 // Dual-regime silky spring card: swipe & drag ONLY inside the middle .tcg-swipe-zone on the front face!
-function attachSpringCard(wrapEl, swipeZoneEl, onSwipeDir) {
+function attachSpringCard(wrapEl, swipeZoneEl, onSwipeDir, onFlip) {
   if (!wrapEl || !swipeZoneEl) return;
   const rx = new Spring1D(0), ry = new Spring1D(0), dxS = new Spring1D(0), sc = new Spring1D(1);
   let raf = 0, lastT = 0, down = false, activePointerId = -1, sx = 0, sy = 0, lx = 0, lt = 0, vx = 0, rawDx = 0, rawDy = 0;
@@ -496,6 +496,8 @@ function attachSpringCard(wrapEl, swipeZoneEl, onSwipeDir) {
     activePointerId = -1;
     isCardGestureActive = false;
     sc.target = 1;
+    const swipedFlip = !cardFlipped && Math.abs(rawDy) > 56 && Math.abs(rawDy) > Math.abs(rawDx) * 1.6;
+    if (swipedFlip) { resetPosition(); onFlip?.(); return; }
     if (swipedNext) { onSwipeDir?.(1); flushDeferredCollabRender(); return; }
     if (swipedPrev) { onSwipeDir?.(-1); flushDeferredCollabRender(); return; }
     resetPosition();
@@ -1970,7 +1972,7 @@ function renderHeroStage(allWorkers, force = false) {
     const cur = Math.max(0, swipePool.findIndex(x => x.id === activeWorkerID));
     const next = (cur + step + swipePool.length) % swipePool.length;
     selectSingleWorkerAndHero(swipePool[next].id, step);
-  });
+  }, () => toggleFlip());
 }
 
 // Silky iOS-grade spring glide when switching cards
