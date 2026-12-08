@@ -327,6 +327,13 @@ func (s *Store) ClaimPiggybackEnvelope(p Principal, worker CollabWorker, include
 	return s.claimCollabEnvelope(p, worker, collabDeliveryPolicy{radar: includeRadar, limit: CollabMaxBatchDeliver, bytes: CollabPiggybackBytes})
 }
 
+// ClaimPiggybackEnvelopeParts is ClaimPiggybackEnvelope with the non-urgent
+// collision-radar lines returned separately from the mail banner.
+func (s *Store) ClaimPiggybackEnvelopeParts(p Principal, worker CollabWorker, includeRadar bool) (claimed []CollabMessage, banner, radar string, err error) {
+	claimed, banner, err = s.claimCollabEnvelope(p, worker, collabDeliveryPolicy{radar: includeRadar, limit: CollabMaxBatchDeliver, bytes: CollabPiggybackBytes, radarOut: &radar})
+	return claimed, banner, radar, err
+}
+
 func (s *Store) ClaimWaitEnvelope(p Principal, worker CollabWorker) ([]CollabMessage, string, error) {
 	return s.claimCollabEnvelope(p, worker, collabDeliveryPolicy{dedicated: true, explicit: true, limit: CollabMaxExplicitDeliver, bytes: CollabInboxBatchBytes})
 }
@@ -338,6 +345,9 @@ func (s *Store) ClaimInboxEnvelope(p Principal, worker CollabWorker) ([]CollabMe
 type collabDeliveryPolicy struct {
 	radar, dedicated, explicit bool
 	limit, bytes               int
+	// radarOut, when set, receives the collision-radar lines instead of them
+	// being joined into the mail banner, so callers never re-parse mail text.
+	radarOut *string
 }
 
 func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, policy collabDeliveryPolicy) ([]CollabMessage, string, error) {
@@ -431,7 +441,11 @@ func (s *Store) claimCollabEnvelope(p Principal, worker CollabWorker, policy col
 	}
 	if policy.radar {
 		if radar := s.checkCollisionRadar(p, worker); radar != "" {
-			blocks = append(blocks, radar)
+			if policy.radarOut != nil {
+				*policy.radarOut = radar
+			} else {
+				blocks = append(blocks, radar)
+			}
 		}
 	}
 	return claimed, strings.Join(blocks, "\n"), nil

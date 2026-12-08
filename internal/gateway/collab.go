@@ -278,9 +278,21 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 			rep.Structured["handle"] = worker.SelfHandle()
 		}
 	}
-	claimed, banner, mailErr := s.ClaimPiggybackEnvelope(p, worker, includeRadar)
+	claimed, banner, radarTail, mailErr := s.ClaimPiggybackEnvelopeParts(p, worker, includeRadar)
 	if mailErr != nil {
 		banner = "[magterm.control] mail_delivery=unavailable; retry collab/inbox"
+	}
+	// Non-urgent peer radar must not push the execution result down: mail and
+	// control stay in front, radar lines trail the body.
+	appendRadar := func() {
+		if radarTail == "" {
+			return
+		}
+		if rep.Text != "" {
+			rep.Text += "\n" + radarTail
+		} else {
+			rep.Text = radarTail
+		}
 	}
 	finalizeClaimedDelivery(ctx, s, worker.ID, claimed)
 
@@ -325,7 +337,11 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	}
 	if includeRadar {
 		if peerJoined := s.NextPeerArrivalHint(p, worker); peerJoined != "" {
-			controlTail = append(controlTail, peerJoined)
+			// Non-urgent arrival news trails the body together with the radar.
+			if radarTail != "" {
+				radarTail += "\n"
+			}
+			radarTail += "[magterm.radar] " + peerJoined
 		}
 	}
 	if hint := s.CollabControlHint(worker, p.AllowsCollab()); hint != "" {
@@ -351,11 +367,13 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	if len(tailBlocks) > 0 {
 		if len(prefixes) == 0 && rep.Text != "" {
 			rep.Text = appendHeaderControlTail(rep.Text, strings.Join(tailBlocks, " "))
+			appendRadar()
 			return
 		}
 		prefixes = append(prefixes, tailBlocks...)
 	}
 	if len(prefixes) == 0 {
+		appendRadar()
 		return
 	}
 	combined := strings.Join(prefixes, "\n")
@@ -364,6 +382,7 @@ func applyPiggybackReply(ctx context.Context, s *engine.Store, p engine.Principa
 	} else {
 		rep.Text = combined
 	}
+	appendRadar()
 }
 
 func collabWakeContext(ctx context.Context, s *engine.Store, p engine.Principal, worker engine.CollabWorker, graceIfQueued time.Duration) (context.Context, func(), *bool) {
