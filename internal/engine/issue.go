@@ -770,7 +770,7 @@ func (s *Store) LinkAXObservationIssue(ctx context.Context, p Principal, obsID, 
 		return AXObservation{}, issueError("请先重新打开反馈")
 	}
 	status := "accepted"
-	return s.updateAXObservationTriageLocked(seq, AXTriagePatch{Status: &status, ResolutionRef: &m.ID})
+	return s.updateAXObservationTriageLocked(ctx, seq, AXTriagePatch{Status: &status, ResolutionRef: &m.ID})
 }
 
 // Only the owner may read raw observation evidence; an Issue claim grants no

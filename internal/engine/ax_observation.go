@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -951,11 +952,16 @@ func (s *Store) UpdateAXObservationTriage(viewer Principal, id string, patch AXT
 		return AXObservation{}, err
 	}
 	defer unlock()
-	return s.updateAXObservationTriageLocked(seq, patch)
+	return s.updateAXObservationTriageLocked(context.Background(), seq, patch)
 }
 
-func (s *Store) updateAXObservationTriageLocked(seq int64, patch AXTriagePatch) (AXObservation, error) {
-	cur, err := scanAXObservation(s.DB.QueryRow(`SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
+func (s *Store) updateAXObservationTriageLocked(ctx context.Context, seq int64, patch AXTriagePatch) (AXObservation, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return AXObservation{}, err
+	}
+	defer tx.Rollback()
+	cur, err := scanAXObservation(tx.QueryRowContext(ctx, `SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
 	if errors.Is(err, sql.ErrNoRows) {
 		return AXObservation{}, ErrNotFound
 	}
@@ -1009,24 +1015,88 @@ func (s *Store) updateAXObservationTriageLocked(seq int64, patch AXTriagePatch) 
 		resRef = truncateCollabLine(*patch.ResolutionRef, 120)
 	}
 
-	now := time.Now().UnixMilli()
-	var existingExtra map[string]any
-	var rawTriage string
-	if s.DB.QueryRow(`SELECT triage_json FROM ax_observations WHERE seq=?`, seq).Scan(&rawTriage) == nil {
-		_ = json.Unmarshal([]byte(rawTriage), &existingExtra)
+	verifiedRelease := cur.OwnerTriage.VerifiedRelease
+	if status == "verified" && (cur.OwnerTriage.Status != status || resRef != cur.OwnerTriage.ResolutionRef ||
+		notes != cur.OwnerTriage.Notes || (patch.Status != nil && verifiedRelease == "")) {
+		verifiedRelease, err = verifyAXRetest(ctx, tx, cur, resRef, notes)
+		if err != nil {
+			return AXObservation{}, err
+		}
 	}
-	if existingExtra == nil {
-		existingExtra = map[string]any{}
-	}
-	existingExtra["scores"] = scores
-	existingExtra["notes"] = notes
-	existingExtra["resolution_ref"] = resRef
-	extraRaw, _ := json.Marshal(existingExtra)
-	if _, err := s.DB.Exec(`UPDATE ax_observations SET status=?, cluster_key=?, loop_level=?, triage_json=?, updated_at=? WHERE seq=?`,
-		status, clusterKey, loopLevel, string(extraRaw), now, seq); err != nil {
+	scoreJSON, err := json.Marshal(scores)
+	if err != nil {
 		return AXObservation{}, err
 	}
-	return scanAXObservation(s.DB.QueryRow(`SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
+	out, err := scanAXObservation(tx.QueryRowContext(ctx, `UPDATE ax_observations
+		SET status=?, cluster_key=?, loop_level=?, updated_at=?,
+			triage_json=json_set(triage_json, '$.scores', json(?), '$.notes', ?, '$.resolution_ref', ?, '$.verified_release', ?)
+		WHERE seq=? RETURNING `+axSelectCols, status, clusterKey, loopLevel, time.Now().UnixMilli(),
+		string(scoreJSON), notes, resRef, verifiedRelease, seq))
+	if err != nil {
+		return AXObservation{}, err
+	}
+	return out, tx.Commit()
+}
+
+func verifyAXRetest(ctx context.Context, tx *sql.Tx, cur AXObservation, ref, notes string) (string, error) {
+	receipt, result, _ := strings.Cut(notes, " ")
+	seq, err := ParseAXObservationID(receipt)
+	if err != nil || !strings.HasPrefix(strings.ToUpper(receipt), "AX-F") || seq <= cur.Seq || strings.TrimSpace(result) == "" {
+		return "", issueError("请在复验备注中填写新的 AX 回执编号和结论，例如 AX-F0123 同场景复测通过")
+	}
+	issue, err := scanMemoRow(tx.QueryRowContext(ctx, `SELECT `+memoSelectCols+` FROM memos WHERE id=?`, ref))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", issueError("复验需要关联已完成的 Issue")
+	}
+	if err != nil {
+		return "", err
+	}
+	if issue.ClosedAt <= 0 || issue.Issue.CloseReason == "not_planned" || issue.Issue.CloseReason == "duplicate" {
+		return "", issueError("复验需要关联已完成的 Issue")
+	}
+	release := issue.Issue.ReleaseTag
+	if issue.Issue.FixCommit != "" && (!issueVersion.MatchString(release) || !issueSHA.MatchString(issue.Issue.ReleaseCommit)) {
+		return "", issueError("代码事项须先记录正式发布")
+	}
+	proof, err := scanAXObservation(tx.QueryRowContext(ctx, `SELECT `+axSelectCols+` FROM ax_observations WHERE seq=?`, seq))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", issueError("找不到对应的现场复验回执")
+	}
+	if err != nil {
+		return "", err
+	}
+	if proof.GatewayContext.IdentityKind == "auto_andon" || (proof.OwnerTriage.ResolutionRef != "" && proof.OwnerTriage.ResolutionRef != ref) {
+		return "", issueError("请选择为当前 Issue 采集的现场复验回执")
+	}
+	version := "v" + proof.GatewayContext.ProductVersion
+	if release != "" && version != release {
+		return "", issueError("现场复验回执的网关版本与 Issue 正式发布版本不一致")
+	}
+	node := issue.Node
+	if node == "" {
+		node = cur.GatewayContext.Node
+	}
+	since := max(issue.ClosedAt, cur.OwnerTriage.UpdatedAt)
+	for _, call := range proof.SanitizedTraces.Calls {
+		if proof.CreatedAt+call.OffsetMs < since || call.Phase != "returned" || call.ErrClass != "ok" ||
+			(call.ReturnState != "" && call.ReturnState != "succeeded") ||
+			(call.ExitCode != nil && *call.ExitCode != 0) || (node != "" && node != call.Node) {
+			continue
+		}
+		if len(cur.SanitizedTraces.Calls) == 0 || slices.ContainsFunc(cur.SanitizedTraces.Calls, func(original AXTraceEntry) bool {
+			return original.Tool == call.Tool && original.Capability == call.Capability && original.Operation == call.Operation
+		}) {
+			if proof.OwnerTriage.ResolutionRef == "" {
+				if _, err := tx.ExecContext(ctx, `UPDATE ax_observations SET status='clustered',
+					triage_json=json_set(triage_json, '$.resolution_ref', ?), updated_at=? WHERE seq=?`,
+					ref, time.Now().UnixMilli(), seq); err != nil {
+					return "", err
+				}
+			}
+			return version, nil
+		}
+	}
+	return "", issueError("回执中没有关单后同场景的成功调用轨迹")
 }
 
 // PromoteAXObservation links an owner-reviewed requirement to the existing memo
@@ -1076,7 +1146,7 @@ func (s *Store) PromoteAXObservation(ctx context.Context, viewer Principal, id s
 		return cur, Memo{}, false, err
 	}
 	status, ref := "accepted", m.ID
-	updated, err := s.updateAXObservationTriageLocked(seq, AXTriagePatch{Status: &status, ResolutionRef: &ref})
+	updated, err := s.updateAXObservationTriageLocked(ctx, seq, AXTriagePatch{Status: &status, ResolutionRef: &ref})
 	if err != nil {
 		// A memo may already exist. Retry the same reviewed input; do not
 		// assert no effect after a successful insert.

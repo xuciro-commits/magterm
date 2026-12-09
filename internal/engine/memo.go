@@ -850,8 +850,8 @@ func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, p
 	}
 
 	previousUpdate := cur.UpdatedAt
-	now := max(time.Now().UnixMilli(), previousUpdate+1)
-	cur.UpdatedAt = now
+	now := time.Now().UnixMilli()
+	cur.UpdatedAt = max(now, previousUpdate+1)
 	if eff.IsOwner() {
 		cur.UpdatedByActor = "owner"
 	} else {

@@ -101,18 +101,51 @@ func TestAutoAndonGatewayHTTPReviewLifecycle(t *testing.T) {
 		t.Fatalf("unexpected promote result: %+v", promo)
 	}
 
-	// 3. Verify that the owner can transition the test fixture to verified.
-	// This does not simulate or certify a fix to a real friction incident.
-	w3 := reqHTTP(http.MethodPatch, "/api/v1/ax/observations/"+target.ID, `{"status":"verified","notes":"测试夹具：验证状态转换，不代表生产摩擦已修复"}`)
-	if w3.Code != http.StatusOK {
-		t.Fatalf("PATCH verified failed: %d %s", w3.Code, w3.Body.String())
+	// 3. A status and free text are insufficient; exercise actual gateway evidence.
+	path := "/api/v1/ax/observations/" + target.ID
+	issuePath := "/api/v1/issues/" + promo.Memo.ID
+	if r := reqHTTP(http.MethodPatch, path, `{"status":"verified","notes":"仅有结论"}`); r.Code == http.StatusOK {
+		t.Fatal("accepted verification without evidence")
 	}
-	var closed engine.AXObservation
-	if err := json.Unmarshal(w3.Body.Bytes(), &closed); err != nil {
+	sha := strings.Repeat("a", 40)
+	tag := "v" + engine.Version
+	for _, patch := range []string{
+		`{"action":"assign","assignee":"owner"}`,
+		fmt.Sprintf(`{"action":"ready","fix_commit":%q,"evidence":"test fixture"}`, sha),
+		fmt.Sprintf(`{"action":"released","fix_commit":%q,"release_commit":%q,"release_tag":%q}`, sha, sha, tag),
+	} {
+		if r := reqHTTP(http.MethodPatch, issuePath, patch); r.Code != http.StatusOK {
+			t.Fatalf("issue setup failed: %d %s", r.Code, r.Body.String())
+		}
+	}
+	reliabilityCall(t, d, ctxA, "nodes", map[string]any{"action": "inspect", "id": "memo.add"})
+	proof := reliabilityCall(t, d, ctxA, "exec", map[string]any{
+		"capability": "issue", "operation": "report", "arguments": map[string]any{"body": "检查现场目录回执"},
+	})
+	proofID := proof.Structured["result"].(map[string]any)["id"].(string)
+	seq, err := engine.ParseAXObservationID(proofID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if closed.OwnerTriage.Status != "verified" || closed.OwnerTriage.ResolutionRef != promo.Memo.ID {
-		t.Fatalf("expected verified observation keeping resolution_ref %s, got %+v", promo.Memo.ID, closed.OwnerTriage)
+	patch := fmt.Sprintf(`{"status":"verified","notes":%q}`, proofID+" 同场景复验通过")
+	if _, err := s.DB.Exec("UPDATE ax_observations SET product_version='0.0.1' WHERE seq=?", seq); err != nil {
+		t.Fatal(err)
+	}
+	if r := reqHTTP(http.MethodPatch, path, patch); r.Code == http.StatusOK || !strings.Contains(r.Body.String(), "版本不一致") {
+		t.Fatalf("wrong release accepted: %d %s", r.Code, r.Body.String())
+	}
+	if _, err := s.DB.Exec("UPDATE ax_observations SET product_version=? WHERE seq=?", engine.Version, seq); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		r := reqHTTP(http.MethodPatch, path, patch)
+		var verified engine.AXObservation
+		if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &verified) != nil ||
+			verified.OwnerTriage.Status != "verified" || verified.OwnerTriage.ResolutionRef != promo.Memo.ID ||
+			verified.OwnerTriage.VerifiedRelease != tag {
+			evidence, _ := s.GetIssueObservation(context.Background(), engine.Admin, proofID)
+			t.Fatalf("valid retest failed: %d %s original=%+v evidence=%+v", r.Code, r.Body.String(), promo.Observation, evidence)
+		}
 	}
 }
 

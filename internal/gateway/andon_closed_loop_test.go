@@ -128,15 +128,22 @@ func TestAutoAndonClosedLoopAndOwnerOneClickClose(t *testing.T) {
 		t.Fatalf("closing Issue must NOT auto-verify observation without real re-test evidence, got %+v", obsAfterClose.OwnerTriage)
 	}
 
-	// 4. Explicit owner verification after real re-test transitions observation to verified.
+	// 4. Run through the dispatcher and capture its successful execution before attesting.
+	retest := Local(st, a)
+	retestCtx := v2Context("a-retest")
+	reliabilityCall(t, retest, retestCtx, "exec", map[string]any{"command": "true"})
+	proof := reliabilityCall(t, retest, retestCtx, "exec", map[string]any{
+		"capability": "issue", "operation": "report", "arguments": map[string]any{"body": "同场景复测无断连"},
+	})
 	verifiedStatus := "verified"
-	verifiedNotes := "同场景复测通过，无断连"
+	verifiedNotes := proof.Structured["result"].(map[string]any)["id"].(string) + " 同场景复测通过，无断连"
 	obsVerified, err := st.UpdateAXObservationTriage(engine.Admin, obs.ID, engine.AXTriagePatch{
 		Status: &verifiedStatus,
 		Notes:  &verifiedNotes,
 	})
 	if err != nil || obsVerified.OwnerTriage.Status != "verified" {
-		t.Fatalf("explicit owner verification failed: %+v err=%v", obsVerified, err)
+		evidence, _ := st.GetIssueObservation(ctx, engine.Admin, strings.Fields(verifiedNotes)[0])
+		t.Fatalf("verification failed: %v, original=%+v, evidence=%+v", err, promoted, evidence)
 	}
 
 	// 5. Same friction recurs AFTER verification -> auto-reopens to captured, unlinks resolution_ref,
