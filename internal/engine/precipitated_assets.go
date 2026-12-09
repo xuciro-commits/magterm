@@ -126,33 +126,6 @@ func cleanAssetSlice(in []string, maxItems, maxLen int) []string {
 	return out
 }
 
-// isAssetSourceIssueApprovedLive strictly verifies that the linked source Issue
-// still exists, carries an explicit Owner review_state == "approved" (never
-// treating legacy/agent empty "" as approved), is not archived or closed as
-// not_planned/duplicate, and remains workspace-compatible.
-func isAssetSourceIssueApprovedLive(memoID, memoWS, memoStatus, memoMetaRaw, assetWS string) bool {
-	if strings.TrimSpace(memoID) == "" || memoStatus == "archived" {
-		return false
-	}
-	if strings.TrimSpace(memoMetaRaw) == "" {
-		return false
-	}
-	var meta IssueMeta
-	if json.Unmarshal([]byte(memoMetaRaw), &meta) != nil {
-		return false
-	}
-	if strings.ToLower(strings.TrimSpace(meta.ReviewState)) != "approved" {
-		return false
-	}
-	if meta.CloseReason == "not_planned" || meta.CloseReason == "duplicate" {
-		return false
-	}
-	if memoWS != "" && (assetWS == "" || assetWS != memoWS) {
-		return false
-	}
-	return true
-}
-
 // computeAssetVerificationState separates trial registration from explicit Owner
 // verification without keyword heuristics on agent-submitted Issue text.
 func computeAssetVerificationState(sourceApproved, ownerVerified bool, verificationNote string) string {
@@ -350,24 +323,31 @@ func (s *Store) SetPrecipitatedAssetEnabled(ctx context.Context, p Principal, id
 	return s.PatchPrecipitatedAsset(ctx, p, id, PrecipitatedAssetPatch{Enabled: &enabled})
 }
 
+// Discovery, detail and mining all read the current source Issue decision.
+const liveApprovedSourceSQL = `(CASE WHEN json_valid(m.issue_meta) THEN
+	m.status<>'archived'
+	AND LOWER(TRIM(COALESCE(json_extract(m.issue_meta,'$.review_state'),'')))='approved'
+	AND COALESCE(json_extract(m.issue_meta,'$.close_reason'),'') NOT IN ('not_planned','duplicate')
+	AND (m.workspace='' OR (pa.workspace<>'' AND pa.workspace=m.workspace))
+	ELSE 0 END)`
+
 const precipitatedAssetJoinedCols = `pa.id, pa.workspace, pa.tier, pa.title, pa.summary, pa.call_template, pa.terms,
 	pa.match_substrings, pa.replaces_families, pa.source_issue_id, pa.owner_verified, pa.verification_note, pa.enabled, pa.created_at, pa.updated_at,
-	COALESCE(m.id, ''), COALESCE(m.workspace, ''), COALESCE(m.seq, 0), COALESCE(m.status, ''), COALESCE(m.issue_meta, '')`
+	COALESCE(m.seq, 0), ` + liveApprovedSourceSQL
 
 func scanPrecipitatedAsset(scanner interface{ Scan(...any) error }) (PrecipitatedAsset, error) {
 	var a PrecipitatedAsset
-	var matchRaw, repRaw, memoID, memoWS, issueStatus, issueMetaRaw string
+	var matchRaw, repRaw string
 	var en, ov int
 	err := scanner.Scan(
 		&a.ID, &a.Workspace, &a.Tier, &a.Title, &a.Summary, &a.CallTemplate, &a.Terms,
 		&matchRaw, &repRaw, &a.SourceIssueID, &ov, &a.VerificationNote, &en, &a.CreatedAt, &a.UpdatedAt,
-		&memoID, &memoWS, &a.SourceIssueSeq, &issueStatus, &issueMetaRaw,
+		&a.SourceIssueSeq, &a.SourceApproved,
 	)
 	if err != nil {
 		return PrecipitatedAsset{}, err
 	}
 	a.Enabled = en != 0
-	a.SourceApproved = isAssetSourceIssueApprovedLive(memoID, memoWS, issueStatus, issueMetaRaw, a.Workspace)
 	a.VerificationState = computeAssetVerificationState(a.SourceApproved, ov != 0, a.VerificationNote)
 	_ = json.Unmarshal([]byte(matchRaw), &a.MatchSubstrings)
 	_ = json.Unmarshal([]byte(repRaw), &a.ReplacesFamilies)
@@ -419,22 +399,7 @@ func (s *Store) GetPrecipitatedAsset(ctx context.Context, p Principal, id string
 	return a, nil
 }
 
-const liveApprovedSourceSQL = `(m.id IS NOT NULL AND m.status<>'archived'
-	AND LOWER(TRIM(COALESCE(json_extract(m.issue_meta,'$.review_state'),'')))='approved'
-	AND COALESCE(json_extract(m.issue_meta,'$.close_reason'),'') NOT IN ('not_planned','duplicate')
-	AND (m.workspace='' OR (pa.workspace<>'' AND pa.workspace=m.workspace)))`
-
 func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f PrecipitatedAssetFilter) (PrecipitatedAssetPage, error) {
-	if s == nil || s.DB == nil {
-		return PrecipitatedAssetPage{}, WithEffect(errors.New("store unavailable"), EffectNone)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	eff, err := s.resolveMemoCaller(ctx, p)
-	if err != nil {
-		return PrecipitatedAssetPage{}, err
-	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = DefaultPrecipitatedAssetPageLimit
@@ -442,7 +407,7 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 		limit = MaxPrecipitatedAssetPageLimit
 	}
 
-	items, err := queryPrecipitatedAssets(ctx, s.DB, eff, f, limit+1)
+	items, err := s.listPrecipitatedAssets(ctx, p, f, limit+1)
 	if err != nil {
 		return PrecipitatedAssetPage{}, err
 	}
@@ -510,31 +475,25 @@ func queryPrecipitatedAssets(ctx context.Context, db interface {
 		if sErr != nil {
 			return nil, sErr
 		}
-		if assetVisibleTo(eff, a) && (!enabledOnly || a.ActiveForCatalog()) {
-			items = append(items, a)
-		}
+		items = append(items, a)
 	}
 	return items, rows.Err()
 }
 
 func (s *Store) ListPrecipitatedAssets(ctx context.Context, p Principal, workspace string, enabledOnly bool) ([]PrecipitatedAsset, error) {
-	all := []PrecipitatedAsset{}
-	afterID := ""
-	for {
-		page, err := s.ListPrecipitatedAssetsPage(ctx, p, PrecipitatedAssetFilter{
-			Workspace:   workspace,
-			EnabledOnly: enabledOnly,
-			Limit:       MaxPrecipitatedAssetPageLimit,
-			AfterID:     afterID,
-		})
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, page.Items...)
-		if !page.HasMore || page.NextAfterID == "" || page.NextAfterID == afterID {
-			break
-		}
-		afterID = page.NextAfterID
+	return s.listPrecipitatedAssets(ctx, p, PrecipitatedAssetFilter{Workspace: workspace, EnabledOnly: enabledOnly}, 0)
+}
+
+func (s *Store) listPrecipitatedAssets(ctx context.Context, p Principal, f PrecipitatedAssetFilter, limit int) ([]PrecipitatedAsset, error) {
+	if s == nil || s.DB == nil {
+		return nil, WithEffect(errors.New("store unavailable"), EffectNone)
 	}
-	return all, nil
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eff, err := s.resolveMemoCaller(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return queryPrecipitatedAssets(ctx, s.DB, eff, f, limit)
 }
