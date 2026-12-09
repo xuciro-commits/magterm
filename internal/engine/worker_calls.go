@@ -237,7 +237,9 @@ func (s *Store) WorkerCalls(viewer Principal, workerID string, limit int) ([]Wor
 	// 1. Durable bound process jobs in SQLite (survives daemon reload/upgrade).
 	if s.DB != nil {
 		rows, err := s.DB.Query(
-			`SELECT j.`+strings.ReplaceAll(jobCols, ",", ",j.")+`,b.task_title,b.done_criteria,b.yield_ms
+			`SELECT j.id,j.node,CASE WHEN json_valid(j.spec) THEN json_remove(j.spec,'$.env','$.stdin','$.stdin_base64') ELSE '{}' END,
+			        j.mode,j.persistent,j.cwd,j.state,j.exit_code,j.last_exit,j.error,j.created,j.updated,j.truncated,
+			        b.task_title,b.done_criteria,b.yield_ms
 			 FROM collab_task_bindings b JOIN jobs j ON j.id = b.task_id
 			 WHERE b.worker_id = ? AND j.actor = ?
 			 ORDER BY (j.persistent = 0 AND j.state IN ('starting','running','waiting_for_human')) DESC, j.created DESC, j.id DESC
@@ -247,38 +249,26 @@ func (s *Store) WorkerCalls(viewer Principal, workerID string, limit int) ([]Wor
 		if err == nil {
 			for rows.Next() {
 				var j Job
-				var rawSpec, taskTitle, doneCriteria string
-				var code, lastExit sql.NullInt64
+				var rawSpec []byte
+				var spec Spec
+				var taskTitle, doneCriteria string
 				var yieldMs int64
-				sErr := rows.Scan(
-					&j.ID, &j.Node, &j.RequestID, &j.Actor, &rawSpec, &j.Mode, &j.Persistent, &j.PID, &j.Cwd,
-					&j.State, &code, &lastExit, &j.CmdSeq, &j.Signal, &j.Cols, &j.Rows,
-					&j.Error, &j.Created, &j.Updated, &j.CancelRequested, &j.Truncated, &j.Effect,
-					&taskTitle, &doneCriteria, &yieldMs,
-				)
-				if sErr != nil {
+				if err := rows.Scan(&j.ID, &j.Node, &rawSpec, &j.Mode, &j.Persistent, &j.Cwd, &j.State, &j.ExitCode, &j.LastExit,
+					&j.Error, &j.Created, &j.Updated, &j.Truncated, &taskTitle, &doneCriteria, &yieldMs); err != nil {
 					continue
 				}
-				_ = json.Unmarshal([]byte(rawSpec), &j.Spec)
+				_ = json.Unmarshal(rawSpec, &spec)
 				if taskTitle == "" {
-					taskTitle = strings.TrimSpace(j.Spec.Label)
-				}
-				if code.Valid {
-					n := int(code.Int64)
-					j.ExitCode = &n
-				}
-				if lastExit.Valid {
-					n := int(lastExit.Int64)
-					j.LastExit = &n
+					taskTitle = strings.TrimSpace(spec.Label)
 				}
 				node := normCallNode(j.Node)
 				key := "job:" + node + ":" + j.ID
-				cmd := j.Spec.Command
-				if cmd == "" && len(j.Spec.Argv) > 0 {
-					cmd = strings.Join(j.Spec.Argv, " ")
+				cmd := spec.Command
+				if cmd == "" && len(spec.Argv) > 0 {
+					cmd = strings.Join(spec.Argv, " ")
 				}
 				if cmd == "" && j.Persistent {
-					cmd = j.Spec.InitialCommand
+					cmd = spec.InitialCommand
 				}
 				cmd, _ = tracePreview(cmd, workerCallTextLimit)
 
@@ -292,8 +282,8 @@ func (s *Store) WorkerCalls(viewer Principal, workerID string, limit int) ([]Wor
 					exitPtr = j.LastExit
 				}
 				var timeoutPtr, yieldPtr *int64
-				if j.Spec.TimeoutS > 0 && !j.Spec.NoTimeout {
-					ts := int64(j.Spec.TimeoutS)
+				if spec.TimeoutS > 0 && !spec.NoTimeout {
+					ts := int64(spec.TimeoutS)
 					timeoutPtr = &ts
 				}
 				if yieldMs > 0 {
@@ -544,9 +534,9 @@ func (s *Store) WorkerCalls(viewer Principal, workerID string, limit int) ([]Wor
 	out := make([]WorkerCallCard, 0, len(entries))
 	for _, e := range entries {
 		c := e.card
-		if e.localJob != nil {
-			j := *e.localJob
-			if _, sl, err := s.ReadJobStream(Admin, j.ID, 0, workerCallStreamBudget, "all"); err == nil {
+		if j := e.localJob; j != nil {
+			c.Stderr = j.Error
+			if sl, err := s.readWorkerJobLog(j.ID, 0, workerCallStreamBudget); err == nil {
 				if j.Mode == "pty" {
 					sOut, tr := tracePreview(string(sl.Merged), workerCallTextLimit)
 					c.Stdout = sOut
@@ -556,16 +546,13 @@ func (s *Store) WorkerCalls(viewer Principal, workerID string, limit int) ([]Wor
 					sOut, tr1 := tracePreview(string(sl.Stdout), workerCallTextLimit)
 					sErr, tr2 := tracePreview(string(sl.Stderr), workerCallTextLimit)
 					c.Stdout = sOut
-					c.Stderr = sErr
-					if c.Stderr == "" && j.Error != "" {
-						c.Stderr = j.Error
+					if sErr != "" {
+						c.Stderr = sErr
 					}
 					c.Truncated = c.Truncated || tr1 || tr2 || sl.More || j.Truncated
 				}
 				c.NextCursor = sl.NextCursor
 				c.More = sl.More
-			} else if c.Stderr == "" && j.Error != "" {
-				c.Stderr = j.Error
 			}
 		}
 		if c.Active {
@@ -576,6 +563,13 @@ func (s *Store) WorkerCalls(viewer Principal, workerID string, limit int) ([]Wor
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+func (s *Store) readWorkerJobLog(id string, cursor int64, limit int) (StreamSlice, error) {
+	if !validJob.MatchString(id) {
+		return StreamSlice{}, ErrNotFound
+	}
+	return s.readJobLog(id, cursor, limit, "all")
 }
 
 // WorkerCallOutput reads incremental separated stdout / stderr stream bytes for a
@@ -593,21 +587,20 @@ func (s *Store) WorkerCallOutput(viewer Principal, workerID, jobID string, curso
 	if !ok {
 		return WorkerCallOutputChunk{}, ErrNotFound
 	}
-	var boundActor string
+	var j Job
 	err := s.DB.QueryRow(
-		`SELECT j.actor FROM collab_task_bindings b JOIN jobs j ON j.id = b.task_id WHERE b.worker_id = ? AND b.task_id = ?`,
-		workerID, jobID,
-	).Scan(&boundActor)
-	if errors.Is(err, sql.ErrNoRows) || boundActor != actor {
+		`SELECT j.mode,j.state,j.persistent,j.exit_code
+		 FROM collab_task_bindings b JOIN jobs j ON j.id = b.task_id
+		 WHERE b.worker_id = ? AND b.task_id = ? AND j.actor = ?`,
+		workerID, jobID, actor,
+	).Scan(&j.Mode, &j.State, &j.Persistent, &j.ExitCode)
+	if errors.Is(err, sql.ErrNoRows) {
 		return WorkerCallOutputChunk{}, ErrNotFound
 	}
 	if err != nil {
 		return WorkerCallOutputChunk{}, err
 	}
-	if cursor < 0 {
-		cursor = 0
-	}
-	j, sl, err := s.ReadJobStream(Admin, jobID, cursor, workerCallMoreBudget, "all")
+	sl, err := s.readWorkerJobLog(jobID, max(cursor, 0), workerCallMoreBudget)
 	if err != nil {
 		return WorkerCallOutputChunk{}, err
 	}

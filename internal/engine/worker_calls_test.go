@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -123,5 +124,18 @@ func TestWorkerCallsRedactsSecretsSplitsStreamsAndSurvivesRestart(t *testing.T) 
 	}
 	if _, err := s2.WorkerCallOutput(Admin, w1.ID, j2.ID, 0); err != ErrNotFound {
 		t.Fatalf("cross-worker output read must be blocked, got %v", err)
+	}
+
+	framePath := s2.FrameLogPath(j1.ID)
+	if err := os.Rename(framePath, framePath+".fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s2.LegacyLogPath(j1.ID), []byte("old log output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := s2.WorkerCallOutput(Admin, w1.ID, j1.ID, 4)
+	if err != nil || legacy.Stdout != "log output" || legacy.NextCursor != 14 || legacy.More || legacy.State != "failed" ||
+		legacy.ExitCode == nil || *legacy.ExitCode != 3 {
+		t.Fatalf("legacy cursor or outcome changed: %+v, %v", legacy, err)
 	}
 }

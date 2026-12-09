@@ -130,4 +130,22 @@ func TestMobileWorkerCallsLiveInProgressAndCompletedViaHTTP(t *testing.T) {
 	if strings.Contains(target.Stdout, "ERR_PART_1") || strings.Contains(target.Stderr, "LIVE_PART_1") {
 		t.Fatalf("stdout and stderr mixed together: stdout=%q stderr=%q", target.Stdout, target.Stderr)
 	}
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/m/api/worker-calls/output?wid="+url.QueryEscape(workerID)+
+		"&job="+url.QueryEscape(target.ID)+"&cursor=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+paired.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var output engine.WorkerCallOutputChunk
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&output) != nil ||
+		output.Stdout != target.Stdout || output.Stderr != target.Stderr || output.NextCursor != target.NextCursor ||
+		output.State != "succeeded" || output.Active || output.ExitCode == nil || *output.ExitCode != 0 {
+		t.Fatalf("unexpected mobile continuation: %+v, HTTP %d", output, resp.StatusCode)
+	}
 }

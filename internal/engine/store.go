@@ -1048,23 +1048,27 @@ func (s *Store) ReadJobStream(p Principal, id string, cursor int64, maxBytes int
 	if err != nil {
 		return Job{}, StreamSlice{}, err
 	}
+	sl, err := s.readJobLog(j.ID, cursor, maxBytes, streamFilter)
+	return j, sl, err
+}
+
+// readJobLog takes a validated job ID from the caller's authorized task lookup.
+func (s *Store) readJobLog(id string, cursor int64, maxBytes int, streamFilter string) (StreamSlice, error) {
 	fp := s.FrameLogPath(id)
 	if _, statErr := os.Stat(fp); statErr == nil {
-		sl, e := readFramedFile(fp, cursor, maxBytes, streamFilter)
-		return j, sl, e
+		return readFramedFile(fp, cursor, maxBytes, streamFilter)
 	}
-	lp := s.LegacyLogPath(id)
-	f, err := os.Open(lp)
+	f, err := os.Open(s.LegacyLogPath(id))
 	if errors.Is(err, os.ErrNotExist) {
-		return j, StreamSlice{}, nil
+		return StreamSlice{}, nil
 	}
 	if err != nil {
-		return j, StreamSlice{}, err
+		return StreamSlice{}, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return j, StreamSlice{}, err
+		return StreamSlice{}, err
 	}
 	size := st.Size()
 	if maxBytes <= 0 {
@@ -1079,7 +1083,7 @@ func (s *Store) ReadJobStream(p Principal, id string, cursor int64, maxBytes int
 	buf := make([]byte, min(int64(maxBytes), size-cursor))
 	n, _ := f.ReadAt(buf, cursor)
 	raw := buf[:n]
-	return j, StreamSlice{
+	return StreamSlice{
 		Stdout:     raw,
 		Merged:     raw,
 		Cursor:     cursor,
