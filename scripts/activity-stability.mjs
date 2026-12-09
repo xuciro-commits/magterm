@@ -12,9 +12,18 @@ export async function verifyActivityStability(page, call, existingCard, existing
   const original=await snapshot(existingCard), group=await snapshot(parentGroup(existingCard));
   const result=existingCard.locator(".rt-invocation").filter({hasText:"exec ·"}).locator(".rt-payload").last(), resultNode=await snapshot(result);
   const resultText=await result.textContent();
+  await existingCard.locator(":scope > summary").hover();
+  const terminalSnapshot=page.waitForResponse(async response=>{
+    if(new URL(response.url()).pathname!=="/api/v1/plugins/routing/activity"||!response.ok())return false;
+    const data=await response.json();
+    return data.jobs.some(job=>job.command==="printf TRACE_NEW_2"&&job.state==="succeeded");
+  });
   for(let i=0;i<3;i++){
     await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_NEW_"+i,yield_ms:2000});
   }
+  await terminalSnapshot;
+  assert.equal(await titleCard("TRACE_NEW_2").count(),0,"new commands must wait while the reading area is hovered");
+  await page.mouse.move(1,1);
   await titleCard("TRACE_NEW_2").locator(".rt-command-status").filter({hasText:"已完成"}).waitFor({state:"attached"});
   await assertSame(original,existingCard,"new independent commands replaced historical command DOM");
   await assertSame(group,parentGroup(existingCard),"new commands replaced the historical activity group");
@@ -33,6 +42,7 @@ export async function verifyActivityStability(page, call, existingCard, existing
   await assertSame(execPayload,oldExec.locator(".rt-payload").first(),"new io replaced old nested payload");
   assert.ok(await oldExec.evaluate(n=>n.open),"new io collapsed old invocation");
 
+  await page.mouse.move(1,1);
   await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_LONG_HISTORY; seq 1 180",yield_ms:2000});
   const history=titleCard("TRACE_LONG_HISTORY");
   await page.waitForFunction(()=>{
@@ -50,6 +60,7 @@ export async function verifyActivityStability(page, call, existingCard, existing
   const scroll=await output.evaluate(n=>n.scrollTop);
   assert.ok(scroll>0,"fixture must have a scrollable log");
   const viewTop=await output.evaluate(n=>n.getBoundingClientRect().top);
+  await page.mouse.move(1,1);
   for(let i=0;i<4;i++)await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_SCROLL_"+i,yield_ms:2000});
   await titleCard("TRACE_SCROLL_3").locator(".rt-command-status").filter({hasText:"已完成"}).waitFor({state:"attached"});
   await assertSame(outputNode,output,"unrelated commands replaced the output");
@@ -76,8 +87,9 @@ export async function verifyActivityStability(page, call, existingCard, existing
   await page.unroute("**/api/v1/plugins/routing/activity",filter);
 
   await history.locator(":scope > summary").click();
+  await page.mouse.move(1,1);
   await call("/tools/exec",{workspace:"eventfixture",command:"printf TRACE_STAYS_CLOSED",yield_ms:2000});
   await titleCard("TRACE_STAYS_CLOSED").locator(".rt-command-status").filter({hasText:"已完成"}).waitFor({state:"attached"});
   assert.equal(await history.evaluate(n=>n.open),false,"new calls reopened explicitly collapsed history");
-  console.log("✔ Activity stability: real new exec/io, stable group/command/detail DOM, selected response, output and viewport scroll, history window eviction, explicit collapse");
+  console.log("✔ Activity stability: hover defers new rows, real exec/io, stable DOM, output and viewport scroll, history eviction, explicit collapse");
 }
