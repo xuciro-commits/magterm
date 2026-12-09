@@ -108,6 +108,7 @@ export function collabMsgStateInfo(m) {
   if(m.state==="delivered"&&m.to_actor==="owner")return {text:"待主人确认",tone:"attention",tip:"已存入主人收件箱，尚未显式确认"};
   if (m.state === "replied") return {text:"已回复 ↩",tone:"normal",tip:m.replied_by_id ? "已由 "+m.replied_by_id+" 引用回复" : "已被引用回复"};
   if (m.state === "acknowledged") return {text:"已确认",tone:"normal",tip:["question","task","review"].includes(m.kind)?"已确认收到，尚待业务回复":"接收方显式确认消息 ID"};
+  if(m.state==="delivered"&&m.from_kind==="peer")return {text:"已投递",tone:"normal",tip:m.transport_seen?"同一会话已续调，传输回执已自动记录；不等于模型已读或业务已处理":"网关已发出，后续调用自动记录传输回执；无需手动确认"};
   if(m.state==="delivered"&&m.transport_seen&&m.ack_required)return {text:"已续调 · 待确认",tone:"attention",tip:"投递后同一会话发生了后续工具调用；不代表模型已读或接受任务"};
   if (m.state === "delivered") return {text:m.ack_required?"已投递 · 待确认":"已投递",tone:m.ack_required?"attention":"normal",tip:m.ack_required?"已随响应发出，尚待回执":"网关已发出；不等于模型已读"};
   if (m.state === "inflight") return {text:"投递中",tone:"normal",tip:"消息已被领取，正在准备响应"};

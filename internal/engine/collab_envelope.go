@@ -217,10 +217,17 @@ func (s *Store) FinalizeCollabClaims(claims []CollabMessage, workerID string, ab
      to_worker=CASE WHEN to_worker='' AND to_actor<>'*' THEN ? ELSE to_worker END
      WHERE id=? AND state='inflight' AND inflight_worker=? AND inflight_seq=?`, time.Now().UnixMilli(), workerID, dseq, workerID, m.ID, workerID, m.InflightSeq)
 		}
-		if err == nil {
-			if n, _ := res.RowsAffected(); n > 0 {
-				changed = true
-			}
+		if err != nil {
+			s.recordCollabDBError("finalize_claim:"+m.ID, err)
+			continue
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			s.recordCollabDBError("finalize_claim_rows:"+m.ID, err)
+			continue
+		}
+		if n > 0 {
+			changed = true
 		}
 	}
 	if changed {

@@ -135,6 +135,9 @@ test("status palette uses one shared semantic projection, with neutral history",
     assert.equal(collabMsgStateInfo({state}).tone,"neutral");
   }
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true}).tone,"attention");
+  assert.equal(collabMsgStateInfo({state:"delivered",from_kind:"peer",ack_required:true}).text,"已投递");
+  assert.equal(collabMsgStateInfo({state:"delivered",from_kind:"peer",ack_required:true}).tone,"normal");
+  assert.equal(collabMsgStateInfo({state:"delivered",from_kind:"owner",ack_required:true}).tone,"attention");
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true,transport_seen:true}).text,"已续调 · 待确认");
   assert.equal(collabMsgStateInfo({state:"delivered",ack_required:true,transport_seen:true}).tone,"attention");
   assert.equal(collabSummary([{active_waiter:false,inflight:1,connection_state:"online"}]),"1 个会话 · 0 个监听中 · 1 个随工具返回收信");

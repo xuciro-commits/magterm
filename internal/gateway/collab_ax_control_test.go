@@ -183,6 +183,33 @@ func TestCollabReceiptDistinguishesTransportOnlyVsAckRequired(t *testing.T) {
 	}
 }
 
+func TestCollabPeerRedeliveryNeverRequestsExplicitAck(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	pa := reliabilityClient(t, st, "peer-a")
+	pb := reliabilityClient(t, st, "peer-b")
+	da, db := Local(st, pa), Local(st, pb)
+	ca, cb := v2Context("redelivery-a"), v2Context("redelivery-b")
+	wa := extractHeaderToken(reliabilityCall(t, da, ca, "jobs", map[string]any{}).Text, "worker=")
+	wb := extractHeaderToken(reliabilityCall(t, db, cb, "jobs", map[string]any{}).Text, "worker=")
+	msg, err := st.SendCollabMessages(pa, "", engine.CollabSendSpec{FromWorker: wa, To: wb, Kind: "note", Body: "redelivery is automatic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reliabilityCall(t, db, cb, "exec", map[string]any{"capability": "collab", "operation": "inbox"})
+	st.RequeueExpiredInflightAt(time.Now().Add(engine.CollabPeerRedeliveryTimeout + time.Second).UnixMilli())
+	if state := reliabilityState(t, st, msg.Message.ID); state.State != "queued" || !state.AckRequired {
+		t.Fatalf("expected retry flag on queued message: %+v", state)
+	}
+	r := reliabilityCall(t, db, cb, "exec", map[string]any{"capability": "collab", "operation": "inbox"})
+	if !strings.Contains(r.Text, "receipt=transport_only") || strings.Contains(r.Text, "next_call_ack_ids=") || strings.Contains(r.Text, "receipt=ack_required") {
+		t.Fatalf("peer retry requested manual ack: %s", r.Text)
+	}
+	reliabilityCall(t, db, cb, "jobs", map[string]any{})
+	if state := reliabilityState(t, st, msg.Message.ID); state.State != "delivered" || state.AckRequired || !state.TransportSeen {
+		t.Fatalf("automatic receipt missing: %+v", state)
+	}
+}
+
 func TestCollabInboxMessageIDStrictValidationAdminAndEdgeCases(t *testing.T) {
 	st, wsDir := openCollabTestEnv(t)
 	pa := reliabilityClient(t, st, "alice")

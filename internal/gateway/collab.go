@@ -189,14 +189,21 @@ func WithCollabDeliveryObserver(ctx context.Context) (context.Context, func(abor
 
 type deliveryTrackingWriter struct {
 	http.ResponseWriter
+	ctx         context.Context
 	wroteBytes  int
 	writeFailed bool
 }
 
 func (w *deliveryTrackingWriter) Write(b []byte) (int, error) {
+	// Cancellation before the response is written is a failed delivery.
+	// Cancellation after a successful write is not: the client may have
+	// already consumed the response and closed the request.
+	if w.ctx.Err() != nil {
+		w.writeFailed = true
+	}
 	n, err := w.ResponseWriter.Write(b)
 	w.wroteBytes += n
-	if err != nil {
+	if err != nil || n != len(b) {
 		w.writeFailed = true
 	}
 	return n, err
@@ -210,10 +217,10 @@ func (w *deliveryTrackingWriter) Flush() {
 
 func serveWithCollabDeliveryReceipt(w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request)) {
 	ctx, finalize := WithCollabDeliveryObserver(r.Context())
-	tw := &deliveryTrackingWriter{ResponseWriter: w}
+	tw := &deliveryTrackingWriter{ResponseWriter: w, ctx: r.Context()}
 	aborted := true
 	defer func() {
-		finalize(aborted || tw.writeFailed || tw.wroteBytes == 0 || r.Context().Err() != nil)
+		finalize(aborted || tw.writeFailed || tw.wroteBytes == 0)
 	}()
 	fn(tw, r.WithContext(ctx))
 	aborted = false
@@ -228,7 +235,7 @@ func finalizeClaimedDelivery(ctx context.Context, s *engine.Store, workerID stri
 			cp := append([]engine.CollabMessage(nil), claimed...)
 			obs.mu.Lock()
 			obs.hooks = append(obs.hooks, func(aborted bool) {
-				s.FinalizeCollabClaims(cp, workerID, aborted || ctx.Err() != nil)
+				s.FinalizeCollabClaims(cp, workerID, aborted)
 			})
 			obs.mu.Unlock()
 			return

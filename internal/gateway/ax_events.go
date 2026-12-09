@@ -21,7 +21,8 @@ func formatMailEdgeControl(claimed []engine.CollabMessage) string {
 	var actionableCount int
 	ackIDs := make([]string, 0, len(claimed))
 	for _, m := range claimed {
-		if m.AckRequired || m.FromKind == "owner" {
+		// Peer ack_required is an internal retry flag, not a request to the model.
+		if m.FromKind == "owner" {
 			ackIDs = append(ackIDs, m.ID)
 		}
 		if m.Kind == "task" {
