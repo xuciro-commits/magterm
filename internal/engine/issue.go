@@ -243,9 +243,6 @@ func (s *Store) UpdateIssue(ctx context.Context, p Principal, id string, patch I
 			Body: fmt.Sprintf("已指派 Issue #%d 给你，可调用 issue/get(id=\"#%d\") 查看详情并推进。", m.Seq, m.Seq),
 		})
 	}
-	if patch.Action == "close" || patch.Action == "released" || patch.Action == "reopen" || (patch.Action == "review" && m.Status == "done") {
-		s.SyncIssueAXObservations(ctx, m)
-	}
 	return m, nil
 }
 

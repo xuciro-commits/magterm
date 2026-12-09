@@ -744,6 +744,7 @@ func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, p
 		return Memo{}, err
 	}
 
+	wasClosed := cur.Status == "done" || cur.Status == "archived"
 	if action != nil {
 		if err = s.applyIssuePatch(ctx, eff, &cur, &patch, *action, identity); err != nil {
 			return Memo{}, err
@@ -857,7 +858,8 @@ func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, p
 		cur.UpdatedByActor = eff.Name
 	}
 	cur.Redacted = redacted
-	if cur.Status == "done" || cur.Status == "archived" {
+	isClosed := cur.Status == "done" || cur.Status == "archived"
+	if isClosed {
 		if cur.ClosedAt == 0 {
 			cur.ClosedAt = now
 		}
@@ -874,6 +876,22 @@ func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, p
 	metaRaw, err := json.Marshal(cur.Issue)
 	if err != nil {
 		return Memo{}, err
+	}
+
+	// Waiting for retest follows the Issue. Only dismissing and restoring
+	// linked observations change their own triage state.
+	var triageStatus string
+	if patch.Status != nil && isClosed && cur.Issue.CloseReason == "not_planned" {
+		triageStatus = "dismissed"
+	} else if wasClosed && !isClosed {
+		triageStatus = "accepted"
+	}
+	if triageStatus != "" {
+		unlock, err := s.lockAX(ctx)
+		if err != nil {
+			return Memo{}, err
+		}
+		defer unlock()
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -901,6 +919,14 @@ func (s *Store) updateMemoContext(ctx context.Context, p Principal, id string, p
 	for _, event := range events {
 		if _, err = tx.ExecContext(ctx, "INSERT INTO issue_events(issue_id,actor,action,body,at) VALUES(?,?,?,?,?)", cur.ID, event.Actor, event.Action, event.Body, event.At); err != nil {
 			return Memo{}, err
+		}
+	}
+	if triageStatus != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE ax_observations SET status=?, updated_at=?
+			WHERE json_extract(triage_json,'$.resolution_ref')=?
+			AND ((?='dismissed' AND status NOT IN ('verified','dismissed')) OR (?='accepted' AND status='dismissed'))`,
+			triageStatus, now, cur.ID, triageStatus, triageStatus); err != nil {
+			return Memo{}, WithEffect(err, EffectNone)
 		}
 	}
 	if err = tx.Commit(); err != nil {

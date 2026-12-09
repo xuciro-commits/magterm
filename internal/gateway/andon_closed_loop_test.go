@@ -9,6 +9,47 @@ import (
 	"magterm/internal/engine"
 )
 
+func TestIssueAXNotPlannedRollsBackOnTriageFailure(t *testing.T) {
+	st, _ := openCollabTestEnv(t)
+	ctx := context.Background()
+	obs, _, err := st.RecordAXObservation(engine.Admin, engine.AXSubmitInput{Body: "待处理的现场反馈"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, issue, _, err := st.PromoteAXObservation(ctx, engine.Admin, obs.ID, engine.MemoAddInput{Title: "联动回滚"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`CREATE TRIGGER reject_triage BEFORE UPDATE OF status ON ax_observations
+		WHEN NEW.status='dismissed' BEGIN SELECT RAISE(ABORT, 'triage write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	patch := engine.IssuePatch{Action: "close", Reason: "not_planned", Evidence: "人工审阅"}
+	if _, err := st.UpdateIssue(ctx, engine.Admin, issue.ID, patch, engine.CollabReadOnlyIdentityInput{}); err == nil {
+		t.Fatal("close reported success after the linked write failed")
+	}
+	read, err := st.GetIssue(ctx, engine.Admin, issue.ID, 0)
+	if err != nil || read.Issue.Status != issue.Status || len(read.Events) != 0 ||
+		len(read.Observations) != 1 || read.Observations[0].OwnerTriage.Status != "accepted" {
+		t.Fatalf("partial close: %+v, %v", read, err)
+	}
+	if _, err := st.DB.Exec(`DROP TRIGGER reject_triage`); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []struct {
+		patch engine.IssuePatch
+		want  string
+	}{{patch, "dismissed"}, {engine.IssuePatch{Action: "review", ReviewState: "approved"}, "accepted"}} {
+		if _, err := st.UpdateIssue(ctx, engine.Admin, issue.ID, action.patch, engine.CollabReadOnlyIdentityInput{}); err != nil {
+			t.Fatal(err)
+		}
+		o, err := st.GetIssueObservation(ctx, engine.Admin, obs.ID)
+		if err != nil || o.OwnerTriage.Status != action.want {
+			t.Fatalf("action %s: %+v, %v", action.patch.Action, o.OwnerTriage, err)
+		}
+	}
+}
+
 func TestAutoAndonClosedLoopAndOwnerOneClickClose(t *testing.T) {
 	st, _ := openCollabTestEnv(t)
 	a := reliabilityClient(t, st, "a")
