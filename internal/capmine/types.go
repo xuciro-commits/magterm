@@ -8,7 +8,7 @@ type ScanOptions struct {
 	SinceMs       int64          `json:"since_ms,omitempty"`
 	UntilMs       int64          `json:"until_ms,omitempty"`
 	MaxCandidates int            `json:"max_candidates,omitempty"`
-	KnownAssets   []TrackedAsset `json:"known_assets,omitempty"`
+	KnownAssets   []TrackedAsset `json:"known_assets,omitempty"` // Nil uses the registered catalog.
 	// Proposals allows offline testing of candidate abstractions (including
 	// unsafe ones that drop required safety checks) against the veto gate.
 	Proposals []ProposedAbstraction `json:"proposals,omitempty"`

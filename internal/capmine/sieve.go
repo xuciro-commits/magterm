@@ -210,7 +210,7 @@ func Mine(ctx context.Context, opts ScanOptions) (Report, error) {
 		kept = kept[:maxCand]
 	}
 
-	metabolism := evaluateAssetMetabolism(jobs, opts.KnownAssets)
+	metabolism := evaluateAssetMetabolism(jobs, sources.assets)
 
 	runtime.ReadMemStats(&mAfter)
 

@@ -14,48 +14,10 @@ import (
 	"magterm/internal/engine"
 )
 
-func loadTrackedAssets(repoRoot, assetsFile string) ([]capmine.TrackedAsset, error) {
-	var assets []capmine.TrackedAsset
-	if strings.TrimSpace(assetsFile) != "" {
-		raw, err := os.ReadFile(assetsFile)
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw, &assets); err != nil {
-			return nil, err
-		}
-		return assets, nil
-	}
-	if strings.TrimSpace(repoRoot) == "" {
-		return nil, nil
-	}
-	defaults := []struct {
-		file     string
-		tier     string
-		replaces []string
-	}{
-		{"verified-transfer.mjs", "L3_script", []string{"file.transfer", "file.checksum"}},
-		{"repo-ci-snapshot.mjs", "L3_script", []string{"git.status", "gh.run_list"}},
-		{"safe-patch.mjs", "L3_script", []string{"py.patch_write"}},
-	}
-	for _, d := range defaults {
-		p := filepath.Join(repoRoot, "scripts", d.file)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			assets = append(assets, capmine.TrackedAsset{
-				ID:               "scripts/" + d.file,
-				Tier:             d.tier,
-				MatchSubstrings:  []string{d.file},
-				ReplacesFamilies: d.replaces,
-			})
-		}
-	}
-	return assets, nil
-}
-
 func runCapabilityMine(args []string) error {
 	f := flag.NewFlagSet("capability-mine", flag.ContinueOnError)
 	dbPath := f.String("db", filepath.Join(engine.DefaultDir(), "magterm.db"), "只读扫描的 SQLite 数据库路径")
-	repoRoot := f.String("repo", "", "可选仓库根目录（用于反查既有 scripts 并自动追踪已沉淀资产代谢）")
+	repoRoot := f.String("repo", "", "可选仓库根目录（用于反查既有 scripts）")
 	assetsFile := f.String("assets-file", "", "可选 JSON 文件路径（自定义追踪的已沉淀资产清单）")
 	sinceMs := f.Int64("since-ms", 0, "仅扫描该毫秒时间戳之后的增量任务")
 	untilMs := f.Int64("until-ms", 0, "仅扫描该毫秒时间戳之前的任务")
@@ -68,9 +30,18 @@ func runCapabilityMine(args []string) error {
 		return err
 	}
 
-	knownAssets, err := loadTrackedAssets(*repoRoot, *assetsFile)
-	if err != nil {
-		return err
+	var knownAssets []capmine.TrackedAsset
+	if strings.TrimSpace(*assetsFile) != "" {
+		raw, err := os.ReadFile(*assetsFile)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &knownAssets); err != nil {
+			return err
+		}
+		if knownAssets == nil {
+			knownAssets = []capmine.TrackedAsset{}
+		}
 	}
 
 	rep, err := capmine.Mine(context.Background(), capmine.ScanOptions{

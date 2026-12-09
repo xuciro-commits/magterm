@@ -9,10 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"magterm/internal/engine"
 )
 
 type observationSources struct {
 	catalog      dbCatalogSnapshot
+	assets       []TrackedAsset
 	bindings     map[string]string
 	mcpCount     *int
 	mcpJobs      []rawMCPJobRow
@@ -80,6 +83,29 @@ func loadObservationSources(ctx context.Context, tx *sql.Tx, opts ScanOptions) (
 		}
 		if err := source.load(); err != nil {
 			return out, fmt.Errorf("read observation source %s: %w", source.name, err)
+		}
+	}
+	out.assets = opts.KnownAssets
+	if out.assets == nil {
+		exists, err := tableExists(ctx, tx, "precipitated_assets")
+		if err != nil {
+			return out, err
+		}
+		if exists {
+			assets, err := engine.ReadActivePrecipitatedAssets(ctx, tx, opts.Workspace)
+			if err != nil {
+				return out, fmt.Errorf("read observation source precipitated_assets: %w", err)
+			}
+			out.assets = make([]TrackedAsset, 0, len(assets))
+			for _, a := range assets {
+				out.assets = append(out.assets, TrackedAsset{
+					ID: a.ID, Workspace: a.Workspace, Tier: a.Tier,
+					MatchSubstrings: a.MatchSubstrings, ReplacesFamilies: a.ReplacesFamilies,
+					RegisteredAtMs: a.CreatedAt,
+				})
+			}
+		} else {
+			out.unavailable = append(out.unavailable, "precipitated_assets")
 		}
 	}
 	if opts.RepoRoot != "" {

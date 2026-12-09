@@ -435,13 +435,6 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 	if err != nil {
 		return PrecipitatedAssetPage{}, err
 	}
-	enabledOnly := f.EnabledOnly
-	if !eff.IsOwner() {
-		enabledOnly = true
-		if !eff.AllowsNode("local") {
-			return PrecipitatedAssetPage{Items: []PrecipitatedAsset{}}, nil
-		}
-	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = DefaultPrecipitatedAssetPageLimit
@@ -449,6 +442,31 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 		limit = MaxPrecipitatedAssetPageLimit
 	}
 
+	items, err := queryPrecipitatedAssets(ctx, s.DB, eff, f, limit+1)
+	if err != nil {
+		return PrecipitatedAssetPage{}, err
+	}
+	page := PrecipitatedAssetPage{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		page.HasMore = true
+		page.NextAfterID = items[limit-1].ID
+	}
+	return page, nil
+}
+
+// ReadActivePrecipitatedAssets reads the live catalog from an owner-authorized offline snapshot.
+func ReadActivePrecipitatedAssets(ctx context.Context, tx *sql.Tx, workspace string) ([]PrecipitatedAsset, error) {
+	return queryPrecipitatedAssets(ctx, tx, Admin, PrecipitatedAssetFilter{Workspace: workspace, EnabledOnly: true}, 0)
+}
+
+func queryPrecipitatedAssets(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, eff Principal, f PrecipitatedAssetFilter, limit int) ([]PrecipitatedAsset, error) {
+	enabledOnly := f.EnabledOnly || !eff.IsOwner()
+	if !eff.IsOwner() && !eff.AllowsNode("local") {
+		return []PrecipitatedAsset{}, nil
+	}
 	var conds []string
 	var args []any
 	if enabledOnly {
@@ -475,35 +493,28 @@ func (s *Store) ListPrecipitatedAssetsPage(ctx context.Context, p Principal, f P
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
 	}
-	q += " ORDER BY pa.id ASC LIMIT ?"
-	args = append(args, limit+1)
-
-	rows, err := s.DB.QueryContext(ctx, q, args...)
+	q += " ORDER BY pa.id ASC"
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return PrecipitatedAssetPage{}, err
+		return nil, err
 	}
 	defer rows.Close()
 
-	items := make([]PrecipitatedAsset, 0, min(limit+1, 64))
+	items := make([]PrecipitatedAsset, 0, min(limit, 64))
 	for rows.Next() {
 		a, sErr := scanPrecipitatedAsset(rows)
 		if sErr != nil {
-			return PrecipitatedAssetPage{}, sErr
+			return nil, sErr
 		}
 		if assetVisibleTo(eff, a) && (!enabledOnly || a.ActiveForCatalog()) {
 			items = append(items, a)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return PrecipitatedAssetPage{}, err
-	}
-	page := PrecipitatedAssetPage{Items: items}
-	if len(page.Items) > limit {
-		page.Items = page.Items[:limit]
-		page.HasMore = true
-		page.NextAfterID = page.Items[limit-1].ID
-	}
-	return page, nil
+	return items, rows.Err()
 }
 
 func (s *Store) ListPrecipitatedAssets(ctx context.Context, p Principal, workspace string, enabledOnly bool) ([]PrecipitatedAsset, error) {

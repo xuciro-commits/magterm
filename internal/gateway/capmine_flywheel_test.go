@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +210,9 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 	if otherWS.Report.SuppressedCount != 0 || len(otherWS.Report.Candidates) == 0 {
 		t.Fatalf("rejection in ws1 leaked to ws2: %+v", otherWS.Report)
 	}
+	if !slices.Contains(otherWS.Report.Snapshot.UnavailableSources, "repo_scripts") {
+		t.Fatal("ws2 without scripts silently used a different workspace's scripts")
+	}
 
 	// 3. Explicit approved governance Issue in ws1: verify trial label in catalog search/inspect & NO keyword self-certification!
 	approvedRec := doHTTP(adminTok, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -370,6 +374,10 @@ func TestCapmineFlywheelEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(hRec.Body.Bytes(), &hData)
 	if len(hData.Report.AssetMetabolism) != 1 || hData.Report.AssetMetabolism[0].Hits != 1 || hData.Report.AssetMetabolism[0].Status != "observed_use" {
 		t.Fatalf("expected observed_use with 1 hit, got %+v", hData.Report.AssetMetabolism)
+	}
+	offline, err := capmine.Mine(ctx, capmine.ScanOptions{DBPath: filepath.Join(s.Dir, "magterm.db"), Workspace: "ws1"})
+	if err != nil || !slices.Equal(offline.AssetMetabolism, hData.Report.AssetMetabolism) {
+		t.Fatalf("offline and HTTP asset results differ: %+v, %v", offline.AssetMetabolism, err)
 	}
 
 	offRec := doHTTP(adminTok, http.MethodPatch, "/api/v1/issues/assets/verified-transfer", map[string]any{"enabled": false})

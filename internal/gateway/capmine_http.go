@@ -49,27 +49,27 @@ func parseFlexibleTerms(raw json.RawMessage) (string, error) {
 	return "", errors.New("terms 必须为字符串或字符串数组")
 }
 
-func resolveMiningRepoRoot(s *engine.Store, p engine.Principal, workspace string) string {
+func resolveMiningRepoRoot(s *engine.Store, p engine.Principal, workspace string) (string, error) {
 	if workspace != "" {
-		if ws, err := s.Workspace(p, workspace); err == nil && ws.Root != "" {
-			if st, sErr := os.Stat(filepath.Join(ws.Root, "scripts")); sErr == nil && st.IsDir() {
-				return ws.Root
-			}
+		ws, err := s.Workspace(p, workspace)
+		if errors.Is(err, engine.ErrNotFound) {
+			return "", nil
 		}
+		return ws.Root, err
 	}
 	if wss, err := s.Workspaces(p); err == nil {
 		for _, ws := range wss {
 			if st, sErr := os.Stat(filepath.Join(ws.Root, "scripts")); sErr == nil && st.IsDir() {
-				return ws.Root
+				return ws.Root, nil
 			}
 		}
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		if st, sErr := os.Stat(filepath.Join(cwd, "scripts")); sErr == nil && st.IsDir() {
-			return cwd
+			return cwd, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Request, p engine.Principal) {
@@ -87,21 +87,10 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 		assetsLimit, _ := strconv.Atoi(r.URL.Query().Get("assets_limit"))
 		assetsAfterID := strings.TrimSpace(r.URL.Query().Get("assets_after_id"))
 
-		enabledAssets, err := s.ListPrecipitatedAssets(ctx, p, ws, true)
+		repoRoot, err := resolveMiningRepoRoot(s, p, ws)
 		if err != nil {
 			fail(w, err)
 			return
-		}
-		known := make([]capmine.TrackedAsset, 0, len(enabledAssets))
-		for _, a := range enabledAssets {
-			known = append(known, capmine.TrackedAsset{
-				ID:               a.ID,
-				Workspace:        a.Workspace,
-				Tier:             a.Tier,
-				MatchSubstrings:  a.MatchSubstrings,
-				ReplacesFamilies: a.ReplacesFamilies,
-				RegisteredAtMs:   a.CreatedAt,
-			})
 		}
 		assetPage, err := s.ListPrecipitatedAssetsPage(ctx, p, engine.PrecipitatedAssetFilter{
 			Workspace: ws,
@@ -113,10 +102,9 @@ func handleIssueMiningHTTP(s *engine.Store, w http.ResponseWriter, r *http.Reque
 			return
 		}
 		rep, err := capmine.Mine(ctx, capmine.ScanOptions{
-			DBPath:      filepath.Join(s.Dir, "magterm.db"),
-			RepoRoot:    resolveMiningRepoRoot(s, p, ws),
-			Workspace:   ws,
-			KnownAssets: known,
+			DBPath:    filepath.Join(s.Dir, "magterm.db"),
+			RepoRoot:  repoRoot,
+			Workspace: ws,
 		})
 		if err != nil {
 			fail(w, err)
