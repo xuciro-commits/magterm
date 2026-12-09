@@ -94,13 +94,13 @@ func validateCatalogExec(v ExecArgs) error {
 	return nil
 }
 
-func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, handled, control bool, err error) {
-	switch tool {
+func catalogCallRequest(a parsedPrimitiveArgs) (r catalogRequest, handled, control bool, err error) {
+	if a.Err != nil {
+		return r, false, false, nil
+	}
+	switch a.Tool {
 	case "nodes":
-		var v NodesArgs
-		if json.Unmarshal(raw, &v) != nil {
-			return r, false, false, nil
-		}
+		v := a.Nodes
 		if _, ok := catalogOperationByName(v.Action); !ok {
 			return r, false, false, nil
 		}
@@ -113,8 +113,8 @@ func catalogCallRequest(tool string, raw json.RawMessage) (r catalogRequest, han
 		}
 		return catalogRequest{Action: v.Action, Query: v.Query, Kind: v.Kind, Node: v.Node, ID: v.ID, Operation: v.Operation, Limit: v.Limit, Cursor: v.Cursor}, true, len(v.AckIDs) != 0 || v.Handle != "", nil
 	case "exec":
-		var v ExecArgs
-		if json.Unmarshal(raw, &v) != nil || v.Capability != "catalog" {
+		v := a.Exec
+		if v.Capability != "catalog" {
 			return r, false, false, nil
 		}
 		if err = validateCatalogExec(v); err != nil {

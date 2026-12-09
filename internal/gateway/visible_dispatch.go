@@ -79,6 +79,22 @@ func normalizeRemoteVisibleDispatchError(err error, visibleAction string) error 
 	return err
 }
 
+func verifyRoutedReply(rep ToolReply, node, visibleAction string, interactionOnly, statusOnly bool) (ToolReply, error) {
+	if (visibleAction != "" || interactionOnly) && rep.Structured != nil {
+		rep.Structured["node"] = node
+	}
+	switch {
+	case visibleAction != "":
+		return verifyVisibleReceipt(rep, visibleAction)
+	case interactionOnly:
+		return verifyInteractionReceipt(rep)
+	case statusOnly:
+		return checkRemoteStatusReply(rep)
+	default:
+		return rep, nil
+	}
+}
+
 func verifyVisibleReceipt(rep ToolReply, action string) (ToolReply, error) {
 	if rep.IsError {
 		return rep, nil

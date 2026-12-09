@@ -153,7 +153,7 @@ type JobsArgs struct {
 
 type Empty struct{}
 
-func stripNodeField(raw json.RawMessage) (string, json.RawMessage) {
+func cleanRoutedArgs(raw json.RawMessage, stripFriction bool) (string, json.RawMessage) {
 	if len(raw) == 0 {
 		return "", raw
 	}
@@ -161,13 +161,18 @@ func stripNodeField(raw json.RawMessage) (string, json.RawMessage) {
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return "", raw
 	}
-	rawNode, ok := m["node"]
-	if !ok {
+	rawNode, hasNode := m["node"]
+	if !hasNode && !stripFriction {
 		return "", raw
 	}
 	var node string
-	_ = json.Unmarshal(rawNode, &node)
-	delete(m, "node")
+	if hasNode {
+		_ = json.Unmarshal(rawNode, &node)
+		delete(m, "node")
+	}
+	if stripFriction {
+		delete(m, "friction")
+	}
 	cleaned, err := json.Marshal(m)
 	if err != nil {
 		return node, raw
@@ -373,15 +378,15 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			p = fresh
 		}
 		traceAuthorized = true
-		if handled, rep, err := recordDispatch(ctx, s, p, name, raw); handled {
+		if handled, rep, err := recordDispatch(ctx, s, p, name, raw, envelope.Capability); handled {
 			setTraceNode("local")
 			return rep, AnnotateAXDispatchError(name, traceRaw, err)
 		}
-		if handled, rep, err := axSelfDispatch(ctx, s, p, name, raw); handled {
+		if handled, rep, err := axSelfDispatch(ctx, s, p, name, raw, envelope); handled {
 			setTraceNode("local")
 			return rep, AnnotateAXDispatchError(name, traceRaw, err)
 		}
-		if handled, rep, err := axFeedbackDispatch(ctx, s, p, name, raw); handled {
+		if handled, rep, err := axFeedbackDispatch(ctx, s, p, name, raw, envelope); handled {
 			setTraceNode("local")
 			return rep, AnnotateAXDispatchError(name, traceRaw, err)
 		}
@@ -408,7 +413,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 				return ToolReply{}, err
 			}
 		}
-		catalogReq, isCatalog, catalogControl, err := catalogCallRequest(name, raw)
+		catalogReq, isCatalog, catalogControl, err := catalogCallRequest(parsedArgs)
 		if err != nil {
 			return ToolReply{}, engine.WithEffect(err, engine.EffectNone)
 		}
@@ -466,17 +471,17 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 			s.MCP.RecordPayload(p.Name, list)
 		}()
 
-		targetNode, cleanedRaw := stripNodeField(raw)
+		var friction axFrictionInput
+		if envelope.Friction != nil {
+			friction = readAXFriction(name, raw)
+		}
+		targetNode, cleanedRaw := cleanRoutedArgs(raw, friction.Present)
 		node = targetNode
 		if node == "" {
 			node = "local"
 		}
 		if !isCatalog {
 			setTraceNode(node)
-		}
-		friction := readAXFriction(name, raw)
-		if friction.Present {
-			cleanedRaw = stripAXFriction(cleanedRaw)
 		}
 		if friction.Present {
 			frictionCtx := ctx
@@ -583,22 +588,10 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 		cleanedRaw = preparedRaw
 		if strings.Contains(node, "/") {
 			rep, err := dispatchDeviceRoute(ctx, s, p, node, name, cleanedRaw, traceID)
-			if err == nil && visibleAction != "" {
-				if rep.Structured != nil {
-					rep.Structured["node"] = node
-				}
-				return verifyVisibleReceipt(rep, visibleAction)
+			if err != nil {
+				return rep, err
 			}
-			if interactionOnly && err == nil {
-				if rep.Structured != nil {
-					rep.Structured["node"] = node
-				}
-				return verifyInteractionReceipt(rep)
-			}
-			if statusOnly && err == nil {
-				return checkRemoteStatusReply(rep)
-			}
-			return rep, err
+			return verifyRoutedReply(rep, node, visibleAction, interactionOnly, statusOnly)
 		}
 
 		if !p.AllowsNode(targetNode) {
@@ -677,8 +670,8 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					}
 				}
 				if name == "jobs" && !rep.IsError {
-					var jv JobsArgs
-					_ = json.Unmarshal(cleanedRaw, &jv)
+					jv := parsedArgs.Jobs
+					jv.Node = ""
 					lim := jv.Limit
 					if lim <= 0 || lim > 100 {
 						lim = 30
@@ -691,22 +684,7 @@ func LocalWithBase(s *engine.Store, p engine.Principal, baseURL string) Dispatch
 					return rep, nil
 				}
 				rep.Text = attachNodeHeader(rep.Text, targetNode)
-				if visibleAction != "" {
-					if rep.Structured != nil {
-						rep.Structured["node"] = targetNode
-					}
-					return verifyVisibleReceipt(rep, visibleAction)
-				}
-				if interactionOnly {
-					if rep.Structured != nil {
-						rep.Structured["node"] = targetNode
-					}
-					return verifyInteractionReceipt(rep)
-				}
-				if statusOnly {
-					return checkRemoteStatusReply(rep)
-				}
-				return rep, nil
+				return verifyRoutedReply(rep, targetNode, visibleAction, interactionOnly, statusOnly)
 			}
 			if interactionOnly {
 				return ToolReply{}, engine.WithEffect(errors.New("现场交互输出需要已登录桌面的原生受控端"), engine.EffectNone)

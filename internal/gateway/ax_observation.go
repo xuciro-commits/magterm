@@ -15,16 +15,7 @@ import (
 	"magterm/internal/engine"
 )
 
-func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
-	var head struct {
-		Capability string `json:"capability"`
-		Operation  string `json:"operation"`
-		Action     string `json:"action"`
-		ID         string `json:"id"`
-	}
-	if json.Unmarshal(raw, &head) != nil {
-		return false, ToolReply{}, nil
-	}
+func axSelfDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage, head routeEnvelope) (bool, ToolReply, error) {
 	name := head.Operation
 	isNodes := tool == "nodes" && head.Action == "inspect" && head.ID == "self"
 	if isNodes {
@@ -210,15 +201,8 @@ func (s Server) registerAXRoutes(mux *http.ServeMux) {
 	}))
 }
 
-func axFeedbackDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
-	if tool != "exec" {
-		return false, ToolReply{}, nil
-	}
-	var envelope struct {
-		Capability string `json:"capability"`
-		Operation  string `json:"operation"`
-	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Capability != "feedback" {
+func axFeedbackDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage, envelope routeEnvelope) (bool, ToolReply, error) {
+	if tool != "exec" || envelope.Capability != "feedback" {
 		return false, ToolReply{}, nil
 	}
 	invalid := func(msg string) (bool, ToolReply, error) {
@@ -257,12 +241,14 @@ func axSubmitContext(ctx context.Context, s *engine.Store, p engine.Principal, h
 }
 
 type routeEnvelope struct {
-	Node       string `json:"node"`
-	Handle     string `json:"handle"`
-	Capability string `json:"capability"`
-	Operation  string `json:"operation"`
-	Action     string `json:"action"`
-	Encoding   string `json:"encoding"`
+	Node       string  `json:"node"`
+	Handle     string  `json:"handle"`
+	Capability string  `json:"capability"`
+	Operation  string  `json:"operation"`
+	Action     string  `json:"action"`
+	ID         string  `json:"id"`
+	Encoding   string  `json:"encoding"`
+	Friction   *string `json:"friction"`
 	Arguments  struct {
 		Handle string `json:"handle"`
 		Node   string `json:"node"`
@@ -392,18 +378,6 @@ func readAXFriction(tool string, raw json.RawMessage) axFrictionInput {
 		v.Handle, _ = v.Arguments["handle"].(string)
 	}
 	return axFrictionInput{Present: true, Body: *v.Friction, Handle: v.Handle, RequestID: v.RequestID}
-}
-func stripAXFriction(raw json.RawMessage) json.RawMessage {
-	var v map[string]json.RawMessage
-	if json.Unmarshal(raw, &v) != nil || v == nil {
-		return raw
-	}
-	delete(v, "friction")
-	b, e := json.Marshal(v)
-	if e != nil {
-		return raw
-	}
-	return b
 }
 func recordAXFriction(ctx context.Context, s *engine.Store, p engine.Principal, v axFrictionInput, node string) string {
 	if strings.TrimSpace(v.Body) == "" {

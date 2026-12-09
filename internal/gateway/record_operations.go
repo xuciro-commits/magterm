@@ -168,14 +168,8 @@ func (v *recordEnvelope) normalize() error {
 	return nil
 }
 
-func recordDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage) (bool, ToolReply, error) {
-	if tool != "exec" {
-		return false, ToolReply{}, nil
-	}
-	var head struct {
-		Capability string `json:"capability"`
-	}
-	if json.Unmarshal(raw, &head) != nil || (head.Capability != "issue" && head.Capability != "memo") {
+func recordDispatch(ctx context.Context, s *engine.Store, p engine.Principal, tool string, raw json.RawMessage, capability string) (bool, ToolReply, error) {
+	if tool != "exec" || (capability != "issue" && capability != "memo") {
 		return false, ToolReply{}, nil
 	}
 	bad := func(e error) (bool, ToolReply, error) {
