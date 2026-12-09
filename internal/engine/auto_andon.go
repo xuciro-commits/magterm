@@ -862,26 +862,8 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 		return false, err
 	}
 
-	// Enforce existing hard cap without silently deleting active user history.
-	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+	if err := makeAXObservationRoom(ctx, tx, now); err != nil {
 		return false, err
-	}
-	if total >= AXObservationHardCap {
-		need := total - AXObservationHardCap + 1
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ax_observations WHERE seq IN (
-			SELECT seq FROM ax_observations
-			WHERE status IN ('dismissed', 'verified') AND updated_at <= ?
-			ORDER BY seq ASC LIMIT ?
-		)`, now-AXDismissedRetention.Milliseconds(), need); err != nil {
-			return false, err
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
-			return false, err
-		}
-		if total >= AXObservationHardCap {
-			return false, ErrCapacity
-		}
 	}
 
 	stats := andonPersistedStats{

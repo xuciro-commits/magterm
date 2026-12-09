@@ -148,7 +148,8 @@ func TestAutoAndonClosedLoopAndOwnerOneClickClose(t *testing.T) {
 
 	// 5. Same friction recurs AFTER verification -> auto-reopens to captured, unlinks resolution_ref,
 	// records regressed_from_ref, and resurfaces in open unlinked review queue!
-	now = now.Add(5 * time.Second)
+	now = now.Add(31 * 24 * time.Hour)
+	st.SweepAXObservations(now.UnixMilli())
 	andon.Observe(engine.RouteFinishEvent{
 		Actor:     a.Name,
 		WorkerID:  a.Name + "#1",
@@ -165,12 +166,14 @@ func TestAutoAndonClosedLoopAndOwnerOneClickClose(t *testing.T) {
 		t.Fatalf("expected 1 flushed regression observation, got %d", flushed)
 	}
 
+	st.SweepAXObservations(now.Add(100 * 24 * time.Hour).UnixMilli())
 	regList, err := st.ListAXObservations(engine.Admin, engine.AXQueryFilter{Unlinked: true, IssueState: "open"})
 	if err != nil || len(regList.Items) != 1 {
 		t.Fatalf("expected regressed observation to resurface in open unlinked queue, got %+v err=%v", regList, err)
 	}
 	regObs := regList.Items[0]
-	if regObs.OwnerTriage.Status != "captured" || regObs.OwnerTriage.ResolutionRef != "" || regObs.OwnerTriage.RegressedFromRef != issue.ID || regObs.OwnerTriage.RegressionCount != 1 {
+	if regObs.ID != obs.ID || regObs.OwnerTriage.Status != "captured" || regObs.OwnerTriage.ResolutionRef != "" ||
+		regObs.OwnerTriage.RegressedFromRef != issue.ID || regObs.OwnerTriage.RegressionCount != 1 {
 		t.Fatalf("unexpected regression triage state: %+v", regObs.OwnerTriage)
 	}
 	if !strings.Contains(regObs.AgentReport.Body, "复发") {

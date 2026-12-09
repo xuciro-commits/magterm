@@ -723,38 +723,8 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 		}
 	}
 
-	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+	if err := makeAXObservationRoom(ctx, tx, now); err != nil {
 		return AXObservation{}, false, WithEffect(err, EffectNone)
-	}
-	if total >= AXObservationHardCap {
-		need := total - AXObservationHardCap + 1
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ax_observations WHERE seq IN (
-			SELECT seq FROM ax_observations
-			WHERE status IN ('dismissed', 'verified') AND COALESCE(json_extract(triage_json,'$.resolution_ref'),'')='' AND updated_at <= ?
-			ORDER BY seq ASC LIMIT ?
-		)`, now-AXDismissedRetention.Milliseconds(), need); err != nil {
-			return AXObservation{}, false, WithEffect(err, EffectNone)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
-			return AXObservation{}, false, WithEffect(err, EffectNone)
-		}
-		if total >= AXObservationHardCap {
-			need = total - AXObservationHardCap + 1
-			if _, err := tx.ExecContext(ctx, `DELETE FROM ax_observations WHERE seq IN (
-				SELECT seq FROM ax_observations
-				WHERE status = 'captured' AND created_at <= ?
-				ORDER BY seq ASC LIMIT ?
-			)`, now-AXUnclusteredCapturedLifetime.Milliseconds(), need); err != nil {
-				return AXObservation{}, false, WithEffect(err, EffectNone)
-			}
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
-				return AXObservation{}, false, WithEffect(err, EffectNone)
-			}
-		}
-		if total >= AXObservationHardCap {
-			return AXObservation{}, false, WithEffect(ErrCapacity, EffectNone)
-		}
 	}
 
 	redactedInt := 0
@@ -805,6 +775,38 @@ func (s *Store) RecordAXObservationContext(ctx context.Context, p Principal, in 
 	}, false, nil
 }
 
+const pruneAXSQL = `DELETE FROM ax_observations WHERE seq IN (
+	SELECT seq FROM ax_observations
+	WHERE (
+		(status IN ('dismissed','verified') AND updated_at<=?) OR (status='captured' AND created_at<=?)
+	) AND COALESCE(json_extract(triage_json,'$.resolution_ref'),'')=''
+	  AND COALESCE(json_extract(triage_json,'$.regressed_from_ref'),'')=''
+	ORDER BY (status='captured'), seq LIMIT ?
+)`
+
+func makeAXObservationRoom(ctx context.Context, tx *sql.Tx, now int64) error {
+	var total int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM ax_observations`).Scan(&total); err != nil {
+		return err
+	}
+	needed := total - AXObservationHardCap + 1
+	if needed <= 0 {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, pruneAXSQL, now-AXDismissedRetention.Milliseconds(), now-AXUnclusteredCapturedLifetime.Milliseconds(), needed)
+	if err != nil {
+		return err
+	}
+	removed, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if removed < needed {
+		return ErrCapacity
+	}
+	return nil
+}
+
 func (s *Store) SweepAXObservations(now int64) {
 	if s == nil || s.DB == nil {
 		return
@@ -814,8 +816,8 @@ func (s *Store) SweepAXObservations(now int64) {
 		return
 	}
 	defer unlock()
-	_, _ = s.DB.Exec(`DELETE FROM ax_observations WHERE status IN ('dismissed', 'verified') AND updated_at <= ?`, now-AXDismissedRetention.Milliseconds())
-	_, _ = s.DB.Exec(`DELETE FROM ax_observations WHERE status = 'captured' AND created_at <= ?`, now-AXUnclusteredCapturedLifetime.Milliseconds())
+	_, err = s.DB.Exec(pruneAXSQL, now-AXDismissedRetention.Milliseconds(), now-AXUnclusteredCapturedLifetime.Milliseconds(), -1)
+	s.recordCollabDBError("ax.sweep", err)
 }
 
 func buildAXWhere(f AXQueryFilter) (string, []any) {

@@ -115,7 +115,7 @@ CREATE INDEX IF NOT EXISTS ax_obs_sig ON ax_observations(signature_hint, created
   - 写入事务内检查当前总行数：若 `COUNT(*) >= 2000`，先在同一事务内按顺序淘汰可回收记录直至 `< 2000`：
     1. `status IN ('dismissed', 'verified') AND updated_at <= now - 30d`（按 `seq ASC`）；
     2. `status = 'captured' AND created_at <= now - 90d`（按 `seq ASC`）。
-  - `status IN ('clustered', 'accepted', 'deferred')` 以及未满保留期的记录受严格保护，**绝不自动删除**。
+  - 定期清理和容量回收使用同一规则。关联 Issue 或保有复发来源的记录持续保留；`clustered`、`accepted`、`deferred` 以及未满保留期的记录同样受保护。
   - 若淘汰后仍 `COUNT(*) >= 2000`（未归档保护项已占满硬上限），立即拒绝新写入并返回 `WithEffect(ErrCapacity, EffectNone)`（提示主人归档清理），绝不无限膨胀。
 
 ---
