@@ -526,11 +526,12 @@ export function createCollabBoard({api, toast, showError, friendlyNodeName, getM
           }
           const r = await api("/collab/wake", "POST", { worker: w.id, message_id: msgId });
           toast(wakeToastText(r.wake?.state));
-          await refreshCollabBoard();
         } catch (e) { showError(e); } finally {
           sending.delete(wakeKey);
-          testWakeBtn.disabled = false;
-          testWakeBtn.textContent = "测试唤醒";
+          await refreshCollabBoard().catch(e => {
+            renderCollabBoard();
+            showError(e);
+          });
         }
       };
       foot.append(collabComposer({
