@@ -179,6 +179,14 @@ func TestAutoAndonClosedLoopAndOwnerOneClickClose(t *testing.T) {
 	if !strings.Contains(regObs.AgentReport.Body, "复发") {
 		t.Fatalf("expected regression marker in body, got: %s", regObs.AgentReport.Body)
 	}
+	var recentDays int
+	var first, last int64
+	if err := st.DB.QueryRow(`SELECT json_array_length(triage_json,'$.andon_stats.observed_days'),
+		json_extract(triage_json,'$.andon_stats.first_seen_at'), json_extract(triage_json,'$.andon_stats.last_seen_at')
+		FROM ax_observations WHERE seq=?`, regObs.Seq).Scan(&recentDays, &first, &last); err != nil ||
+		recentDays != 1 || first != obs.CreatedAt || last != now.UnixMilli() {
+		t.Fatalf("unexpected time evidence: %d recent days, first=%d last=%d: %v", recentDays, first, last, err)
+	}
 
 	// 6. Owner closing as duplicate with empty evidence must still require evidence.
 	mDup, _, err := st.AddMemo(engine.Admin, engine.MemoAddInput{Title: "dup check"})

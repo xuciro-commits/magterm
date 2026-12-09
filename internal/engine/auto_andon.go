@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -128,6 +129,7 @@ type andonBucket struct {
 	firstSeenAt    int64
 	lastSeenAt     int64
 	lastSurfacedAt int64
+	observedDays   []int64
 	traces         []AXTraceEntry
 	queued         bool
 	inFlight       bool
@@ -148,6 +150,7 @@ type andonFlushItem struct {
 	deltaDurUs     int64
 	firstSeenAt    int64
 	lastSeenAt     int64
+	observedDays   []int64
 	traces         []AXTraceEntry
 	retries        int
 }
@@ -513,6 +516,7 @@ func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, no
 		b.highImpact = true
 	}
 	b.lastSeenAt = nowMs
+	b.observedDays = recordAndonDay(b.observedDays, nowMs)
 	if ev.WorkerID != "" {
 		b.workerID = ev.WorkerID
 	}
@@ -556,6 +560,7 @@ func (a *AutoAndon) recordSignalLocked(ev RouteFinishEvent, sig *AndonSignal, no
 		deltaDurUs:     b.deltaDurUs,
 		firstSeenAt:    b.firstSeenAt,
 		lastSeenAt:     b.lastSeenAt,
+		observedDays:   slices.Clone(b.observedDays),
 		traces:         append([]AXTraceEntry(nil), b.traces...),
 	}
 	// Reset deltas once handed to the flush queue; restored if flush fails.
@@ -715,13 +720,32 @@ func checkActorAuthorizedForNodeTx(ctx context.Context, tx *sql.Tx, actor, node 
 }
 
 type andonPersistedStats struct {
-	Domain         string `json:"domain"`
-	Node           string `json:"node"`
-	Count          int    `json:"count"`
-	TotalCostBytes int64  `json:"total_cost_bytes"`
-	TotalDurUs     int64  `json:"total_dur_us"`
-	FirstSeenAt    int64  `json:"first_seen_at"`
-	LastSeenAt     int64  `json:"last_seen_at"`
+	Domain         string  `json:"domain"`
+	Node           string  `json:"node"`
+	Count          int     `json:"count"`
+	TotalCostBytes int64   `json:"total_cost_bytes"`
+	TotalDurUs     int64   `json:"total_dur_us"`
+	FirstSeenAt    int64   `json:"first_seen_at"`
+	LastSeenAt     int64   `json:"last_seen_at"`
+	ObservedDays   []int64 `json:"observed_days,omitempty"`
+}
+
+// Keep the latest actual observation for each UTC day in the reporting window.
+func recordAndonDay(days []int64, at int64) []int64 {
+	if at <= 0 {
+		return days
+	}
+	const day = int64(24 * time.Hour / time.Millisecond)
+	i := sort.Search(len(days), func(i int) bool { return days[i]/day >= at/day })
+	if i < len(days) && days[i]/day == at/day {
+		days[i] = max(days[i], at)
+		return days
+	}
+	days = slices.Insert(days, i, at)
+	for days[0]/day < days[len(days)-1]/day-30 {
+		days = days[1:]
+	}
+	return days
 }
 
 func validObservedNodeTx(ctx context.Context, tx *sql.Tx, node string) (string, error) {
@@ -814,6 +838,14 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 			TotalDurUs:     prev.AndonStats.TotalDurUs + item.deltaDurUs,
 			FirstSeenAt:    prev.AndonStats.FirstSeenAt,
 			LastSeenAt:     max(prev.AndonStats.LastSeenAt, item.lastSeenAt),
+			ObservedDays:   prev.AndonStats.ObservedDays,
+		}
+		if len(merged.ObservedDays) == 0 {
+			merged.ObservedDays = recordAndonDay(merged.ObservedDays, prev.AndonStats.FirstSeenAt)
+			merged.ObservedDays = recordAndonDay(merged.ObservedDays, prev.AndonStats.LastSeenAt)
+		}
+		for _, seen := range item.observedDays {
+			merged.ObservedDays = recordAndonDay(merged.ObservedDays, seen)
 		}
 		if merged.FirstSeenAt <= 0 || (item.firstSeenAt > 0 && item.firstSeenAt < merged.FirstSeenAt) {
 			merged.FirstSeenAt = item.firstSeenAt
@@ -874,6 +906,7 @@ func (a *AutoAndon) persistItem(ctx context.Context, item andonFlushItem) (bool,
 		TotalDurUs:     item.deltaDurUs,
 		FirstSeenAt:    item.firstSeenAt,
 		LastSeenAt:     item.lastSeenAt,
+		ObservedDays:   item.observedDays,
 	}
 	triageRaw, _ := json.Marshal(map[string]any{"andon_stats": stats})
 	bodyRaw := fmt.Sprintf("[自动安灯/%s] %s（累计触发 %d 次，节点 %s，累计流量 %d B，耗时 %d ms；仅元数据轨迹，未含原始命令/文件/密文）",
