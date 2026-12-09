@@ -90,7 +90,10 @@ func validTraceNode(node string) bool {
 	return true
 }
 
-const routeHistoryLimit = 256
+const (
+	routeHistoryLimit = 256
+	routePreviewBytes = 16 << 10
+)
 
 // Active invocations are never evicted by the bounded completed history.
 func (t *RouteTrace) Begin(actor, node, tool string) uint64 {
@@ -212,7 +215,7 @@ func (t *RouteTrace) Finish(id uint64, c RouteCompletion) {
 		r.errClass = NormalizeAXErrClass(c.ErrClass)
 	}
 	if c.CaptureResponse {
-		r.detail.Response, r.detail.ResponseTruncated = tracePreview(c.Response, 16384)
+		r.detail.Response, r.detail.ResponseTruncated = tracePreview(c.Response, routePreviewBytes)
 	}
 	r.Ended = time.Now().UnixMilli()
 	r.DurationUs = time.Since(r.startedAt).Microseconds()
@@ -384,23 +387,24 @@ func (t *RouteTrace) Coverage() RouteCoverage {
 func (t *RouteTrace) coverageLocked() RouteCoverage {
 	return RouteCoverage{Started: t.next, Completed: t.finished, Active: len(t.active), RetainedCompleted: len(t.completed), EvictedCompleted: t.finished - uint64(len(t.completed))}
 }
-func (t *RouteTrace) snapshot(actor, node, handle string) []RouteCall {
+func (t *RouteTrace) snapshot(actor, node, handle, workerID string) []RouteCall {
 	t.mu.Lock()
 	size := 0
-	if handle == "" {
+	if handle == "" && workerID == "" {
 		size = len(t.completed) + len(t.active)
 	}
 	out := make([]RouteCall, 0, size)
-	matches := func(r RouteCall) bool {
-		return (actor == "" || r.Actor == actor) && (node == "" || r.Node == node) && (handle == "" || r.Handle == handle)
+	matches := func(r *RouteCall) bool {
+		return (actor == "" || r.Actor == actor) && (node == "" || r.Node == node) &&
+			(handle == "" || r.Handle == handle) && (workerID == "" || r.workerID == workerID)
 	}
-	for _, r := range t.completed {
-		if matches(r) {
-			out = append(out, r)
+	for i := range t.completed {
+		if r := &t.completed[i]; matches(r) {
+			out = append(out, *r)
 		}
 	}
 	for _, r := range t.active {
-		if matches(*r) {
+		if matches(r) {
 			out = append(out, *r)
 		}
 	}
@@ -408,12 +412,12 @@ func (t *RouteTrace) snapshot(actor, node, handle string) []RouteCall {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
-func (t *RouteTrace) Snapshot() []RouteCall { return t.snapshot("", "", "") }
+func (t *RouteTrace) Snapshot() []RouteCall { return t.snapshot("", "", "", "") }
 func (t *RouteTrace) SnapshotTask(actor, node, handle string) []RouteCall {
 	if actor == "" || node == "" || handle == "" {
 		return []RouteCall{}
 	}
-	return t.snapshot(actor, node, handle)
+	return t.snapshot(actor, node, handle, "")
 }
 
 // SnapshotWorker returns calls bound to one worker of one actor. It reads only the
@@ -422,14 +426,7 @@ func (t *RouteTrace) SnapshotWorker(actor, workerID string) []RouteCall {
 	if actor == "" || workerID == "" {
 		return []RouteCall{}
 	}
-	rows := t.snapshot(actor, "", "")
-	out := make([]RouteCall, 0, len(rows))
-	for _, r := range rows {
-		if r.workerID == workerID {
-			out = append(out, r)
-		}
-	}
-	return out
+	return t.snapshot(actor, "", "", workerID)
 }
 func (r RouteCall) Detail() RouteDetail { return r.detail }
 func (r RouteCall) WorkerID() string    { return r.workerID }
@@ -448,7 +445,8 @@ func tracePreview(v string, limit int) (string, bool) {
 	for n > 0 && !utf8.RuneStart(v[n]) {
 		n--
 	}
-	return strings.ToValidUTF8(v[:n], "�"), true
+	// A substring would keep the complete original response alive in the ring.
+	return strings.ToValidUTF8(strings.Clone(v[:n]), "�"), true
 }
 func (t *RouteTrace) Bind(id uint64, handle string) {
 	if id == 0 || handle == "" {
@@ -468,7 +466,7 @@ func (t *RouteTrace) Request(id uint64, raw json.RawMessage) {
 		return
 	}
 	dst := map[string]json.RawMessage{}
-	budget := 16384
+	budget := routePreviewBytes
 	for _, k := range []string{"node", "workspace", "cwd", "command", "argv", "action", "id", "request_id", "cursor", "stream", "encoding", "yield_ms", "wait_ms", "background", "pty", "keep_stdin", "timeout_s", "signal", "eof", "capability", "operation", "cols", "rows", "task", "done"} {
 		v, ok := src[k]
 		if !ok {
@@ -514,7 +512,7 @@ func (t *RouteTrace) Request(id uint64, raw json.RawMessage) {
 	}
 }
 func (t *RouteTrace) Response(id uint64, response string) {
-	v, truncated := tracePreview(response, 16384)
+	v, truncated := tracePreview(response, routePreviewBytes)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if r := t.active[id]; r != nil {

@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestRouteTraceActiveSurvivesHistoryAndFinishOnce(t *testing.T) {
@@ -56,6 +58,20 @@ func TestRouteTraceActiveSurvivesHistoryAndFinishOnce(t *testing.T) {
 	}
 	if m := tr.TaskMetrics("alice", "local", "job-1"); m.Metrics.Calls != 1 || m.Scope != "retained_task_calls" {
 		t.Fatal(m)
+	}
+}
+
+func TestRouteTracePreviewDoesNotRetainFullResponse(t *testing.T) {
+	var tr RouteTrace
+	id := tr.Begin("owner", "local", "exec")
+	body := strings.Repeat("中", routePreviewBytes)
+	tr.Finish(id, RouteCompletion{Response: body, CaptureResponse: true})
+	_, preview, ok := tr.Detail(id)
+	if !ok || !preview.ResponseTruncated || preview.Response != body[:routePreviewBytes-1] {
+		t.Fatal("route preview changed its bound or UTF-8 boundary")
+	}
+	if unsafe.StringData(preview.Response) == unsafe.StringData(body) {
+		t.Fatal("route preview aliases the full response")
 	}
 }
 

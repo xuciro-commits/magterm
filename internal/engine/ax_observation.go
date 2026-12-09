@@ -353,13 +353,10 @@ func (s *Store) extractAXTraceWindowContext(ctx context.Context, actor, workerID
 		maxCalls = 3
 	}
 
-	rows := s.Routes.Snapshot()
-	var matched []RouteCall
+	rows := s.Routes.SnapshotWorker(actor, workerID)
+	matched := make([]RouteCall, 0, min(maxCalls, len(rows)))
 	for i := len(rows) - 1; i >= 0 && len(matched) < maxCalls; i-- {
 		r := rows[i]
-		if r.Actor != actor || r.workerID != workerID {
-			continue
-		}
 		if !r.identityConfirmed && strings.HasPrefix(r.connScope, "mux_") {
 			continue
 		}

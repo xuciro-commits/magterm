@@ -63,6 +63,27 @@ func commandArg(d engine.RouteDetail) string {
 	}
 	return ""
 }
+func activityCalls(rows []engine.RouteCall, playerLabels map[string]string) []activityRow {
+	calls := make([]activityRow, 0, len(rows))
+	for _, row := range rows {
+		d := row.Detail()
+		wid := row.WorkerID()
+		calls = append(calls, activityRow{
+			RouteCall:   row,
+			Worker:      wid,
+			WorkerLabel: playerLabels[wid],
+			Command:     commandArg(d),
+			Cwd:         strArg(d, "cwd"),
+			Action:      strArg(d, "action"),
+			Task:        strArg(d, "task"),
+			Done:        strArg(d, "done"),
+			TimeoutS:    intArg(d, "timeout_s"),
+			YieldMs:     intArg(d, "yield_ms"),
+		})
+	}
+	return calls
+}
+
 func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	tasks, err := store.Tasks(engine.Admin, engine.TaskQuery{Limit: 200})
 	if err != nil {
@@ -125,24 +146,7 @@ func activity(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 		}
 		jobs = append(jobs, j)
 	}
-	rows := store.Routes.Snapshot()
-	calls := make([]activityRow, 0, len(rows))
-	for _, row := range rows {
-		d := row.Detail()
-		wid := row.WorkerID()
-		calls = append(calls, activityRow{
-			RouteCall:   row,
-			Worker:      wid,
-			WorkerLabel: playerLabels[wid],
-			Command:     commandArg(d),
-			Cwd:         strArg(d, "cwd"),
-			Action:      strArg(d, "action"),
-			Task:        strArg(d, "task"),
-			Done:        strArg(d, "done"),
-			TimeoutS:    intArg(d, "timeout_s"),
-			YieldMs:     intArg(d, "yield_ms"),
-		})
-	}
+	calls := activityCalls(store.Routes.Snapshot(), playerLabels)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"calls": calls, "jobs": jobs, "metrics": store.Routes.Metrics(), "coverage": store.Routes.Coverage()})
@@ -155,25 +159,7 @@ func jobCalls(store *engine.Store, w http.ResponseWriter, r *http.Request) {
 	}
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	actor := strings.TrimSpace(r.URL.Query().Get("actor"))
-	rows := store.Routes.SnapshotTask(actor, node, id)
-	playerLabels := store.WorkerPlayerLabels()
-	calls := make([]activityRow, 0, len(rows))
-	for _, row := range rows {
-		d := row.Detail()
-		wid := row.WorkerID()
-		calls = append(calls, activityRow{
-			RouteCall:   row,
-			Worker:      wid,
-			WorkerLabel: playerLabels[wid],
-			Command:     commandArg(d),
-			Cwd:         strArg(d, "cwd"),
-			Action:      strArg(d, "action"),
-			Task:        strArg(d, "task"),
-			Done:        strArg(d, "done"),
-			TimeoutS:    intArg(d, "timeout_s"),
-			YieldMs:     intArg(d, "yield_ms"),
-		})
-	}
+	calls := activityCalls(store.Routes.SnapshotTask(actor, node, id), store.WorkerPlayerLabels())
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
