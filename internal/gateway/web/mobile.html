@@ -1449,7 +1449,7 @@
 </head>
 <body>
   <div id="ambient-aura"></div>
-  <canvas id="fx-canvas"></canvas>
+  <canvas id="fx-canvas" width="0" height="0" aria-hidden="true"></canvas>
 
   <div class="app-shell">
     <div class="island-bar">
@@ -1467,9 +1467,6 @@
         <span class="conn-cpu-mini"><span class="bar cpu"><i id="header-cpu-fill" style="width:8%"></i></span></span>
       </button>
       <div class="top-actions">
-        <button type="button" class="icon-btn" id="tuner-btn" title="动效与排版参数" aria-label="动效与排版参数">
-          <svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
-        </button>
         <button type="button" class="icon-btn" id="layout-btn" title="切换网格总览" aria-label="切换网格总览">
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         </button>
@@ -1643,6 +1640,7 @@
         </div>
         <button type="button" class="primary" id="push-enable-btn">开启锁屏通知</button>
       </section>
+      <button type="button" class="quiet" id="tuner-btn" aria-controls="tuner-sheet-mask">工牌动效高级设置</button>
     </div>
   </div>
 
@@ -1652,7 +1650,7 @@
       <div class="row">
         <div>
           <h2 style="font-size:14px">动效与排版参数</h2>
-          <p style="font-size:11px">上半屏可直接触摸工牌实时试手感</p>
+          <p style="font-size:11px">调整时可在上半屏预览工牌动效</p>
         </div>
         <button type="button" class="quiet" id="tuner-close-btn">完成</button>
       </div>

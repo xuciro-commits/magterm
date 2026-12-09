@@ -25,7 +25,6 @@ const MOBILE_SCOPE = new URL("./", location.href).pathname;
 const TOKEN_KEY = "magterm.mobile.token:" + MOBILE_SCOPE;
 const LEGACY_TOKEN_KEY = "magterm.mobile.token";
 const TUNER_KEY = "magterm.mobile.tuner.v2";
-try { localStorage.removeItem("magterm.mobile.tuner"); } catch {}
 const THEME_KEY = "magterm.mobile.theme";
 // Remove the previous sensitive snapshot rather than migrate it.
 try { localStorage.removeItem("magterm.mobile.snapshot_v1"); } catch {}
@@ -106,9 +105,8 @@ function applyThemeIcon() {
 }
 applyThemeIcon();
 
-function prefersReducedMotion() {
-  return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-}
+const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+const prefersReducedMotion = () => reducedMotion?.matches === true;
 
 /* =========================================================================
    1. TACTILE SYNTHESIZED AUDIO & HARDWARE HAPTICS
@@ -206,14 +204,13 @@ const bolts = [];
 let fxLooping = false;
 
 function resizeFx() {
-  if (!fxCanvas || !fxCtx) return;
+  if (!fxLooping) return;
   const dpr = window.devicePixelRatio || 1;
   fxCanvas.width = window.innerWidth * dpr;
   fxCanvas.height = window.innerHeight * dpr;
   fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 window.addEventListener("resize", resizeFx);
-resizeFx();
 
 function emitSparks(x, y, color = "#10b981", count = 22) {
   if (!fxCtx || prefersReducedMotion()) return;
@@ -234,11 +231,11 @@ function emitBolt(x1, y1, x2, y2, color, onArrive) {
 function startFx() {
   if (fxLooping) return;
   fxLooping = true;
+  resizeFx();
   requestAnimationFrame(stepFx);
 }
 
 function stepFx() {
-  if (!fxCtx) { fxLooping = false; return; }
   fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
   for (let i = sparks.length - 1; i >= 0; i--) {
@@ -277,7 +274,10 @@ function stepFx() {
   }
 
   if (sparks.length || bolts.length) requestAnimationFrame(stepFx);
-  else fxLooping = false;
+  else {
+    fxLooping = false;
+    fxCanvas.width = fxCanvas.height = 0;
+  }
 }
 
 /* =========================================================================
@@ -316,7 +316,6 @@ function applyTunerVars() {
   r.style.setProperty("--cfg-parallax-depth", String(tunerParams.parallaxDepth));
   r.style.setProperty("--cfg-fan-angle", String(tunerParams.handFanAngle));
   r.style.setProperty("--cfg-hud-opacity", String(tunerParams.hudOpacity));
-  try { localStorage.setItem(TUNER_KEY, JSON.stringify(tunerParams)); } catch {}
 }
 applyTunerVars();
 
@@ -374,8 +373,12 @@ function markGyroLive() {
   $("hero-gravity-ball")?.classList.add("is-live");
 }
 
+function canTrackCardMotion() {
+  return currentCardRig && !document.hidden && activeMobileTab === "cards" &&
+    cardLayoutMode === "deck" && !prefersReducedMotion();
+}
+
 function applyGravityVector(rawGx, rawGy) {
-  if (!currentCardRig || prefersReducedMotion()) return;
   const { wrapEl, rx, ry, gbx, gby, run } = currentCardRig;
   if (!document.body.contains(wrapEl)) {
     currentCardRig = null;
@@ -415,7 +418,7 @@ function applyGravityVector(rawGx, rawGy) {
 // Relative baseline calibration (pokemon-cards-css style) + gentle posture drift adaptation:
 // works identically whether phone is flat on desk (0..15deg), handheld (45deg), or upright in bed (80deg).
 function handleGlobalGyro(ev) {
-  if (ev.gamma == null || ev.beta == null) return;
+  if (!canTrackCardMotion() || ev.gamma == null || ev.beta == null) return;
   const beta = Number(ev.beta);
   const gamma = Number(ev.gamma);
   if (!Number.isFinite(beta) || !Number.isFinite(gamma)) return;
@@ -441,7 +444,7 @@ function handleGlobalGyro(ev) {
 
 // Accelerometer gravity fallback for WebViews/devices without fused deviceorientation
 function handleGlobalMotion(ev) {
-  if (performance.now() - lastOrientationEventAt < 450) return;
+  if (!canTrackCardMotion() || performance.now() - lastOrientationEventAt < 450) return;
   const acc = ev.accelerationIncludingGravity;
   if (!acc || acc.x == null || acc.y == null) return;
   const ax = Number(acc.x);
@@ -2045,66 +2048,44 @@ function patchHeroCardDOM(wrap, w, idx) {
   const artImg = wrap.querySelector(".tcg-art-layer img");
   if (artImg && artImg.getAttribute("src") !== prof.art) artImg.setAttribute("src", prof.art);
 
-  const starEl = wrap.querySelector(".data-hero-star");
-  if (starEl) starEl.style.color = prof.accent;
-  const idEl = wrap.querySelector(".data-hero-id");
-  if (idEl && idEl.textContent !== primaryTitle) idEl.textContent = primaryTitle;
-  const modEl = wrap.querySelector(".data-hero-model");
-  if (modEl && modEl.textContent !== subModel) modEl.textContent = subModel;
-
   const stPill = wrap.querySelector(".data-hero-status-pill");
   if (stPill) {
     stPill.classList.toggle("live", isLive);
     const wave = stPill.querySelector(".data-hero-wave");
     if (wave) wave.hidden = !isLive;
-    const stTxt = stPill.querySelector(".data-hero-status-text");
-    if (stTxt && stTxt.textContent !== stInfo.text) stTxt.textContent = stInfo.text;
   }
 
-  const pinSvg = wrap.querySelector(".data-hero-pin");
-  if (pinSvg) pinSvg.setAttribute("stroke", prof.accent);
-  const nodeEl = wrap.querySelector(".data-hero-node");
-  if (nodeEl && nodeEl.textContent !== nodeStr) nodeEl.textContent = nodeStr;
-  const dirEl = wrap.querySelector(".data-hero-dir");
-  if (dirEl && dirEl.textContent !== dirStr) dirEl.textContent = dirStr;
-
-  const titleEl = wrap.querySelector(".data-hero-task-title");
-  const cleanTitle = cleanTaskTitle(w);
-  if (titleEl && titleEl.textContent !== cleanTitle) titleEl.textContent = cleanTitle;
+  const backSlot = "#" + String(w.slot || (idx + 1)).padStart(2, "0");
+  for (const [selector, value] of [
+    [".data-hero-id", primaryTitle], [".data-hero-model", subModel], [".data-hero-status-text", stInfo.text],
+    [".data-hero-node", nodeStr], [".data-hero-dir", dirStr], [".data-hero-task-title", cleanTaskTitle(w)],
+    [".data-hero-cmd", cmdStr], [".data-back-id", primaryTitle], [".data-back-sub", w.engineer_name ? w.id : backSlot],
+    [".data-back-state", stInfo.text],
+    [".data-back-meta", `${connText} · ${recText} · 调用 ${callSeq} / 在途 ${inflight} · 待收 ${w.queued_count || 0}`]
+  ]) {
+    const el = wrap.querySelector(selector);
+    if (el && el.textContent !== value) el.textContent = value;
+  }
 
   const tagsRow = wrap.querySelector(".data-hero-tags");
   if (tagsRow) {
-    const tagSig = prof.accent + "|" + focusTags.join("||");
+    const tagSig = JSON.stringify(focusTags);
     if (tagsRow.dataset.tagSig !== tagSig) {
       tagsRow.dataset.tagSig = tagSig;
       tagsRow.innerHTML = focusTags.map(t => `
         <span class="tcg-focus-tag">
-          <i style="width:4.5px;height:4.5px;border-radius:50%;background:${prof.accent};display:inline-block"></i>
+          <i style="width:4.5px;height:4.5px;border-radius:50%;background:var(--card-accent);display:inline-block"></i>
           <span>${esc(t)}</span>
         </span>
       `).join("");
     }
   }
 
-  const promptGt = wrap.querySelector(".data-hero-gt");
-  if (promptGt) promptGt.style.color = prof.accent;
-  const cmdEl = wrap.querySelector(".data-hero-cmd");
-  if (cmdEl && cmdEl.textContent !== cmdStr) cmdEl.textContent = cmdStr;
   const beamEl = wrap.querySelector(".data-hero-beam");
   if (beamEl) beamEl.hidden = !isExec;
 
   const bIcon = wrap.querySelector(".data-back-icon");
   if (bIcon && bIcon.getAttribute("src") !== prof.icon) bIcon.setAttribute("src", prof.icon);
-  const bId = wrap.querySelector(".data-back-id");
-  if (bId && bId.textContent !== primaryTitle) bId.textContent = primaryTitle;
-  const bSub = wrap.querySelector(".data-back-sub");
-  const backSubTxt = w.engineer_name ? w.id : ("#" + String(w.slot || (idx + 1)).padStart(2, "0"));
-  if (bSub && bSub.textContent !== backSubTxt) bSub.textContent = backSubTxt;
-  const bState = wrap.querySelector(".data-back-state");
-  if (bState && bState.textContent !== stInfo.text) bState.textContent = stInfo.text;
-  const bMeta = wrap.querySelector(".data-back-meta");
-  const metaSummary = `${connText} · ${recText} · 调用 ${callSeq} / 在途 ${inflight} · 待收 ${w.queued_count || 0}`;
-  if (bMeta && bMeta.textContent !== metaSummary) bMeta.textContent = metaSummary;
 
   const callsList = wrap.querySelector("#hero-calls-list");
   if (callsList && callsList.dataset.wid !== w.id) {
@@ -2154,9 +2135,6 @@ function renderHeroStage(allWorkers, force = false) {
 
   const idx = Math.max(0, allWorkers.findIndex(x => x.id === activeWorkerID));
   const w = allWorkers[idx];
-  const prof = workerVisualProfile(w, idx);
-  $("ambient-aura").style.background = `radial-gradient(ellipse 92% 55% at 50% 14%, ${prof.glow}, transparent 72%)`;
-
   const sig = JSON.stringify({
     layout: cardLayoutMode,
     active: activeWorkerID,
@@ -2168,16 +2146,12 @@ function renderHeroStage(allWorkers, force = false) {
 
   if (!force && sig === lastHeroSig) return;
   lastHeroSig = sig;
+  const prof = workerVisualProfile(w, idx);
+  $("ambient-aura").style.background = `radial-gradient(ellipse 92% 55% at 50% 14%, ${prof.glow}, transparent 72%)`;
 
   if (cardLayoutMode === "grid") {
     currentCardRig = null;
-    const routeBannerHtml = (route.mode !== "single")
-      ? `<div class="stage-route-banner" data-route-mode="${esc(route.mode)}">
-           <span class="data-rb-label">${esc(route.label)}</span>
-           <span class="data-rb-sub" style="font-size:11px;color:var(--fg2)">${esc(route.sub)}</span>
-         </div>`
-      : "";
-    stage.innerHTML = routeBannerHtml + `<div class="binder-grid">${allWorkers.map((item, i) => {
+    stage.innerHTML = `<div class="binder-grid">${allWorkers.map((item, i) => {
       const p = workerVisualProfile(item, i);
       const st = collabStateInfo(item);
       const isArc = archivedSetCache.has(item.id);
@@ -2197,6 +2171,7 @@ function renderHeroStage(allWorkers, force = false) {
         </div>
       `;
     }).join("")}</div>`;
+    syncRouteBanner(stage, route);
 
     stage.querySelectorAll("[data-grid-worker]").forEach(tile => {
       tile.onclick = () => {
@@ -2240,7 +2215,7 @@ function renderHeroStage(allWorkers, force = false) {
               <div class="tcg-top-stack">
                 <div class="tcg-top-bar">
                   <div class="tcg-id-chip">
-                    <span class="data-hero-star" style="color:${prof.accent};font-size:12px">✦</span>
+                    <span style="color:var(--card-accent);font-size:12px">✦</span>
                     <span class="data-hero-id" style="font-weight:700"></span>
                     <span class="data-hero-model" style="color:#94a3b8;font-weight:500;font-size:11.5px"></span>
                   </div>
@@ -2259,7 +2234,7 @@ function renderHeroStage(allWorkers, force = false) {
                 </div>
 
                 <div class="tcg-loc-pill">
-                  <svg class="data-hero-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="${prof.accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex:none;stroke:var(--card-accent)"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
                   <span class="data-hero-node" style="font-weight:650;color:#f8fafc;flex:none"></span>
                   <span style="opacity:0.4;flex:none">·</span>
                   <span class="mono data-hero-dir" style="overflow:hidden;text-overflow:ellipsis;color:#cbd5e1"></span>
@@ -2270,7 +2245,7 @@ function renderHeroStage(allWorkers, force = false) {
                 <div class="tcg-task-title data-hero-task-title"></div>
                 <div class="tcg-focus-row data-hero-tags"></div>
                 <div class="tcg-cmd-slot mono">
-                  <span class="data-hero-gt" style="color:${prof.accent};font-weight:700">&gt;</span>
+                  <span style="color:var(--card-accent);font-weight:700">&gt;</span>
                   <span class="data-hero-cmd" style="overflow:hidden;text-overflow:ellipsis"></span>
                   <div class="tcg-cmd-beam data-hero-beam" hidden><i></i></div>
                 </div>
@@ -3008,71 +2983,78 @@ function initTunerSheet() {
   ];
 
   const box = $("tuner-sliders");
-  const syncUI = () => {
-    for (const s of specs) {
-      const inp = box.querySelector(`[data-tk="${s.k}"]`);
-      const val = box.querySelector(`[data-tv="${s.k}"]`);
-      if (inp) inp.value = String(tunerParams[s.k]);
-      if (val) val.textContent = String(s.fmt(tunerParams[s.k]));
-    }
-    applyTunerVars();
-    syncMiniHandSelection();
-  };
-
   box.innerHTML = specs.map(s => `
     <div class="tuner-row">
       <div class="row" style="font-size:11.5px">
         <span style="color:var(--fg2)">${s.label}</span>
         <strong class="mono" data-tv="${s.k}">${s.fmt(tunerParams[s.k])}</strong>
       </div>
-      <input type="range" data-tk="${s.k}" min="${s.min}" max="${s.max}" step="${s.step}" value="${tunerParams[s.k]}">
+      <input type="range" data-tk="${s.k}" aria-label="${s.label}" min="${s.min}" max="${s.max}" step="${s.step}" value="${tunerParams[s.k]}">
     </div>
   `).join("");
 
-  box.querySelectorAll("[data-tk]").forEach(inp => {
-    inp.oninput = () => {
-      const k = inp.getAttribute("data-tk");
-      tunerParams[k] = Number(inp.value);
-      syncUI();
+  const save = () => {
+    try { localStorage.setItem(TUNER_KEY, JSON.stringify(tunerParams)); } catch {}
+  };
+  const rows = specs.map((s, i) => {
+    const input = box.children[i].querySelector("input");
+    const value = box.children[i].querySelector("[data-tv]");
+    input.oninput = () => {
+      tunerParams[s.k] = Number(input.value);
+      value.textContent = String(s.fmt(tunerParams[s.k]));
+      applyTunerVars();
+      syncMiniHandSelection();
       Sound.riffle(1.02);
     };
+    input.onchange = save;
+    return { ...s, input, value };
   });
+  const applyPreset = preset => {
+    Object.assign(tunerParams, preset);
+    for (const {k, fmt, input, value} of rows) {
+      input.value = String(tunerParams[k]);
+      value.textContent = String(fmt(tunerParams[k]));
+    }
+    applyTunerVars();
+    syncMiniHandSelection();
+    save();
+  };
 
   document.querySelectorAll("[data-preset]").forEach(btn => {
     btn.onclick = () => {
-      const p = TUNER_PRESETS[btn.getAttribute("data-preset")];
-      if (!p) return;
-      Object.assign(tunerParams, p);
-      syncUI();
+      applyPreset(TUNER_PRESETS[btn.dataset.preset]);
       Sound.confirm();
     };
   });
-
   $("tuner-reset-btn").onclick = () => {
-    Object.assign(tunerParams, TUNER_DEFAULTS);
-    syncUI();
+    applyPreset(TUNER_DEFAULTS);
     Sound.riffle(0.95);
   };
 
   $("tuner-copy-btn").onclick = async () => {
-    const text = JSON.stringify(tunerParams, null, 2);
-    try { await navigator.clipboard.writeText(text); } catch {}
-    toast("参数已复制");
-  };
-
-  $("tuner-btn").onclick = () => {
-    if (activeMobileTab !== "cards") switchMobileTab("cards");
-    const open = $("tuner-sheet-mask").hidden;
-    $("tuner-sheet-mask").hidden = !open;
-    document.body.classList.toggle("tuner-open", open);
-    Sound.riffle(1.05);
-  };
-  $("tuner-close-btn").onclick = () => {
-    $("tuner-sheet-mask").hidden = true;
-    document.body.classList.remove("tuner-open");
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(tunerParams, null, 2));
+      toast("参数已复制");
+    } catch {
+      toast("无法复制参数");
+    }
   };
 }
-initTunerSheet();
+
+$("tuner-btn").onclick = () => {
+  if (!$("tuner-sliders").children.length) initTunerSheet();
+  closeCtrlSheet();
+  if (activeMobileTab !== "cards") switchMobileTab("cards");
+  $("tuner-sheet-mask").hidden = false;
+  document.body.classList.add("tuner-open");
+  $("tuner-close-btn").focus();
+  Sound.riffle(1.05);
+};
+$("tuner-close-btn").onclick = () => {
+  $("tuner-sheet-mask").hidden = true;
+  document.body.classList.remove("tuner-open");
+  $("conn-pill-btn").focus();
+};
 
 if ($("collab-form")) {
   $("collab-form").onsubmit = async e => {
