@@ -29,11 +29,11 @@ export function collectRepoCISnapshot({
   offline = false,
 } = {}) {
   const cwd = resolve(repo);
-  const sha = runReadOnly("git", ["rev-parse", ref], cwd);
+  const sha = runReadOnly("git", ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], cwd);
   const branchRes = tryRun("git", ["branch", "--show-current"], cwd);
   const latestTagRes = tryRun("git", ["describe", "--tags", "--abbrev=0", sha], cwd);
   const pointsAtRes = tryRun("git", ["tag", "--points-at", sha], cwd);
-  const statusRaw = runReadOnly("git", ["status", "--porcelain"], cwd);
+  const statusRaw = runReadOnly("git", ["--no-optional-locks", "status", "--porcelain"], cwd);
   const dirtyLines = statusRaw ? statusRaw.split("\n").filter(Boolean) : [];
   const logRaw = runReadOnly("git", ["log", "-n", "5", "--oneline", sha], cwd);
   const wtRaw = runReadOnly("git", ["worktree", "list", "--porcelain"], cwd);
