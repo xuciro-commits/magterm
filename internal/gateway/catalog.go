@@ -220,6 +220,13 @@ func catalogLocalBase(s *engine.Store, p engine.Principal, node string, includeS
 			}
 			out = append(out, &helpProjection()[i])
 		}
+	} else if allowed(node) && capabilityShell(s, fresh) {
+		help := helpProjection()
+		for i := range help {
+			if help[i].Layer == "foundation" {
+				out = append(out, &help[i])
+			}
+		}
 	}
 	return out, nil
 }

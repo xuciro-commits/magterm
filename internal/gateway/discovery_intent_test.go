@@ -48,6 +48,47 @@ func TestCatalogNaturalOperationIntent(t *testing.T) {
 	}
 }
 
+func TestCatalogScopedExecutionHelp(t *testing.T) {
+	s, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	workspace, err := s.AddWorkspace(engine.Admin, engine.Workspace{Name: "test", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.NewClient(engine.Admin, "agent", "test"); err != nil {
+		t.Fatal(err)
+	}
+	p := engine.Principal{Name: "agent", Workspace: "test"}
+	ctx := context.Background()
+	d := Local(s, p)
+	page := decodeCatalogPage(t, reliabilityCall(t, d, ctx, "nodes", map[string]any{
+		"action": "search", "node": "local", "query": "当前设备允许在哪些目录执行命令",
+	}))
+	if len(page.Items) == 0 || page.Items[0].ID != "node.discover" {
+		t.Fatalf("missing first scoped execution help: %+v", page.Items)
+	}
+	rep := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "node": "local", "id": page.Items[0].ID})
+	if rep.Structured["canonical_id"] != "node.discover" {
+		t.Fatalf("scoped help did not resolve: %+v", rep)
+	}
+	rep = reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "discover", "node": "local"})
+	if scope, ok := rep.Structured["execution_scope"].(executionScope); !ok || scope.DefaultCwd != workspace.Root {
+		t.Fatalf("actual execution scope: %+v", rep.Structured)
+	}
+	grants := engine.DefaultClientGrants()
+	grants.AllowedNodes = []string{}
+	if err = s.EditClientWithGrants(engine.Admin, p.Name, p.Name, p.Workspace, &grants); err != nil {
+		t.Fatal(err)
+	}
+	_, err = catalogDispatch(ctx, s, p, catalogRequest{Action: "inspect", Node: "local", ID: "node.discover"})
+	if err == nil {
+		t.Fatal("scoped help survived revocation")
+	}
+}
+
 func TestCatalogNaturalOperationIntentPreservesAssetAndExactLookup(t *testing.T) {
 	items := append([]catalogItem(nil), helpProjection()...)
 	items = append(items, catalogItem{Kind: "asset", ID: "asset:repo-ci-snapshot", Title: "仓库、CI 与 Release 只读快照", Summary: "同一调用返回工作树、精确提交、CI 与发布状态，不执行 fetch、push、构建或发布", Terms: "仓库 当前提交 CI Release 发版 状态 精确提交 发布状态"})

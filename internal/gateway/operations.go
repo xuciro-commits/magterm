@@ -78,7 +78,7 @@ var helpProjection = sync.OnceValue(func() []catalogItem {
 func helpItem(i int) catalogItem { return helpProjection()[i] }
 
 func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolReply, bool, error) {
-	if r.Node != "" || (r.Kind != "" && r.Kind != "help") {
+	if r.Kind != "" && r.Kind != "help" {
 		return ToolReply{}, false, nil
 	}
 	key := strings.ToLower(strings.TrimSpace(r.Query))
@@ -86,6 +86,9 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 		key = r.ID
 	}
 	i, exact := helpIndex()[key]
+	if r.Node != "" && (!exact || helpItem(i).Layer != "foundation") {
+		return ToolReply{}, false, nil
+	}
 	if r.Action == "inspect" && !exact || r.Action == "search" && !exact && r.Kind != "help" {
 		return ToolReply{}, false, nil
 	}
@@ -95,6 +98,9 @@ func staticHelp(s *engine.Store, p engine.Principal, r catalogRequest) (ToolRepl
 	fresh, err := s.CurrentPrincipal(p)
 	if err != nil {
 		return ToolReply{}, true, err
+	}
+	if r.Node != "" && (!p.AllowsNode(r.Node) || !fresh.AllowsNode(r.Node) || !capabilityShell(s, fresh)) {
+		return ToolReply{}, true, engine.ErrDenied
 	}
 	if r.Action == "inspect" {
 		if !helpVisible(s, p, fresh, key) {
