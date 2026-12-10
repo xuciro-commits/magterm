@@ -805,8 +805,13 @@ func runNodeDescribe(ctx context.Context, s *engine.Store, p engine.Principal, v
 		if e := cuaNodeAccess(s, p, v.Node); e != nil {
 			return ToolReply{}, e
 		}
-		if f.state == discoveryAbsent || f.state == discoveryUnsupported || f.state == discoveryStale {
-			return ToolReply{Text: fmt.Sprintf(`node=%s state=%s: %s; use nodes(action="search",node=%q,query="native desktop screenshot")`, v.Node, f.state, f.detail, v.Node), Structured: map[string]any{"state": f.state, "node": v.Node}}, nil
+		switch f.state {
+		case discoveryOffline, discoveryAbsent, discoveryUnsupported, discoveryStale:
+			text := fmt.Sprintf("node=%s state=%s\n%s", v.Node, f.state, f.detail)
+			if f.state != discoveryOffline {
+				text += "\n" + fmt.Sprintf(`use nodes(action="search",node=%q,query="native desktop screenshot")`, v.Node)
+			}
+			return ToolReply{Text: text, Structured: map[string]any{"state": f.state, "node": v.Node}}, nil
 		}
 		// The response reflects fresh observation, not the old binding probe.
 		// Enumerating the granted proxy's tools is a read-only availability

@@ -3,10 +3,13 @@ package gateway
 import (
 	"context"
 	"errors"
-	"magterm/internal/authinit"
-	"magterm/internal/engine"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"magterm/internal/authinit"
+	"magterm/internal/engine"
 )
 
 func TestDiscoveryFirstReadinessMatrix(t *testing.T) {
@@ -117,6 +120,35 @@ func TestDiscoveryFirstScopedSearch(t *testing.T) {
 	}
 	if !wantsNativeDiscovery("请帮我截图", "") {
 		t.Fatal("missed context")
+	}
+}
+
+func TestDiscoveryOfflineNodeHasNoNativeAction(t *testing.T) {
+	s, err := engine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer endpoint.Close()
+	node, err := s.AddNode(engine.Admin, engine.NodeCreate{Name: "offline-fixture", Mode: "direct", URL: endpoint.URL, Token: "fixture-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Local(s, engine.Admin)
+	ctx := context.Background()
+	page := decodeCatalogPage(t, reliabilityCall(t, d, ctx, "nodes", map[string]any{
+		"action": "search", "node": node.Name, "query": "启动应用",
+	}))
+	id := catalogID("builtin", node.Name, "native-launch")
+	if len(page.Items) == 0 || page.Items[0].ID != id || page.Items[0].State != "offline" || !strings.HasPrefix(page.Items[0].Call, "nodes(") {
+		t.Fatalf("offline node was not identified before execution: %+v", page.Items)
+	}
+	rep := reliabilityCall(t, d, ctx, "nodes", map[string]any{"action": "inspect", "node": node.Name, "id": id})
+	if rep.Structured["state"] != "offline" || !strings.Contains(rep.Text, "连接恢复") || strings.Contains(rep.Text, "exec(") {
+		t.Fatalf("offline response suggests an execution path: %s", rep.Text)
 	}
 }
 

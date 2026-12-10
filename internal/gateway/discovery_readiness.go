@@ -24,6 +24,7 @@ const (
 	discoveryPermission  = "permission_missing"
 	discoveryUnverified  = "not_verified"
 	discoveryStale       = "stale"
+	discoveryOffline     = "offline"
 )
 
 type discoveryNode struct {
@@ -58,8 +59,11 @@ func observeDiscoveryNode(ctx context.Context, s *engine.Store, p engine.Princip
 	if e != nil || !fresh.AllowsNode(node) || !capabilityShell(s, fresh) {
 		return discoveryNode{}, engine.ErrDenied
 	}
-	if !v.Online || v.Stale {
+	if v.Stale {
 		return discoveryNode{nil, discoveryStale}, nil
+	}
+	if !v.Online {
+		return discoveryNode{nil, discoveryOffline}, nil
 	}
 	if v.Runtime == nil {
 		return discoveryNode{nil, discoveryUnverified}, nil
@@ -116,9 +120,20 @@ func nativeGuideByID(id string) (nativeGuide, bool) {
 	}
 	return nativeGuide{}, false
 }
+func (n discoveryNode) unavailableFact() discoveryFact {
+	switch n.state {
+	case discoveryOffline:
+		return discoveryFact{n.state, "目标设备当前无法连接。连接恢复后再检查。"}
+	case discoveryStale:
+		return discoveryFact{n.state, "节点观测已过期。请重新查询设备状态。"}
+	default:
+		return discoveryFact{n.state, "旧受控端或 SSH 未报告实时能力。请核验目标端的版本、工具和权限。"}
+	}
+}
+
 func nativeFact(n discoveryNode, g nativeGuide) discoveryFact {
 	if n.state != discoveryReady {
-		return discoveryFact{n.state, "目标设备的实时能力尚未确认"}
+		return n.unavailableFact()
 	}
 	r := n.runtime
 	if r == nil || r.NativeTools == nil {
@@ -171,10 +186,7 @@ func nativeCall(node, os, id string) string {
 }
 func nativeGuideText(node string, n discoveryNode, g nativeGuide, f discoveryFact) string {
 	base := fmt.Sprintf("node=%s capability=%s state=%s\n%s\n只在当前授权范围执行；不自动安装、不自动申请系统权限。", node, g.id, f.state, f.detail)
-	if n.runtime == nil {
-		return base + "\n先用 nodes() 确认节点在线；旧端建议核验系统版本、工具和权限。"
-	}
-	if f.state == discoveryPermission || f.state == discoveryUnsupported || f.state == discoveryAbsent || f.state == discoveryStale {
+	if n.runtime == nil || f.state == discoveryPermission || f.state == discoveryUnsupported || f.state == discoveryAbsent {
 		return base
 	}
 	switch g.id {
@@ -253,7 +265,7 @@ func projectCapabilityState(v capabilityView, n *discoveryNode) discoveryFact {
 		return discoveryFact{discoveryReady, "内置能力"}
 	}
 	if n != nil && n.state != discoveryReady {
-		return discoveryFact{n.state, "目标设备状态未确认"}
+		return n.unavailableFact()
 	}
 	if v.State == "stale" {
 		// A binding's cached version probe is not a lease on the actor's
