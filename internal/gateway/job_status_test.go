@@ -45,6 +45,16 @@ func assertJobStatusOnly(t *testing.T, s *engine.Store, node, workspace string) 
 	if !strings.Contains(r.Text, "state=failed") || !strings.Contains(r.Text, "exit=7") || strings.Contains(r.Text, "AX_LAST") {
 		t.Fatal(r.Text)
 	}
+	if node == "local" {
+		want := "[magterm.control] read_failure=io(id=\"" + id + "\")"
+		if !strings.Contains(r.Text, want) {
+			t.Fatalf("failure status missing direct tail read %q: %s", want, r.Text)
+		}
+		tail := call("io", map[string]any{"id": id})
+		if !strings.Contains(tail.Text, "AX_LAST") {
+			t.Fatal("direct failure read did not return the log tail", tail.Text)
+		}
+	}
 	r = call("io", map[string]any{"id": id, "cursor": 0, "yield_ms": 0})
 	if !strings.Contains(r.Text, "AX_FIRSTAX_LAST") {
 		t.Fatal("status consumed output", r.Text)

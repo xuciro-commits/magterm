@@ -144,5 +144,9 @@ func jobStatus(ctx context.Context, s *engine.Store, p engine.Principal, node st
 			clampedPart = fmt.Sprintf(" yield_clamped=%d", clamped)
 		}
 	}
-	return ToolReply{Text: attachNodeHeader(fmt.Sprintf("state=%s%s id=%s elapsed=%s output=not_read%s", state, exit, t.ID(), formatElapsed(t.Elapsed(time.Now().UnixMilli())), clampedPart), t.Node()), Effect: engine.EffectNone, ProcessExit: processExit}, nil
+	rep := ToolReply{Text: attachNodeHeader(fmt.Sprintf("state=%s%s id=%s elapsed=%s output=not_read%s", state, exit, t.ID(), formatElapsed(t.Elapsed(time.Now().UnixMilli())), clampedPart), t.Node()), Effect: engine.EffectNone, ProcessExit: processExit}
+	if processExit != nil && *processExit != 0 {
+		rep.Text = appendHeaderControlTail(rep.Text, "[magterm.control] read_failure="+axResumeIO(rep, t.ID(), 0, false))
+	}
+	return rep, nil
 }
