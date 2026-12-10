@@ -1204,6 +1204,16 @@ func SpawnDetachedAgentSelfCleaner(dir string) bool {
 		_ = cmd.Process.Release()
 		return true
 	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		// The detached uninstall uses this same service ownership check.
+		path, expected, err := endpointServiceConfig(runtime.GOOS, exe, clean)
+		if err != nil {
+			return false
+		}
+		if _, _, err := ownedEndpointConfig(runtime.GOOS, path, expected, exe, clean); err != nil {
+			return false
+		}
+	}
 	managedExe := ""
 	if home, e := os.UserHomeDir(); e == nil {
 		cand := filepath.Join(home, ".local", "bin", "magterm-agent")

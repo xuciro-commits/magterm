@@ -134,9 +134,18 @@ try {
   assert.equal(rejectedUninstall.status,1,"foreign service uninstall must fail");
   assert.equal(readFileSync(serviceFile,"utf8"),foreign,"uninstall modified foreign service");
   assert.ok(existsSync(join(epHome,"joined_relay.json")),"rejected uninstall removed binding");
-  // Remove only the synthetic fixture, never a real installed service.
+  const unbound=await api("/nodes/native-edge","DELETE");
+  assert.equal(unbound.remote_uninstall,"unbind_only","remote request must report unbind_only when the service belongs to another installation");
+  await waitFor(()=>!existsSync(join(epHome,"joined_relay.json")),"remote unbind removes only the pairing");
+  assert.equal(readFileSync(serviceFile,"utf8"),foreign,"remote unbind changed the foreign service");
+  // Remove the synthetic service and rejoin to exercise full uninstall separately.
   rmSync(serviceFile);
-  await api("/nodes/native-edge","DELETE");
+  const newInvite=await api("/relay/join","POST",{name:"native-edge",label:"native-edge"});
+  const rejoined=spawnSync(agentBin,["join","--background",newInvite.bundle],{env:agentEnv,encoding:"utf8",timeout:30000});
+  assert.equal(rejoined.status,0,"rejoin after remote unbind failed");
+  await waitFor(online,"native endpoint rejoin after remote unbind");
+  const removed=await api("/nodes/native-edge","DELETE");
+  assert.equal(removed.remote_uninstall,"started","owned endpoint must begin full cleanup");
   await waitFor(()=>!existsSync(epHome),"remote self-uninstall removes endpoint runtime");
   assert.equal(existsSync(serviceFile),false,"background cleanup created a service");
   await waitHealth(baseUrl);
