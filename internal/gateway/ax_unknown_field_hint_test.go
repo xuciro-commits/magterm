@@ -29,7 +29,11 @@ func TestUnknownFieldRejectionCarriesRecoveryHint(t *testing.T) {
 		{"task", `{"capability":"issue","operation":"list","arguments":{},"task":"x"}`, `operation="checkin"`},
 		{"done", `{"capability":"issue","operation":"list","arguments":{},"done":"x"}`, `exec(done=`},
 		{"friction", `{"capability":"memo","operation":"list","arguments":{},"friction":"x"}`, `operation="report"`},
-		{"node", `{"capability":"issue","operation":"list","arguments":{},"node":"local"}`, "业务参数请放进 arguments"},
+		{"list node", `{"capability":"issue","operation":"list","arguments":{},"node":"local"}`, `字段 "node" 请放在 issue.list 的 arguments 中`},
+		{"list state", `{"capability":"issue","operation":"list","arguments":{"state":"open"}}`, "issue.list 使用 arguments.status"},
+		{"report cwd", `{"capability":"issue","operation":"report","arguments":{"body":"x"},"cwd":"/somewhere"}`, `请省略字段 "cwd"`},
+		{"issue ack", `{"capability":"issue","operation":"get","arguments":{"id":"1"},"ack_ids":["cm_01"]}`, `operation="ack",arguments={"message_ids":`},
+		{"comment alias", `{"capability":"issue","operation":"comment","arguments":{"id":"1","content":"x"}}`, `arguments={"id":"issue.update"}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

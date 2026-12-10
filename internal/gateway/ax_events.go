@@ -278,7 +278,19 @@ func unknownFieldHint(field string, raw json.RawMessage) string {
 	op := strings.ToLower(strings.TrimSpace(head.Operation))
 	parts := []string{fmt.Sprintf("字段 %q 不被该调用接受", field)}
 	if capName == "issue" || capName == "memo" {
-		parts = []string{fmt.Sprintf("%s 调用的顶层只接受 capability、operation、handle、request_id、arguments，字段 %q 不在其中", capName, field)}
+		v := recordEnvelope{Capability: capName, Operation: op}
+		if err := v.normalize(); err == nil {
+			if contract, ok := registeredContractByHelp(v.Capability + "." + v.Operation); ok {
+				op = contract.Key
+				properties, _ := contract.Schema["properties"].(map[string]any)
+				if _, supported := properties[field]; supported {
+					return fmt.Sprintf("字段 %q 请放在 %s 的 arguments 中", field, op)
+				}
+				if field == "state" && properties["status"] != nil {
+					return fmt.Sprintf("%s 使用 arguments.status", op)
+				}
+			}
+		}
 		switch field {
 		case "friction":
 			parts = append(parts, `上报体验摩擦请改用: exec(capability="issue",operation="report",arguments={"body":"..."})`)
@@ -286,8 +298,15 @@ func unknownFieldHint(field string, raw json.RawMessage) string {
 			parts = append(parts, `登记本会话请单独调用: exec(capability="collab",operation="checkin",arguments={"role":"..."})`)
 		case "done":
 			parts = append(parts, `交班请单独调用: exec(done="一句话小结")`)
+		case "ack_ids":
+			parts = append(parts, `签收请单独调用 exec(capability="collab",operation="ack",arguments={"message_ids":["cm_..."]})`)
+		case "reply_to", "reply_body":
+			parts = append(parts, `回复请单独调用 exec(capability="collab",operation="reply",arguments={"reply_to":"cm_...","body":"..."})`)
 		default:
-			parts = append(parts, "业务参数请放进 arguments")
+			parts = append(parts, fmt.Sprintf("请省略字段 %q，并按操作参数重新调用", field))
+		}
+		if strings.HasPrefix(op, capName+".") {
+			return strings.Join(parts, "；") + fmt.Sprintf("；查询参数 "+axCatalogInspectFmt, op)
 		}
 	} else if capName == "collab" {
 		switch field {

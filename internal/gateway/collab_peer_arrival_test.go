@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -50,14 +52,21 @@ func TestCollabNewPeerArrivalSingleShotAndWorkspaceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wLead, err := s.CheckinWorker(pLead, "", nil, engine.CollabCheckinSpec{StatelessHTTP: true, Role: "lead-architect", Cwd: ws1Root, ExplicitCwd: true})
+	project := filepath.Join(ws1Root, "magterm")
+	sibling := filepath.Join(ws1Root, "magterm-notes")
+	for _, dir := range []string{filepath.Join(project, "docs"), sibling} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wLead, err := s.CheckinWorker(pLead, "", nil, engine.CollabCheckinSpec{StatelessHTTP: true, Role: "lead-architect", Cwd: project, ExplicitCwd: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	callJobs := func() string {
 		t.Helper()
-		raw, _ := json.Marshal(ExecArgs{Handle: wLead.SelfHandle(), Cwd: ws1Root, Command: "true"})
+		raw, _ := json.Marshal(ExecArgs{Handle: wLead.SelfHandle(), Cwd: project, Command: "true"})
 		rep, cErr := dLead(ctx, "exec", raw)
 		if cErr != nil {
 			t.Fatalf("exec call failed: %v", cErr)
@@ -76,12 +85,15 @@ func TestCollabNewPeerArrivalSingleShotAndWorkspaceIsolation(t *testing.T) {
 	if _, err := s.CheckinWorker(pIsolated, "", nil, engine.CollabCheckinSpec{StatelessHTTP: true, Role: "no-collab", Cwd: ws1Root, ExplicitCwd: true}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.CheckinWorker(pPeer1, "", nil, engine.CollabCheckinSpec{StatelessHTTP: true, Role: "other-project", Cwd: sibling, ExplicitCwd: true}); err != nil {
+		t.Fatal(err)
+	}
 	if out1 := callJobs(); strings.Contains(out1, "peer_joined=") {
-		t.Fatalf("cross-workspace or disallow_collab peer leaked into peer_joined:\n%s", out1)
+		t.Fatalf("unrelated peer leaked into peer_joined:\n%s", out1)
 	}
 
-	// 2. Authorized new peer joins ws1 (even in a subdirectory) -> lead gets ONE peer_joined hint, then zero repeats!
-	wNewPeer, err := s.CheckinWorker(pPeer1, "", nil, engine.CollabCheckinSpec{StatelessHTTP: true, Role: "只读研究恢复链路"})
+	// A peer in a child directory of our project gets one arrival hint.
+	wNewPeer, err := s.CheckinWorker(pPeer1, "", nil, engine.CollabCheckinSpec{StatelessHTTP: true, Role: "只读研究恢复链路", Cwd: filepath.Join(project, "docs"), ExplicitCwd: true})
 	if err != nil {
 		t.Fatal(err)
 	}

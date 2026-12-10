@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -136,6 +137,12 @@ func (s *Store) NextPeerArrivalHint(p Principal, viewer CollabWorker) string {
 		sameScope := false
 		if viewerWS != "" {
 			sameScope = peerWS == viewerWS
+			if sameScope && liveViewer.Node == "local" && other.Node == "local" && liveViewer.ExplicitCwd && other.ExplicitCwd {
+				// A broad workspace can contain several unrelated projects.
+				sep := string(filepath.Separator)
+				a, b := strings.TrimSuffix(liveViewer.Cwd, sep), strings.TrimSuffix(other.Cwd, sep)
+				sameScope = a == b || strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
+			}
 		} else if peerWS == "" {
 			otherCwd := normCollabCwd(other.Cwd)
 			sameScope = other.Node == liveViewer.Node && viewerCwd != "" && viewerCwd == otherCwd

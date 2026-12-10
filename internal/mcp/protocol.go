@@ -476,7 +476,11 @@ func schemaForType(t reflect.Type) map[string]any {
 		var req []string
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
-			if !f.IsExported() {
+			ft := f.Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if !f.IsExported() && !(f.Anonymous && ft.Kind() == reflect.Struct) {
 				continue
 			}
 			tag := f.Tag.Get("json")
@@ -492,6 +496,9 @@ func schemaForType(t reflect.Type) map[string]any {
 						for k, v := range sp {
 							props[k] = v
 						}
+					}
+					if required, ok := sub["required"].([]string); ok && f.Type.Kind() != reflect.Pointer {
+						req = append(req, required...)
 					}
 					continue
 				}
