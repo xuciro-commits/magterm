@@ -685,6 +685,8 @@ func runAgent() error {
 		return errors.New("另一个终端代理或服务实例已占用此数据目录")
 	}
 	defer engine.UnlockFile(lock)
+	stopAwake := ptycore.HoldSystemAwake("Magterm background execution endpoint")
+	defer stopAwake()
 	_ = lock.Truncate(0)
 	_, _ = lock.Seek(0, 0)
 	_, _ = fmt.Fprintf(lock, "%d agent\n", os.Getpid())
@@ -757,6 +759,8 @@ func serve(addr string, allowRemote bool, mcpAddr, webAddr string, webEnabled bo
 		return errors.New("另一个服务实例已占用此数据目录")
 	}
 	defer engine.UnlockFile(lock)
+	stopAwake := ptycore.HoldSystemAwake("Magterm background execution gateway")
+	defer stopAwake()
 	_ = lock.Truncate(0)
 	_, _ = lock.Seek(0, 0)
 	_, _ = fmt.Fprint(lock, os.Getpid())

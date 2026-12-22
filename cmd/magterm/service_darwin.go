@@ -68,12 +68,28 @@ func renderServicePlist(exe, home string) string {
 }
 
 func renderServicePlistMode(exe, home, mode string) string {
+	return renderServicePlistVariant(exe, home, mode, true)
+}
+
+func legacyRenderServicePlistMode(exe, home, mode string) string {
+	return renderServicePlistVariant(exe, home, mode, false)
+}
+
+func isOwnedServicePlist(raw, exe, home, mode string) bool {
+	return raw == renderServicePlistMode(exe, home, mode) || raw == legacyRenderServicePlistMode(exe, home, mode)
+}
+
+func renderServicePlistVariant(exe, home, mode string, interactive bool) string {
 	if mode != "agent" {
 		mode = "serve"
 	}
 	assoc := ""
 	if exe == macAppExecutable {
 		assoc = fmt.Sprintf("\n<key>AssociatedBundleIdentifiers</key><array><string>%s</string></array>", bundleID)
+	}
+	procType := ""
+	if interactive {
+		procType = "\n<key>ProcessType</key><string>Interactive</string>"
 	}
 	sockBlock := ""
 	if mode == "serve" {
@@ -84,11 +100,11 @@ func renderServicePlistMode(exe, home, mode string) string {
 <plist version="1.0"><dict>
 <key>Label</key><string>%s</string>%s
 <key>ProgramArguments</key><array><string>%s</string><string>%s</string></array>
-<key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>
+<key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>%s
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>AbandonProcessGroup</key><true/>%s
 <key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>
-</dict></plist>`, label, assoc, escaped(exe), escaped(mode), escaped(home), sockBlock, escaped(filepath.Join(home, "service.log")), escaped(filepath.Join(home, "service.log")))
+</dict></plist>`, label, assoc, escaped(exe), escaped(mode), escaped(home), procType, sockBlock, escaped(filepath.Join(home, "service.log")), escaped(filepath.Join(home, "service.log")))
 }
 
 func install() error {
@@ -139,7 +155,7 @@ func installServiceExecutableMode(exe string, strict bool, mode string) error {
 			return reload()
 		}
 		if strict {
-			if rErr != nil || string(raw) != renderServicePlistMode(exe, home, mode) {
+			if rErr != nil || !isOwnedServicePlist(string(raw), exe, home, mode) {
 				return errors.New("已有不同的 Magterm 服务配置；不自动覆盖")
 			}
 		}
@@ -147,6 +163,15 @@ func installServiceExecutableMode(exe string, strict bool, mode string) error {
 			target := domain() + "/" + label
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
+			if rErr == nil && string(raw) == legacyRenderServicePlistMode(exe, home, mode) {
+				if os.WriteFile(p, []byte(renderServicePlistMode(exe, home, mode)), 0600) == nil {
+					if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil {
+						_ = exec.CommandContext(ctx, "/bin/launchctl", "bootout", target).Run()
+						waitLaunchdUnloaded(ctx, target)
+					}
+					return bootstrapWithRetry(ctx, p)
+				}
+			}
 			_ = exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target).Run()
 			return nil
 		}
@@ -405,7 +430,7 @@ func upgradeServiceRebindNeeded(base, target string) bool {
 	}
 	raw, e := os.ReadFile(p)
 	home, e2 := filepath.Abs(engine.DefaultDir())
-	return e == nil && e2 == nil && string(raw) == renderServicePlist(macAppExecutable, home)
+	return e == nil && e2 == nil && isOwnedServicePlist(string(raw), macAppExecutable, home, "serve")
 }
 func waitUpgradeParent(ctx context.Context, pid int) error {
 	if pid <= 1 {
@@ -447,6 +472,11 @@ func rebindUpgradeService(ctx context.Context) error {
 	if !upgradeServiceRebindNeeded(defaultURL, "/Applications/Magterm.app") {
 		return errors.New("升级服务配置已改变，拒绝自动重新登记")
 	}
+	if home, hErr := filepath.Abs(engine.DefaultDir()); hErr == nil {
+		if raw, rErr := os.ReadFile(p); rErr == nil && string(raw) == legacyRenderServicePlistMode(macAppExecutable, home, "serve") {
+			_ = os.WriteFile(p, []byte(renderServicePlist(macAppExecutable, home)), 0600)
+		}
+	}
 	target := domain() + "/" + label
 	if exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil {
 		if out, e := exec.CommandContext(ctx, "/bin/launchctl", "bootout", target).CombinedOutput(); e != nil && exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil {
@@ -467,10 +497,33 @@ func reload() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	migratedPlist := false
+	if raw, rErr := os.ReadFile(p); rErr == nil {
+		if exe, e1 := preferredServiceExecutable(); e1 == nil {
+			if home, e2 := filepath.Abs(engine.DefaultDir()); e2 == nil {
+				for _, m := range []string{"serve", "agent"} {
+					if string(raw) == legacyRenderServicePlistMode(exe, home, m) {
+						if os.WriteFile(p, []byte(renderServicePlistMode(exe, home, m)), 0600) == nil {
+							migratedPlist = true
+						}
+						break
+					}
+				}
+			}
+		}
+	}
 	target := domain() + "/" + label
 	if err = exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run(); err != nil {
 		if out, e := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", domain(), p).CombinedOutput(); e != nil {
 			return fmt.Errorf("launchctl bootstrap: %s: %w", out, e)
+		}
+	} else if migratedPlist {
+		if out, e := exec.CommandContext(ctx, "/bin/launchctl", "bootout", target).CombinedOutput(); e != nil && exec.CommandContext(ctx, "/bin/launchctl", "print", target).Run() == nil {
+			return fmt.Errorf("launchctl bootout: %s: %w", strings.TrimSpace(string(out)), e)
+		}
+		waitLaunchdUnloaded(ctx, target)
+		if e := bootstrapWithRetry(ctx, p); e != nil {
+			return e
 		}
 	} else if out, e := exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target).CombinedOutput(); e != nil {
 		return fmt.Errorf("launchctl kickstart: %s: %w", out, e)

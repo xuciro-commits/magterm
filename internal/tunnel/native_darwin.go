@@ -61,7 +61,7 @@ func x(s string) string { return xmlEscaper.Replace(s) }
 
 func (n *native) runtimeRevision(t engine.Tunnel) (string, error) {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "magterm-tunnel-runtime-v1\x00%s\x00%s\x00%s\x00", n.base, n.bin, n.exe)
+	_, _ = fmt.Fprintf(h, "magterm-tunnel-runtime-v2\x00%s\x00%s\x00%s\x00", n.base, n.bin, n.exe)
 	_, _ = h.Write(n.profileBytes(t))
 	for _, p := range []string{n.exe, n.bin} {
 		f, err := os.Open(p)
@@ -139,6 +139,7 @@ func (n *native) Start(t engine.Tunnel) error {
 <key>Label</key><string>%s</string>
 <key>ProgramArguments</key><array><string>/usr/bin/env</string><string>-i</string><string>HOME=%s</string><string>PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string><string>LANG=en_US.UTF-8</string><string>MAGTERM_TOKEN_FILE=%s</string><string>MAGTERM_URL=%s</string><string>MAGTERM_HOME=%s</string><string>%s</string><string>run</string><string>--profile-file</string><string>%s</string></array>
 <key>WorkingDirectory</key><string>%s</string>
+<key>ProcessType</key><string>Interactive</string>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer>
 <key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>
 </dict></plist>`, x(n.label(t)), x(home), x(filepath.Join(dir, "mcp.token")), x(n.base), x(n.root), x(n.bin), x(n.profile(t)), x(dir), x(log), x(log))

@@ -183,6 +183,8 @@ func runAgentDaemon(dir string) error {
 		return errors.New("另一个终端代理实例已占用此数据目录")
 	}
 	defer ptycore.UnlockFile(lock)
+	stopAwake := ptycore.HoldSystemAwake("Magterm background execution endpoint")
+	defer stopAwake()
 
 	infoPath := filepath.Join(dir, "run", "daemon.info")
 	if err := os.WriteFile(infoPath, []byte(fmt.Sprintf("%d agent\n", os.Getpid())), 0600); err != nil {

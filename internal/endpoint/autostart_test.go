@@ -76,3 +76,26 @@ func TestEndpointAutostartIdentity(t *testing.T) {
 		t.Fatal("gateway launchd registration claimed")
 	}
 }
+
+func TestDarwinEndpointPlistProcessTypeAndLegacyOwnership(t *testing.T) {
+	dir := t.TempDir()
+	plist := filepath.Join(dir, "dev.magterm.plist")
+	exe := "/Users/fixture/.local/bin/magterm-agent"
+	home := "/Users/fixture/.magterm-agent"
+
+	_, cur, err := endpointServiceConfig("darwin", exe, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cur, "<key>ProcessType</key><string>Interactive</string>") {
+		t.Fatalf("expected ProcessType Interactive in darwin endpoint plist:\n%s", cur)
+	}
+	legacy := oldDarwinEndpointConfig(exe, home)
+	if err := os.WriteFile(plist, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, owned, err := ownedEndpointConfig("darwin", plist, cur, exe, home)
+	if err != nil || !owned || got != legacy {
+		t.Fatalf("legacy darwin plist ownership rejected: owned=%v err=%v", owned, err)
+	}
+}

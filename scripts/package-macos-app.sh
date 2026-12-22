@@ -66,6 +66,8 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
   <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>NSAppSleepDisabled</key>
+  <true/>
   <key>NSAppleEventsUsageDescription</key>
   <string>Magterm 需要自动化权限以执行原生 AppleScript 与桌面控制命令。</string>
   <key>NSScreenCaptureUsageDescription</key>

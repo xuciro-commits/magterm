@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,5 +192,23 @@ func TestDisconnectLocalIntegrations(t *testing.T) {
 	busy = false
 	if e := disconnectLocalIntegrations(context.Background(), remote); e != nil || revoked != 2 {
 		t.Fatal(e, revoked)
+	}
+}
+
+func TestServicePlistProcessTypeAndLegacyCompatibility(t *testing.T) {
+	home := "/Users/fixture/.magterm"
+	cur := renderServicePlist(macAppExecutable, home)
+	if !strings.Contains(cur, "<key>ProcessType</key><string>Interactive</string>") {
+		t.Fatalf("expected ProcessType Interactive in rendered service plist:\n%s", cur)
+	}
+	legacy := legacyRenderServicePlistMode(macAppExecutable, home, "serve")
+	if strings.Contains(legacy, "ProcessType") {
+		t.Fatalf("legacy service plist must match historical layout without ProcessType:\n%s", legacy)
+	}
+	if !isOwnedServicePlist(cur, macAppExecutable, home, "serve") || !isOwnedServicePlist(legacy, macAppExecutable, home, "serve") {
+		t.Fatal("owned service plist check rejected current or legacy serve plist")
+	}
+	if isOwnedServicePlist(cur, "/tmp/foreign-magterm", home, "serve") {
+		t.Fatal("owned service plist check accepted foreign executable")
 	}
 }

@@ -91,20 +91,32 @@ func endpointServiceConfig(goos, exe, dir string) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		esc := func(v string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(v)); return b.String() }
-		log := esc(filepath.Join(dir, "service.log"))
-		return filepath.Join(home, "Library", "LaunchAgents", "dev.magterm.plist"), fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+		return filepath.Join(home, "Library", "LaunchAgents", "dev.magterm.plist"), renderDarwinEndpointPlist(exe, dir, true), nil
+	}
+	return "", "", errors.New("不支持的系统服务")
+}
+
+func renderDarwinEndpointPlist(exe, dir string, interactive bool) string {
+	esc := func(v string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(v)); return b.String() }
+	log := esc(filepath.Join(dir, "service.log"))
+	procType := ""
+	if interactive {
+		procType = "\n<key>ProcessType</key><string>Interactive</string>"
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>dev.magterm</string>
 <key>ProgramArguments</key><array><string>%s</string><string>agent</string></array>
-<key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>
+<key>EnvironmentVariables</key><dict><key>MAGTERM_HOME</key><string>%s</string></dict>%s
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>AbandonProcessGroup</key><true/>
 <key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>
-</dict></plist>`, esc(exe), esc(dir), log, log), nil
-	}
-	return "", "", errors.New("不支持的系统服务")
+</dict></plist>`, esc(exe), esc(dir), procType, log, log)
+}
+
+func oldDarwinEndpointConfig(exe, dir string) string {
+	return renderDarwinEndpointPlist(exe, dir, false)
 }
 
 func oldLinuxEndpointConfig(exe, dir string) string {
@@ -116,10 +128,17 @@ func oldLinuxEndpointConfig(exe, dir string) string {
 
 func ownedEndpointConfig(goos, path, expected, exe, dir string) (string, bool, error) {
 	owned, err := ownServiceFile(path, expected)
-	if err == nil || goos != "linux" {
+	if err == nil {
 		return expected, owned, err
 	}
-	if old := oldLinuxEndpointConfig(exe, dir); old != "" {
+	var old string
+	switch goos {
+	case "linux":
+		old = oldLinuxEndpointConfig(exe, dir)
+	case "darwin":
+		old = oldDarwinEndpointConfig(exe, dir)
+	}
+	if old != "" {
 		if same, e := ownServiceFile(path, old); e == nil && same {
 			return old, true, nil
 		}
@@ -176,11 +195,11 @@ func RegisterAutostart(exe, dir string) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return nil
 	}
-	path, expected, err := endpointServiceConfig(runtime.GOOS, exe, dir)
+	path, latestExpected, err := endpointServiceConfig(runtime.GOOS, exe, dir)
 	if err != nil {
 		return err
 	}
-	expected, own, err := ownedEndpointConfig(runtime.GOOS, path, expected, exe, dir)
+	expected, own, err := ownedEndpointConfig(runtime.GOOS, path, latestExpected, exe, dir)
 	if err != nil {
 		return err
 	}
@@ -247,6 +266,12 @@ func RegisterAutostart(exe, dir string) error {
 			if err = exec.CommandContext(ctx, "/bin/launchctl", "bootout", service).Run(); err != nil {
 				return err
 			}
+		}
+		if expected != latestExpected {
+			if err := os.WriteFile(path, []byte(latestExpected), 0600); err != nil {
+				return err
+			}
+			expected = latestExpected
 		}
 	}
 	if err := serviceCommand(ctx, "/bin/launchctl", "bootstrap", "gui/"+uid, path); err != nil {
