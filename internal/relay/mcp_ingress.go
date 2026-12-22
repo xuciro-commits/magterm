@@ -22,8 +22,8 @@ const (
 	mcpMaxReqBytes  = 4 << 20
 	mcpMaxRespBytes = 16 << 20
 	mcpWarmSlots    = 2
-	mcpWarmIdle     = 30 * time.Second
-	mcpWarmRead     = 45 * time.Second
+	mcpWarmIdle     = 20 * time.Second
+	mcpWarmRead     = 35 * time.Second
 )
 
 func MCPIngressID(ctrlPubHex string) string {
@@ -124,17 +124,17 @@ func (h *Hub) requestMCPStream(ctx context.Context, candidates []*liveMCPIngress
 		delete(h.mcpStreams, sid)
 		h.mu.Unlock()
 	}()
-	dispatched := false
+	var target *liveMCPIngress
 	for i := len(candidates) - 1; i >= 0; i-- {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if candidates[i].send(mcpControlMsg{Type: kind, StreamID: sid}) == nil {
-			dispatched = true
+			target = candidates[i]
 			break
 		}
 	}
-	if !dispatched {
+	if target == nil {
 		return nil, errors.New("mcp ingress unavailable")
 	}
 	timer := time.NewTimer(6 * time.Second)
@@ -147,6 +147,9 @@ func (h *Hub) requestMCPStream(ctx context.Context, candidates []*liveMCPIngress
 		}
 		return conn, nil
 	case <-timer.C:
+		if kind == "open_mcp" && ctx.Err() == nil {
+			_ = target.conn.Close()
+		}
 		return nil, errMCPStreamTimeout
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -197,22 +200,30 @@ func (h *Hub) acquireMCPStream(ctx context.Context, candidates []*liveMCPIngress
 		return nil, false, err
 	}
 	for i := len(candidates) - 1; i >= 0; i-- {
-		select {
-		case conn := <-candidates[i].warm:
+		for {
 			select {
-			case <-candidates[i].done:
-				conn.Close()
-				continue
+			case conn := <-candidates[i].warm:
+				select {
+				case <-candidates[i].done:
+					conn.Close()
+					goto nextCandidate
+				default:
+				}
+				if isIdleStreamClosed(conn) {
+					conn.Close()
+					continue
+				}
+				if ctx.Err() != nil {
+					conn.Close()
+					return nil, false, ctx.Err()
+				}
+				h.mcpWarmHits.Add(1)
+				return conn, true, nil
 			default:
+				goto nextCandidate
 			}
-			if ctx.Err() != nil {
-				conn.Close()
-				return nil, false, ctx.Err()
-			}
-			h.mcpWarmHits.Add(1)
-			return conn, true, nil
-		default:
 		}
+	nextCandidate:
 	}
 	h.mcpColdDials.Add(1)
 	conn, err := h.requestMCPStream(ctx, candidates, "open_mcp")
@@ -466,8 +477,12 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		entry.done = entryCtx.Done()
 		h.mu.Lock()
 		h.ensureMCP()
-		h.mcpIngresses[ingressID] = append(h.mcpIngresses[ingressID], entry)
+		prev := append([]*liveMCPIngress(nil), h.mcpIngresses[ingressID]...)
+		h.mcpIngresses[ingressID] = []*liveMCPIngress{entry}
 		h.mu.Unlock()
+		for _, old := range prev {
+			_ = old.conn.Close()
+		}
 
 		defer func() {
 			h.mu.Lock()
@@ -494,7 +509,7 @@ func (h *Hub) mountMCPIngressRoutes(mux *http.ServeMux) {
 		sc := bufio.NewScanner(conn)
 		sc.Buffer(make([]byte, 4096), 64*1024)
 		for {
-			_ = conn.SetReadDeadline(time.Now().Add(55 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(35 * time.Second))
 			if !sc.Scan() {
 				return
 			}
@@ -673,7 +688,7 @@ func RunMCPIngressClientWithSlots(ctx context.Context, relayAddr string, ctrlKey
 			continue
 		}
 
-		backoff = time.Second
+		backoff = 250 * time.Millisecond
 		ingressID := ack.IngressID
 		if ingressID == "" {
 			ingressID = expectedID
@@ -705,37 +720,41 @@ func RunMCPIngressClientWithSlots(ctx context.Context, relayAddr string, ctrlKey
 			_ = conn.SetWriteDeadline(time.Time{})
 		}
 		pushSlots()
-		go func() {
-			ticker := time.NewTicker(20 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					writeMu.Lock()
-					_ = conn.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
-					_ = enc.Encode(mcpControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
-					writeMu.Unlock()
-					_ = conn.Close()
-					return
-				case <-done:
-					return
-				case <-slotSignal:
-					pushSlots()
-				case <-ticker.C:
-					writeMu.Lock()
-					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					_ = enc.Encode(mcpControlMsg{Type: "ping", Ts: time.Now().UnixMilli()})
-					_ = conn.SetWriteDeadline(time.Time{})
-					writeMu.Unlock()
+		if slotSignal != nil {
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-done:
+						return
+					case <-slotSignal:
+						pushSlots()
+					}
 				}
-			}
-		}()
+			}()
+		}
+		wdCfg := defaultControlWatchdogConfig()
+		watchdog := startControlWatchdog(ctx, done, conn, wdCfg, nil, func() error {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			err := enc.Encode(mcpControlMsg{Type: "ping", Ts: time.Now().UnixMilli()})
+			_ = conn.SetWriteDeadline(time.Time{})
+			return err
+		}, func() {
+			writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+			_ = enc.Encode(mcpControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
+			writeMu.Unlock()
+		})
 
 		for {
-			_ = conn.SetReadDeadline(time.Now().Add(55 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(wdCfg.readDeadline()))
 			if !sc.Scan() {
 				break
 			}
+			watchdog.TouchInbound()
 			var msg mcpControlMsg
 			if json.Unmarshal(sc.Bytes(), &msg) != nil {
 				break

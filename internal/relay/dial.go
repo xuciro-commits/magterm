@@ -56,7 +56,15 @@ func dialUpgradeWithHeaders(ctx context.Context, relayURL, subPath, upgradeProto
 		}
 	}
 
-	dialer := &net.Dialer{}
+	dialer := &net.Dialer{
+		Timeout: 10 * time.Second,
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     15 * time.Second,
+			Interval: 5 * time.Second,
+			Count:    3,
+		},
+	}
 	var rawConn net.Conn
 	if useTLS {
 		d := &tls.Dialer{

@@ -885,7 +885,7 @@ func RunPersistentAgent(
 			return ctx.Err()
 		}
 		if sessionErr == nil {
-			backoff = time.Second
+			backoff = 200 * time.Millisecond
 		}
 		select {
 		case <-ctx.Done():
@@ -956,37 +956,28 @@ func runSingleAgentControlSession(
 	done := make(chan struct{})
 	defer close(done)
 	var writeMu sync.Mutex
-
-	go func() {
-		ticker := time.NewTicker(20 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(400 * time.Millisecond))
-				_ = enc.Encode(AgentControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
-				writeMu.Unlock()
-				_ = conn.Close()
-				return
-			case <-done:
-				return
-			case <-ticker.C:
-				writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = enc.Encode(AgentControlMsg{Type: "ping", Ts: time.Now().UnixMilli()})
-				_ = conn.SetWriteDeadline(time.Time{})
-				writeMu.Unlock()
-			}
-		}
-	}()
+	wdCfg := defaultControlWatchdogConfig()
+	watchdog := startControlWatchdog(ctx, done, conn, wdCfg, nil, func() error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		err := enc.Encode(AgentControlMsg{Type: "ping", Ts: time.Now().UnixMilli()})
+		_ = conn.SetWriteDeadline(time.Time{})
+		return err
+	}, func() {
+		writeMu.Lock()
+		_ = conn.SetWriteDeadline(time.Now().Add(400 * time.Millisecond))
+		_ = enc.Encode(AgentControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
+		writeMu.Unlock()
+	})
 
 	streams := make(chan struct{}, 16)
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(50 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(wdCfg.readDeadline()))
 		if !sc.Scan() {
-			return false, errors.New("control channel EOF")
+			return false, nil
 		}
+		watchdog.TouchInbound()
 		var msg AgentControlMsg
 		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
 			return false, err
@@ -1141,38 +1132,30 @@ func RunUniversalAgent(
 		if notify != nil {
 			notify(true)
 		}
-		backoff = time.Second
+		backoff = 200 * time.Millisecond
 		done := make(chan struct{})
 		var writeMu sync.Mutex
-		go func() {
-			ticker := time.NewTicker(20 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					writeMu.Lock()
-					_ = conn.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
-					_ = enc.Encode(AgentControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
-					writeMu.Unlock()
-					_ = conn.Close()
-					return
-				case <-done:
-					return
-				case <-ticker.C:
-					writeMu.Lock()
-					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					_ = enc.Encode(AgentControlMsg{Type: "ping", Ts: time.Now().UnixMilli()})
-					_ = conn.SetWriteDeadline(time.Time{})
-					writeMu.Unlock()
-				}
-			}
-		}()
+		wdCfg := defaultControlWatchdogConfig()
+		watchdog := startControlWatchdog(ctx, done, conn, wdCfg, nil, func() error {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			err := enc.Encode(AgentControlMsg{Type: "ping", Ts: time.Now().UnixMilli()})
+			_ = conn.SetWriteDeadline(time.Time{})
+			return err
+		}, func() {
+			writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+			_ = enc.Encode(AgentControlMsg{Type: "bye", Ts: time.Now().UnixMilli()})
+			writeMu.Unlock()
+		})
 		revoked := false
 		for {
-			_ = conn.SetReadDeadline(time.Now().Add(50 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(wdCfg.readDeadline()))
 			if !sc.Scan() {
 				break
 			}
+			watchdog.TouchInbound()
 			var msg AgentControlMsg
 			if json.Unmarshal(sc.Bytes(), &msg) != nil {
 				break
