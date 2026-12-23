@@ -89,16 +89,25 @@ function toast(msg) {
   setTimeout(() => el.remove(), 2600);
 }
 
+let pendingInitialNav = null;
 function savedToken() {
   try {
     if (location.hash.startsWith("#token=")) {
-      const h = decodeURIComponent(location.hash.slice(7)).trim();
+      const params = new URLSearchParams(location.hash.slice(1));
+      const h = (params.get("token") || "").trim();
+      const navPanel = (params.get("panel") || "").trim();
+      if (navPanel) pendingInitialNav = { panel: navPanel, view: (params.get("view") || "").trim() };
       history.replaceState(null, "", location.pathname + location.search);
       if (h) return h;
     }
     return sessionStorage.getItem(sessionKey) || localStorage.getItem(sessionKey) || "";
   } catch { return ""; }
 }
+window.__magtermNavigate = (p, v) => {
+  if (!p) return;
+  if (me) panel(p, v || "");
+  else pendingInitialNav = { panel: p, view: v || "" };
+};
 function rememberToken(value) {
   try {
     if (value) {
@@ -318,7 +327,10 @@ async function loginWith(value, restoring = false) {
     for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.admin;
     document.documentElement.classList.toggle("is-admin", !!me.admin);
     syncActiveNodeChrome();
-    panel(me.admin ? "clients" : "jobs");
+    const initNav = pendingInitialNav;
+    pendingInitialNav = null;
+    if (initNav && initNav.panel) panel(initNav.panel, initNav.view);
+    else panel(me.admin ? "clients" : "jobs");
     if (me.admin) {
       refreshBrowserConsole();
       topologyCtl.refreshRelaySettings().catch(() => {});
