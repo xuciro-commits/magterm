@@ -16,11 +16,21 @@ type CollabTouchTarget struct {
 	BindConnMapKey  string
 }
 
+func (r *CollabRuntime) actorHasEnrolledWorkersLocked(secret, actor string) bool {
+	for _, w := range r.workers {
+		if w != nil && w.Actor == actor && w.DismissedAt == 0 && (w.HandleConfirmed || VerifyStatelessMCPSessionID(secret, w.BoundConnID) || w.NativeConvID != "") {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *CollabRuntime) resolveTouchTargetLocked(
-	actor, connID, rawConvHandle, convHandle, explicit, taskID, durableWorkerID, nativeID string,
-	statelessHTTP bool, tool string,
+	secret, actor, connID, rawConvHandle, convHandle, explicit, taskID, durableWorkerID, nativeID string,
+	statelessHTTP, streamableHTTP, readOnlyDiscovery bool, tool string,
 ) CollabTouchTarget {
 	transportOnly := statelessHTTP || NamedLocalTransport(connID)
+	dedicatedConn := !transportOnly && VerifyStatelessMCPSessionID(secret, connID)
 
 	if nativeID != "" {
 		natKey := actor + "\x00" + nativeID
@@ -67,7 +77,7 @@ func (r *CollabRuntime) resolveTouchTargetLocked(
 	}
 
 	if explicit != "" && strings.HasPrefix(explicit, actor+"#") && connID != "" {
-		if cand := r.workers[explicit]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.BoundConnID == connID && !cand.HandleConfirmed {
+		if cand := r.workers[explicit]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.BoundConnID == connID && (dedicatedConn || !cand.HandleConfirmed) {
 			return CollabTouchTarget{WorkerID: cand.ID}
 		}
 	}
@@ -75,11 +85,24 @@ func (r *CollabRuntime) resolveTouchTargetLocked(
 	if connID != "" {
 		connMapKey := actor + "\x00" + connID
 		if wid, ok := r.byConn[connMapKey]; ok {
-			if cand := r.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.NativeConvID == "" && !cand.HandleConfirmed {
+			if cand := r.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.NativeConvID == "" && (dedicatedConn || !cand.HandleConfirmed) {
 				return CollabTouchTarget{WorkerID: cand.ID}
 			}
 		}
+		if readOnlyDiscovery {
+			return CollabTouchTarget{}
+		}
 		return CollabTouchTarget{AllocateKind: "connection", BindConnMapKey: connMapKey}
+	}
+
+	if readOnlyDiscovery {
+		return CollabTouchTarget{}
+	}
+	if streamableHTTP && r.actorHasEnrolledWorkersLocked(secret, actor) {
+		if tool != "collab/checkin" || strings.TrimSpace(rawConvHandle) != "" || explicit != "" {
+			return CollabTouchTarget{}
+		}
+		return CollabTouchTarget{AllocateKind: "handle", ConfirmHandle: true}
 	}
 
 	defaultID := actor + "#1"
@@ -112,7 +135,7 @@ func (s *Store) ResolveTouchTargetReadOnly(p Principal, in CollabTouchInput) Col
 	s.Collab.mu.Lock()
 	defer s.Collab.mu.Unlock()
 	s.Collab.initLocked()
-	return s.Collab.resolveTouchTargetLocked(actor, connID, in.ConvHandle, convHandle, explicit, taskID, durableWorkerID, nativeID, in.StatelessHTTP, in.Tool)
+	return s.Collab.resolveTouchTargetLocked(s.Dir, actor, connID, in.ConvHandle, convHandle, explicit, taskID, durableWorkerID, nativeID, in.StatelessHTTP, in.StreamableHTTP, in.ReadOnlyDiscovery, in.Tool)
 }
 
 func (r *CollabRuntime) applyWorkerTouchLocked(
@@ -171,7 +194,7 @@ func (r *CollabRuntime) applyWorkerTouchLocked(
 			if prevID, exists := r.byConn[connMapKey]; exists && prevID != w.ID {
 				if prev := r.workers[prevID]; prev != nil && prev.DismissedAt == 0 &&
 					prev.IdentityKind == "connection" && !prev.HandleConfirmed && prev.NativeConvID == "" &&
-					prev.ActiveJob == "" && prev.Role == "" && prev.OwnerAlias == "" && prev.CallSeq <= 2 {
+					prev.ActiveJob == "" && prev.OwnerAlias == "" && (prev.CallSeq == 1 || (prev.Role == "" && prev.CallSeq <= 2)) {
 					retirePrevID = prevID
 				}
 			}
@@ -249,7 +272,7 @@ func (s *Store) TouchWorker(p Principal, in CollabTouchInput) CollabWorker {
 	if len(allMetaKeys) > 0 {
 		s.Collab.recordMetaLocked(actor, allMetaKeys, nativeKey, now)
 	}
-	target := s.Collab.resolveTouchTargetLocked(actor, connID, in.ConvHandle, convHandle, explicit, taskID, durableWorkerID, nativeID, in.StatelessHTTP, in.Tool)
+	target := s.Collab.resolveTouchTargetLocked(s.Dir, actor, connID, in.ConvHandle, convHandle, explicit, taskID, durableWorkerID, nativeID, in.StatelessHTTP, in.StreamableHTTP, in.ReadOnlyDiscovery, in.Tool)
 	snap, retirePrevID, ok := s.Collab.applyWorkerTouchLocked(target, actor, lbl, connID, node, cwd, in, now)
 	s.Collab.mu.Unlock()
 	if !ok {

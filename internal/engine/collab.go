@@ -59,6 +59,7 @@ func resolveCollabMessageTTLMs(isOwner bool, kind string, explicitTTLS int) int6
 type collabSessionCtxKey struct{}
 type collabCallMetaCtxKey struct{}
 type collabStatelessHTTPCtxKey struct{}
+type collabStreamableHTTPCtxKey struct{}
 
 // Modern HTTP has no session identity contract. Do not reuse a legacy
 // transport header as a conversation locator even when a client sends one.
@@ -71,6 +72,18 @@ func CollabStatelessHTTP(ctx context.Context) bool {
 		return false
 	}
 	v, _ := ctx.Value(collabStatelessHTTPCtxKey{}).(bool)
+	return v
+}
+
+func WithCollabStreamableHTTP(ctx context.Context) context.Context {
+	return context.WithValue(ctx, collabStreamableHTTPCtxKey{}, true)
+}
+
+func CollabStreamableHTTP(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(collabStreamableHTTPCtxKey{}).(bool)
 	return v
 }
 
@@ -128,6 +141,14 @@ func NamedLocalTransport(raw string) bool {
 	}
 	_, err := hex.DecodeString(id)
 	return err == nil
+}
+
+// DedicatedSessionKey reports whether raw is a per-conversation session token
+// (such as an initialize-minted Mcp-Session-Id mcs_* or explicit worker session
+// header) rather than a multi-conversation shared mux_* or stdio_<16hex> pipe.
+func DedicatedSessionKey(raw string) bool {
+	id := sanitizeSessionKey(raw)
+	return id != "" && !strings.HasPrefix(id, "mux_") && !NamedLocalTransport(id)
 }
 
 func HasNativeConversation(actor string, meta map[string]any) bool {
@@ -213,6 +234,27 @@ func MintStatelessMCPSessionID(secret string) string {
 	_, _ = mac.Write([]byte(nonce))
 	sig := hex.EncodeToString(mac.Sum(nil)[:8])
 	return "mcs_" + nonce + "_" + sig
+}
+
+func VerifyStatelessMCPSessionID(secret, raw string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(raw), "mcs_")
+	if !ok {
+		return false
+	}
+	nonce, sigHex, ok := strings.Cut(rest, "_")
+	if !ok || len(nonce) != 16 || len(sigHex) != 16 {
+		return false
+	}
+	if _, err := hex.DecodeString(nonce); err != nil {
+		return false
+	}
+	gotSig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte("magterm-mcp-session:"+secret))
+	_, _ = mac.Write([]byte(nonce))
+	return hmac.Equal(gotSig, mac.Sum(nil)[:8])
 }
 
 type CollabWorker struct {
@@ -324,35 +366,38 @@ type CollabSendSpec struct {
 }
 
 type CollabCheckinSpec struct {
-	StatelessHTTP bool
-	Worker        string
-	Handle        string
-	Name          string
-	Gender        string
-	Role          string
-	Summary       string
-	Claims        []string
-	Cwd           string
-	ExplicitCwd   bool
-	FallbackCwd   string
-	Node          string
+	StatelessHTTP  bool
+	StreamableHTTP bool
+	Worker         string
+	Handle         string
+	Name           string
+	Gender         string
+	Role           string
+	Summary        string
+	Claims         []string
+	Cwd            string
+	ExplicitCwd    bool
+	FallbackCwd    string
+	Node           string
 }
 
 type CollabTouchInput struct {
-	StatelessHTTP   bool
-	SessionKey      string
-	CallMeta        map[string]any
-	ConvHandle      string
-	ExplicitWorker  string
-	TaskID          string
-	Node            string
-	Cwd             string
-	ExplicitCwd     bool
-	FallbackCwd     string
-	Task            string
-	ClearDoneOnWork bool
-	Tool            string
-	Command         string
+	StatelessHTTP     bool
+	StreamableHTTP    bool
+	ReadOnlyDiscovery bool
+	SessionKey        string
+	CallMeta          map[string]any
+	ConvHandle        string
+	ExplicitWorker    string
+	TaskID            string
+	Node              string
+	Cwd               string
+	ExplicitCwd       bool
+	FallbackCwd       string
+	Task              string
+	ClearDoneOnWork   bool
+	Tool              string
+	Command           string
 }
 
 type collabConnLease struct {
@@ -640,6 +685,9 @@ func (s *Store) loadCollabWorkers() error {
 		}
 		if cp.ConvHandle != "" {
 			s.Collab.byHandle[cp.ConvHandle] = cp.ID
+		}
+		if cp.DismissedAt == 0 && cp.NativeConvID == "" && (VerifyStatelessMCPSessionID(s.Dir, cp.BoundConnID) || (DedicatedSessionKey(cp.BoundConnID) && !cp.HandleConfirmed)) {
+			s.Collab.byConn[cp.Actor+"\x00"+cp.BoundConnID] = cp.ID
 		}
 	}
 	var backfilled []CollabWorker
@@ -991,6 +1039,7 @@ func (s *Store) CheckinWorker(p Principal, sessionKey string, callMeta map[strin
 	}
 	w := s.TouchWorker(p, CollabTouchInput{
 		StatelessHTTP:  spec.StatelessHTTP,
+		StreamableHTTP: spec.StreamableHTTP,
 		SessionKey:     sessionKey,
 		CallMeta:       callMeta,
 		ConvHandle:     spec.Handle,

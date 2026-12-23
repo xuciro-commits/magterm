@@ -556,7 +556,22 @@ type collabCall struct {
 }
 
 func (c *collabCall) touch() engine.CollabWorker {
-	return c.s.TouchWorker(c.p, engine.CollabTouchInput{StatelessHTTP: engine.CollabStatelessHTTP(c.ctx), SessionKey: c.sessKey, CallMeta: c.callMeta, ConvHandle: c.convHandle, ExplicitWorker: c.explicitWorker, Node: c.node, Cwd: c.argCwd, ExplicitCwd: c.explicitCwd, FallbackCwd: c.fallbackCwd, Task: c.argTask, Tool: "collab/" + c.op})
+	streamable := engine.CollabStreamableHTTP(c.ctx)
+	return c.s.TouchWorker(c.p, engine.CollabTouchInput{
+		StatelessHTTP:     engine.CollabStatelessHTTP(c.ctx),
+		StreamableHTTP:    streamable,
+		ReadOnlyDiscovery: streamable && c.op == "board",
+		SessionKey:        c.sessKey,
+		CallMeta:          c.callMeta,
+		ConvHandle:        c.convHandle,
+		ExplicitWorker:    c.explicitWorker,
+		Node:              c.node,
+		Cwd:               c.argCwd,
+		ExplicitCwd:       c.explicitCwd,
+		FallbackCwd:       c.fallbackCwd,
+		Task:              c.argTask,
+		Tool:              "collab/" + c.op,
+	})
 }
 func (c *collabCall) ackReceipt(w engine.CollabWorker) error {
 	if w.ID == "" && len(c.v.AckIDs) > 0 {
@@ -602,18 +617,19 @@ func runCollabCheckin(c *collabCall, a collabCheckinArgs) (ToolReply, error) {
 	}
 	claims := cleanCollabStrings(a.Claims)
 	w, err := s.CheckinWorker(p, sessKey, callMeta, engine.CollabCheckinSpec{
-		StatelessHTTP: engine.CollabStatelessHTTP(ctx),
-		Worker:        explicitWorker,
-		Handle:        convHandle,
-		Name:          a.Name,
-		Gender:        a.Gender,
-		Role:          role,
-		Summary:       summary,
-		Claims:        claims,
-		Cwd:           argCwd,
-		ExplicitCwd:   explicitCwd,
-		FallbackCwd:   fallbackCwd,
-		Node:          node,
+		StatelessHTTP:  engine.CollabStatelessHTTP(ctx),
+		StreamableHTTP: engine.CollabStreamableHTTP(ctx),
+		Worker:         explicitWorker,
+		Handle:         convHandle,
+		Name:           a.Name,
+		Gender:         a.Gender,
+		Role:           role,
+		Summary:        summary,
+		Claims:         claims,
+		Cwd:            argCwd,
+		ExplicitCwd:    explicitCwd,
+		FallbackCwd:    fallbackCwd,
+		Node:           node,
 	})
 	if err == nil {
 		if e := c.ackReceipt(w); e != nil {

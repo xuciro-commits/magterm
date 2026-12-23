@@ -244,26 +244,30 @@ func prepareDispatchCollabParsed(ctx context.Context, s *engine.Store, p engine.
 	if transportOnly {
 		taskID = ""
 	}
+	streamableHTTP := engine.CollabStreamableHTTP(ctx)
+	readOnlyDiscovery := streamableHTTP && (isUnboundBootstrapAllowed(parsed) || (tool == "exec" && capName == "catalog"))
 	w := s.TouchWorker(p, engine.CollabTouchInput{
-		StatelessHTTP:   engine.CollabStatelessHTTP(ctx),
-		SessionKey:      sessKey,
-		CallMeta:        callMeta,
-		ConvHandle:      convHandle,
-		TaskID:          taskID,
-		Node:            node,
-		Cwd:             cwd,
-		ExplicitCwd:     explicitCwd,
-		FallbackCwd:     fallbackCwd,
-		Task:            taskSummary,
-		ClearDoneOnWork: isRealWork && strings.TrimSpace(meta.Done) == "",
-		Tool:            toolLabel,
-		Command:         cmdSummary,
+		StatelessHTTP:     engine.CollabStatelessHTTP(ctx),
+		StreamableHTTP:    streamableHTTP,
+		ReadOnlyDiscovery: readOnlyDiscovery,
+		SessionKey:        sessKey,
+		CallMeta:          callMeta,
+		ConvHandle:        convHandle,
+		TaskID:            taskID,
+		Node:              node,
+		Cwd:               cwd,
+		ExplicitCwd:       explicitCwd,
+		FallbackCwd:       fallbackCwd,
+		Task:              taskSummary,
+		ClearDoneOnWork:   isRealWork && strings.TrimSpace(meta.Done) == "",
+		Tool:              toolLabel,
+		Command:           cmdSummary,
 	})
-	if w.ID == "" && transportOnly {
+	if w.ID == "" && (transportOnly || streamableHTTP) {
 		if len(meta.AckIDs) > 0 || meta.ReplyTo != "" || meta.ReplyBody != "" || meta.Done != "" || convHandle != "" {
 			return collabDispatchPlan{Worker: w}, engine.WithEffect(errors.New("会话身份未绑定；请携带有效 handle，或新会话先 collab/checkin"), engine.EffectNone)
 		}
-		if isUnboundBootstrapAllowed(parsed) {
+		if readOnlyDiscovery || isUnboundBootstrapAllowed(parsed) {
 			return collabDispatchPlan{Worker: w}, nil
 		}
 		return collabDispatchPlan{Worker: w}, engine.WithEffect(errors.New(localIdentityHint), engine.EffectNone)

@@ -157,13 +157,14 @@ func (s *Store) resolveCollabIdentityWithFresh(fresh Principal, in CollabReadOnl
 		}
 	}
 
-	if resolved == nil && connID != "" && !strings.HasPrefix(connID, "mux_") && !NamedLocalTransport(connID) {
+	if resolved == nil && DedicatedSessionKey(connID) {
+		signedMCS := VerifyStatelessMCPSessionID(s.Dir, connID)
 		if wid, ok := s.Collab.byConn[actor+"\x00"+connID]; ok {
 			if cand := s.Collab.workers[wid]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 &&
-				cand.NativeConvID == "" && !cand.HandleConfirmed &&
-				s.Collab.isConnOnlineLocked(actor, connID, cand.LastSeenAt, now) {
+				cand.NativeConvID == "" &&
+				(signedMCS || (!cand.HandleConfirmed && s.Collab.isConnOnlineLocked(actor, connID, cand.LastSeenAt, now))) {
 				resolved = cand
-				confirmed = false
+				confirmed = signedMCS && cand.HandleConfirmed || signedMCS
 				exposeHandle = true
 			}
 		}

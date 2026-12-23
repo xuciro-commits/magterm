@@ -454,6 +454,7 @@ func NewScopedMCPHandlerWithHook(store *engine.Store, baseURL string, onReconcil
 				}
 				ctx = engine.WithCollabCallMeta(ctx, merged)
 			}
+			ctx = engine.WithCollabStreamableHTTP(ctx)
 			ctx = applyHTTPConversationTransport(ctx, r.Header.Get("MCP-Protocol-Version"))
 			return disp(ctx, tool, raw)
 		})
