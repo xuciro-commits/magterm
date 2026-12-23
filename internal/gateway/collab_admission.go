@@ -270,6 +270,9 @@ func prepareDispatchCollabParsed(ctx context.Context, s *engine.Store, p engine.
 		if readOnlyDiscovery || isUnboundBootstrapAllowed(parsed) {
 			return collabDispatchPlan{Worker: w}, nil
 		}
+		if streamableHTTP && !transportOnly {
+			return collabDispatchPlan{Worker: w}, engine.WithEffect(errors.New(streamableRotatedIdentityHint), engine.EffectNone)
+		}
 		return collabDispatchPlan{Worker: w}, engine.WithEffect(errors.New(localIdentityHint), engine.EffectNone)
 	}
 	s.AutoAckPriorDelivered(w, callStartSeq)

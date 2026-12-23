@@ -16,13 +16,28 @@ type CollabTouchTarget struct {
 	BindConnMapKey  string
 }
 
-func (r *CollabRuntime) actorHasEnrolledWorkersLocked(secret, actor string) bool {
+func (r *CollabRuntime) actorHasConfirmedHandleWorkerLocked(actor string) bool {
 	for _, w := range r.workers {
-		if w != nil && w.Actor == actor && w.DismissedAt == 0 && (w.HandleConfirmed || VerifyStatelessMCPSessionID(secret, w.BoundConnID) || w.NativeConvID != "") {
+		if w != nil && w.Actor == actor && w.DismissedAt == 0 && w.HandleConfirmed {
 			return true
 		}
 	}
 	return false
+}
+
+// ActorHasConfirmedHandleWorker reports whether actor currently has at least
+// one active (non-dismissed) worker enrolled with a confirmed conversation
+// handle, indicating that this client operates in handle-bound mode rather than
+// legacy un-enrolled connection mode.
+func (s *Store) ActorHasConfirmedHandleWorker(actor string) bool {
+	actor = strings.TrimSpace(actor)
+	if s == nil || actor == "" {
+		return false
+	}
+	s.Collab.mu.Lock()
+	defer s.Collab.mu.Unlock()
+	s.Collab.initLocked()
+	return s.Collab.actorHasConfirmedHandleWorkerLocked(actor)
 }
 
 func (r *CollabRuntime) resolveTouchTargetLocked(
@@ -49,7 +64,7 @@ func (r *CollabRuntime) resolveTouchTargetLocked(
 
 	if convHandle != "" {
 		if wid, ok := r.byHandle[convHandle]; ok {
-			if cand := r.workers[wid]; cand != nil && cand.Actor == actor && (!transportOnly || cand.DismissedAt == 0) {
+			if cand := r.workers[wid]; cand != nil && cand.Actor == actor && (!transportOnly && !streamableHTTP || cand.DismissedAt == 0) {
 				return CollabTouchTarget{
 					WorkerID:        cand.ID,
 					ConfirmHandle:   true,
@@ -76,8 +91,15 @@ func (r *CollabRuntime) resolveTouchTargetLocked(
 		return CollabTouchTarget{AllocateKind: "handle", ConfirmHandle: true}
 	}
 
+	if streamableHTTP && strings.TrimSpace(rawConvHandle) != "" {
+		return CollabTouchTarget{}
+	}
+
 	if explicit != "" && strings.HasPrefix(explicit, actor+"#") && connID != "" {
-		if cand := r.workers[explicit]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 && cand.BoundConnID == connID && (dedicatedConn || !cand.HandleConfirmed) {
+		connMapKey := actor + "\x00" + connID
+		if cand := r.workers[explicit]; cand != nil && cand.Actor == actor && cand.DismissedAt == 0 &&
+			(cand.BoundConnID == connID || r.byConn[connMapKey] == cand.ID) &&
+			(dedicatedConn || !cand.HandleConfirmed) {
 			return CollabTouchTarget{WorkerID: cand.ID}
 		}
 	}
@@ -92,17 +114,33 @@ func (r *CollabRuntime) resolveTouchTargetLocked(
 		if readOnlyDiscovery {
 			return CollabTouchTarget{}
 		}
+		if streamableHTTP {
+			if tool == "collab/checkin" {
+				if explicit != "" {
+					return CollabTouchTarget{}
+				}
+				return CollabTouchTarget{AllocateKind: "handle", ConfirmHandle: true, BindConnMapKey: connMapKey}
+			}
+			if r.actorHasConfirmedHandleWorkerLocked(actor) {
+				return CollabTouchTarget{}
+			}
+		}
 		return CollabTouchTarget{AllocateKind: "connection", BindConnMapKey: connMapKey}
 	}
 
 	if readOnlyDiscovery {
 		return CollabTouchTarget{}
 	}
-	if streamableHTTP && r.actorHasEnrolledWorkersLocked(secret, actor) {
-		if tool != "collab/checkin" || strings.TrimSpace(rawConvHandle) != "" || explicit != "" {
+	if streamableHTTP {
+		if tool == "collab/checkin" {
+			if explicit != "" {
+				return CollabTouchTarget{}
+			}
+			return CollabTouchTarget{AllocateKind: "handle", ConfirmHandle: true}
+		}
+		if r.actorHasConfirmedHandleWorkerLocked(actor) {
 			return CollabTouchTarget{}
 		}
-		return CollabTouchTarget{AllocateKind: "handle", ConfirmHandle: true}
 	}
 
 	defaultID := actor + "#1"

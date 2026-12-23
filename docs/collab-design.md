@@ -17,7 +17,7 @@
 1. **显式工位句柄（Explicit Worker Handle）**：若调用 `capability="collab"` 或工具参数携带已注册属于当前 `Principal.Name` 的工位号（如 `chatgpt#2`），直接命中。
 2. **传输层原生会话号（Transport Session Key）**：
    - **本地 `stdio` 子进程桥（`magterm mcp`）**：每个终端窗口启动独立进程时生成随机 `X-Magterm-Worker-Session: stdio_<hex>` 请求头。
-   - **Streamable HTTP（本地 `:18781` / `:18780` 及公网盲中继 `/mcp/...`）**：客户端执行 `initialize` 握手时，若未携带 `Mcp-Session-Id`，服务端签发 HMAC 防伪的 `Mcp-Session-Id: mcs_<nonce>_<sig>` 响应头（跨网关重启从持久化绑定恢复）；同一 `mcs_*` 会话内即使模型在上下文压缩后漏传 `handle` 或重调无参 `checkin`，也收敛回原绑定工位而不裂变新号。未绑定身份前的只读探路调用（`nodes` / `jobs` / `catalog` / `collab.board`）直接返回结果，不分配幽灵工牌；该客户端已有在册工位后，既无会话头也无 `handle` 的写请求按 `identity=unbound` 拒绝。
+   - **Streamable HTTP（本地 `:18781` / `:18780` 及公网盲中继 `/mcp/...`）**：客户端执行 `initialize` 握手时，若未携带 `Mcp-Session-Id`，服务端签发 HMAC 防伪的 `Mcp-Session-Id: mcs_<nonce>_<sig>` 响应头（跨网关重启从持久化绑定恢复）；同一 `mcs_*` 会话内即使模型在上下文压缩后漏传 `handle` 或重调无参 `checkin`，也收敛回原绑定工位而不裂变新号。未绑定身份前的只读探路调用（`nodes` / `jobs` / `catalog` / `collab.board`）直接返回结果，不分配幽灵工牌；该客户端进入已确认 `handle` 模式后，遇到云端连接池新开未绑定 `Mcp-Session-Id`（或剥离会话头）且漏传 `handle` 的写调用时，统一按 `identity=unbound` 拒绝并提示补传本对话原 `handle`（不静默分配重复工牌）。
 3. **任务与目录亲和兜底（Task / Cwd Affinity）**：若宿主未回传任何会话头，对于 `io(id=...)` 或 `session(id=...)` 自动继承创建该任务/终端的工位号；其余无头请求按规范化 `cwd` 亲和或归入 `<actor>#1`。
 
 ## 3. SQLite 持久化模型（`collab_messages`）

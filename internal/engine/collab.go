@@ -1117,6 +1117,14 @@ func (s *Store) SetWorkerOwnerAlias(workerID, alias string) (CollabWorker, error
 	return cp, nil
 }
 
+func (r *CollabRuntime) unbindWorkerConnsLocked(workerID string) {
+	for ck, wid := range r.byConn {
+		if wid == workerID {
+			delete(r.byConn, ck)
+		}
+	}
+}
+
 func (s *Store) DismissWorker(workerID string) error {
 	s.Collab.sendMu.Lock()
 	defer s.Collab.sendMu.Unlock()
@@ -1131,12 +1139,7 @@ func (s *Store) DismissWorker(workerID string) error {
 	}
 	w.DismissedAt = now
 	s.Collab.forgetDismissedPeerLocked(workerID)
-	if w.BoundConnID != "" {
-		ck := w.Actor + "\x00" + w.BoundConnID
-		if s.Collab.byConn[ck] == w.ID {
-			delete(s.Collab.byConn, ck)
-		}
-	}
+	s.Collab.unbindWorkerConnsLocked(w.ID)
 	cp := *w
 	s.Collab.bumpBoardLocked()
 	s.Collab.mu.Unlock()
@@ -1179,12 +1182,7 @@ func (s *Store) PruneCollabWorkers(includeIdle bool) (int, error) {
 		st := s.Collab.computeWorkerStateLocked(w, activeWaiterSet[w.ID], now)
 		if !pending[w.ID] && s.Collab.inflight[w.ID] == 0 && (st == "offline" || (includeIdle && st == "idle")) {
 			w.DismissedAt = now
-			if w.BoundConnID != "" {
-				ck := w.Actor + "\x00" + w.BoundConnID
-				if s.Collab.byConn[ck] == w.ID {
-					delete(s.Collab.byConn, ck)
-				}
-			}
+			s.Collab.unbindWorkerConnsLocked(w.ID)
 			victims = append(victims, *w)
 		}
 	}

@@ -224,6 +224,62 @@ func TestStreamableHTTPSessionConvergenceZeroGhostAndReloadPersistence(t *testin
 		t.Fatalf("stripped write minted phantom worker: total=%d, want 1", got)
 	}
 
+	// 5b. Cloud MCP Host opens a brand-new parallel/rotated Mcp-Session-Id for the SAME conversation and omits handle:
+	// Because remote-mcp already operates in confirmed-handle mode, unbound write/exec/memo/collab calls on sidRotated
+	// MUST reject with identity=unbound (instructing the model to pass its existing handle without re-checkin) and mint ZERO phantom workers!
+	sidRotated := initSession(h2)
+	for _, rot := range []struct {
+		label string
+		tool  string
+		args  map[string]any
+	}{
+		{"rotated-exec-no-handle", "exec", map[string]any{"command": "printf ROTATED_NO_HANDLE", "task": "并发第二条连接漏传句柄"}},
+		{"rotated-memo-no-handle", "exec", map[string]any{"capability": "memo", "operation": "add", "arguments": map[string]any{"title": "t", "body": "b"}}},
+		{"rotated-collab-send-no-handle", "exec", map[string]any{"capability": "collab", "operation": "send", "arguments": map[string]any{"to": "owner", "body": "hi"}}},
+	} {
+		rotTxt, rotErr := callTool(h2, sidRotated, rot.tool, rot.args)
+		if !rotErr || !strings.Contains(rotTxt, "identity=unbound") || !strings.Contains(rotTxt, "切勿重复调用 checkin") {
+			t.Fatalf("%s expected identity=unbound anti-split hint, got isErr=%v:\n%s", rot.label, rotErr, rotTxt)
+		}
+	}
+	if got := countTotalWorkers(s2); got != 1 {
+		t.Fatalf("cloud rotated session without handle minted duplicate worker: total=%d, want 1", got)
+	}
+
+	// Invalid/foreign handle on sidRotated must also fail closed without minting a worker.
+	badHandleTxt, badHandleErr := callTool(h2, sidRotated, "exec", map[string]any{
+		"command": "printf BAD_HANDLE",
+		"handle":  "ch_0000000000000000",
+	})
+	if !badHandleErr || !strings.Contains(badHandleTxt, "会话身份未绑定") {
+		t.Fatalf("expected invalid handle to fail closed, got isErr=%v:\n%s", badHandleErr, badHandleTxt)
+	}
+	if got := countTotalWorkers(s2); got != 1 {
+		t.Fatalf("invalid handle minted worker: total=%d, want 1", got)
+	}
+
+	// Once the model retries on sidRotated WITH its handle h1, sidRotated joins remote-mcp#1's connection pool,
+	// so BOTH sidMain and sidRotated resolve subsequent handle-omitted calls to remote-mcp#1!
+	rotBoundTxt, isErr := callTool(h2, sidRotated, "exec", map[string]any{
+		"command": "printf ROTATED_BOUND_OK",
+		"handle":  h1,
+		"task":    "补传原handle绑定新连接",
+	})
+	if isErr || extractHeaderToken(rotBoundTxt, "worker=") != w1 {
+		t.Fatalf("expected sidRotated with handle h1 to resolve to %s, got:\n%s", w1, rotBoundTxt)
+	}
+	for _, pooledSID := range []string{sidMain, sidRotated} {
+		poolTxt, poolErr := callTool(h2, pooledSID, "exec", map[string]any{
+			"command": "printf POOL_CONVERGED",
+		})
+		if poolErr || extractHeaderToken(poolTxt, "worker=") != w1 || extractHeaderToken(poolTxt, "handle=") != h1 {
+			t.Fatalf("pooled connection %s lost convergence to %s/%s:\n%s", pooledSID, w1, h1, poolTxt)
+		}
+	}
+	if got := countTotalWorkers(s2); got != 1 {
+		t.Fatalf("pooled connections split worker count: total=%d, want 1", got)
+	}
+
 	// 6. A genuinely separate second chat window with its own initialize Mcp-Session-Id still isolates cleanly as remote-mcp#2.
 	sidWindow2 := initSession(h2)
 	win2Txt, isErr := callTool(h2, sidWindow2, "exec", map[string]any{

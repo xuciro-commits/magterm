@@ -61,15 +61,20 @@ func (c memoCall) resolveRequestID(inner string) (string, error) {
 // piggyback, or task adoption belongs here. Native identities may be registered
 // by the established resolver; stateless transports must present a handle.
 func (c memoCall) admitWrite(key string) error {
-	if c.principal.Admin || c.principal.Delegated || !requiresExplicitIdentity(c.ctx) {
+	streamable := engine.CollabStreamableHTTP(c.ctx)
+	if c.principal.Admin || c.principal.Delegated || (!requiresExplicitIdentity(c.ctx) && !streamable) {
 		return nil
 	}
 	in := c.identity()
 	w := c.store.TouchWorker(c.principal, engine.CollabTouchInput{
 		SessionKey: in.SessionKey, CallMeta: in.CallMeta, ConvHandle: in.ConvHandle,
-		StatelessHTTP: engine.CollabStatelessHTTP(c.ctx), Node: "local", Tool: key,
+		StatelessHTTP: engine.CollabStatelessHTTP(c.ctx), StreamableHTTP: streamable,
+		Node: "local", Tool: key,
 	})
 	if w.ID == "" {
+		if streamable && !requiresExplicitIdentity(c.ctx) {
+			return engine.WithEffect(errors.New(streamableRotatedIdentityHint), engine.EffectNone)
+		}
 		return engine.WithEffect(errors.New(localIdentityHint), engine.EffectNone)
 	}
 	return nil

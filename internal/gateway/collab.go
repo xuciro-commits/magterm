@@ -30,6 +30,7 @@ const collabSessionInstructions = `会话身份与多智能体协作（极简规
 5. 长任务与终端模式：编译/测试等只关心终态的长任务优先用 io(id="...",stream="status",yield_ms=15000)，后台完工会在下次调用的 [ax.hud] completed=... 顺风提示；多行脚本或写文件请用非 PTY 的 exec，session 仅留给交互式终端。`
 
 const localIdentityHint = `[magterm.control] identity=unbound; registration required before work: exec(capability="collab",operation="checkin"); reuse returned handle`
+const streamableRotatedIdentityHint = `[magterm.control] identity=unbound; 检测到新连接未携带 handle：若当前对话已登记过工牌，请直接补传本对话原 handle 重试（切勿重复调用 checkin 以免裂变新工位）；仅全新对话首次调用才执行 exec(capability="collab",operation="checkin")`
 
 const collabGuide = `Conversation-scoped collaboration (no extra MCP tools). Native conversation identity auto-enrolls; a named local process alone is not a conversation. Check in before executing work if identity is unbound, reuse returned handle, and never pass from. Inline task/done can register or finish work. Inspect a specific operation for exact arguments. Message storage, transport, receipt and business acceptance are distinct.`
 
@@ -529,9 +530,13 @@ func invokeCollabCapability(ctx context.Context, s *engine.Store, p engine.Princ
 	}
 
 	transportOnly := (engine.CollabStatelessHTTP(ctx) || engine.NamedLocalTransport(sessKey)) && !p.Admin && !p.Delegated
-	if transportOnly && op != "checkin" && op != "board" && !engine.HasNativeConversation(p.Name, callMeta) {
+	streamableEnforced := engine.CollabStreamableHTTP(ctx) && !p.Admin && !p.Delegated && s.ActorHasConfirmedHandleWorker(p.Name)
+	if (transportOnly || streamableEnforced) && op != "checkin" && op != "board" && !engine.HasNativeConversation(p.Name, callMeta) {
 		res, e := s.ResolveCollabIdentityReadOnly(p, engine.CollabReadOnlyIdentityInput{SessionKey: sessKey, CallMeta: callMeta, ConvHandle: convHandle, ExplicitWorker: explicitWorker})
 		if e != nil || !res.Confirmed {
+			if streamableEnforced && !transportOnly {
+				return ToolReply{}, engine.WithEffect(errors.New(streamableRotatedIdentityHint), engine.EffectNone)
+			}
 			return ToolReply{}, engine.WithEffect(errors.New("会话身份未绑定；请先 collab/checkin，后续沿用 handle"), engine.EffectNone)
 		}
 	}
